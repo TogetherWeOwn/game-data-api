@@ -1,14 +1,3 @@
-// Fail loudly when applying D1 migrations (plus an optional fixture) would write
-// more rows than the budget. Runs on a local Miniflare D1, never on cloud D1.
-//
-// Usage: node scripts/ci-d1-row-budget.mjs <migrations-dir> --max <rows>
-//          [--pending <text>] [--fixture <file.sql>]
-// --pending: text that names the migrations still to apply (the output of
-//   `wrangler d1 migrations list`). Earlier migrations are applied but not
-//   counted. Without it, every migration counts.
-// Row writes include index writes, as Cloudflare bills them. The replay starts
-// from an empty database, so it measures seed size, not a backfill or index
-// build over rows already in staging; those need a planned attempt.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -19,7 +8,6 @@ export async function measure({ directory, pending, fixture, max }) {
   const names = pending === undefined ? undefined : new Set(pending.match(/[0-9]{4}_[A-Za-z0-9_.-]+\.sql/g) ?? []);
   const migrations = await readD1Migrations(directory);
   if (names) {
-    // A list this guard cannot read must not pass as "nothing pending".
     if (names.size === 0 && !/no migrations/i.test(pending)) {
       throw new Error("--pending names no migration and does not say there are none to apply.");
     }

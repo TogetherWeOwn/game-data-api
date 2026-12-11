@@ -1,14 +1,3 @@
-// Read-only change-detect readout: how much conditional GET saves per store and UTC day.
-//
-//   CF_ACCOUNT_ID=... CF_R2_TOKEN=... node scripts/read-change-detect.mjs \
-//     <production|staging> <YYYY-MM-DD> [--min-reads 20] [--sample 200] [--status prices-status.json]
-//
-// Sources: the write-once daily confirmation records in R2 (`history/<store>/Y/M/D/confirmations/`)
-// and the validator objects that `readConditionalGet` keeps (`raw/validators/v1/<store>/`). A
-// confirmation holds only the first read of each scope each UTC day. That read follows the 24 hour
-// forced full read, so its 304 count under-reports. The authoritative counts are `storeCalls` and
-// `notModifiedReads` in the saved JSON of `GET /v1/prices/status?days=N` (`--status`); days from
-// before that counter shipped have no `notModifiedReads` and stay unknown. The script reads R2 only.
 const API = "https://api.cloudflare.com/client/v4";
 const BUCKETS = { production: "game-data-api-production-data", staging: "game-data-api-staging-data" };
 const PAGE = 1000;
@@ -79,16 +68,11 @@ async function mapLimited(items, work) {
   return results;
 }
 
-/** Up to `limit` evenly spaced items, so a store with thousands of records costs a bounded number of reads. */
 export function evenSample(items, limit) {
   if (items.length <= limit) return items;
   return Array.from({ length: limit }, (_, index) => items[Math.floor((index * items.length) / limit)]);
 }
 
-/**
- * One confirmation record holds the first validated read of a product set that day. A record
- * without a numeric `notModifiedReads` predates the field, so its 304 count is unknown, not zero.
- */
 export function summarizeConfirmations(records) {
   const total = { confirmations: records.length, known: 0, unknown: 0, notModified: 0, fetchSteps: {}, regions: new Set() };
   for (const record of records) {
@@ -105,7 +89,6 @@ export function summarizeConfirmations(records) {
   return { ...total, regions: [...total.regions].sort() };
 }
 
-/** Validator objects exist only when a cacheable 200 returned ETag or Last-Modified. */
 export function summarizeValidators(objects, now = Date.now()) {
   const ages = objects.map((object) => (now - Number(object.custom_metadata?.fetchedAt)) / 3_600_000)
     .filter((age) => Number.isFinite(age) && age >= 0).toSorted((a, b) => a - b);
@@ -120,8 +103,6 @@ export function summarizeValidators(objects, now = Date.now()) {
     objects: objects.length,
     withEtag: etag,
     withLastModified: modified,
-    // A validator survives an hour only when later reads were 304s (or identical 200s), so its age
-    // lower-bounds how long reads kept revalidating.
     ageHoursP50: ages.length > 0 ? Number(ages[Math.floor((ages.length - 1) / 2)].toFixed(1)) : null,
     ageHoursP90: ages.length > 0 ? Number(ages[Math.floor((ages.length - 1) * 0.9)].toFixed(1)) : null,
     medianBodyBytes: sizes.length > 0 ? sizes[Math.floor((sizes.length - 1) / 2)] : null,
@@ -129,11 +110,6 @@ export function summarizeValidators(objects, now = Date.now()) {
   };
 }
 
-/**
- * `statusRow` is the store's `days[]` entry from /v1/prices/status, or null. Only it can say how many
- * reads there were and how many were 304s; the confirmation sample covers each scope's first read of
- * the day, which follows the 24 hour forced full read.
- */
 export function storeRow(day, store, confirmations, validators, statusRow, minReads) {
   const { known, unknown, notModified } = confirmations;
   const storeCalls = count(statusRow?.storeCalls) ? statusRow.storeCalls : null;
@@ -154,7 +130,6 @@ export function storeRow(day, store, confirmations, validators, statusRow, minRe
     notModifiedShare: authoritative && storeCalls > 0 ? notModifiedReads / storeCalls : null,
     fullBodyReads: authoritative ? storeCalls - notModifiedReads : null,
     meetsMinReads: reads !== null && reads >= minReads,
-    // Estimate: median cached body size of the store's validator objects per avoided body.
     estimatedBytesAvoided: authoritative && validators.medianBodyBytes !== null ? notModifiedReads * validators.medianBodyBytes : null,
     firstReadSample: {
       confirmations: confirmations.confirmations,
@@ -169,10 +144,6 @@ export function storeRow(day, store, confirmations, validators, statusRow, minRe
   };
 }
 
-/**
- * The stores with the most full-body reads and no 304, among stores with enough reads. Without
- * status counts a store ranks on its first-read sample, flagged as such.
- */
 export function worstStores(rows, limit = 3) {
   const candidates = rows.filter((row) => row.meetsMinReads && (row.notModifiedReads === 0
     || (row.notModifiedReads === null && row.firstReadSample.withKnown304Count > 0 && row.firstReadSample.notModifiedReads === 0)));

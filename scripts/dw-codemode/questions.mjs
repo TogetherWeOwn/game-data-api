@@ -1,5 +1,3 @@
-// Freeze this cohort before collecting the staging data or scoring either arm.
-// Each expected answer is derived independently of the model from the same raw snapshot.
 export const datasets = {
   health: "GET /v1/health. prices is keyed by store (price_freshness, fetch_step, state, last_success_at, optional blocked_until, optional canary with status and gate_opened_at). Also catalog, igdbDump, billing.",
   refresh: "UTC day and rows from price_refresh_day: store, region, bookkeeping_batches, failures. Seed rows excluded.",

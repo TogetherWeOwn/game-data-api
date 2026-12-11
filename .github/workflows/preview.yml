@@ -1,11 +1,8 @@
 name: Deploy preview
 
-# Labeling a same-repository PR `test-site` builds the PR and deploys it as the isolated test site
-# `ts-game-data-api-pr<N>` on workers.dev, on the label and on every later push. The build job holds no
-# credentials and a read-only token. The deploy job takes its scripts from main and deploys only the
-# validated bundle, never PR code. This runs under pull_request_target so the workflow itself comes from
+# This runs under pull_request_target so the workflow itself comes from
 # main: a PR cannot edit the deploy steps to reach the staging environment's secrets, which only main may
-# use. Teardown is in preview-cleanup.yml, with test-site-sweep.yml as the retry and the age limit.
+# use.
 on:
   pull_request_target:
     types: [labeled, synchronize, reopened]
@@ -63,7 +60,6 @@ jobs:
   deploy:
     name: Deploy preview
     needs: build
-    # Same lock as test-site.yml and the teardown, so a site is never updated while it is deleted.
     concurrency:
       group: deploy-ts-pr${{ github.event.pull_request.number }}
       queue: max

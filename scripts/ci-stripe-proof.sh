@@ -1,26 +1,11 @@
 #!/usr/bin/env bash
-# CI only, after a deploy: prove the Worker's STRIPE_WEBHOOK_SECRET is the signing secret of
-# this environment's Stripe webhook endpoint. A `whsec_` carries no endpoint or mode, so a
-# wrong one would let Checkout take payments whose webhooks the Worker then rejects. The
-# Worker keeps Checkout closed (503) after each deploy until a Stripe event verifies under
-# its secret (`billing.webhook` in /v1/health); this makes Stripe send one, with no charge: it opens a
-# Starter Checkout session and expires it at once, and Stripe delivers
-# `checkout.session.expired`. On every deploy it also checks the endpoint is enabled and
-# subscribed to every event the Worker handles, and fails (never edits it) if not.
-# Without STRIPE_SECRET_KEY it checks the deployed Worker reports billing off instead.
-#
-# Usage: scripts/ci-stripe-proof.sh <base-url>   (needs STRIPE_SECRET_KEY, STRIPE_PRICE_STARTER)
 set -euo pipefail
-set +x # never trace: requests carry the Stripe key
+set +x
 
 base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
-# Match the attempt that published the Worker when resuming production verification.
 deploy_id="${PROOF_DEPLOY_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}}"
 
-# Billing state of the deployment under test: "stale" while health still answers from
-# another commit or deploy attempt (the Worker this deploy replaced), "unreachable" on a
-# transient failure; both are retried.
 billing_state() {
   curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null |
     jq -r --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
@@ -30,8 +15,6 @@ billing_state() {
 }
 
 if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
-  # Billing is meant to be off: confirm the deployed Worker (this commit) says so, since it
-  # could still hold Stripe secrets from an earlier deploy.
   for _ in $(seq 1 12); do
     state="$(billing_state)"
     [[ "$state" == off ]] && { echo "Stripe is off in this environment, and the deployed Worker reports billing off."; exit 0; }
@@ -48,11 +31,8 @@ fi
 stripe() { curl -q -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
 api=https://api.stripe.com/v1
 hook_url="$base/v1/billing/webhook"
-# Every event the Worker handles (one list, shared with scripts/stripe-endpoint-sync.sh).
 mapfile -t required < "$(dirname "$0")/stripe-webhook-events.txt"
 
-# Checked on every deploy, even one already proven: a disabled endpoint or a dropped event
-# would leave Checkout taking payments that are never fulfilled. Never changed from here.
 matches='[]'
 after=''
 while :; do
@@ -80,7 +60,6 @@ if ! grep -qx '\*' <<<"$enabled"; then
   fi
 fi
 
-# The proof is per deploy attempt (see webhookProofId): a fresh deploy starts unverified.
 deadline=$((SECONDS + 60))
 while :; do
   state="$(billing_state)"
@@ -105,12 +84,8 @@ session="$(stripe "$api/checkout/sessions" \
   --data-urlencode "success_url=$base/pricing" \
   --data-urlencode "cancel_url=$base/pricing" \
   --data-urlencode "metadata[purpose]=deploy_webhook_proof" \
-  --data-urlencode "metadata[deploy]=$deploy_id")" # PROOF_SESSION_PURPOSE and DEPLOY_ID in src/billing.ts
+  --data-urlencode "metadata[deploy]=$deploy_id")"
 session_id="$(jq -r .id <<<"$session")"
-# What a buyer sees: the line item's product name and the presentment currency, which must be
-# the Price's own (adaptive pricing off) so Checkout matches /pricing. Names only, no secrets.
-# This flags a bad presentation in CI; it does not hold Checkout closed (the webhook proof
-# below still runs, and a rerun finds the endpoint already verified).
 stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
 echo "Opened and expired Checkout session $session_id (never payable)."
 shown="$(stripe -G "$api/checkout/sessions/$session_id" --data-urlencode "expand[]=line_items")"

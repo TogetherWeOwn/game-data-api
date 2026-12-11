@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Run one signed hourly home-line collector against production from a dedicated, reviewed revision.
-#   run-home-line-production.sh <store> [run | pin <approved-sha>]
-# The store must be open in production health (`ingestStores`), and the pinned checkout must
-# match the healthy production commit exactly before anything is posted.
 set -euo pipefail
 set +x
 
@@ -70,7 +66,6 @@ fi
 export GDA_INGEST_URL="$url"
 export GDA_INGEST_KEY="${!key_var:?Production $store collector key is required}"
 if [[ "$store" == battlenet ]]; then export COLLECTOR_CONCURRENCY=3; fi
-# The collector only needs its own key: drop every other credential the env file carried.
 mapfile -t credentials < <(compgen -v | grep -E '^(GDA_INGEST_KEY_|INGEST_TICKET_SECRET)' || true)
 unset "${credentials[@]}"
 exec node "$repo/scripts/collect-home-line.mjs" "$store"

@@ -16,7 +16,6 @@ const reply = (status, body = "") => async () => new Response(typeof body === "s
 const apiError = (status, code) => reply(status, { error: { code, message: "x", referenceId: "r" } });
 const okPrices = JSON.stringify({ store: "steam", productId: "1245620", prices: [{ region: "us" }] });
 
-/** A fetch that answers per check: health has no Authorization header, the keyed reads carry one. */
 function fakeApi({ health = reply(200, "{}"), starter = reply(200, okPrices), free = reply(200, okPrices) } = {}) {
   const calls = [];
   const fetchFn = async (url, init) => {
@@ -69,7 +68,6 @@ test("classification gives each answer a stable failure code", async () => {
   }
   assert.equal((await probe("starter", ORIGIN, STARTER, { fetchFn: reply(200, okPrices) })).ok, true);
   assert.equal((await probe("starter", ORIGIN, STARTER, { fetchFn: reply(200, { prices: [] }) })).ok, true);
-  // Health only needs a 200; its body is not inspected.
   assert.equal((await probe("health", ORIGIN, undefined, { fetchFn: reply(200, "") })).ok, true);
   assert.equal(classify("health", 503, "").code, "server_error");
   assert.equal(classify("health", 429, "").code, "http_429");
@@ -145,7 +143,6 @@ test("two consecutive failures page once with the stable code, later failures st
   assert.match(h.sent[1].text, /starter/);
   await h.run(fakeApi(), T0 + 25 * MINUTE);
   assert.equal(h.sent.length, 2);
-  // A new outage pages again after it recovered.
   await h.run(bad, T0 + 30 * MINUTE);
   await h.run(bad, T0 + 35 * MINUTE);
   assert.equal(h.sent.length, 3);
@@ -180,7 +177,6 @@ test("the free key repeats at most once per 15 minutes", async (t) => {
   assert.equal(freeCalls(), 2);
   assert.equal(api.calls.length, 3 + 2 + 2 + 3);
   assert.equal(freeDue({ ...freshState(), freeRanAt: T0 }, T0 + FREE_INTERVAL_MS - MINUTE), false);
-  // A clock that moved backwards must not park the check.
   assert.equal(freeDue({ ...freshState(), freeRanAt: T0 + 60 * MINUTE }, T0), true);
 });
 
@@ -256,7 +252,6 @@ test("--dry-run prints per-check results, sends nothing and writes nothing", asy
     ["health", "pass", null], ["starter", "fail", "invalid_api_key"], ["free", "pass", null],
   ]);
   assert.deepEqual(await readdir(h.dir), []);
-  // An existing state file is left byte for byte as it was.
   await writeFile(h.statePath, "keep me");
   await main([ORIGIN, h.statePath, "--dry-run"], ENV, { fetchFn: bad.fetchFn, now: T0, send: async () => {}, log: () => {} });
   assert.equal(await readFile(h.statePath, "utf8"), "keep me");
@@ -304,7 +299,6 @@ test("a lost recovery line does not hide the next outage", async (t) => {
   assert.equal(h.sent.length, 1);
   await h.run(fakeApi(), T0 + 10 * MINUTE, { send: async () => { throw new Error("down"); } });
   assert.ok(h.logged.includes("keyed-synthetic alert delivery failed"));
-  // The second outage is new: one failure stays quiet, two page again.
   await h.run(bad, T0 + 15 * MINUTE);
   assert.equal(h.sent.length, 1);
   await h.run(bad, T0 + 20 * MINUTE);

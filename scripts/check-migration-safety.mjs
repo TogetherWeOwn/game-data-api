@@ -1,11 +1,3 @@
-// CI: fail a change whose new migration is not rollback-safe. Production deploys on every merge, and
-// a Worker rollback never undoes a migration, so a schema change ships in two releases: expand (add,
-// keep the old shape working), then contract once no live code reads the old shape.
-//
-// Usage: node scripts/check-migration-safety.mjs [base-ref]   (default HEAD^1; checks migrations added since)
-//
-// A migration that removes or tightens an existing shape must say, in a `-- contract: <what>` line,
-// which earlier release stopped using it. The line is the reviewer's cue, not proof.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -13,7 +5,6 @@ import { splitStatements } from "./rollback-safety.mjs";
 
 const name = String.raw`["'\`\[]?([A-Za-z0-9_]+)["'\`\]]?`;
 
-/** What a migration does that the previous Worker release cannot survive. Empty means expand-only. */
 export function contractChanges(sql) {
   const created = new Set();
   const found = [];
@@ -49,7 +40,6 @@ export function contractChanges(sql) {
 
 export const hasContractNote = (sql) => /^--[ \t]*contract:[ \t]*\S/m.test(sql);
 
-/** Problems in the migrations named, as `file: reason` lines. */
 export function problems(files, read = (file) => readFileSync(file, "utf8")) {
   return files.flatMap((file) => {
     const sql = read(file);

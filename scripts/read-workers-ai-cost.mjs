@@ -202,7 +202,6 @@ export function reconcile(captures, billing = []) {
         calls, provider, callGap, inputTokenGap, gaps,
         grossRatedUsd: !missingNeurons && (provider.calls > 0 || (fullCoverage && calls.attempted === 0))
           ? provider.neurons * usdPerNeuron : null,
-        // The invoice covers pooled account usage. Share its daily billed charge using comparable gross neurons.
         attributableUsd: gaps.length ? null : provider.neurons === 0 ? 0
           : ledger.billedUsd * (provider.neurons / day.accountUsage.neurons),
       }];
@@ -243,7 +242,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     await main();
   } catch (error) {
-    // Validation errors can contain private provider values. Report the failed contract without the payload.
     console.error(error instanceof z.ZodError || error instanceof SyntaxError
       ? "Invalid Workers AI capture or provider aggregate" : error.message);
     process.exitCode = 1;

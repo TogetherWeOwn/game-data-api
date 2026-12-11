@@ -20,7 +20,6 @@ async function seed(db) {
   }
 
   for (const store of stores) {
-    // Use real adapter ID shapes and US offers. Every store contributes to the first page.
     await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<60)
       INSERT INTO price_current
         (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,

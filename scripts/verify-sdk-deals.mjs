@@ -38,7 +38,6 @@ async function checkWalk(work, cursors, respond, checkOutput) {
 export async function verifyDealsExample(work) {
   const offer = { store: "steam", productId: "1245620" };
   await checkWalk(work, [null, "empty-page-cursor", "short-page-cursor"], (res, n) => {
-    // Empty page, then a short page, then the end.
     const pages = [
       { items: [], next: "empty-page-cursor" },
       { items: [offer], next: "short-page-cursor" },

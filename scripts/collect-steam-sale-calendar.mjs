@@ -35,7 +35,6 @@ async function collect() {
   if (response.status === 403) {
     const reply = await response.json().catch(() => null);
     if (reply?.error?.code === "ingest_disabled") {
-      // The calendar is deliberately closed (SALE_CALENDAR=off): a clean skip, not a failure.
       console.log(JSON.stringify({ event: "steam_sale_calendar_skipped", reason: "ingest_disabled" }));
       return;
     }

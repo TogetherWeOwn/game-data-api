@@ -92,13 +92,11 @@ test("the live and previous versions come from the deployment history", () => {
   const history = [deployment("d1", "2026-12-01T00:00:00Z", ["v1", 100]), deployment("d3", "2026-12-03T00:00:00Z", ["v3", 100]), deployment("d2", "2026-12-02T00:00:00Z", ["v2", 100])];
   assert.deepEqual(selectVersions(history).current.versionId, "v3");
   assert.deepEqual(selectVersions(history).previous.versionId, "v2");
-  // A redeploy of the same version is not a way back; a rollback leaves the bad version as previous.
   const again = [...history, deployment("d4", "2026-12-04T00:00:00Z", ["v3", 100])];
   assert.equal(selectVersions(again).previous.versionId, "v2");
   assert.equal(selectVersions([deployment("d1", "2026-12-01T00:00:00Z", ["v1", 100])]).previous, null);
   assert.equal(selectVersions([deployment("d2", "2026-12-02T00:00:00Z", ["v2", 50], ["v1", 50])]).split, true);
   assert.equal(selectVersions([]).current, null);
-  // Earlier versions are listed newest first, each once, so a caller can skip same-commit versions.
   const reruns = [deployment("d1", "2026-12-01T00:00:00Z", ["v1", 100]), deployment("d2", "2026-12-02T00:00:00Z", ["v2", 100]), deployment("d3", "2026-12-03T00:00:00Z", ["v3", 100]), deployment("d4", "2026-12-04T00:00:00Z", ["v2", 100])];
   assert.deepEqual(selectVersions(reruns).earlier.map((v) => v.versionId), ["v3", "v1"]);
   assert.equal(versionVar({ resources: { bindings: [{ type: "plain_text", name: "BUILD_COMMIT", text: A }, { type: "secret_text", name: "X" }] } }, "BUILD_COMMIT"), A);
@@ -215,7 +213,6 @@ function healthServer(commit) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-// Async, so the in-process server keeps answering while the script runs.
 function run(command, args, options) {
   return new Promise((resolve) => {
     const child = spawn(command, args, options);
@@ -248,7 +245,6 @@ test("ci-verify.sh health checks only the health route of an older commit", asyn
 // Inherited, they would point the throwaway repository's git calls at the real checkout.
 const withoutGitEnv = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
 
-// The CLI against a throwaway repository, a fake `npx wrangler` and a mocked fetch.
 function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"], extraEnv = {} }) {
   const root = mkdtempSync(join(tmpdir(), "rollback-cli-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

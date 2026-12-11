@@ -11,7 +11,6 @@ const event = {
 const cohortProductIds = [productId, "620"];
 const cohortSlot = Date.parse(event.startsAt) + 7 * 60_000;
 const cohortDeadline = Date.parse(event.startsAt) + 30 * 60_000;
-// After the next hourly Steam read (19:07), a passing opening check would read as outside the slot.
 const cohortLatestRun = Date.parse(event.startsAt) + 60 * 60_000;
 const markets = { us: "USD", gb: "GBP" } as const;
 
@@ -104,7 +103,6 @@ function checkLows(body: Body, market: Market, explicitEvent: boolean): Outcome 
     return { ok: false, outcome: "wrong_sale_event" };
   }
   if (sale.low === null) return { ok: true, outcome: "no_qualifying_observation" };
-  // A discount observed before opening can carry into the event if it was still active at the start.
   if (!validLow(sale.low, market) || Date.parse(sale.low.observedAt) >= Date.parse(sale.endsAt)) {
     return { ok: false, outcome: "unusable_sale_low" };
   }
@@ -168,7 +166,6 @@ export async function smokeWinterSale(mode: Mode, keys: Keys, send: Send) {
   return results;
 }
 
-/** Returns why the mode cannot run at `now`, or null when it can. */
 export function modeTimeError(mode: PriceMode, now: number): string | null {
   if (mode === "opening-cohort") {
     return now >= cohortSlot && now < cohortLatestRun ? null
@@ -186,7 +183,6 @@ async function main() {
     return 2;
   }
   if (mode === "opening-cohort" && environment !== "production") {
-    // Staging never queues the opening read, so its cohort check could only fail.
     console.error("opening-cohort runs against production only.");
     return 2;
   }

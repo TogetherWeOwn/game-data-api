@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Production write ledger for home-line stores (OPT-PROD-HOMELINE-WRITE-LEDGER). For each store it
-// runs the real Worker locally (Miniflare, production wrangler config, local D1 and R2, metered
-// bindings: scripts/home-line-replay-worker.ts) and the real collector against it. The collector's
-// page-read is scripts/page-read-replay.mjs, which answers every home-line read from page-read's
-// response cache. Reads the Worker makes itself (a store index) are fetched live and counted.
-//
-//   node scripts/replay-home-line-ledger.mjs [--cache <page-reader.sqlite>] [--out <file.json>] [--delay-ms 250] <store>...
-//
-// Phases per store, each one collector run on a fresh lease set: the canary, a cold full sweep
-// (first sight of every offer), a no-change full sweep (same answers), a sale-change full sweep
-// (every priced offer's current row moved up first, so every answer is a drop), HOT no-change and
-// HOT sale-change sweeps where the store has HOT hooks, an idle `due` poll, and the store's daily
-// R2 archive. Cloud D1 is never touched.
 import { execFile } from "node:child_process";
 import { rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -36,7 +23,6 @@ const take = (name, fallback) => {
 };
 const cache = resolve(take("--cache", join(homedir(), ".cache/page-reader/page-reader.sqlite")));
 const out = take("--out", undefined);
-// Paced like a home-line collector: one read at a time, each answered after `--delay-ms`.
 const delayMs = Number(take("--delay-ms", "250"));
 const stores = argv;
 if (stores.length === 0) {
@@ -47,7 +33,6 @@ if (stores.length === 0) {
 const temp = await mkdtemp(join(tmpdir(), "home-line-ledger-"));
 const readLog = join(temp, "reads.jsonl");
 const pageRead = join(temp, "page-read");
-// Single-quoted so the shell expands nothing in a path.
 const quote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
 await writeFile(
   pageRead,
@@ -89,9 +74,6 @@ const workerOptions = Object.fromEntries(
     .map((name) => [name, production[name]]),
 );
 
-// Reads the Worker makes itself go live only to public store search indexes (GMG's Algolia index).
-// Every other host (storefront pages, webhook receivers, IGDB) gets a 503 and is counted, so a replay
-// never reaches a store or a customer endpoint.
 const LIVE_HOSTS = [/\.algolia\.net$/, /\.algolianet\.com$/];
 const direct = {};
 async function outbound(request) {
@@ -127,8 +109,6 @@ async function startWorker(store, dir) {
       modulesRoot: temp,
       bindings: {
         ...workerOptions.bindings,
-        // Opened the way a production activation opens a store: listed in INGEST_STORES with its own
-        // key and dedicated ticket secret (live deployments never use the shared ticket secret).
         [`INGEST_KEY_${store.toUpperCase()}`]: key,
         [`INGEST_TICKET_SECRET_${store.toUpperCase()}`]: secret,
         INGEST_STORES: store,
@@ -156,7 +136,6 @@ async function control(url, path) {
   return response.json();
 }
 
-/** Waits until queued work has drained: no counter moves for `quietMs`. */
 async function settle(url, quietMs = 8_000) {
   let last = "";
   let since = Date.now();
@@ -192,9 +171,7 @@ async function phase(ctx, label, only, prepare) {
   const { store, plan, url, db, key } = ctx;
   const now = Date.now();
   const names = leaseNames(store, plan, now);
-  // Free the store's slot leases only: used tickets are leases too (`ingest-ticket:`) and stay used.
   await db.prepare("DELETE FROM job_lease WHERE name GLOB 'canary:*' OR name GLOB 'full:*' OR name GLOB 'hot:*'").run();
-  // Pages left unsettled by an earlier phase (a read missing from the cache) are not this phase's work.
   await db.prepare("UPDATE ingest_followup SET settled_at = ?1 WHERE settled_at IS NULL").bind(now).run();
   const blocked = Object.entries(names).filter(([kind]) => !only.includes(kind)).flatMap(([, list]) => list);
   for (const name of blocked) {
@@ -213,8 +190,6 @@ async function phase(ctx, label, only, prepare) {
   const seconds = (performance.now() - started) / 1000;
   const meter = await settle(url);
   const after = await readsSince(before.offset);
-  // A block signal (a parse-rate drop on a recorded page) backs the store off. It is recorded, then
-  // cleared, so the next phase still replays its sweep.
   const health = await db.prepare("SELECT state, last_signal FROM store_health WHERE store = ?1").bind(store).first();
   await db.prepare("DELETE FROM store_health WHERE store = ?1").bind(store).run();
   const summary = stdout.split("\n").filter((line) => line.includes('"collector_run"')).map((line) => JSON.parse(line)).at(-1) ?? null;
@@ -226,7 +201,6 @@ async function phase(ctx, label, only, prepare) {
   return result;
 }
 
-/** Every priced offer's current row moved up (and its low with it), so the next read of it is a new, lower price. */
 async function priceDrop(store) {
   return (db, now) => db.prepare(
     `UPDATE price_current SET final_minor = final_minor + 100, initial_minor = max(initial_minor, final_minor + 100),
@@ -243,7 +217,6 @@ async function replay(store) {
     if (plan.fetchStep !== "home_proxy" || plan.mode !== "listing") throw new Error(`${store} is not a home-line listing store`);
     const now = Date.now();
     if (plan.canary) {
-      // The production gate is open: six passes in a row, the last one an hour ago.
       await db.prepare(
         `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at, streak_runs, streak_slot, streak_hour)
          VALUES (?1, ?2, ?3, ?3, 6, 6, ?3, 6, ?4, ?4)`,

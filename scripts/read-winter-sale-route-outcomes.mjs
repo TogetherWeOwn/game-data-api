@@ -5,7 +5,6 @@ const ROUTES = [
   "/v1/deals",
   "/v1/prices/:store",
 ];
-// Match the metered outcomes in src/metering.ts. Unrecognized outcomes are counted as other.
 const OUTCOMES = [
   "ok", "client_error", "server_error", "rate_limited", "quota_exceeded",
   "key_revoked", "key_expired", "account_suspended", "forbidden",

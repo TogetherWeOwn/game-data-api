@@ -1,24 +1,12 @@
 #!/usr/bin/env node
-// Home-line collector (pipeline §0, §3). It reads a store the Worker cannot reach through the
-// owner's home line with page-read (Camoufox, caller game-data-api:PRICE-<STORE>) and relays the
-// store's raw answers to the Worker's signed ingest. The Worker issues every job as a single-use
-// ticket and does all parsing and writes; this script never builds a price.
-//
-//   GDA_INGEST_URL=https://<worker host> GDA_INGEST_KEY=<INGEST_KEY_EPIC> node scripts/collect-home-line.mjs epic
-//   GDA_INGEST_URL=https://<worker host> GDA_INGEST_KEY=<INGEST_KEY_BATTLENET> node scripts/collect-home-line.mjs battlenet
-//
-// Optional: PAGE_READ (path), COLLECTOR_CONCURRENCY (1-8, default 4; page-read caps 8 per store).
-// Run hourly from cron; each run takes only the work the Worker hands out for that hour.
 import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { allowedHost as hostIn, humbleSearchLoading, isSearchUrl, pageReadMoved, readSpaced, storeAnswer } from "./collector-lib.mjs";
 
-/** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
 const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
 
-/** Hosts each store's reads may go to. Anything else from the Worker is refused. */
 const READ_HOSTS = {
   // Its Spree JSON answers the official API on the plain tier.
   fireflower: ["fireflowergames.com"],
@@ -64,7 +52,6 @@ const HOME_LINE_HOSTS = {
   rockstar: ["store.rockstargames.com"],
   zapagames: ["zapagames.com"],
 };
-/** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
   epic: "PRICE-EPIC", eshop: "PRICE-ESHOP", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
   dreamgame: "PRICE-DREAMGAME", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
@@ -100,22 +87,15 @@ const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
 if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:${CALLER_JOB[store]}`;
 
-// One run per store at a time: overlapping cron runs would read the same pages twice.
 const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
 try {
   mkdirSync(lockDir);
 } catch {
   const age = Date.now() - statSync(lockDir).mtimeMs;
   if (age < 3 * 3_600_000) fail(`another ${store} collector run is in progress`);
-  // A lock older than any run is left by a crash: take it over.
 }
 process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
 
-/**
- * Ingest's per-IP limit (src/ingest.ts) answers 429. Every post of the run waits out one shared,
- * jittered cool-down before it posts again, and a run retries at most RATE_LIMIT_MAX_RETRIES
- * times in all, so a limited collector slows down instead of adding load.
- */
 const RATE_LIMIT_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
 const RATE_LIMIT_MAX_RETRIES = 12;
 let rateLimitRetries = 0;
@@ -128,10 +108,6 @@ async function waitCooldown() {
   while (Date.now() < cooldownUntil) await sleep(cooldownUntil - Date.now());
 }
 
-/**
- * Posts once more on a network error (a lost reply is recovered by ticket), and again after a
- * rate limit (429), each time freshly signed. Other HTTP answers are final.
- */
 async function post(body) {
   for (let attempt = 0; ; attempt += 1) {
     await waitCooldown();
@@ -153,7 +129,6 @@ async function post(body) {
 
 async function postOnce(body) {
   const text = JSON.stringify(body);
-  // Strictly increasing, so no two posts of a run share a timestamp and signature.
   const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
   const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
@@ -169,7 +144,6 @@ async function postOnce(body) {
   try {
     reply = JSON.parse(answer);
   } catch {
-    // A cut-off reply is a lost reply: re-posted, and the Worker answers again from the ticket.
     throw new Error("reply_truncated");
   }
   if (!response.ok) {
@@ -178,14 +152,8 @@ async function postOnce(body) {
   return reply;
 }
 
-/** Only https reads to this store's hosts; returns the host or null. */
 const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
 
-/**
- * One live read of a plan entry. Returns the store's answer as { status, body }, or null when no
- * store answer exists (page-read or the home line failed, or the entry cannot be read faithfully),
- * which is never relayed as if the store had said it.
- */
 function read(entry) {
   const host = allowedHost(entry?.url);
   if (host === null || entry.init) return Promise.resolve(null);
@@ -198,23 +166,18 @@ function read(entry) {
     execFile(
       pageRead,
       ["--tier", tier, "--fresh", "-f", "html", "--caller", caller, "--", entry.url],
-      // page-read needs only its own config; the collector's signing key stays out of its environment.
       { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
       (error, stdout, stderr) => {
-        // Checked against the store's hosts after every redirect: an off-site read is a block.
         let { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
         if (answer !== null && answer.status === 200 && SAME_PAGE_PRODUCTS.has(store) && String(entry.key).includes(":product:") && pageReadMoved(stderr, entry.url)) {
           answer = { status: 404, body: "" };
           problem = "product_moved";
         }
-        // A Humble search page captured before its results rendered is no store answer either.
         if (answer !== null && answer.status === 200 && store === "humble" && isSearchUrl(entry.url) && humbleSearchLoading(answer.body)) {
           answer = null;
           problem = "unrendered_page";
         }
         if (problem !== null) {
-          // A fixed code only, never a store body or page-read's verdict text (it can carry
-          // upstream diagnostics) or the off-site URL.
           const code = problem === "no_answer" ? (error?.code ?? (error ? "page_read_failed" : "no_answer")) : problem;
           console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code }));
         }
@@ -249,7 +212,6 @@ let due;
 try {
   due = await post({ type: "due" });
 } catch (error) {
-  // A deliberately closed ingest gate (403 ingest_disabled) is a clean skip, not a failure or a retry.
   if (error?.status === 403 && error?.code === "ingest_disabled") {
     console.log(JSON.stringify({ event: "collector_skipped", at: new Date().toISOString(), store, reason: "ingest_disabled" }));
     process.exit(0);
@@ -287,26 +249,22 @@ async function worker() {
     if (summary.blocked !== null) return;
     const page = queue.shift();
     if (page === undefined) {
-      // Another worker may still add follow-up pages.
       if (inFlight === 0) return;
       await new Promise((resolve) => setTimeout(resolve, 200));
       continue;
     }
     inFlight += 1;
     try {
-      // The Worker reads `direct` pages itself (an official feed): relay only the ticket.
       if (page.direct === true) {
         const outcome = await post({ type: "page", ticket: page.ticket });
         summary.pages += 1;
         summary.changes += outcome.changes ?? 0;
         if (outcome.result === "failed") summary.failures += 1;
-        // The Worker could not use the answer (an error page, a 404): the read is lost, and the run says so.
       if (outcome.result === "broken") summary.failures += 1;
       if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
         for (const next of outcome.next ?? []) {
           if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
           seen.add(next.ticket);
-          // Index pages first: their product pages wait behind them (FIFO), so every slice is read early.
           if (next.direct === true) queue.unshift(next);
           else queue.push(next);
         }
@@ -314,7 +272,6 @@ async function worker() {
       }
       const answer = await readWithRetries(page.entry, PAGE_RETRY_WAITS_MS);
       if (answer === null) {
-        // No store answer (page-read or the home line is down): the run reports failure.
         summary.skipped += 1;
         summary.failures += 1;
         continue;
@@ -323,11 +280,9 @@ async function worker() {
       summary.pages += 1;
       summary.changes += outcome.changes ?? 0;
       if (outcome.result === "failed") {
-        // Transient (the Worker freed the ticket): read the page once more, then give up.
         if ((page.attempts ?? 0) < 1) queue.push({ ...page, attempts: (page.attempts ?? 0) + 1 });
         else summary.failures += 1;
       }
-      // The Worker could not use the answer (an error page, a 404): the read is lost, and the run says so.
       if (outcome.result === "broken") summary.failures += 1;
       if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
       for (const next of outcome.next ?? []) {

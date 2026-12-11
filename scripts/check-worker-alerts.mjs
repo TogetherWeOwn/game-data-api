@@ -29,34 +29,24 @@ const latencyUs = 1_000_000;
 const backlogMessages = 3_500;
 const lagMs = 35 * minute;
 const saleLagMs = 10 * minute;
-// Aliases whose failure leaves the Worker and refresh metrics usable and counts as a failed poll.
 const optionalAliases = new Set(["saleBacklog", "saleLag", "saleDeadLetters", "d1Window", "d1Days"]);
 const failuresBeforeAlert = 3;
 const minGateDenials = 20;
 const gateDenialShare = 0.01;
 const deliver = promisify(execFile);
 
-// Production D1 monitoring. Production only: shared staging pauses bulk collection and would page on noise.
-// The database id is the production `database_id` in wrangler.jsonc; the test keeps them equal.
 const d1Databases = { production: "a1dd15f5-a442-4fb8-8f1e-96eac721ce29" };
 const dayMs = 24 * 60 * minute;
 const d1WindowBuckets = 12;
 const d1Windows = [{ buckets: 3, name: "15 minutes" }, { buckets: d1WindowBuckets, name: "60 minutes" }];
 const baselineDays = 7;
 const minBaselineDays = 3;
-// A window alerts when its rows, scaled to 24 hours, reach this multiple of the 7-day median daily total.
 const rateMultiple = 12;
-// Day-to-date alerts at this multiple of the same median.
 const dayMultiple = 3;
-// Absolute floors apply with or without a baseline. Written: 15 minutes and 60 minutes are about 4x and 1.5x
-// the busiest normal windows since the Dec 5 release (131,438 and 685,379), and 5,000,000 a day is the plan's
-// day total. Read: three times the busiest normal windows since that release (4.8 M, 10.0 M, 96.3 M a day).
-// Source: production D1 analytics, 5-minute buckets from Dec 3 18:15 to Dec 5 23:55 UTC (test fixture).
 const d1Floors = {
   written: { "15 minutes": 500_000, "60 minutes": 1_000_000, day: 5_000_000 },
   read: { "15 minutes": 15_000_000, "60 minutes": 30_000_000, day: 300_000_000 },
 };
-// A metric that has just paged does not page again for a newly opened check inside the longest window.
 const d1PageGap = d1WindowBuckets * poll;
 const d1EscalationMultiple = 4;
 const d1CheckKeys = [...d1Windows.map(({ name }) => name), "day"];
@@ -182,7 +172,6 @@ function d1Metrics(row, end) {
   const windowStart = end - d1WindowBuckets * poll;
   if (!Array.isArray(row.d1Window) || row.d1Window.length === 0 || row.d1Window.length > d1WindowBuckets ||
     !Array.isArray(row.d1Days) || row.d1Days.length === 0 || row.d1Days.length > baselineDays + 2) {
-    // The production database writes every hour. An empty hour is a gap in analytics, not a quiet database.
     throw new Error("Missing Cloudflare D1 result");
   }
   const five = Array(d1WindowBuckets).fill(null);
@@ -246,7 +235,6 @@ export async function readMetrics(environment, end, token, request = fetch) {
         deadLetters: deadLetterSamples(row.saleDeadLetters, end),
       };
     } catch {
-      // Bad sale analytics leave the existing Worker and refresh metrics usable.
     }
   }
   const metrics = {
@@ -259,13 +247,11 @@ export async function readMetrics(environment, end, token, request = fetch) {
     cron,
   };
   if (d1) {
-    // null means D1 analytics failed. The key is absent where D1 is not monitored.
     metrics.d1 = null;
     if (!failed.has("d1Window") && !failed.has("d1Days")) {
       try {
         metrics.d1 = d1Metrics(row, end);
       } catch {
-        // Bad D1 analytics leave the Worker and queue metrics usable.
       }
     }
   }
@@ -278,7 +264,6 @@ function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** The windows of one D1 metric that sit at or above their limit. */
 export function d1Check(metric, d1, end) {
   const dayStart = Math.floor((end - 1) / dayMs) * dayMs;
   const today = new Date(dayStart).toISOString().slice(0, 10);
@@ -314,7 +299,6 @@ export function evaluate(state, environment, end, metrics) {
     gateFailures: !metrics ? (state.gateFailures ?? 0)
       : metrics.gateError ? Math.min((state.gateFailures ?? 0) + 1, failuresBeforeAlert) : 0,
     d1Alerts: { ...state.d1Alerts },
-    // A poll with missing sale or D1 analytics counts as failed; D1 is absent from metrics where it is not monitored.
     failures: complete(metrics) ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
   };
 
@@ -360,8 +344,6 @@ export function evaluate(state, environment, end, metrics) {
     "Workers Logs reads for auth_gate_denied failed. Check the Observability Read token and the ops monitor log.",
     `${failuresBeforeAlert} consecutive failed reads with CF_OBSERVABILITY_TOKEN set`, workerMetrics);
 
-  // Logged denials are a floor: an isolate's last denials inside its 10 s interval go unlogged.
-  // Total HTTP invocations stand in for keyed requests, so the share is an underestimate.
   const denials = metrics.gateDenials ?? null;
   const gateShare = denials !== null && metrics.requests ? denials / metrics.requests : null;
   incident("auth-gate", denials === null ? null : denials >= minGateDenials && (gateShare === null || gateShare >= gateDenialShare),
@@ -396,12 +378,6 @@ export function evaluate(state, environment, end, metrics) {
   if (metrics.d1) {
     for (const metric of ["written", "read"]) {
       const { baseline, baselineDays: days, checks, over } = d1Check(metric, metrics.d1, end);
-      // The 15-minute, 60-minute and day checks each open when they cross their limit and close once they fall
-      // under a quarter of it. A newly opened check pages unless the metric paged within the last hour, so one
-      // burst that grows from the 15-minute window into the 60-minute total, and a burst that crosses midnight
-      // UTC, page once. Inside that hour a check that opens at four times its limit still pages, so a runaway
-      // that follows a small alert is not hidden. The day total crossing its limit does not page a metric that
-      // already paged that UTC day.
       const saved = next.d1Alerts[metric];
       const open = new Set(saved?.open);
       const held = checks.filter(({ key, rows, limit }) => rows >= limit || (open.has(key) && rows >= limit / 4))
@@ -453,7 +429,6 @@ function validD1Alerts(alerts) {
     (entry.paged === undefined || (Number.isSafeInteger(entry.paged) && entry.paged % poll === 0)));
 }
 
-/** True when every analytics source the environment is expected to report was read. */
 const complete = (metrics) => Boolean(metrics?.sale) && metrics.d1 !== null;
 
 export async function runCheck(environment, statePath, end, getMetrics, notify, dryRun = false) {
@@ -497,7 +472,6 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
     await rename(temp, statePath);
   };
 
-  // Commit the outbox before any delivery. An outage can resolve while a send is still pending.
   if (JSON.stringify(state) !== JSON.stringify(next)) await save();
   if (next.pending.length) {
     for (const alert of next.pending) await notify(alert);
@@ -521,7 +495,6 @@ if (import.meta.main) {
           metrics.gateDenials = await readGateDenials(environment, end, process.env.CF_OBSERVABILITY_TOKEN);
         } catch (error) {
           if (mode === "--dry-run") throw error;
-          // Only the gate alert depends on this read; the others keep working.
           metrics.gateError = true;
           console.error(`Could not read Workers Logs for key-lookup gate denials: ${error.message}`);
         }
@@ -537,7 +510,6 @@ if (import.meta.main) {
         }));
       })
       .catch(() => {
-        // The API and delivery client can attach private response bodies to errors.
         console.error("Worker alert check failed");
         process.exitCode = 1;
       });

@@ -23,7 +23,6 @@ async function seed(sqlPath, keysPath) {
       VALUES ('${key.id}', '${account}', '${key.hash}', '${key.last4}', 'active', datetime('now'), datetime('now', '+2 hours'));
     `);
   }
-  // This SQL is added only to the disposable test-site bundle.
   await writeFile(
     sqlPath,
     `

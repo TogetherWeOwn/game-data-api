@@ -25,7 +25,6 @@ test("frozen Dec 3-4 inputs reproduce the published $5.16 infrastructure and $0 
   });
   assert.deepEqual(summary.gaps, []);
   assert.equal(summary.monthlyRunRateUsdCents, 7740);
-  // Dec 4 launch seeding: 12.5M of the account's 66M D1 rows written that day.
   assert.ok(Math.abs(summary.infrastructureUsd - 5.16) < 0.005);
 });
 

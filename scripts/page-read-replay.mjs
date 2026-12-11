@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Stand-in for page-read in scripts/replay-home-line-ledger.mjs. It answers a collector read from
-// page-read's own response cache (the latest recorded read of that URL), never the network, and
-// prints the same stdout and `[page-read]` summary line that scripts/collector-lib.mjs parses.
-//
-//   page-read-replay.mjs --cache <page-reader.sqlite> --log <reads.jsonl> [--delay-ms <n>] [page-read args] -- <url>
-//
-// --delay-ms paces each answer. Real home-line reads take 5-20 s, so a collector relays far below
-// the ingest's per-IP limit; answers with no delay would trip that limit and inflate re-reads.
 import { appendFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 

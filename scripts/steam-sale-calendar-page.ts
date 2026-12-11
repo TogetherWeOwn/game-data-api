@@ -11,7 +11,6 @@ function calendarDate(text: string): string | null {
   return `${year}-${String(index + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
 
-/** Read Steamworks' seasonal headings only. An unrecognized or empty section supplies no facts. */
 export function readSteamSalePage(html: string) {
   const $ = cheerio.load(html);
   const section = $("#docMainContentArea .documentation_bbcode > h2.bb_section").filter((_, node) => $(node).text().trim() === "Seasonal Sales");

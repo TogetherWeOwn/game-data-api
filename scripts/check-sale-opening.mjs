@@ -24,7 +24,6 @@ async function getJson(request, url, headers = {}) {
   }
 }
 
-/** Steam canary cadence and store-wide sale window from the public health route. */
 export async function checkHealth(environment, { now, since }, request = fetch) {
   const { status, body } = await getJson(request, `${HOSTS[environment]}/v1/health`);
   const failures = [];
@@ -55,7 +54,6 @@ export async function checkHealth(environment, { now, since }, request = fetch) 
   };
 }
 
-/** The Starter+ sale calendar event for each region. */
 export async function checkCalendar(environment, { now, key }, request = fetch) {
   const failures = [];
   const expected = now >= Date.parse(SALE.endsAt) ? "ended" : now >= Date.parse(SALE.startsAt) ? "active" : "upcoming";
@@ -74,7 +72,6 @@ export async function checkCalendar(environment, { now, key }, request = fetch) 
   return { check: "calendar", environment, state: stateOf(failures, []), failures, pending: [], expected, regions };
 }
 
-/** Opening-hours signup tracking: armed (pending), reported, or unavailable. */
 export async function checkSignups(environment, { token, url }, request = fetch) {
   const { status, body } = await getJson(request, `${url}/v1/admin/funnel`, { Authorization: `Bearer ${token}` });
   const failures = [];

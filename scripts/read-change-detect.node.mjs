@@ -26,7 +26,6 @@ test("only the status counters measure the 304 share and bytes avoided", () => {
     { reads: row.reads, share: row.notModifiedShare, full: row.fullBodyReads, bytes: row.estimatedBytesAvoided, label: row.label, source: row.readsSource },
     { reads: 40, share: 0.25, full: 30, bytes: 2000, label: "measured", source: "status" },
   );
-  // A status day from before the counter shipped has no field. Impossible values are not trusted.
   for (const statusRow of [{ storeCalls: 40 }, { storeCalls: 40, notModifiedReads: null }, { storeCalls: 4, notModifiedReads: 9 }]) {
     const unknown = storeRow("2026-12-05", "planetplay", summarizeConfirmations([]), validators, statusRow, 20);
     assert.equal(unknown.notModifiedReads, null);

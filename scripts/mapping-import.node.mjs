@@ -64,7 +64,6 @@ test("the published mapping importer matches Starter batches and retains its pre
   const preparing = await request(exportPath, pro);
   assert.equal(preparing.status, 202);
   await preparing.json();
-  // Wait for the real local queue consumer without spending requests on readiness probes.
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await DATA.head("exports/v1/latest/mappings")) break;
     await setTimeout(100);
@@ -102,7 +101,6 @@ test("the published mapping importer matches Starter batches and retains its pre
   await Promise.all([writeFile(script, source), writeFile(metadata, JSON.stringify(manifest)), writeFile(data, file)]);
   const runImport = () => exec(process.execPath, [script, metadata, data, index]);
 
-  // A full refresh drops rows that existed only in the previous snapshot.
   const old = new DatabaseSync(index);
   old.exec(`CREATE TABLE mappings (store TEXT NOT NULL, store_product_id TEXT NOT NULL, game_id TEXT NOT NULL,
     PRIMARY KEY (store, store_product_id)) STRICT, WITHOUT ROWID;
@@ -156,7 +154,6 @@ test("the published mapping importer matches Starter batches and retains its pre
   assert.ok(page.includes(`${manifest.rows} mapped products`));
   assert.ok(page.includes(`one request (${Math.round(100 * (full - proRequests) / full)}%)`));
 
-  // Batch resolves this merged identity. It is outside the matched 250-ID comparison.
   await compare([{ provider: "steam", external_id: "9999" }], [gameId(8000)]);
   assert.equal(lookup.get("steam", "9999"), undefined);
 
@@ -165,7 +162,6 @@ test("the published mapping importer matches Starter batches and retains its pre
     await assert.rejects(runImport(), error);
     assert.deepEqual(ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null), local);
   }
-  // Drop the final complete row so parsing alone cannot detect truncation.
   const truncated = file.subarray(0, file.lastIndexOf(10, file.length - 2) + 1);
   await checkRejectedImport(truncated, {}, /Mapping export is incomplete/);
   const duplicate = Buffer.concat([file, file.subarray(0, file.indexOf(10) + 1)]);

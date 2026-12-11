@@ -96,7 +96,6 @@ function attemptsForDay(day, today, cohort) {
   if (cohort.error) return cohort.error;
   if ((today - Date.parse(day)) / DAY_MS >= cohort.windowDays) return { status: "outside_retention", count: null };
   const status = day === TAGGING_ROLLOUT_DAY ? "partial_tracking" : "reported";
-  // The funnel omits days without accepted tagged attempts.
   return { status, count: cohort.byDay.get(day) ?? 0 };
 }
 

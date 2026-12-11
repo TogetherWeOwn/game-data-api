@@ -1,11 +1,3 @@
-// Local D1 replay for PERF-SALE-WINDOWS-REGION-COUNT-INDEX (migration 0051).
-//
-//   node scripts/benchmark-sale-window-count.mjs                 # count + write cost, 6 Steam regions x 10,000 products
-//   node scripts/benchmark-sale-window-count.mjs --build 850000  # also time the one-off CREATE INDEX on ~850,000 rows
-//
-// Applies every migration except 0051 and measures the hourly sale-window count (the real
-// statement, run through observeSaleWindows) and three price_current writes; then applies 0051 to
-// the same rows and measures again. Local Miniflare D1 only: never point this at cloud D1.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,7 +40,6 @@ const applyMigrations = async (db, list) => {
   for (const migration of list) await db.batch(migration.queries.map((sql) => db.prepare(sql)));
 };
 
-/** Steam first (the region the count is read in is `regions[0]`), then two other canary stores. */
 const steam = ADAPTERS.steam;
 const others = ["gog", "epic"].map((store) => ADAPTERS[store]);
 assert.ok(steam.regions.length >= steamRegionCount && others.every((adapter) => adapter?.canary && adapter.regions.length > 0));
@@ -57,7 +48,6 @@ const fixture = [
   ...others.map((adapter, index) => ({ store: adapter.store, region: adapter.regions[0].code, offset: 10 + index, count: productsPerRegion })),
 ];
 
-/** Row class by (i + offset): 1 in 20 unavailable, 1 in 20 no_price, a third of the priced rows at 0 percent, the rest 1..89. */
 function expectedCounts(count, offset) {
   let priced = 0;
   let discounted = 0;
@@ -98,7 +88,6 @@ async function plan(db, sql, ...binds) {
   return results.map((row) => row.detail).join(" | ");
 }
 
-/** Runs the real hourly scan against the fixture and returns the count statement's result per store. */
 async function measureCounts(db, label, at, spec = fixture) {
   const seen = [];
   let countSql = "";
@@ -143,7 +132,6 @@ const upsert = () => `INSERT INTO price_current
     api_sellable = excluded.api_sellable, source_ref = excluded.source_ref
   WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
-/** rows_written of a price_current insert and of the updates the refresh upsert (CURRENT_SQL, src/prices/refresh.ts) can make. */
 async function measureWrites(db) {
   const region = steam.regions[0].code;
   const written = async (label, sql, ...binds) => {
@@ -224,7 +212,6 @@ async function main() {
   if (buildRows > 0) await timeIndexBuild(buildRows);
 }
 
-/** Seeds ~`rows` price_current rows, then builds the 0051 index on them from scratch a few times. */
 async function timeIndexBuild(rows) {
   const migrationSql = pending.flatMap(({ queries }) => queries).filter((sql) => /^(?:\s*--.*\n)*\s*CREATE INDEX/i.test(sql));
   assert.ok(migrationSql.length > 0, "needs the 0051 migration");
@@ -238,7 +225,6 @@ async function timeIndexBuild(rows) {
   try {
     const db = await mf.getD1Database("DB");
     await applyMigrations(db, applied);
-    // Steam 6 regions carry most of the table; two other stores take the rest.
     const steamEach = Math.floor(rows * 0.85 / steamRegionCount);
     const otherEach = Math.floor((rows - steamEach * steamRegionCount) / others.length);
     const plan = [

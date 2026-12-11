@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Fails when a Worker bundle would exceed Cloudflare's upload limit, before a deploy finds out.
-# Usage: scripts/check-bundle-size.sh [environment ...]   (default: staging production)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export WRANGLER_SEND_METRICS=false

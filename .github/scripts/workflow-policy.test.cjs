@@ -1,6 +1,3 @@
-// Workflow safety rules, checked on every pull request (node --test, no dependencies).
-// Generic form of the template repo's workflow-credentials.test.cjs: a reviewer
-// cannot reliably spot these mistakes in YAML, so a test does it.
 const assert = require("node:assert/strict");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -9,7 +6,6 @@ const { test } = require("node:test");
 const dir = join(__dirname, "..", "workflows");
 const workflows = readdirSync(dir)
   .filter((f) => /\.ya?ml$/.test(f))
-  // Comment lines are dropped so prose such as "reach secrets." is not read as code.
   .map((f) => ({
     file: f,
     text: readFileSync(join(dir, f), "utf8").replace(/^\s*#.*\n/gm, ""),
@@ -68,8 +64,6 @@ for (const { file, text } of workflows) {
     }
   });
 
-  // A cache written by any branch, or by pull_request_target build code, must never feed a job that
-  // holds an environment's credentials (cache poisoning).
   test(`${file}: no job with an environment restores a dependency cache`, () => {
     for (const [name, block] of Object.entries(jobs(text))) {
       if (!/^ {4}environment:/m.test(block)) continue;

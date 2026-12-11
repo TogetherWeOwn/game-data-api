@@ -13,7 +13,6 @@ if (source) {
   if (!response.ok) throw new Error(`OpenAPI fetch failed with HTTP ${response.status}`);
   document = await response.json();
 } else {
-  // Use the same document function as the Worker so a clean build needs no running service.
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL("../src/openapi.ts", import.meta.url))],
     bundle: true, platform: "node", format: "esm", write: false,
@@ -23,8 +22,6 @@ if (source) {
   document = openApiDocument();
 }
 
-// The full spec still documents the entitled views, signed images and operator routes.
-// Generate the customer package only from the public operations and properties.
 function withoutInternal(value) {
   if (Array.isArray(value)) return value.filter((item) => !item?.["x-internal"]).map(withoutInternal);
   if (!value || typeof value !== "object") return value;

@@ -26,7 +26,6 @@ function allowed(queue, body, env) {
   );
 }
 
-// Every PR artifact enters through this trusted module, including older PR heads.
 export default {
   fetch: worker.fetch,
   async queue(batch, env, ctx) {

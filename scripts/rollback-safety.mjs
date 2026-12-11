@@ -1,7 +1,3 @@
-// Pure rollback decisions for scripts/ci-rollback.mjs: no network, no git, no clock.
-// Everything here takes plain data, so test/rollback cases run without Cloudflare.
-
-/** JSON with comments and trailing commas (wrangler.jsonc), parsed without a dependency. */
 export function parseJsonc(text) {
   let out = "";
   for (let i = 0; i < text.length; i++) {
@@ -22,7 +18,6 @@ export function parseJsonc(text) {
       out += ch;
     }
   }
-  // A trailing comma is the only JSONC feature left: drop commas that precede a closer.
   let clean = "";
   for (let i = 0; i < out.length; i++) {
     const ch = out[i];
@@ -41,7 +36,6 @@ export function parseJsonc(text) {
   return JSON.parse(clean);
 }
 
-/** The Durable Object migration tags a Worker config declares for one environment, in order. */
 export function durableObjectTags(wranglerText, environment) {
   let config;
   try {
@@ -54,7 +48,6 @@ export function durableObjectTags(wranglerText, environment) {
   return migrations.map((m) => m.tag);
 }
 
-/** A plain-text variable of a Worker version (`wrangler versions view --json`), or undefined. */
 export function versionVar(version, name) {
   const binding = version?.resources?.bindings?.find((b) => b?.type === "plain_text" && b.name === name);
   return typeof binding?.text === "string" && binding.text !== "" ? binding.text : undefined;
@@ -111,7 +104,6 @@ export function restoredSecrets(output) {
   return names;
 }
 
-/** Statements of a migration, without comments; a trigger body stays one statement. */
 export function splitStatements(sql) {
   const statements = [];
   let current = "";
@@ -175,7 +167,6 @@ function classifyStatement(statement, created) {
     if (/^RENAME\b/i.test(rest)) return ["destructive", `renames ${table} or one of its columns`];
     if (/^DROP\b/i.test(rest)) return ["destructive", `drops a column of ${table}`];
     if (/^ADD\b/i.test(rest)) {
-      // The older Worker does not know the column, so its inserts must still succeed without it.
       if (/\bNOT\s+NULL\b/i.test(rest) && !/\bDEFAULT\b/i.test(rest) && !created.has(table.toLowerCase())) {
         return ["destructive", `adds a NOT NULL column without a default to ${table}`];
       }
@@ -190,8 +181,6 @@ function classifyStatement(statement, created) {
   }
   const insert = statement.match(new RegExp(String.raw`^INSERT\s+(?:OR\s+(?:IGNORE|ABORT|FAIL|ROLLBACK)\s+)?INTO\s+(?:\w+\.)?${name}`, "i"));
   if (insert) {
-    // Rows in a table the older Worker reads may hold values it cannot handle; only bookkeeping
-    // and rows of a table created by the same migration are known to be invisible to it.
     const table = insert[1].toLowerCase();
     if (table === "schema_version" || created.has(table)) return ["additive"];
     return ["unknown", `inserts rows into the existing table ${insert[1]}, which the older Worker may read`];
@@ -199,12 +188,6 @@ function classifyStatement(statement, created) {
   return ["unknown", `unrecognized statement: ${statement.slice(0, 60)}`];
 }
 
-/**
- * Whether a migration an older Worker has never seen is safe underneath it: additive means
- * only new tables, columns, indexes and views plus inserted rows; anything that removes,
- * renames, rewrites or constrains what the older Worker uses is destructive; anything this
- * cannot read with certainty is unknown.
- */
 export function classifyMigration(sql) {
   if (typeof sql !== "string" || sql.trim() === "") return { verdict: "unknown", reasons: ["the migration SQL is not available"] };
   const statements = splitStatements(sql);
@@ -225,18 +208,6 @@ export function classifyMigration(sql) {
 const REPLICA_MODES = ["auto", "disabled"];
 const COMMIT = /^[0-9a-f]{40}$/;
 
-/**
- * Whether rolling the Worker back to `target` is safe. Never throws; returns every reason found.
- *
- * - environment: "staging" | "production" (names only the messages)
- * - current / target: { versionId, commit, tags } where tags are the Durable Object migration
- *   tags of that commit's wrangler.jsonc for this environment (null when unreadable)
- * - healthCommit: the commit /v1/health reports right now
- * - targetMigrations: migration file names at the target commit (null when unreadable)
- * - appliedMigrations: names in the database's d1_migrations table (null when unreadable)
- * - migrationSql: SQL text by migration name, from the checkout that runs the rollback
- * - replica: { configured, actual } D1 read replication mode ("auto" | "disabled")
- */
 export function assessRollback(input) {
   const refusals = [];
   const notes = [];
@@ -294,10 +265,6 @@ export function assessRollback(input) {
   return { ok: refusals.length === 0, environment: input.environment, refusals, notes, newer };
 }
 
-/**
- * Whether /v1/health shows the rollback finished: the target's commit is serving, D1 answers,
- * and billing is either proven (webhook verified) or deliberately off.
- */
 export function healthGate(health, { commit, billingExpected }) {
   const failures = [];
   if (health?.commit !== commit) failures.push(`commit is ${health?.commit ?? "missing"}, not ${commit}`);

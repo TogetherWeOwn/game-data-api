@@ -1,5 +1,3 @@
-// Reconciles game-data-api-production's attributable Cloudflare cost for whole UTC charge days
-// (docs/operator-scorecard.md) and optionally publishes the private scorecard cost window.
 import { createHash, createHmac } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,12 +7,10 @@ import { pathToFileURL } from "node:url";
 const api = "https://api.cloudflare.com/client/v4";
 const dayMs = 86_400_000;
 const worker = "game-data-api-production";
-// Production D1 database_id from wrangler.jsonc; the test keeps them equal.
 export const productionDatabase = "a1dd15f5-a442-4fb8-8f1e-96eac721ce29";
 export const bucket = "game-data-api-production-data";
 const costKey = "operator/scorecard-cost-v1.json";
 export const aiTag = "game-data-api:live:";
-// Account analytics must measure the billed quantity within this relative difference before a charge is split.
 export const tolerance = 0.005;
 const gbMonthBytes = 30 * 10 ** 9;
 
@@ -24,7 +20,6 @@ const r2ClassA = new Set(["ListBuckets", "PutBucket", "ListObjects", "PutObject"
 const r2ClassB = new Set(["HeadBucket", "HeadObject", "GetObject", "UsageSummary", "GetBucketEncryption", "GetBucketLocation",
   "GetBucketCors", "GetBucketLifecycleConfiguration"]);
 
-// Billed lines production consumes and the analytics metric measured in the billed unit (storage lines: bytes vs GB-months).
 const storageLines = new Set(["D1 - Storage", "R2 Data Storage", "Durable Objects SQL Storage"]);
 export const meteredLines = [
   ["D1 - Rows Written", "d1RowsWritten"],
@@ -43,7 +38,6 @@ export const meteredLines = [
   ["Durable Objects SQL Storage", "doSqlStorage"],
 ];
 const aiLine = "Regular Twitch Neurons";
-// Services with no production binding or resource: production's share is zero by construction.
 const unusedServices = ["Artifacts ", "Container ", "Cache Reserve ", "Dynamic Workers ", "Stream ", "Smart Shield ", "KV ",
   "Workflow ", "Images ", "Browser Rendering", "Vectorize", "Hyperdrive", "Pipelines", "Zero Trust", "Load Balancing", "Spectrum"];
 // A charge day counts as landed once these daily account rows exist; later rows can still arrive and the next run picks them up.
@@ -94,14 +88,12 @@ function share(row, measured, convert) {
   const { production, account } = measured;
   if (!(production >= 0 && account >= production)) return { usd: null, reason: "invalid_measurement" };
   if (row.BilledCost === 0) return { usd: 0, reason: "billed_zero" };
-  // A paid line counts only when account analytics measure the billed quantity, so an empty or partial read stays a gap.
   if (!(account > 0)) return { usd: null, reason: "no_account_usage_measured" };
   if (Math.abs(account - billed) > tolerance * Math.max(billed, account)) return { usd: null, reason: "account_usage_differs_from_billed" };
   if (production === 0) return { usd: 0, reason: "no_production_usage" };
   return { usd: row.BilledCost * production / account, reason: "split_by_production_share" };
 }
 
-// usage[day][metric] = { production, account } in the billed unit (storage lines in bytes); ai[day] = { production, account } neurons.
 export function reconcileCost({ start, end, billing, usage }) {
   const days = daysOf(start, end);
   if (!days.length) throw new Error("Use at least one whole UTC day");
@@ -158,7 +150,6 @@ export function reconcileCost({ start, end, billing, usage }) {
   };
 }
 
-// `label` is a fixed endpoint name so error logs never carry the account ID or other environment values.
 async function cf(label, path, token, request, body) {
   const response = await request(`${api}${path}`, {
     method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(60_000),
@@ -180,7 +171,6 @@ async function paged(label, path, token, request) {
 }
 
 export function billingCycles(anchorDay, start, end) {
-  // Anchors past day 28 would need month-end clamping rules this account does not use.
   if (!Number.isInteger(anchorDay) || anchorDay < 1 || anchorDay > 28) throw new Error(`Unsupported billing cycle anchor day ${anchorDay}`);
   const cycles = [];
   const first = new Date(dayStart(start));

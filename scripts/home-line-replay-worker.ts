@@ -1,8 +1,3 @@
-// Local-only Worker entry for scripts/replay-home-line-ledger.mjs. It runs the real Worker with its
-// D1, R2, queue and metering bindings wrapped in counters, so a replayed collector run reports
-// what it would cost in production. Never deployed: wrangler.jsonc points at src/index.ts.
-// Durable Object calls are not metered: signed ingest authenticates with the collector key, so it
-// never calls the per-account limiter or the image mirror.
 import worker from "../src/index";
 import { archiveDay } from "../src/prices/archive";
 import { adapterFor } from "../src/prices/engine";

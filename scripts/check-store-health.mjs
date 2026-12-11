@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Run every 15 minutes on the ops host under flock. Uses the same Head of Engineering alert channel
-// as t3-disk-alert. State is local to the monitored environment, with one alert per outage.
 import { execFile } from "node:child_process";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -33,7 +31,6 @@ export async function checkStoreHealth(state, getPrices, notifyStores, notifyMon
     const newlyFailing = failingCanaries.filter((store) => !state.failingCanaries?.includes(store));
     if (newlyStale.length > 0 || newlyFailing.length > 0) await notifyStores({ stale: newlyStale, failingCanaries: newlyFailing });
     next = { ...state, stale, failingCanaries };
-    // Canary state comes directly from D1 and can alert even while the freshness snapshot is missing.
     if (freshnessUnavailable) throw new Error("Store price freshness is unavailable");
     return { state: { ...next, failures: 0 }, failed: false };
   } catch {
@@ -42,7 +39,6 @@ export async function checkStoreHealth(state, getPrices, notifyStores, notifyMon
       try {
         await notifyMonitorFailure();
       } catch {
-        // Keep the notification due if delivery failed.
         failures -= 1;
       }
     }
@@ -113,7 +109,6 @@ async function main() {
 
 if (import.meta.main) {
   await main().catch((error) => {
-    // Delivery diagnostics can contain the ops client's response. Log only the exit status.
     console.error(Number.isInteger(error.code) ? `Store health alert exited ${error.code}` : "Store health check failed");
     process.exitCode = 1;
   });

@@ -3,7 +3,6 @@ const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const EVENT_LIMIT = 100;
 const CRON_MINUTE_MS = 7 * 60_000;
-// Fixed vocabulary of src/cron-error.ts. A row from a build before it has no class.
 const ERROR_CLASSES = ["d1_busy", "d1_error", "r2", "subrequests", "timeout", "other"];
 const UNCLASSIFIED = "unclassified";
 

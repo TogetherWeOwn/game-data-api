@@ -48,7 +48,6 @@ def main(key, url):
         except HTTPError as exc:
             response = exc
         with response:
-            # Report only fixed paths and statuses. The request may carry a short-lived secret.
             require(response.status == status, f"{method} {path.split('?')[0]}: HTTP {response.status}, expected {status}")
             if status == 200 and path == PATH:
                 require(response.headers.get("Cache-Control") == "no-store", "Requirements must use no-store")
@@ -58,7 +57,6 @@ def main(key, url):
         return api("/v1/admin/accounts", admin, status=201, body={"name": f"Requirements proof {plan}", "plan": plan})["key"]["secret"]
 
     def used(token):
-        # A lease stays in `reserved` until it is returned, so only the sum is exact right after a request.
         quota = api("/v1/usage", token)["quota"]
         return quota["used"] + quota["reserved"]
 

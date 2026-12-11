@@ -342,7 +342,6 @@ async function productionAggregate(name, schema, token) {
       if (input?.fixture === undefined && schema.safeParse(input).success) return input;
     }
   } catch {
-    // Keep response bodies and request details out of the scheduler's logs.
   }
   throw new Error(`Could not read the production ${name} aggregate.`);
 }

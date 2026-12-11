@@ -1,6 +1,3 @@
-// Writes src/site/share-assets.generated.ts: the link-preview image and favicon.ico bytes.
-// Run `npm run build:share-assets` after editing scripts/share-art.ts, then commit the result.
-// test/share-assets.test.ts renders the art again and fails if the committed pixels differ.
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -21,7 +18,6 @@ function chunk(type, data) {
   return Buffer.concat([head, body, tail]);
 }
 
-/** 8-bit RGBA, filter type 0 on every row, so a decoder needs no unfiltering. */
 function encodePng({ width, height, rgba }) {
   const rows = Buffer.alloc((width * 4 + 1) * height);
   for (let y = 0; y < height; y++) {
@@ -39,7 +35,6 @@ function encodePng({ width, height, rgba }) {
   ]);
 }
 
-/** An ICO file whose entries are PNG images. */
 function encodeIco(sizes) {
   const images = sizes.map((size) => encodePng(art.renderFavicon(size)));
   const header = Buffer.alloc(6);

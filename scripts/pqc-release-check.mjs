@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// Post-quantum key exchange release check (PQC-VERIFY, see AGENTS.md and
-// t3-handoff/PQC-INVENTORY.md). We run no TLS stack of our own, so this checks:
-//   edge    each URL given negotiates hybrid X25519MLKEM768 and still accepts classic X25519
-//   worker  a Worker fetch() reports a post-quantum kex (needs CLOUDFLARE_API_TOKEN and
-//           CLOUDFLARE_ACCOUNT_ID; runs scripts/pqc-probe as a `wrangler dev --remote` session)
-//   guard   t3-pqc-tls-guard finds no Rust/Python TLS client in this product (ops server only)
-//
-// Usage: node scripts/pqc-release-check.mjs [--require-worker] [--require-guard] [URL...]
-// A check whose prerequisites are missing is skipped unless required. Exit 1 on any failure.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
@@ -27,7 +18,6 @@ if (unknown.length) {
 }
 const requireWorker = args.includes("--require-worker");
 const requireGuard = args.includes("--require-guard");
-// Edge targets must be https URLs on the default port: the handshake always goes to :443.
 const hosts = args
   .filter((a) => !FLAGS.has(a))
   .map((a) => {
@@ -71,8 +61,6 @@ async function checkEdge(host) {
 
 const parseTrace = (text) => Object.fromEntries(text.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1).trim()]));
 
-// The detached Wrangler process group, killed on every exit path (including Ctrl-C and a
-// cancelled CI job) so no preview session outlives the check.
 let devGroup;
 const groupAlive = (pid) => {
   try {
@@ -86,7 +74,6 @@ const signalGroup = (pid, signal) => {
   try {
     process.kill(-pid, signal);
   } catch {
-    // already gone
   }
 };
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -146,9 +133,8 @@ async function checkWorker() {
   const ready = new Promise((resolve) => {
     let out = "";
     dev.stdout.on("data", (chunk) => {
-      if (out === null) return; // keep draining the pipe after the port is known
+      if (out === null) return;
       out += chunk;
-      // Only complete lines: a chunk can end partway through the port number.
       const lines = out.split("\n");
       out = lines.pop();
       for (const line of lines) {
@@ -207,7 +193,6 @@ function checkGuard() {
     report("guard", requireGuard ? "FAIL" : "skip", `${GUARD} not found (runs on the ops server)`);
     return;
   }
-  // System interpreter and PATH: a shadowed python3 or git on the caller's PATH could fake a pass.
   const run = spawnSync("/usr/bin/python3", ["-I", GUARD, "--json", "--product", "game-data-api"], {
     encoding: "utf8",
     env: { ...baseEnv, PATH: "/usr/bin:/bin" },
@@ -217,7 +202,6 @@ function checkGuard() {
   try {
     result = JSON.parse(run.stdout)["game-data-api"];
   } catch {
-    // reported below
   }
   // A pass needs a real scan: status ok with no findings and no coverage gaps
   // (a missing checkout shows up as a gap, not a finding).

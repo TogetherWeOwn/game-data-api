@@ -1,9 +1,3 @@
-# Manual: put one environment back on the Worker version it ran before the latest deploy, in
-# minutes, without a forward revert through staging (docs/fast-rollback.md). Needs no current-main
-# check, because the target is an older commit by design. It refuses a target the database has
-# moved past (a destructive or unknown newer migration, a Durable Object migration difference).
-# The production job runs from main only and needs no approval. It deploys no code, applies no migration and never uses
-# `wrangler secret put`: the earlier version carries the vars and secrets it was deployed with.
 name: Rollback
 
 on:
@@ -19,7 +13,6 @@ permissions:
   contents: read
 
 concurrency:
-  # Not the deploy group: a queued production deploy would hold this run back.
   group: game-data-api-rollback-${{ inputs.environment }}
   cancel-in-progress: false
 
@@ -83,7 +76,6 @@ jobs:
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
         run: |
-          # The rolled-back Worker keeps the DEPLOY_ID it was deployed with (or the commit when it had none).
           GITHUB_SHA="$TARGET_COMMIT" PROOF_DEPLOY_ID="${TARGET_DEPLOY_ID:-$TARGET_COMMIT}" scripts/ci-stripe-proof.sh "$BASE_URL"
       - name: Confirm the commit and the verified webhook
         env:

@@ -44,7 +44,6 @@ function readProduct(product: Record<string, unknown>, productId: string) {
   return { productId, titleId, purchaseToken: [...tokens][0] };
 }
 
-/** Project only official exact identifiers. Omit repeated product records and shared title IDs. */
 export function readXbox360Evidence(body: unknown, requested: readonly string[]) {
   const byProduct = Map.groupBy(rows(record(body).Products), (product) => product.ProductId);
   const candidates = [...new Set(requested)].flatMap((id) => {

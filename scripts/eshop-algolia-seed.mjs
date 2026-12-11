@@ -1,11 +1,7 @@
 #!/usr/bin/env node
 // Measures Nintendo's Algolia store index and writes src/stores/eshop/seeds.json: slices of each
 // region's catalog that each hold at most SLICE_TARGET hits, so a normal sweep never hits the
-// 1,000-hit cap. Run by hand when overflow splits start showing up in the store's health record:
-//   node scripts/eshop-algolia-seed.mjs
-// Uses only count queries (hitsPerPage=0) against the public search-only key nintendo.com ships.
-// The facet list must match SLICE_FACETS in src/stores/eshop/plan.ts (a unit test checks every
-// seed row against it).
+// 1,000-hit cap.
 import { writeFileSync } from "node:fs";
 
 const APP = "U3B6GR4UA3";
@@ -61,7 +57,6 @@ async function measure(index, scope) {
   }
   await bisect(0, MAX_MINOR);
 
-  // Merge neighbouring ranges while the merged slice stays under the target.
   const merged = [];
   for (const [lo, hi, n] of leaves) {
     const last = merged.at(-1);
@@ -73,10 +68,7 @@ async function measure(index, scope) {
     }
   }
 
-  // Cut single prices that are still too big by facet, depth first.
   const rows = [];
-  // Every branch is kept, empty ones too: a title listed later at a rating or type that had no
-  // titles when measured must still fall in some slice.
   async function cut(slice) {
     if (slice.n <= SLICE_TARGET || slice.facets.length === FACETS.length) {
       if (slice.n > 1000) console.warn(`still over the cap: ${filters(scope, slice.lo, slice.hi, slice.facets)}`);

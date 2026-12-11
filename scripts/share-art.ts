@@ -1,21 +1,11 @@
-/**
- * Pixel art for the link-preview image and the favicon. Pure functions with no Node or
- * Worker imports and no fonts: letters come from the 5x7 table below, so the image is
- * identical on every machine. `scripts/build-share-assets.mjs` encodes these rasters
- * into `src/site/share-assets.generated.ts`, and a test renders them again to prove
- * the committed bytes match.
- */
-
 export interface Raster {
   width: number;
   height: number;
-  /** Straight (non-premultiplied) RGBA, row by row. */
   rgba: Uint8Array;
 }
 
 export type Color = readonly [number, number, number];
 
-// The same palette as /assets/site.css in dark mode, plus the light-mode brand blue.
 const BACKGROUND: Color = [17, 19, 24];
 const FOREGROUND: Color = [231, 233, 238];
 const MUTED: Color = [160, 166, 180];
@@ -71,7 +61,6 @@ function raster(width: number, height: number, fill?: Color): Raster {
   return { width, height, rgba };
 }
 
-/** Source-over compositing of one color at `alpha` (0..1) onto the pixel. */
 function blend(target: Raster, x: number, y: number, color: Color, alpha: number): void {
   if (alpha <= 0 || x < 0 || y < 0 || x >= target.width || y >= target.height) return;
   const at = (y * target.width + x) * 4;
@@ -107,7 +96,6 @@ function drawText(target: Raster, text: string, x: number, y: number, scale: num
   });
 }
 
-/** The brand mark on a 32-unit grid: a rounded square holding a stepped price line. */
 const MARK_UNITS = 32;
 const MARK_RADIUS = 7;
 const MARK_STROKE = 3;
@@ -152,7 +140,6 @@ export function renderFavicon(size: number): Raster {
   return icon;
 }
 
-/** A thick stepped line: horizontal and vertical runs with square caps, like the mark. */
 function drawSteps(target: Raster, points: readonly (readonly [number, number])[], thickness: number, color: Color): void {
   const half = thickness / 2;
   points.slice(1).forEach(([x, y], i) => {

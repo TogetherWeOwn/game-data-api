@@ -1,5 +1,3 @@
-// Query retained event counts and estimate ingestion from Cloudflare's eventSize metadata.
-// Only aggregate counts and byte estimates leave this process.
 const [worker, start, end] = process.argv.slice(2);
 const { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ACCOUNT_IDS } = process.env;
 const account = CLOUDFLARE_ACCOUNT_ID ?? CLOUDFLARE_ACCOUNT_IDS;

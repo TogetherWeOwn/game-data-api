@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { parseSteamDateEvidence, steamAppDetailsUrl, steamDateManifest } from "./steam-date-evidence.ts";
 
-// Run on the ops server. Keep each request fresh, sequential and on the official JSON tier.
 const pageRead = "/home/ubuntu/t3-handoff/tools/page-reader/page-read";
 const applications = ["1245620", "1888160", "782330", "289070"];
 const markets = ["us", "jp"];

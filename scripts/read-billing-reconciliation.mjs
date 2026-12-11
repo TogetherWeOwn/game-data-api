@@ -59,7 +59,6 @@ async function readEvents(account, token, worker, timeframe, request, queryId, a
         typeof metadata.id !== "string" || !metadata.id || metadata.id.length > 256) {
       throw new MonitorError("Cloudflare returned an invalid Workers Logs record");
     }
-    // The fingerprint uses only the Workers Logs record ID.
     const fingerprint = createHash("sha256").update(metadata.id).digest("hex");
     return { fingerprint, code, timestamp: iso(time) };
   });
@@ -180,7 +179,6 @@ export async function pollSignupDelivery({
   const split = async ({ from, to }) => {
     const mid = Math.floor((from + to) / 2);
     if (mid <= from) throw new MonitorError("Cloudflare signup log result exceeded the poll budget");
-    // Share the boundary so either inclusive or exclusive upper bounds cover it.
     return [...await query({ from, to: mid }), ...await query({ from: mid, to })];
   };
   const query = (window) => {
@@ -206,7 +204,6 @@ export async function pollSignupDelivery({
   }
   const events = [...new Map(rows.map((row) => [row.fingerprint, row])).values()]
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  // A withdrawal failure can accompany a send failure from the same attempt.
   const failures = events.filter((event) => event.code !== "signup_link_withdraw_failed");
   const sustained = failures.length > 1 &&
     Date.parse(failures.at(-1).timestamp) - Date.parse(failures[0].timestamp) >= signupFailureSpan;
@@ -246,7 +243,6 @@ async function main() {
   const { CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ACCOUNT_IDS, CLOUDFLARE_API_TOKEN: token } = process.env;
   const account = CLOUDFLARE_ACCOUNT_ID ?? CLOUDFLARE_ACCOUNT_IDS;
   const poll = flags.includes("--signup") ? pollSignupDelivery : pollBilling;
-  // The dashboard URL in the private report contains the Cloudflare account ID.
   const { window, signals, new_exceptions, incident_started_at, alert_pending } =
     await poll({ worker, path, account, token, dryRun: flags.includes("--dry-run") });
   console.log(JSON.stringify({ worker, window, signals, new_exceptions, incident_started_at, alert_pending }));

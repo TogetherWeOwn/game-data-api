@@ -31,7 +31,6 @@ function pegi($, title) {
   const count = /^([\d]+) results?$/.exec(text(results.find(".results-count strong").text()));
   const cards = results.find("article.game").toArray();
   if (text($("#input-search-game").attr("value")) !== title || !count || Number(count[1]) < cards.length) return undefined;
-  // A truncated or paginated result cannot establish an unambiguous platform match.
   if (Number(count[1]) !== cards.length) return undefined;
   const matches = [];
   for (const card of cards) {
@@ -56,7 +55,6 @@ function exactMatch(board, title, matches) {
   return facts;
 }
 
-/** Undefined means the document could not be verified. Null means coverage is unknown. */
 export function readBoardRating(board, title, html) {
   const $ = load(html);
   const matches = board === "ESRB" ? esrb($, title) : pegi($, title);

@@ -1,12 +1,8 @@
-// Read-only readout of the sampled `d1_serve` Workers Logs events (src/d1-serve.ts): per route
-// family and Cloudflare location, the share of sampled requests whose first D1 round trip was
-// served by a read replica, and the handler p50/p95. Only aggregates leave this process.
 const API = "https://api.cloudflare.com/client/v4";
 const DAY_MS = 24 * 60 * 60_000;
 const MIN_WINDOW_MS = 60_000;
 const EVENT_LIMIT = 1_000;
 
-// The five measured families and the replica-read key routes behind each.
 export const FAMILIES = {
   deals: ["/v1/deals"],
   offers: ["/v1/games/:id/prices", "/v1/games/prices"],
@@ -42,7 +38,6 @@ async function query(token, body, account) {
   return value.result;
 }
 
-/** Every d1_serve event in [from, to). A truncated window is split until it fits. */
 async function readEvents(context, from, to) {
   const filter = (key, value) => ({ key, value, type: "string", operation: "eq" });
   const result = await query(context.token, {
@@ -79,7 +74,6 @@ function summarize(samples) {
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
-/** Validates the logged events and builds the report. Exported for tests. */
 export function report(worker, from, to, events) {
   const samples = [];
   for (const { source, timestamp } of events) {
@@ -95,7 +89,6 @@ export function report(worker, from, to, events) {
     }
     samples.push(source);
   }
-  // Only successful reads time the data path: an error answers without finishing its queries.
   const ok = samples.filter((sample) => sample.status >= 200 && sample.status < 300);
   const builds = [...new Set(samples.map((sample) => sample.build))].sort();
   const families = {};

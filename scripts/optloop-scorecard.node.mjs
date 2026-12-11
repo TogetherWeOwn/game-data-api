@@ -335,7 +335,6 @@ test("requires both daily reconciliation and valid scorecard totals", () => {
   const card = fixture("scorecard");
   const funnel = fixture("scorecard").funnel;
   assert.match(run({ card, funnel: { fixture: true, data: "invalid" } }), /operator funnel and scorecard do not reconcile/);
-  // The totals still match when accepted attempts move between two measured days.
   funnel.data[1].signupAttempts++;
   funnel.data[2].signupAttempts--;
   assert.match(run({ card, funnel }), /operator funnel and scorecard do not reconcile/);

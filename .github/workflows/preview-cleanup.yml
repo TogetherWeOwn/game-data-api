@@ -1,8 +1,7 @@
 name: Clean up preview
 
-# Deletes the test site `ts-game-data-api-pr<N>` when `test-site` is removed or the PR closes. This runs
-# under pull_request_target, so the workflow and scripts come from the default branch and no PR code
-# runs here. The hourly test-site-sweep.yml retries a failed teardown and enforces the age limits.
+# This runs under pull_request_target, so the workflow and scripts come from the default branch and
+# no PR code runs here.
 on:
   pull_request_target:
     types: [unlabeled, closed]

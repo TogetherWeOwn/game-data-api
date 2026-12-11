@@ -1,36 +1,8 @@
 #!/usr/bin/env node
-// Read-only receipt and pass rule for the eShop GB and DE exact-price batches.
-//
-// For each region it takes the newest settled `eshop:exact:<region>` reservation (the 50-ID batch
-// the home line was asked to read), the stored price rows and the archived Nintendo responses, and
-// classifies every requested ID as priced, unavailable (with Nintendo's own `sales_status`),
-// no_price, omitted (Nintendo did not answer it) or rejected (answered, but not stored). It fails
-// a region when an ID is neither exact nor a stored unavailable or no_price row, when the exact
-// share falls below a floor, when the recorded candidate count contradicts the batch, or when the
-// list route and the single-product route disagree. Nothing is written: D1 takes SELECT only, R2 and
-// the API are read with GET.
-//
-// `candidates` is the deferred-ID count on the listing page that reserved the batch (the first
-// eligible page of the sweep wins), not a region-wide total; the receipt names it `candidatesScope`.
-// A row counts only when the latest read confirmed it (`checkedAt` at or after that read). Run it
-// after a sweep's exact read has settled: from a new sweep's start until its read lands the
-// reservation is gone or unsettled and the script exits 2 rather than reading stale state.
-//
-//   GDA_API_KEY=gda_live_... CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
-//     node scripts/readback-eshop-exact.mjs --sha <40 hex> [--floor 0.8] [--regions gb,de]
-//
-// Exit 0: every region passes. Exit 1: a region fails (the receipt is still printed).
-// Exit 2: bad usage or an unreadable source (no receipt).
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 
 export const BATCH_LIMIT = 50;
-/**
- * Lowest exact share (priced / requested) a region may show. The 2026-12-05 baseline is DE 42/47
- * (89.4%) and GB 40/45 (88.9%); the five residue IDs per region are stored terminal rows. 80% lets
- * a full batch carry up to ten of them, about twice today's residue, and still fails a collapse
- * such as 42 exact falling to 1.
- */
 export const EXACT_FLOOR = 0.8;
 const API_ORIGIN = "https://game-data-api-production.5150.workers.dev";
 const DATABASE_ID = "a1dd15f5-a442-4fb8-8f1e-96eac721ce29";
@@ -52,7 +24,6 @@ const isRecord = (value) => typeof value === "object" && value !== null && !Arra
 const checkKey = (region) => `eshop:exact:${region}`;
 const rawKeyPattern = (region) => new RegExp(`^raw/eshop/${region}/eshop_exact_${region}/[0-9a-f]{64}\\.json$`);
 
-/** Nintendo's `raw_value` as minor units, or NaN when it is not a plain decimal. */
 function minor(value) {
   return typeof value === "string" && /^\d{1,8}(?:\.\d{1,2})?$/.test(value) ? Math.round(Number(value) * 100) : Number.NaN;
 }
@@ -82,7 +53,6 @@ function priceBody(body) {
   return json;
 }
 
-/** Archive object -> Map of title id -> entry (or null when Nintendo listed the id twice). */
 export function archivedEntries(archive, region) {
   let parsed;
   try {
@@ -104,7 +74,6 @@ export function archivedEntries(archive, region) {
   return { url: parsed[0].url, entries };
 }
 
-/** The reservation's request: the ids it asked Nintendo about, validated like the ingest planner. */
 export function reservedRequest(job, region) {
   const market = MARKETS[region];
   if (!isRecord(job) || job.region !== region || !isRecord(job.entry) || typeof job.entry.url !== "string") {
@@ -132,15 +101,10 @@ export function reservedRequest(job, region) {
   return { url: job.entry.url, ids, candidates: Number.isSafeInteger(candidates) && candidates >= 0 ? candidates : null };
 }
 
-/** The stored row of an id as the API shows it, without the per-request age. */
 function normalized(offer) {
   return { ...offer, checked_ago_seconds: undefined };
 }
 
-/**
- * The regular and final price the parser stores for an archived answer read at `readAt`: the sale
- * price only while its window covers the read. Null for anything the parser would reject.
- */
 function expectedFinal(entry, market, readAt) {
   const regular = entry.regular_price;
   if (!isRecord(regular) || regular.currency !== market.currency) return null;
@@ -158,10 +122,6 @@ function expectedFinal(entry, market, readAt) {
   return { initial, final: active ? sale : initial };
 }
 
-/**
- * Classifies every requested id. `rawAt(sourceRef)` returns the entries of the archive a stored row
- * points to; `latest` holds the entries of the newest read of the batch.
- */
 export function classify({ region, requested, items, latest, checkedAtMs, rawAt }) {
   const market = MARKETS[region];
   const byId = new Map(items.map((item) => [item.productId, item]));
@@ -170,15 +130,12 @@ export function classify({ region, requested, items, latest, checkedAtMs, rawAt 
   for (const id of requested) {
     const item = byId.get(id);
     const row = item?.prices?.find((offer) => offer.region === region && offer.provenance?.fetchStep === "home_proxy");
-    // A stored row counts only if the latest read confirmed it. The Worker keeps an ID's older
-    // confirmation when a later read omits or rejects it, so an old terminal row proves nothing.
     if (row === undefined || !(Date.parse(row.checkedAt) >= checkedAtMs)) {
       if (latest.get(id) === undefined) receipt.omitted.push(id);
       else receipt.rejected.push(id);
       continue;
     }
     const ref = row.provenance.sourceRef;
-    // Only archives of this market's exact reads were loaded, so any other reference finds nothing.
     const entry = typeof ref === "string" ? rawAt(ref)?.get(id) : undefined;
     if (!isRecord(entry)) {
       why(id, "stored row has no archived Nintendo answer");
@@ -217,9 +174,6 @@ export function classify({ region, requested, items, latest, checkedAtMs, rawAt 
   return receipt;
 }
 
-/**
- * The pass rule for one region receipt. Returns the reasons it fails (empty when it passes).
- */
 export function evaluate(receipt, floor = EXACT_FLOOR) {
   const failures = [];
   const { requested, summary, candidates } = receipt;
@@ -240,7 +194,6 @@ export function evaluate(receipt, floor = EXACT_FLOOR) {
   return failures;
 }
 
-/** Reads one region's receipt through `io` (see `liveIo`). */
 export async function regionReceipt(io, region) {
   const market = MARKETS[region];
   const [reservation] = await io.query(
@@ -277,8 +230,6 @@ export async function regionReceipt(io, region) {
   if (list.region !== region || !isDeepStrictEqual(list.items?.map(({ productId }) => productId), request.ids)) {
     throw new ReadbackError(`${region}: the list route did not return the requested IDs in order`);
   }
-  // Load every archive a stored row points to before classifying: rows keep the archive of the
-  // read that last changed them, which can be older than the latest batch read.
   const pattern = rawKeyPattern(region);
   const refs = new Set(
     list.items.flatMap(({ prices }) => (prices ?? []).map((offer) => offer.provenance?.sourceRef)).filter((ref) => typeof ref === "string" && pattern.test(ref)),
@@ -290,7 +241,6 @@ export async function regionReceipt(io, region) {
 
   const classes = classify({ region, requested: request.ids, items: list.items, latest: latest.entries, checkedAtMs: check.last_success_at, rawAt });
   const byId = new Map(list.items.map((item) => [item.productId, item]));
-  // The single-product route must show what the list shows, for one id of each stored class.
   const sample = [classes.priced[0], classes.unavailable[0]?.id, classes.noPrice[0]].filter((id) => id !== undefined);
   const routeMismatches = [];
   for (const id of sample) {
@@ -330,7 +280,6 @@ export async function regionReceipt(io, region) {
   return receipt;
 }
 
-/** Receipts for each region plus the deployment they were read from. */
 export async function readback(io, { sha, regions = ["gb", "de"], floor = EXACT_FLOOR }) {
   const deployed = async () => {
     const health = await io.get("/v1/health", false);
@@ -349,7 +298,6 @@ export async function readback(io, { sha, regions = ["gb", "de"], floor = EXACT_
   return { sha, floor, pass: receipts.every(({ pass }) => pass), regions: receipts };
 }
 
-/** Real sources: D1 (SELECT only), R2 and the keyed API, all by GET or read-only query. */
 export function liveIo({ apiKey, origin, token, accountId, databaseId, bucket }) {
   const call = async (url, init) => {
     let response;
@@ -428,7 +376,6 @@ async function main() {
     console.log(JSON.stringify(result, null, 2));
     process.exitCode = result.pass ? 0 : 1;
   } catch (error) {
-    // Exit 1 means a region failed; anything that stops the receipt is 2, with no stack or payload.
     console.error(`readback-eshop-exact: ${error instanceof ReadbackError ? error.message : `unexpected failure (${error?.name ?? "Error"})`}`);
     process.exitCode = 2;
   }

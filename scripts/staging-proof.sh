@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end proof against a deployed environment, from real requests:
-# create account -> issue key -> call /v1 -> rate limit 429 -> quota 429 -> concurrent burst
-# -> usage readback (limiter + Analytics Engine) -> revoke. Gateway timing is local only.
-#
-# Usage: GDA_URL=https://... GDA_ADMIN_TOKEN=... scripts/staging-proof.sh
-# For timing, start `wrangler dev --local` with migrated local D1 and use its loopback URL.
-# Key secrets are never printed: the transcript shows key prefixes and last 4 characters only.
 set -euo pipefail
-set +x # never trace: commands below handle credentials
+set +x
 
 : "${GDA_URL:?Set GDA_URL}"
 : "${GDA_ADMIN_TOKEN:?Set GDA_ADMIN_TOKEN}"
@@ -25,14 +18,12 @@ umask 077
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
-# Credentials reach curl through header files, never through its arguments.
 auth_file() { printf 'Authorization: Bearer %s\n' "$1" > "$work/auth.$2"; echo "$work/auth.$2"; }
 admin_auth="$(auth_file "$GDA_ADMIN_TOKEN" admin)"
 
 say() { printf '\n## %s\n' "$*"; }
 redact() { sed -E 's/(gda_(test|live)_[a-z2-7]{16})_[0-9A-Za-z]{34}([0-9A-Za-z]{4})/\1_…\3/g'; }
 
-# req METHOD PATH KEY|-|admin [BODY] -> prints "STATUS" and stores headers/body in $work/last.*
 req() {
   local method="$1" path="$2" auth="$3" body="${4:-}"
   local args=(--silent --show-error --max-time 15 -X "$method" -D "$work/last.headers" -o "$work/last.body" -w '%{http_code}')
@@ -103,7 +94,6 @@ if [[ "$local_worker" == true ]]; then
   create_account '{"name":"proof-load","plan":"business"}'
   load_key="$(jq -r .key.secret "$work/account.json")"
   load_auth="$(auth_file "$load_key" load)"
-  # One line per response: HTTP status followed by the full Server-Timing header value.
   seq "$LOAD" | xargs -P 8 -I{} curl --silent --max-time 20 -o /dev/null \
     -w '%{http_code} %header{server-timing}\n' -H "@$load_auth" -- "$GDA_URL$data_path" > "$work/load.txt"
   ok_count="$(awk '$1 == 200' "$work/load.txt" | wc -l)"

@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-  # Redeploys main. To put an earlier commit back, revert it on main; the revert deploys too.
   workflow_dispatch:
 
 permissions:
@@ -18,7 +17,6 @@ concurrency:
 jobs:
   deploy_production:
     name: Deploy production
-    # A manual run from another branch would deploy that branch to production.
     if: github.repository == 'TogetherWeOwn/game-data-api' && github.ref == 'refs/heads/main'
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 15
@@ -32,8 +30,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # No dependency cache here: this job runs with deploy credentials, and a cache
-      # written by any branch must never feed it (cache poisoning).
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -43,15 +39,12 @@ jobs:
       - name: Install dependencies
         run: make deps
 
-      # The deploy uploads this SDK to the environment's R2 bucket and links it from /docs.
       - name: Build, pack and verify the SDK
         run: |
           npm run build:client
           bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
           node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
 
-      # Worker secrets come only from the GitHub environment (scripts/ci-deploy.sh); never
-      # `wrangler secret put`. Migrations apply here, before the Worker upload.
       - name: Apply production migrations and deploy
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -63,7 +56,6 @@ jobs:
           NEWS_WEBHOOKS: ${{ vars.NEWS_WEBHOOKS }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
-          # Production only: the account-wide status logs credential (scripts/ci-deploy.sh refuses it elsewhere).
           CF_STATUS_LOGS_TOKEN: ${{ secrets.CF_STATUS_LOGS_TOKEN }}
           IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
           IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}

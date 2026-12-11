@@ -24,7 +24,6 @@ async function seed(db) {
     SELECT 'gog', CAST(1207600000+i AS TEXT), 'us', 'priced', 'USD', 2000, 1000, 50,
       'fixture', ?2, 'store_api', 'direct', 1, 'fixture', ?2 FROM n`).bind(products, now - 80 * hour).run();
 
-  // Two overlapping sweeps with different page membership. Every 53rd product is unconfirmed.
   await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1),
     pages AS (
       SELECT i/100 AS page, 0 AS sweep, i FROM n

@@ -124,7 +124,6 @@ jobs:
                   echo "::error::PR #$PR must have that exact head in this repository and target main"
                   exit 1
                 }
-            # Deploy preview names the bundle of each labeled PR head after that head.
             artifact="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
               -f name="test-site-pr$PR-$REQUESTED_SHA" -F per_page=20 |
               jq -r '[.artifacts[] | select((.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"

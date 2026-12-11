@@ -23,11 +23,6 @@ const READ = Date.parse("2026-12-05T19:24:09.345Z");
 const rawKey = (region, hash = HASH) => `raw/eshop/${region}/eshop_exact_${region}/${hash}.json`;
 const nsuid = (index) => `700100000${String(index + 1).padStart(5, "0")}`;
 
-/**
- * One region's stored state: `exact` priced IDs, then `unavailable` (not_found), then `noPrice`
- * (alternating a zero regular price and a missing one). The API rows and the archive agree unless a
- * test breaks them.
- */
 function world({ region = "de", exact = 42, unavailable = 3, noPrice = 2, candidates, extraCandidates = 0, hash = HASH } = {}) {
   const market = MARKETS[region];
   const total = exact + unavailable + noPrice;
@@ -70,7 +65,6 @@ function world({ region = "de", exact = 42, unavailable = 3, noPrice = 2, candid
   return { region, ids, kinds, prices, url, archive, latest, row, items, job, hash };
 }
 
-/** The sources a readback reads, built from `state` per region; tests alter the returned maps. */
 function sources(states, { health = { commit: SHA, d1Reachable: true } } = {}) {
   const byRegion = Object.fromEntries(states.map((state) => [state.region, state]));
   const raw = new Map(states.map((state) => [rawKey(state.region, state.hash), state.latest]));
@@ -123,7 +117,6 @@ test("a full batch with the stored residue passes and the receipt classifies it"
 
 test("the receipt reads Nintendo's status from the archive each stored row points to", async () => {
   const state = world();
-  // The first unavailable row was last changed by an older read whose archive says sales_termination.
   const { io, raw, calls } = sources([state]);
   raw.set(rawKey("de", OLD_HASH), JSON.stringify([{ url: state.url, body: JSON.stringify({ personalized: false, country: "DE", prices: [{ title_id: Number(state.ids[42]), sales_status: "sales_termination" }] }) }]));
   state.items[42].prices[0].provenance.sourceRef = rawKey("de", OLD_HASH);
@@ -134,7 +127,6 @@ test("the receipt reads Nintendo's status from the archive each stored row point
 });
 
 test("a collapse in exact coverage fails on the floor even though every ID is a stored row", async () => {
-  // 1 exact of 47, the other 46 stored as unavailable: the old check (one exact ID per region) passed this.
   const state = world({ exact: 1, unavailable: 44, noPrice: 2 });
   const { io } = sources([state]);
   const result = await readback(io, { sha: SHA, regions: ["de"] });
@@ -145,13 +137,11 @@ test("a collapse in exact coverage fails on the floor even though every ID is a 
 
 test("a requested ID with no stored row fails as omitted or rejected", async () => {
   const state = world();
-  // Nintendo never answered the first residue ID: no row, and the archive has no entry.
   state.items[42].prices = [];
   const archive = JSON.parse(state.latest);
   const body = JSON.parse(archive[0].body);
   body.prices = body.prices.filter(({ title_id }) => String(title_id) !== state.ids[42]);
   archive[0].body = JSON.stringify(body);
-  // Nintendo answered the second but the parser rejected it: no row, an entry in the archive.
   state.items[43].prices = [];
   const { io, raw } = sources([state]);
   raw.set(rawKey("de"), JSON.stringify(archive));
@@ -165,18 +155,17 @@ test("a requested ID with no stored row fails as omitted or rejected", async () 
 test("a stored row that disagrees with Nintendo's archived answer is never counted as exact or residue", async () => {
   const state = world();
   const { io, calls } = sources([state]);
-  state.items[0].prices[0].price.finalMinor += 1; // price differs from the archive
+  state.items[0].prices[0].price.finalMinor += 1;
   state.items[2].prices[0].provenance.storeUrl = "https://ec.nintendo.com/DE/de/titles/70010000099999";
-  state.items[42].prices[0].status = "no_price"; // stored no_price, Nintendo said not_found
-  state.items[43].prices[0].provenance.sourceRef = "raw/eshop/de/eshop_exact_de/../../elsewhere.json"; // outside the pattern
-  state.items[44].prices[0].provenance.fetchStep = "direct"; // a listing row, not an exact read
-  state.items[1].prices[0].status = "no_price"; // stored no_price, Nintendo showed a regular price
-  state.items[45].prices[0].status = "priced"; // stored priced, Nintendo showed none
-  state.items[3].prices[0].price.initialMinor += 1; // regular price differs from the archive
-  state.items[4].prices[0].status = "unavailable"; // stored unavailable, Nintendo said onsale
+  state.items[42].prices[0].status = "no_price";
+  state.items[43].prices[0].provenance.sourceRef = "raw/eshop/de/eshop_exact_de/../../elsewhere.json";
+  state.items[44].prices[0].provenance.fetchStep = "direct";
+  state.items[1].prices[0].status = "no_price";
+  state.items[45].prices[0].status = "priced";
+  state.items[3].prices[0].price.initialMinor += 1;
+  state.items[4].prices[0].status = "unavailable";
   const receipt = await regionReceipt(io, "de");
   assert.deepEqual(receipt.unexplained.map(({ id }) => id), [0, 1, 2, 3, 4, 42, 43, 45].map((index) => state.ids[index]));
-  // A listing row (fetchStep direct) is no exact read: Nintendo answered the id, nothing exact is stored.
   assert.deepEqual(receipt.rejected, [state.ids[44]]);
   assert.ok(evaluate(receipt).some((failure) => failure.includes("neither exact nor a stored unavailable or no_price")));
   assert.equal(calls.raw.some((key) => key.includes("elsewhere")), false);
@@ -190,13 +179,13 @@ test("a sale price is exact only when both the regular and the discounted price 
   for (const index of [5, 6, 7]) body.prices[index].discount_price = { currency: "EUR", raw_value: "5.00" };
   archive[0].body = JSON.stringify(body);
   raw.set(rawKey("de"), JSON.stringify(archive));
-  state.items[5].prices[0].price.finalMinor = 500; // the sale, as stored
+  state.items[5].prices[0].price.finalMinor = 500;
   state.items[6].prices[0].price.finalMinor = 500;
-  state.items[6].prices[0].price.initialMinor += 1; // right sale, wrong regular price
-  state.items[7].prices[0].price.finalMinor = 501; // right regular price, wrong sale
+  state.items[6].prices[0].price.initialMinor += 1;
+  state.items[7].prices[0].price.finalMinor = 501;
   const receipt = await regionReceipt(io, "de");
   assert.deepEqual(receipt.unexplained.map(({ id }) => id), [state.ids[6], state.ids[7]]);
-  assert.equal(receipt.summary.priced, 40); // 42 minus the two bad rows
+  assert.equal(receipt.summary.priced, 40);
 });
 
 test("candidates beyond the 50-ID batch must be recorded; a short batch or a missing count fails", async () => {
@@ -214,7 +203,7 @@ test("candidates beyond the 50-ID batch must be recorded; a short batch or a mis
     (await readback(sources([missing]).io, { sha: SHA, regions: ["de"] })).regions[0].failures,
     ["the reservation records no candidate count, so a truncated batch could not be seen"],
   );
-  const short = world({ extraCandidates: 30 }); // 47 requested of 77 candidates
+  const short = world({ extraCandidates: 30 });
   assert.deepEqual(
     (await readback(sources([short]).io, { sha: SHA, regions: ["de"] })).regions[0].failures,
     ["30 candidates were left out of a batch of 47, below the 50-ID limit"],
@@ -235,7 +224,6 @@ test("the single-product route must show what the list route shows for each stor
   const [receipt] = (await readback(io, { sha: SHA, regions: ["de"] })).regions;
   assert.equal(receipt.pass, false);
   assert.deepEqual(receipt.failures, [`${state.ids[42]}: the single-product route differs from the list route`]);
-  // The per-request age differs between the two calls and must not count as a difference.
   const same = sources([world()]);
   assert.equal((await readback(same.io, { sha: SHA, regions: ["de"] })).pass, true);
 });
@@ -294,11 +282,9 @@ test("a terminal or priced row the latest read did not confirm is omitted or rej
   const state = world();
   const { io, raw } = sources([state]);
   const stale = new Date(READ - 6 * 3600_000).toISOString();
-  // Unavailable and no_price rows left over from an earlier read; the latest read omitted the first
-  // and answered the second in a way the parser would reject (no row written).
   state.items[42].prices[0].checkedAt = stale;
   state.items[45].prices[0].checkedAt = stale;
-  state.items[0].prices[0].checkedAt = stale; // an exact row the latest read also left unconfirmed
+  state.items[0].prices[0].checkedAt = stale;
   const archive = JSON.parse(state.latest);
   const body = JSON.parse(archive[0].body);
   body.prices = body.prices.filter(({ title_id }) => String(title_id) !== state.ids[42]);
@@ -319,18 +305,16 @@ test("an active sale in the archive must be the stored final price; an expired o
   const body = JSON.parse(archive[0].body);
   const sale = (extra) => ({ currency: "EUR", raw_value: "5.00", ...extra });
   const readAt = new Date(READ).getTime();
-  body.prices[0].discount_price = sale({ start_datetime: new Date(readAt - 1000).toISOString(), end_datetime: new Date(readAt + 1000).toISOString() }); // active
-  body.prices[1].discount_price = sale({ end_datetime: new Date(readAt - 1000).toISOString() }); // ended
-  body.prices[2].discount_price = sale({ start_datetime: new Date(readAt + 1000).toISOString() }); // not started
-  body.prices[3].discount_price = sale({ end_datetime: "soon" }); // unreadable date: the parser rejects it
-  body.prices[4].discount_price = { currency: "USD", raw_value: "5.00" }; // wrong currency
-  body.prices[5].regular_price.raw_value = "0.00"; // a zero regular price is no_price, never a priced row
+  body.prices[0].discount_price = sale({ start_datetime: new Date(readAt - 1000).toISOString(), end_datetime: new Date(readAt + 1000).toISOString() });
+  body.prices[1].discount_price = sale({ end_datetime: new Date(readAt - 1000).toISOString() });
+  body.prices[2].discount_price = sale({ start_datetime: new Date(readAt + 1000).toISOString() });
+  body.prices[3].discount_price = sale({ end_datetime: "soon" });
+  body.prices[4].discount_price = { currency: "USD", raw_value: "5.00" };
+  body.prices[5].regular_price.raw_value = "0.00";
   state.items[5].prices[0].price.initialMinor = 0;
   state.items[5].prices[0].price.finalMinor = 0;
   archive[0].body = JSON.stringify(body);
   raw.set(rawKey("de"), JSON.stringify(archive));
-  // Row 0 is still stored at the regular price although its sale is active (wrong); row 1 holds the
-  // sale price although it ended (wrong); row 2 is right (not started, regular price).
   state.items[1].prices[0].price.finalMinor = 500;
   const receipt = await regionReceipt(io, "de");
   assert.deepEqual(receipt.unexplained.map(({ id }) => id), [0, 1, 3, 4, 5].map((index) => state.ids[index]));
@@ -342,8 +326,8 @@ test("a no_price row needs an absent or zero regular price in the market currenc
   const { io, raw } = sources([state]);
   const archive = JSON.parse(state.latest);
   const body = JSON.parse(archive[0].body);
-  body.prices[45].regular_price = { currency: "USD", raw_value: "0.00" }; // wrong currency: the parser rejects it
-  body.prices[46].regular_price = "free"; // not an object: malformed
+  body.prices[45].regular_price = { currency: "USD", raw_value: "0.00" };
+  body.prices[46].regular_price = "free";
   archive[0].body = JSON.stringify(body);
   raw.set(rawKey("de"), JSON.stringify(archive));
   const receipt = await regionReceipt(io, "de");

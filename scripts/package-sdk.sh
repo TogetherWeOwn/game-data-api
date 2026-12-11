@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Package the client that was built and tested by npm test in this checkout.
 set -euo pipefail
 
 output="${1:?Usage: scripts/package-sdk.sh <output directory>}"

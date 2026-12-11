@@ -1,10 +1,4 @@
-// CI only, read-only: report whether the deploy token could attach a custom API hostname to
-// the Worker and turn off Browser Integrity Check for /v1/* on it. Default Python urllib gets
-// 403 error 1010 on workers.dev, whose zone settings the project cannot change.
-// That needs, on the hostname's zone: Zone Read, DNS Edit, Workers Routes Edit and Config Rules Edit.
-// This only probes READ visibility with GET calls, so a 200 does not prove Edit rights and a 404
-// on the rules entrypoint can mean "no ruleset yet". Actions logs are public: print counts only,
-// never zone names. Never fails the job.
+// Actions logs are public: print counts only, never zone names.
 const { CLOUDFLARE_API_TOKEN } = process.env;
 if (!CLOUDFLARE_API_TOKEN) throw new Error("CLOUDFLARE_API_TOKEN is not set");
 

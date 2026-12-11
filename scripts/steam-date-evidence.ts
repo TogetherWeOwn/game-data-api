@@ -36,7 +36,6 @@ function dateOnly(value: unknown): string | undefined {
   if (Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === iso) return iso;
 }
 
-/** Use the catalog's exact Steam app ID as the input coordinate. */
 export function parseSteamDateEvidence(
   body: unknown, app: string, market: SteamDateMarket, checkedAt: Date,
 ): SteamDateEvidence | undefined {
@@ -58,7 +57,6 @@ export function parseSteamDateEvidence(
   };
 }
 
-/** A reviewed run has one observation per product, market and platform. */
 export function steamDateManifest(rows: readonly SteamDateEvidence[]): SteamDateEvidence[] {
   const byCoordinate = new Map<string, SteamDateEvidence>();
   for (const row of rows) {

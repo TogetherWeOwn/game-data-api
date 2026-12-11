@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Cross-checks prices served by the Game Data API against Steam's live store JSON.
-//
-// Independent of the engine on purpose: it asks Steam for one app at a time with the full
-// appdetails payload (not the batched price_overview filter the engine uses) and converts
-// amounts with Intl's currency digits (not the engine's exponent table).
-//
-// Usage: GDA_API_KEY=... [GDA_ADMIN_TOKEN=...] node scripts/verify-steam-sample.mjs --api https://<staging host> [--sample 200]
-//          [--seed 1] [--regions us,gb,de,jp,br,ca] [--pace-ms 1600] [--out proof.json]
 
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -31,7 +23,6 @@ const sampleSize = Number(args.sample);
 const paceMs = Number(args["pace-ms"]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// mulberry32: a seeded PRNG so a sample can be reproduced.
 function prng(seed) {
   let state = seed >>> 0;
   return () => {
@@ -43,8 +34,6 @@ function prng(seed) {
   };
 }
 
-// Credentials come from the environment, never the command line: GDA_API_KEY for the price
-// routes and GDA_ADMIN_TOKEN (optional) for /v1/prices/status. They go only to --api.
 const apiKey = process.env.GDA_API_KEY;
 if (!apiKey) {
   console.error("set GDA_API_KEY to an API key for --api");
@@ -94,7 +83,6 @@ console.error(`tracked=${tracked.length} sample=${sample.length} regions=${regio
 const minorDigits = (currency) =>
   new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
 
-// Steam's single-app answer as a state, or "malformed" (which never counts as agreement).
 function steamState(entry) {
   if (typeof entry !== "object" || entry === null) return { status: "malformed", reason: "missing_entry" };
   if (entry.success === false) return { status: "unavailable" };
@@ -158,7 +146,6 @@ for (const [index, appid] of sample.entries()) {
   }
 }
 
-// A pass needs the full sample, priced comparisons, and every requested region covered.
 const pricedByRegion = new Map(regions.map((region) => [region, 0]));
 for (const c of comparisons) {
   if (c.expected.status === "priced") pricedByRegion.set(c.region, pricedByRegion.get(c.region) + 1);
