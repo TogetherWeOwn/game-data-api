@@ -34,7 +34,6 @@ describe("gmg plan", () => {
     expect(url.searchParams.get("attributesToRetrieve")).toContain("Regions.US.Drp");
     // The key answers only requests that carry the store's Referer.
     expect(plan[0].init?.headers?.Referer).toBe("https://www.greenmangaming.com/");
-    // US only until a current GBP source exists; listing rows are change signals only.
     expect(GMG_REGIONS.map((entry) => entry.code)).toEqual(["us"]);
     expect(gmgAdapter.mode === "listing" && gmgAdapter.listingIsSignalOnly).toBe(true);
   });
@@ -61,7 +60,6 @@ describe("gmg index slices", () => {
       meta: { kind: "game", title: "Castlevania: Belmont’s Curse", steamAppId: "4231820" },
     });
     expect(offer(result, "final-fantasy-resonance-pc")).toMatchObject({ initialMinor: 4999, finalMinor: 4999, discountPercent: 0, saleEndsAt: null });
-    // Pre-orders are on sale; coming-soon has no price yet; out of stock and missing regions are not sold.
     expect(offer(result, "warhammer-40000-dawn-of-war-iv-pc")).toMatchObject({ status: "priced" });
     expect(offer(result, "cronos-lazarus-pc")).toMatchObject({ status: "no_price" });
     expect(offer(result, "dune-awakening-pc")).toMatchObject({ status: "unavailable" });
@@ -97,7 +95,6 @@ describe("gmg index slices", () => {
     expect(slice(estimated, "us").next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:58000-59000", "gmg:us:ids:59000-60000"]);
     expect(slice(estimated, "us").offers).toEqual([]);
     expect(slice({ ...us, nbHits: 3 }, "us").rejected[0].reason).toBe("inconsistent count 3 for 24 hits");
-    // Conflicting flags are not exhaustive, even when the count matches the hits.
     expect(slice({ ...us, exhaustiveNbHits: true, exhaustive: { nbHits: false } }, "us").next).toHaveLength(2);
     expect(slice({ ...us, exhaustiveNbHits: undefined, exhaustive: undefined }, "us").next).toHaveLength(2);
     expect(slice({ ...us, nbHits: -1 }, "us").offers).toEqual([]);
@@ -114,7 +111,6 @@ describe("gmg index slices", () => {
 
 describe("gmg product pages", () => {
   it("reads the current price and the campaign end the index lacks", () => {
-    // The index still said $50.39 (Black Friday); the live page said $61.59 until 31 Dec.
     const result = parseGmgProductPage(dawnwalkerPage, region("us"), gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us")));
     expect(result).toEqual({
       offers: [{
@@ -187,7 +183,6 @@ describe("gmg product pages", () => {
 });
 
 describe("gmg canary", () => {
-  // Twenty copies of the slice; only the first Castlevania keeps its own page, the rest sort after it.
   const full = {
     ...us,
     hits: [...Array(20)]
@@ -196,7 +191,6 @@ describe("gmg canary", () => {
   };
   full.nbHits = full.hits.length;
 
-  /** Answers the slice from `slice` and each product page from `pages` (an Error is thrown). */
   function reader(slice: unknown, pages: Record<string, string | Error> = {}, calls: string[] = []) {
     return async (entry: PlanEntry) => {
       calls.push(entry.key);

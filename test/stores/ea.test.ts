@@ -230,7 +230,6 @@ describe("parseEaGameDetail", () => {
     expect(
       parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [{ slug: "EA-APP", editions: [] }], addonsInfo: { items: [] } }), US, bf1(US)),
     ).toEqual({ offers: [], rejected: [] });
-    // Review repro: a null edition and a null add-on must fail the detail, not drop out of it.
     const nulled = structuredClone(bf1Us) as { platformDetails: { editions: unknown[] }[]; addonsInfo: { items: unknown[] } };
     nulled.platformDetails[0].editions[1] = null;
     expect(() => parseEaGameDetail(body(nulled), US, bf1(US))).toThrow("broken_ea:detail_shape");

@@ -14,10 +14,6 @@ import loading from "../fixtures/humble/search_loading_p1.html?raw";
 import search from "../fixtures/humble/search_bestselling_p1.html?raw";
 import storeFront from "../fixtures/humble/store_front.html?raw";
 
-// Live pages read on the owner's home line through page-read on 2026-12-03, trimmed: product and
-// store-front pages keep only their real flight rows that carry prices (and the rows those refer
-// to); the search page keeps its counter and its 50 product links.
-
 const us = HUMBLE_REGIONS[0];
 const read = (body: string, key: string) => humbleAdapter.parseListing(body, us, { key, url: "" });
 
@@ -171,7 +167,6 @@ describe("humble review regressions", () => {
 
   it("rejects an unresolved price on a product page that names itself only through storePage", () => {
     const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
-    // Drop the referencing element (it carries its own slug); keep the data object, whose slug is nested.
     const nested = sale
       .replace(escaped('"displayPrice":{"sku"'), escaped('"displayPrice":"$a:9:gone","displayPriceGone":{"sku"'))
       .replaceAll(escaped('"displayPrice":"$a:1:props:data:displayPrice"'), escaped('"priceRef":"$a:1:props:data:displayPrice"'));
@@ -216,7 +211,6 @@ describe("humble plan, classify and canary", () => {
   const at = Date.parse("2026-12-03T00:30:00Z");
 
   it("checks the store front, search page 1 and a product page against the store front", async () => {
-    // The sale product page doubles as a one-product store front: its own price must match.
     expect((await humbleCanary(pages(sale, () => sale), at))).toEqual({
       failures: ["only 1 priced products on the store front"], storeCalls: 3, productsChecked: 2,
     });
@@ -256,16 +250,11 @@ describe("humble plan, classify and canary", () => {
   });
 });
 
-// search_loading_p1.html is the shape page-read returned for 9 of 40 search pages in the 2026-12-05
-// 01:46 sweep and for the 18:47 canary read (status 200, ~180 KB instead of ~535 KB): the results
-// had not rendered, so the page held six pulsing placeholder cards, no counter, and the footer's
-// popular-game links, which the parser took for "1 product".
 describe("humble search page captured before its results rendered", () => {
   const placeholder = loading.match(/<div class="bg-card[^>]*data-testid="product-card">.*?<\/div><\/div><\/div>/s)![0];
 
   it("counts placeholders, never the footer's links, as what the page holds", () => {
     expect(parseSearchCards(loading)).toEqual({ slugs: [], cards: 0, placeholders: 6, results: null });
-    // The unchanged, fully rendered page.
     expect(parseSearchCards(search)).toMatchObject({ cards: 50, placeholders: 0, results: 14636 });
     expect(parseSearchCards(search).slugs).toHaveLength(50);
   });
@@ -273,10 +262,8 @@ describe("humble search page captured before its results rendered", () => {
   it("refuses to read a loading page as a short, empty or paging search page", () => {
     expect(() => read(loading, "humble:us:full:bestselling:1")).toThrow(/still loading/);
     expect(() => read(loading, "humble:us:full:newest:7")).toThrow(/still loading/);
-    // Half hydrated: real cards ahead of placeholders is still a page missing products.
     const half = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, (cards) => cards + placeholder.repeat(3));
     expect(() => read(half, "humble:us:full:bestselling:1")).toThrow(/still loading/);
-    // The rendered page keeps planning as before.
     expect(read(search, "humble:us:full:bestselling:1").next).toHaveLength(69);
   });
 
@@ -285,7 +272,6 @@ describe("humble search page captured before its results rendered", () => {
     const result = await humbleCanary(async (entry) => (entry.url.includes("/search?") ? loading : storeFront), at);
     expect(result.failures).toContain("search page 1: still loading (6 placeholder cards)");
     expect(result.failures.join(";")).not.toMatch(/only 1 products/);
-    // A rendered, thin page keeps its own message.
     const thin = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, "");
     expect((await humbleCanary(async (entry) => (entry.url.includes("/search?") ? thin : storeFront), at)).failures)
       .toContain("search page 1: only 20 products");

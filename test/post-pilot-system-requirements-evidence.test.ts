@@ -71,7 +71,6 @@ const platformByHost: Record<string, string> = {
   "www.gog.com": "GOG",
 };
 
-// First CPU and GPU alternatives in the verified minimum and recommended rows.
 const hardwareByTier: Record<string, readonly string[]> = {
   271590: ["Intel Core 2 Quad Q6600", "NVIDIA GeForce 9800 GT", "Intel Core i5-3470", "NVIDIA GeForce GTX 660"],
   2507950: ["Intel Core i3-4150", "NVIDIA GeForce GTX 960", "Intel Core i5-6500", "NVIDIA GeForce GTX 1060"],

@@ -19,7 +19,6 @@ const sourceSchema = z.strictObject({
   checked_at: checkedAt,
 });
 
-// A synthetic reviewed profile exercises the rejection rules without supplying pilot facts.
 const fixtureSource = "https://publisher.example/fixture-game/requirements";
 const fixtureProfileSchema = z.strictObject({
   steam_app_id: z.literal("9000001"),

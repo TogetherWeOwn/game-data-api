@@ -55,11 +55,9 @@ describe("Xbox emerald plan", () => {
   });
 
   it("stops at the end, and on a token that would wrap or stand still", () => {
-    // Done: the listing says so, or the skip reached the total.
     expect(nextContinuation(token({ HasMore: false, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
     expect(nextContinuation(token({ HasMore: true, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
     expect(nextContinuation(undefined, 0, 0)).toBeNull();
-    // More is promised but cannot be followed safely: reported, never silently dropped.
     expect(nextContinuation(token({ HasMore: true, SkipCount: 25, TotalCount: 2769 }), 5, 125)).toBe("invalid");
     expect(nextContinuation(token({ HasMore: true, SkipCount: 125, TotalCount: 2769 }), 5, 125)).toBe("invalid");
     expect(nextContinuation("not base64 json", 0, 0)).toBe("invalid");
@@ -84,7 +82,6 @@ describe("Xbox emerald plan", () => {
     expect(() =>
       xboxAdapter.parseHotListing(full(token({ HasMore: true, SkipCount: 25, TotalCount: -1 })), US, emeraldBrowseEntry("sale", US)),
     ).toThrow(expect.objectContaining({ signal: "broken_continuation_invalid" }));
-    // A short last page with no continuation is the normal end.
     const last = emeraldBrowseEntry("sale", US, { page: 110, token: token({ HasMore: true, SkipCount: 2750, TotalCount: 2769 }) });
     expect(xboxAdapter.parseHotListing(JSON.stringify({ ...saleUs, channels: { BROWSE: { ...saleUs.channels.BROWSE, encodedCT: undefined } } }), US, last).next).toBeUndefined();
   });
@@ -155,7 +152,6 @@ describe("Xbox emerald parse", () => {
   it("parses emerald dates and treats year 9998 as open-ended", () => {
     expect(parseEmeraldDate("01/07/2027 09:59:59")).toBe(Date.UTC(2027, 0, 7, 9, 59, 59));
     expect(parseEmeraldDate("12/30/9998 00:00:00")).toBeNull();
-    // Missing or impossible dates are unknown (undefined), not "no end" (null).
     expect(parseEmeraldDate("soon")).toBeUndefined();
     expect(parseEmeraldDate(undefined)).toBeUndefined();
     expect(parseEmeraldDate("02/30/2026 10:00:00")).toBeUndefined();
@@ -219,7 +215,6 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
 
   it("takes the public price, not the member-only EA Play offer listed after it", () => {
     expect(byId.get("9NJ6F163VF8C")).toMatchObject({ initialMinor: 6999, finalMinor: 3499, discountPercent: 50 });
-    // No sale end in this source: left out so the engine keeps the one the HOT listing recorded.
     expect(byId.get("9NJ6F163VF8C")).not.toHaveProperty("saleEndsAt");
     expect(byId.get("9PN8DW2WTFF8")).toHaveProperty("saleEndsAt", null);
     expect(byId.get("9PN8DW2WTFF8")).toMatchObject({ initialMinor: 9999, meta: { edition: "Ultimate Edition" } });
@@ -310,7 +305,6 @@ describe("Xbox adapter", () => {
     const result = xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, first);
     expect(result.next?.map((e) => e.key)).toEqual(["xbox:gamepass:jp:p1"]);
     expect(body(result.next?.[0] as PlanEntry).EncodedCT).toBe(allJp.channels.BROWSE.encodedCT);
-    // The same continuation read back on page 1 does not move forward: a stuck chain, reported.
     expect(() => xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry)).toThrow(
       expect.objectContaining({ signal: "broken_continuation_invalid" }),
     );

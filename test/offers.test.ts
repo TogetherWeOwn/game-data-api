@@ -37,7 +37,6 @@ function game(id: string, mergedInto: string | null = null) {
 const mapping = (provider: string, externalId: string, gameId: string) =>
   env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?1, ?2, ?3)").bind(provider, externalId, gameId);
 
-/** A current price row (with one snapshot); `low` is the stored all-time low. */
 function price(store: string, productId: string, region: string, currency: string, initial: number, final: number, low: number, sellable = 1) {
   const discount = Math.round(100 - (final * 100) / initial);
   const changedAt = now - HOUR_MS;
@@ -137,7 +136,6 @@ describe("review regressions", () => {
       mapping("steam", "4500", MIXED),
       mapping("gog", "4700", MIXED),
       ...price("gog", "4700", "us", "USD", 1000, 1000, 1000),
-      // A cheaper price from an unsellable route, then the sellable full price.
       env.DB.prepare(
         `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
            final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
@@ -175,7 +173,6 @@ describe("review regressions", () => {
     expect(steam.lows.allTime).toBeNull();
     expect(steam.lows.months12.finalMinor).toBe(2000);
     expect(steam.lows.months3.finalMinor).toBe(2000);
-    // The GOG low (1000) alone would claim more than the Steam history allows us to say.
     expect(data.summary[0]).toMatchObject({ lowest: { store: "gog", finalMinor: 1000 }, historicalLow: null });
   });
 
@@ -189,7 +186,6 @@ describe("review regressions", () => {
       ).bind(now - 3 * HOUR_MS),
       ...price("steam", "4800", "us", "USD", 2000, 2000, 2000),
     ]);
-    // Tracked since the unsellable observation, which must not show.
     await env.DB.prepare("UPDATE price_current SET first_seen_at = ?1 WHERE store = 'steam' AND product_id = '4800'").bind(now - 3 * HOUR_MS).run();
     const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { offers: Offer[]; summary: { historicalLow: unknown }[] } }>();
     expect(data.offers[0].lows?.allTime?.finalMinor).toBe(2000);
@@ -201,7 +197,6 @@ describe("review regressions", () => {
     const { data } = await (await get(`/v1/games/${GONE}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
     expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: { currency: "USD", allTime: { finalMinor: 500 } } });
     expect(data.summary).toEqual([expect.objectContaining({ region: "us", currency: "USD", lowest: null, historicalLow: expect.objectContaining({ finalMinor: 500 }) })]);
-    // The per-store route keeps reporting no lows for an unavailable product.
     const legacy = await (await get("/v1/prices/steam/4600?region=us")).json<{ prices: { lows: unknown }[] }>();
     expect(legacy.prices[0].lows).toBeNull();
   });
@@ -356,7 +351,6 @@ describe("GET /v1/deals", () => {
   });
 
   it("pages through equal discounts and product ids outside Latin-1", async () => {
-    // The longest id Gamesporium accepts: 255 code points, 1,020 UTF-8 bytes.
     const ids = ["spiel-ä", "spiel-日本", "spiel-z", "🎮".repeat(255)];
     await env.DB.batch(ids.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 700, 700)));
     try {
@@ -411,7 +405,6 @@ describe("GET /v1/deals", () => {
     const ids = Array.from({ length: 120 }, (_, i) => `scan-${String(i).padStart(3, "0")}`);
     await env.DB.batch(ids.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 100, 100)));
     try {
-      // 120 German deals lead the discount index; a US-only page with limit 1 examines 50 of them.
       const first = await (await get("/v1/deals?region=us&limit=1")).json<{ items: Offer[]; next: string | null }>();
       expect(first.items).toEqual([]);
       expect(first.next).not.toBeNull();
@@ -438,7 +431,6 @@ describe("GET /v1/deals", () => {
       ...price("zoom", long, "us", "USD", 1000, 200, 200),
       ...price("zoom", "stale-deal", "us", "USD", 1000, 100, 100),
     ]);
-    // Last confirmed 80 h ago: past STALE_AFTER_MS.
     await env.DB.prepare("UPDATE price_current SET changed_at = ?1 WHERE store = 'zoom' AND product_id = 'stale-deal'").bind(now - 80 * HOUR_MS).run();
     await env.DB.prepare("UPDATE game_price_snapshot SET observed_at = ?1 WHERE store = 'zoom' AND product_id = 'stale-deal'").bind(now - 80 * HOUR_MS).run();
     try {
@@ -483,11 +475,9 @@ describe("GET /v1/deals", () => {
           const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>();
           const detail = plan.results.map((row) => row.detail).join(" | ");
           const label = `${sort} store=${store} cursor=${cursor !== null}: ${detail}`;
-          // First page: an ordered walk of the partial index from its start; later pages seek.
           expect(detail, label).toMatch(cursor === null ? /(?:SEARCH|SCAN) c USING INDEX price_current_deals_/ : /SEARCH c USING INDEX price_current_deals_/);
           expect(detail, label).not.toMatch(/SCAN c(?! USING INDEX price_current_deals_)/);
           if (cursor !== null) expect(detail, label).not.toMatch(/SCAN c /);
-          // A temp sort may only order a branch's LIMITed output, never the index rows.
           plan.results.forEach((row, i) => {
             if (row.detail.includes("TEMP B-TREE")) expect(plan.results[i - 1]?.detail, label).toMatch(/^SCAN \(subquery/);
           });

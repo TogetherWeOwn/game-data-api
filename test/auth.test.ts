@@ -44,7 +44,6 @@ describe("KeyResolver cache", () => {
     now = 30_000;
     await resolver.authenticate(request(key.plaintext), "test");
     expect(loads).toEqual([key.id, unknown.id, key.id]);
-    // Size bound: a third id evicts the oldest entry.
     const third = await issueKey("test");
     await expect(resolver.authenticate(request(third.plaintext), "test")).rejects.toThrow();
     await expect(resolver.authenticate(request(unknown.plaintext), "test")).rejects.toThrow();
@@ -111,7 +110,6 @@ describe("KeyResolver entitlement refresh", () => {
     expect(await resolver.refresh(key.id, () => Promise.reject(new Error("gated")))).toBe(false);
     expect(loads).toBe(1);
 
-    // forget() and a newer lookup land while the reload is still reading an older row.
     hold = true;
     const reload = resolver.refresh(key.id);
     await Promise.resolve();

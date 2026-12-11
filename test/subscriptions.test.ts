@@ -109,14 +109,12 @@ it("cuts repeat EA Play writes against the full refresh with identical keyed mem
     const repeat = await refresh(1, [...ids].reverse(), pilot);
     const rawAfterRepeat = await rawVerification();
     const unchanged = await read();
-    // The next complete observation corrects changed source metadata as well as changing the set.
     await env.DB.prepare(`
       UPDATE subscription_memberships SET source_url = 'https://example.com/previous', store_concept_id = 'old',
         streaming_supported = 1 WHERE service = 'ea-play' AND plan = 'ea-play' AND store_id = ?
     `).bind(eaId(2)).run();
     const mixed = await refresh(2, [...ids.slice(1), 101], pilot);
     const changed = await read();
-    // A compatible rollback serves the same responses and resumes writing raw verification times.
     const rollback = await refresh(3, [...ids.slice(1), 101], "off");
     const afterRollback = await read();
     return { repeat, rawAfterRepeat, unchanged, mixed, changed, rollback, afterRollback, rawAfterRollback: await rawVerification() };

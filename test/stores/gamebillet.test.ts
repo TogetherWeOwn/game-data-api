@@ -12,11 +12,6 @@ import untimed from "../fixtures/gamebillet/product_esports-manager-2026.html?ra
 import product from "../fixtures/gamebillet/product_hackgu.html?raw";
 import offSale from "../fixtures/gamebillet/product_samurai-maiden.html?raw";
 
-// Live pages read through page-read on the home line (Camoufox's rendered DOM) on 2026-12-03, cut
-// down: listing page 1 (5 of its 20 cards plus a sold-out one) and the .hack//G.U. product page
-// reduced to its title, activation region, buy block and countdown script, plus a related
-// product's price block (which must be ignored). Also listing page 250 and hot deals page 1 (6
-// cards each), and product pages off sale, sold out, and on an untimed sale.
 const us = GAMEBILLET_REGIONS[0];
 const full1 = gamebilletPageEntry(us, "full", 1);
 const hack = gamebilletDetailEntry("the-world-with-hackgu-last-recode", us);
@@ -39,7 +34,6 @@ describe("gamebillet listing", () => {
     const parsed = parseGamebilletListing(listing, us, full1);
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(6);
-    // Chained: each page plans only the next; page 1 reports the total.
     expect(parsed.next).toEqual([gamebilletPageEntry(us, "full", 2)]);
     expect(parsed.total).toBe(361 * 20);
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
@@ -57,9 +51,7 @@ describe("gamebillet listing", () => {
     expect(page2.next).toEqual([gamebilletPageEntry(us, "full", 3)]);
     expect(page2.total).toBeUndefined();
     expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 361)).next).toEqual([]);
-    // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow("broken_gamebillet:wrong_page");
-    // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
     expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 
@@ -178,7 +170,6 @@ describe("gamebillet classify and canary", () => {
     for (const offer of discounted) pages[gamebilletDetailEntry(offer.productId, us).key] = null;
     pages[hack.key] = product;
     const index = discounted.findIndex((offer) => offer.productId === "the-world-with-hackgu-last-recode");
-    // Start one before .hack so the first sample has left the store.
     const slot = (index - 1 + discounted.length) % discounted.length;
     const result = await gamebilletCanary(reader(pages), slot * 6 * 3_600_000);
     // Fixture pages hold 6 cards; live pages hold 20.

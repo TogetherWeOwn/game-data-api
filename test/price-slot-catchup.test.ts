@@ -36,7 +36,6 @@ beforeEach(async () => {
   if (stale.objects.length > 0) await env.DATA.delete(stale.objects.map(({ key }) => key));
 });
 
-/** A scheduler environment whose queue records every message, with hooks to break D1, R2 or the queue. */
 function harness(options: {
   failStoreHealth?: (now: number) => boolean; failDelayedSend?: boolean; failMarkerPut?: boolean;
 } = {}) {
@@ -128,7 +127,6 @@ it("makes up an hour lost to a busy D1 once, and queues no duplicate the hour af
   expect(replayed.map(({ body }) => body)).toEqual(lost);
   expect(replayed.every(({ delaySeconds }) => delaySeconds !== undefined && delaySeconds >= 0 && delaySeconds < 600)).toBe(true);
   expect(Math.max(...replayed.map(({ delaySeconds }) => delaySeconds!))).toBeGreaterThanOrEqual(300);
-  // The current hour is queued as usual, with no delay, and Xbox lost nothing.
   expect(run.refreshes("steam", H + HOUR_MS).length).toBeGreaterThan(0);
   expect(run.refreshes("steam", H + HOUR_MS).every(({ delaySeconds }) => delaySeconds === undefined)).toBe(true);
   expect(run.refreshes("xbox", H)).toHaveLength((await expectedSlot("xbox", H)).length);
@@ -167,7 +165,6 @@ it("does not replay an hour skipped on purpose while the store backed off", asyn
   expect(run.refreshes("steam", H + HOUR_MS)).toEqual([]);
   expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([]);
 
-  // The back-off tick still left its marker: the recovery tick adds no second hour on top of its own.
   expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H) + 1))).not.toBeNull();
   await env.DB.prepare("DELETE FROM store_health").run();
   await run.tick(2);
@@ -208,7 +205,6 @@ it("never fails the prices job when the catch-up or a marker write fails, and lo
   expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result !== "no_markers")).toEqual([
     expect.objectContaining({ result: "failed", error: expect.any(String) }),
   ]);
-  // The slot was not marked, but H + 1 was: the failed catch-up is not retried at H + 2.
   expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H)))).toBeNull();
 
   const broken = harness({ failMarkerPut: true });

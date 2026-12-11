@@ -40,10 +40,8 @@ const US = region("us");
 const CA = region("ca");
 const GB = region("gb");
 const DE = region("de");
-// The fixtures were recorded 2026-12-02 ~20:10Z.
 const NOW = Date.UTC(2026, 11, 2, 20, 10);
 
-/** Wraps a recorded single-index response as one result of a multi-query response. */
 function multi(result: object, slice: Slice): string {
   const params = new URLSearchParams({ query: "", hitsPerPage: "1000", filters: sliceFilters(slice) });
   return JSON.stringify({ results: [{ ...result, params: params.toString() }] });
@@ -87,7 +85,6 @@ describe("eShop Algolia slices", () => {
     expect(plan).toHaveLength(Math.ceil(slices.length / 3));
     const body = JSON.parse(plan[0].init?.body ?? "{}");
     expect(body.requests).toHaveLength(3);
-    // Only the fields the parser reads, nested ones included.
     expect(new URLSearchParams(body.requests[0].params).get("attributesToRetrieve")).toContain("eshopDetails.regularPrice");
     expect(body.requests[0].indexName).toBe("store_all_products_en_us");
     expect(new URLSearchParams(body.requests[0].params).get("hitsPerPage")).toBe("1000");
@@ -321,7 +318,6 @@ describe("eShop adapter", () => {
     const slice: Slice = { scope: "all", lo: 499, hi: 499, facets: [] };
     const capped = multi({ ...sliceUs, nbHits: 3561, hits: Array.from({ length: 1000 }, () => hit) }, slice);
     const split = eshopAdapter.parseListing(capped, US, algoliaRequests(US, [slice])[0]);
-    // Six children (five ratings and "none"): two requests of three slices.
     expect(split.next?.map((e) => JSON.parse(e.init?.body ?? "{}").requests.length)).toEqual([3, 3]);
   });
 
@@ -332,7 +328,6 @@ describe("eShop adapter", () => {
     expect(() => eshopAdapter.parseListing(solrPage(12000, 5000, 5000), GB, solrRequest(GB, "all", 0))).toThrow(
       expect.objectContaining({ signal: "short_page" }),
     );
-    // The last page owes only what is left.
     expect(() => eshopAdapter.parseListing(solrPage(12000, 10000, 2000), GB, solrRequest(GB, "all", 2))).not.toThrow();
   });
 
@@ -368,7 +363,6 @@ describe("eShop adapter", () => {
           : JSON.stringify({ response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) } }),
       NOW,
     );
-    // The deals request carries every deals slice; each echoes the fixture's five hits.
     expect(ok.failures).toEqual([]);
     expect(ok.storeCalls).toBe(2);
 
@@ -395,7 +389,6 @@ describe("eShop adapter", () => {
   });
 
   it("keeps the largest planned Algolia response under the runner's read limit", () => {
-    // Full slices of 1,000 hits with 200-character titles of 3-byte characters and every field.
     const hit = {
       nsuid: "70010000000000",
       objectID: "7100000000",
@@ -427,7 +420,6 @@ describe("eShop adapter", () => {
   });
 
   it("reports no total on a follow-up Solr page that runs past a shrinking total", () => {
-    // Page 0 promised 12,000; by page 2 the total fell to 9,999, so page 2 is validly empty.
     const result = eshopAdapter.parseListing(solrPage(9999, 10000, 0), GB, solrRequest(GB, "all", 2));
     expect(result.offers).toEqual([]);
     expect(result.total).toBeUndefined();
@@ -442,7 +434,6 @@ describe("eShop adapter", () => {
       if (!entry.url.includes("algolia")) {
         return JSON.stringify({ response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) } });
       }
-      // Only the last US deals request carries a discounted game.
       const last = reads.filter((key) => key.startsWith("eshop:deals:us")).length === eshopAdapter.hotListingPlan(US).length;
       return echo(entry, last ? sliceUs : { ...sliceUs, nbHits: regular.length, hits: regular });
     }, NOW);
@@ -475,7 +466,6 @@ describe("eShop adapter", () => {
   });
 });
 
-/** Whether seed slices cover 0..100,000 minor units and, at each split price, every facet path. */
 function seedCovers(slices: { lo: number; hi: number; facets: (string | null)[] }[]): boolean {
   const ranges = new Map<string, (string | null)[][]>();
   for (const { lo, hi, facets } of slices) {
@@ -489,8 +479,6 @@ function seedCovers(slices: { lo: number; hi: number; facets: (string | null)[] 
     next = hi + 1;
   }
   if (next !== 100_001) return false;
-  // Facet paths cover their parent when they are the parent itself, or when every value of the
-  // next facet (and "none") is present and each child is covered in turn.
   const covers = (paths: (string | null)[][], depth: number): boolean => {
     if (paths.some((p) => p.length === depth)) return paths.length === 1;
     const values = [...SLICE_FACETS[depth].values, null];
@@ -502,7 +490,6 @@ function seedCovers(slices: { lo: number; hi: number; facets: (string | null)[] 
   return [...ranges.values()].every((paths) => covers(paths, 0));
 }
 
-/** A multi-query response answering every query an Algolia entry sent, each with `result`. */
 function echo(entry: PlanEntry, result: object): string {
   const requests = (JSON.parse(entry.init?.body ?? "{}") as { requests: { params: string }[] }).requests;
   return JSON.stringify({ results: requests.map((request) => ({ ...result, params: request.params })) });

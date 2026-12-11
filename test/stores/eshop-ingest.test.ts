@@ -177,7 +177,6 @@ it("records every deferred ID a 50-ID batch leaves out, in the reservation and i
   const deferred = Array.from({ length: 120 }, (_, i) => `700100001${String(i + 1).padStart(5, "0")}`);
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   try {
-    // Listed in reverse: the batch is the 50 lowest IDs, not the first 50 read.
     await listing(gb, "all", sweep, [{ ...group, nsuid_txt: [...deferred].reverse() }], sweep);
     const reservation = await env.DB.prepare(
       "SELECT json_extract(job, '$.candidates') AS candidates, json_extract(job, '$.entry.url') AS url FROM ingest_followup WHERE store = 'eshop' AND region = 'gb' AND sweep_at = ?",

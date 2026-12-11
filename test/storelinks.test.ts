@@ -18,10 +18,8 @@ describe("store links", () => {
     ]);
     expect(matchProduct({ productId: "game/hades", title: "Hades", slug: "hades" }, bySlug)).toBe("g-hades");
     expect(matchProduct({ productId: "game/hades-deluxe", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" }, bySlug)).toBe("g-hades");
-    // The slug is taken by a different game of the same short name.
     expect(matchProduct({ productId: "game/doom", title: "DOOM", slug: "doom" }, bySlug)).toBeNull();
     expect(matchProduct({ productId: "game/x", title: "Unknown", slug: "x" }, bySlug)).toBeNull();
-    // Two live games share the name "Prey": no name match, whichever slug is tried first.
     expect(matchProduct({ productId: "game/prey-2017", title: "Prey", slug: "prey-2017" }, bySlug)).toBeNull();
     expect(matchProduct({ productId: "game/prey", title: "Prey", slug: "prey" }, bySlug)).toBeNull();
     expect(matchProduct({ productId: "game/prey-deluxe", title: "Prey Deluxe", slug: "prey-deluxe", parentSlug: "prey" }, bySlug)).toBeNull();
@@ -39,14 +37,12 @@ describe("store links", () => {
     expect(await resolveExternalGameId(env.DB, "fanatical", "game/hades")).toBe(hades);
     expect(await linkStoreProducts(env.DB, "fanatical", products)).toEqual({ linked: 1, written: 0, unmatched: 1, unlinked: 0 });
 
-    // IGDB claims the Steam id for its own game: the store link stays (IGDB never manages it).
     await importIgdbGames(env.DB, [{
       external_id: "113112", name: "Hades",
       metadata: { first_release_date: null, genres: [], platforms: [] },
       external_ids: [{ provider: "steam", external_id: "1145360" }],
     }]);
     expect(await resolveExternalGameId(env.DB, "fanatical", "game/hades")).not.toBeNull();
-    // Lookups follow the merge: the Fanatical id finds the canonical IGDB game, which lists it.
     const canonical = await getGame(env.DB, { provider: "igdb", external_id: "113112" });
     const viaFanatical = await getGame(env.DB, { provider: "fanatical", external_id: "game/hades" });
     expect(viaFanatical?.id).toBe(canonical?.id);

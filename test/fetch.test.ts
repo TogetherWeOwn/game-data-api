@@ -26,7 +26,6 @@ describe("fetchStoreBody", () => {
       signal: "non_json_body",
       blocked: true,
     });
-    // Valid JSON never holds raw C0 controls; a NUL-padded body would re-serialize at 6x its size.
     expect(await failure(new Response('{"ok":1}' + "\u0000".repeat(10)))).toMatchObject({ signal: "non_json_body", blocked: true });
     expect(await failure(new Response('{"ok":\u001f1}'))).toMatchObject({ signal: "non_json_body" });
   });
@@ -51,7 +50,6 @@ describe("fetchStoreBody", () => {
     const shallow = '{"x":' + "[".repeat(MAX_JSON_DEPTH - 1) + "]".repeat(MAX_JSON_DEPTH - 1) + "}";
     await expect(fetchStoreBody(async () => new Response(shallow), "https://store.steampowered.com/")).resolves.toBe(shallow);
     expect(nestsDeeperThan('{"s":"' + "[".repeat(100) + '\\"' + "{".repeat(100) + '"}', 2)).toBe(false);
-    // A form feed is tolerated (it re-serializes at 2x, not 6x).
     await expect(fetchStoreBody(async () => new Response('\f{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('\f{"ok":1}');
   });
 });

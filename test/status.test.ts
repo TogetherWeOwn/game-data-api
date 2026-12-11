@@ -168,7 +168,6 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
   const body = await result.json();
   const operationCount = statusOperations(statusEnv()).length;
   const queries = fetcher.mock.calls.filter(([url]) => !isAnalytics(url)).map(([, init]) => JSON.parse(String(init?.body)));
-  // Wall time is read only for routes that defer no lease return. Keyed routes read the metering dataset once.
   expect(queries.filter(({ parameters }) => parameters.calculations.length === 2)).toHaveLength(operationCount - keyedOperations().length);
   expect(queries.filter(({ parameters }) => parameters.groupBys)).toHaveLength(2);
   expect(fetcher.mock.calls.filter(([url]) => isAnalytics(url))).toHaveLength(1);
@@ -179,7 +178,6 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
       { method: "GET", path: "/v1/plans", uptime_pct: null, p95_latency_ms: null },
       { method: "GET", path: "/v1/games/{id}", uptime_pct: null, p95_latency_ms: 87.5 },
       { method: "GET", path: "/v1/prices/{store}", uptime_pct: null, p95_latency_ms: 410 },
-      // Keyed with no metered successes: unmeasured, never the wall time of deferred work.
       { method: "GET", path: "/v1/deals", uptime_pct: null, p95_latency_ms: null },
     ]),
     stores: expect.arrayContaining([
@@ -294,7 +292,6 @@ it("keeps the newer snapshot when an older cron slot finishes last", async () =>
 const analyticsRows = (data: unknown[]) => async (url: RequestInfo | URL, init?: RequestInit) =>
   isAnalytics(url) ? Response.json({ data }) : emptyAggregates(init);
 
-/** An in-memory snapshot object, so these cases do not depend on each other's R2 state. */
 function snapshotBucket() {
   let stored: { payload: string; end: string } | undefined;
   const DATA = {
@@ -338,7 +335,6 @@ it("reads keyed p95 from the metering dataset for the snapshot window, not from 
   expect(sql).toContain("double5 > 0");
   expect(sql).toContain("quantileExactWeighted(0.95)(double5, _sample_interval)");
   expect(sql).toContain("timestamp >= toDateTime('2026-12-04 20:02:00') AND timestamp < toDateTime('2026-12-05 20:02:00')");
-  // Only routes that defer nothing still read wall time.
   expect(wallTimePaths).toContain("^/v1/health$");
   expect(wallTimePaths.some((path) => /games|deals|prices/.test(path))).toBe(false);
   expect(bucket.p95("/v1/games/{id}")).toBe(61.25);

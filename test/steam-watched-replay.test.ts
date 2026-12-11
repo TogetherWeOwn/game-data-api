@@ -1,7 +1,3 @@
-// Watched-app budget replay on local D1 (Miniflare): 10,000 tracked apps in six regions over a day,
-// with 0, 200 and 2,000 apps carrying a verified price-alert rule outside the top 500. Each hourly
-// tick runs the real planners, then every queued message through refreshBucket against a fake
-// storefront, with the same queue model as the opening-day replay.
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { HOUR_MS } from "../src/prices/engine";
@@ -23,7 +19,6 @@ const REGIONS = steamAdapter.regions.map((region) => region.code);
 const CALL_MS = 2_000;
 const MESSAGE_MS = 500;
 const CONSUMERS = 2;
-/** The 2 x 40 message batches of the refresh consumers. */
 const CONSUMER_BATCH_MESSAGES = 2 * 40;
 
 async function reset(watched: number, keyId: string) {
@@ -41,8 +36,6 @@ async function reset(watched: number, keyId: string) {
         'priced|' || currency || '|2000|2000|0|', ?1, 'store_api', 'direct', 1, 'fixture', ?1, currency, 2000, ?1
       FROM n CROSS JOIN r`).bind(FIRST_TICK - 48 * HOUR_MS),
   ]);
-  // Watched apps sit between the top 500 and the top 5,000 (WARM, so today every 12 h). Every app has
-  // a US rule; every fourth also has a GB rule.
   const apps = APPS.slice(HOT_PRODUCTS + 100, HOT_PRODUCTS + 100 + 2_000);
   await seedWatched(keyId, [
     ...apps.slice(0, watched).map((appId, index) => ({ appId, createdAt: FIRST_TICK - index })),
@@ -95,8 +88,6 @@ async function replay(watched: number, keyId: string, measured = watched) {
     peakMessages = Math.max(peakMessages, messages.length);
     worstDrain = Math.max(worstDrain, (Math.max(...free) - now) / 60_000);
   }
-  // Longest wait between two checks of each of the 2,000 candidate US apps after its first read in the
-  // replay, of the first `measured`; the first `watched` of those carry a rule.
   const gaps = apps.map((id) => {
     const times = checks.get(id) ?? [];
     return Math.max(0, ...times.slice(1).map((time, index) => time - times[index])) / HOUR_MS;
@@ -114,9 +105,7 @@ it.runIf(env.STEAM_WATCHED_REPLAY === "on")("keeps watched apps within the Steam
   const today = await replay(0, keyId, 200);
   const small = await replay(200, keyId);
   const large = await replay(2_000, keyId);
-  // `today` and `small` measure the same 200 apps; `large` measures all 2,000.
 
-  // The budget is the deployed schedule's own ceiling: every tracked app HOT in every region.
   await env.DB.prepare("UPDATE price_current SET final_minor = 1000, discount_percent = 50 WHERE store = 'steam'").run();
   const manifest = { store: "steam", generatedAt: FIRST_TICK, firstGeneratedAt: FIRST_TICK, productIds: APPS, sources: [] };
   const ceiling: number[] = [];
@@ -129,10 +118,8 @@ it.runIf(env.STEAM_WATCHED_REPLAY === "on")("keeps watched apps within the Steam
   console.log(JSON.stringify({ today, watched200: small, watched2000: large,
     ceiling: { calls: ceiling.reduce((sum, calls) => sum + calls, 0), peak: Math.max(...ceiling) }, watchedPerHour: WATCHED_PER_HOUR }));
 
-  // Without rules the same 200 apps wait up to 12 h; with rules every one is read within four.
   expect(today.watchedWithinFourHours).toBe(0);
   expect(small.watchedWithinFourHours).toBe(200);
-  // Past the hourly cap the newest rules are served first and the rest keep today's cadence.
   expect(large.watchedWithinFourHours).toBeGreaterThan(1_000);
   expect(large.worstGapHours).toBeLessThanOrEqual(12.5);
   for (const run of [small, large]) {

@@ -69,7 +69,6 @@ describe("per-store production ingest gate", () => {
   });
 
   it("answers a deliberately closed store with 403 ingest_disabled, never a 5xx, while an open store succeeds", async () => {
-    // Probing production with default-off stores must not trip the 5xx error-rate alert.
     const closed = { ...live, INGEST_STORES: "humble" };
     const refused = await ingest("gmg", { type: "due" }, closed);
     expect(refused).toEqual({ status: 403, body: { error: expect.objectContaining({ code: "ingest_disabled" }) } });

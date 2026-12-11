@@ -100,19 +100,16 @@ describe("Worker alerts", () => {
     expect(opened.pending[0].detail).toContain("Threshold 20 denials and 1% of HTTP invocations.");
     expect(opened.pending[0].detail).toContain("20 requests with unrecognised API keys");
     expect(opened.pending[0].detail).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
-    // One alert per incident: a still-breached poll is quiet, a quiet poll rearms.
     const sent = { ...opened, pending: [] };
     expect(evaluate(sent, "production", end + poll, withDenials(50, 2000)).pending).toEqual([]);
     const rearmed = evaluate(sent, "production", end + poll, withDenials(0, 2000));
     expect(titles(evaluate(rearmed, "production", end + 2 * poll, withDenials(30, 2000)))).toHaveLength(1);
-    // Three failed reads with the token set raise one monitor alert; a good read clears it.
     let failing = evaluate(empty, "production", end, { ...healthy, gateError: true });
     failing = evaluate(failing, "production", end, { ...healthy, gateError: true });
     expect(failing.pending).toEqual([]);
     failing = evaluate(failing, "production", end, { ...healthy, gateError: true });
     expect(titles(failing)).toEqual(["Game Data API production — gate denial monitor failing"]);
     expect(evaluate({ ...failing, pending: [] }, "production", end, healthy).gateFailures).toBe(0);
-    // No reading (no token, failed read) neither alerts nor rearms.
     expect(evaluate(sent, "production", end + poll, healthy).active["auth-gate"]).toBe(true);
     expect(titles(evaluate(empty, "production", end, healthy))).toEqual([]);
   });
@@ -286,7 +283,6 @@ describe("Worker alerts", () => {
   });
 });
 
-// Production D1 rows, from the 5-minute analytics buckets between Dec 3 18:15 and Dec 5 23:55 UTC.
 type Bucket = [string, number, number];
 const series = new Map((profile as Bucket[]).map(([time, read, written]) => [Date.parse(time), { read, written }]));
 const day = 86_400_000;
@@ -314,7 +310,6 @@ function d1Rows(rows: Map<number, { read: number; written: number }>, when: numb
 }
 
 type Alert = { id: string; title: string; detail: string };
-/** Polls the monitor every five minutes the way cron does, one analytics read per poll. */
 async function replay(rows: Map<number, { read: number; written: number }>, from: number, to: number, start = empty) {
   const base = { fetch: [], errors: [], backlog: [], lag: [], cron: [], ...idleSaleRows };
   const alerts: (Alert & { end: number })[] = [];
@@ -332,14 +327,11 @@ describe("D1 rows alert", () => {
   const written = <T extends Alert>(alerts: T[]) => alerts.filter(({ title }) => title.includes("rows written"));
 
   it("pages within 15 minutes of the Dec 4 21:25 UTC burst, once, naming the day and window", async () => {
-    // 2,239,540 rows were written in the 21:25 bucket. A poll reads a window that ends 5 to 10 minutes before it
-    // runs, so the alert lands in the first poll after the bucket is complete, 10 to 15 minutes after it starts.
     const { alerts } = await replay(series, at("2026-12-04T00:05:00Z"), at("2026-12-05T00:00:00Z"));
     const burst = alerts.filter(({ end }) => end >= at("2026-12-04T21:00:00Z"));
     expect(burst).toHaveLength(1);
     const [alert] = burst;
     expect(alert.title).toBe("Game Data API production — D1 rows written above the 7-day baseline");
-    // A poll whose window ends at `end` runs five minutes later, on the cron mark after that boundary.
     expect(alert.end + poll - at("2026-12-04T21:25:00Z")).toBeLessThanOrEqual(15 * 60_000);
     expect(alert.detail).toContain("in the 15 minutes before 2026-12-04T21:30:00.000Z (limit 500,000)");
     expect(alert.detail).toContain("The busiest five minutes of the last hour started 2026-12-04T21:25:00.000Z with 2,239,540.");
@@ -369,7 +361,6 @@ describe("D1 rows alert", () => {
     const check = d1Check("written", d1, at("2026-12-04T12:00:00Z"));
     expect(check.baseline).toBe(1_000_000);
     expect(check.baselineDays).toBe(3);
-    // 12 x 1,000,000 x 15/1440 = 125,000 is under the 500,000 floor; 12 x 1,000,000 x 60/1440 = 500,000 is under 1,000,000.
     expect(check.checks.map(({ limit }: { limit: number }) => limit)).toEqual([500_000, 1_000_000, 5_000_000]);
     const big = [...Array(3)].map((_, i) => steady(`2026-12-0${i + 1}`, 160_000_000));
     const scaled = d1Check("written", { five: noise(0), days: [...big, steady("2026-12-04", 1)] }, at("2026-12-04T12:00:00Z"));
@@ -392,7 +383,6 @@ describe("D1 rows alert", () => {
 
   it("pages once for a burst that spans several buckets and a UTC midnight, and again only for a new burst", () => {
     const poll1 = at("2026-12-04T23:40:00Z");
-    // 3 buckets of 800,000 rows starting 23:40 UTC, with the polls continuing past midnight.
     const rows = new Map<number, { read: number; written: number }>();
     for (let t = poll1 - 2 * day; t < poll1 + 4 * 60 * 60_000; t += poll) rows.set(t, { read: 0, written: 2_000 });
     for (let i = 0; i < 3; i += 1) rows.set(poll1 + i * poll, { read: 0, written: 800_000 });
@@ -419,8 +409,6 @@ describe("D1 rows alert", () => {
       pages.push(...state.pending.map(() => iso(when)));
       state = { ...state, pending: [] };
     }
-    // The first burst pages once (23:45, through midnight and after its 60-minute window drains); the second
-    // burst three hours later opens the 15-minute check again and pages once more.
     expect(pages).toEqual(["2026-12-04T23:45:00.000Z", "2026-12-05T02:45:00.000Z"]);
   });
 
@@ -438,11 +426,9 @@ describe("D1 rows alert", () => {
     it("folds the same burst growing into the 60-minute total and a still-open burst getting larger", () => {
       expect(paged.pending).toHaveLength(1);
       expect(paged.d1Alerts.written).toEqual({ open: ["15 minutes"], paged: first });
-      // 60-minute window now over 1,000,000: a small step of the same burst opens it without a page.
       const grown = quiet(sent, first + poll, 900_000, 900_000);
       expect(grown.pending).toEqual([]);
       expect(grown.d1Alerts.written.open).toContain("60 minutes");
-      // The burst keeps growing while its checks are open: the operator already has the page.
       const bigger = quiet({ ...grown, pending: [] }, first + 2 * poll, 6_000_000, 900_000);
       expect(bigger.pending).toEqual([]);
     });
@@ -520,9 +506,6 @@ describe("D1 rows alert", () => {
 
   it("pages the overloaded Dec 4 four times, never for rows read, and the 21:30 burst last", async () => {
     const { alerts } = await replay(series, at("2026-12-04T00:05:00Z"), at("2026-12-05T00:00:00Z"));
-    // Dec 4 ran at about 1,000,000 rows an hour, right at the 60-minute floor: that check opens at 03:55 and
-    // reopens at 11:40 and 15:00 after closing, and the 21:30 burst opens the 15-minute check. The day total
-    // crossing 5,000,000 at 11:35 does not page again on a day the metric already paged.
     expect(written(alerts).map(({ end }) => iso(end))).toEqual([
       "2026-12-04T03:55:00.000Z", "2026-12-04T11:40:00.000Z", "2026-12-04T15:00:00.000Z", "2026-12-04T21:30:00.000Z",
     ]);

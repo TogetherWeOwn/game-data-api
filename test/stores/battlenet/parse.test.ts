@@ -57,7 +57,7 @@ describe("Battle.net parse", () => {
   it("expands the home page into every family page", () => {
     const res = parseBattlenet(homeRequest("US"), homeUs);
     expect(res.offers).toEqual([]);
-    expect(res.next).toHaveLength(25); // 26 destinations minus /family/overwatch/items/<id>
+    expect(res.next).toHaveLength(25);
     expect(res.next.map((r) => r.url)).toContain("https://us.shop.battle.net/en-us/family/diablo-iv");
     expect(res.next.every((r) => !r.url.includes("/product/"))).toBe(true);
   });
@@ -85,8 +85,6 @@ describe("Battle.net parse", () => {
     });
     expect(byId["1831178"]!.kind).toBe("game");
     expect(byId["2027418"]!.kind).toBe("bundle");
-    // Multi-product Platinum card becomes a product-page request; gear link and
-    // in-game-currency (XFB) items are not offers.
     expect(res.next.map((r) => r.url)).toEqual(["https://us.shop.battle.net/en-us/product/diablo-iv-platinum"]);
     expect(res.parsed).toBe(res.seen);
   });
@@ -163,7 +161,6 @@ describe("Battle.net prices", () => {
     expect(priceFields({ currency: "USD", raw: -5 })).toBe("invalid");
     expect(priceFields({ currency: "KRW", raw: 99900.05 })).toBe("invalid");
     expect(priceFields({ currency: "USD", raw: 1e12 })).toBe("invalid");
-    // A stated percentage that contradicts the amounts.
     expect(priceFields({ currency: "USD", fullAmount: "$69.99", raw: 34.99, discountPercentage: 10 })).toBe("invalid");
   });
 

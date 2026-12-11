@@ -13,10 +13,6 @@ import product8093 from "../fixtures/wingamestore/product_8093.html?raw";
 import homePage from "../fixtures/wingamestore/home_page.html?raw";
 import specials from "../fixtures/wingamestore/specials_p1.html?raw";
 
-// Live pages read through page-read on the home line (Camoufox's rendered DOM) on 2026-12-03, cut
-// down: listing page 1 of every product (10 of its 100 entries) and of the Specials (6), five
-// product pages reduced to their structured data, title, price bar and countdown plus one related
-// product's price (which must be ignored), and the home page an unknown product lands on.
 const us = WINGAMESTORE_REGIONS[0];
 const detail = (id: string) => wingamestoreDetailEntry(id, us);
 
@@ -44,7 +40,6 @@ describe("wingamestore listing", () => {
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(10);
     expect(parsed.total).toBe(8626);
-    // Pages are chained: each page plans only the next one.
     expect(parsed.next).toEqual([wingamestorePageEntry(us, "full", 2)]);
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("6398")).toMatchObject({
@@ -55,17 +50,13 @@ describe("wingamestore listing", () => {
       meta: { title: "!nsane", slug: "nsane", kind: "game" },
     });
     expect(byId.get("8093")).toMatchObject({ finalMinor: 499, discountPercent: 90, meta: { title: ".hack//G.U. Last Recode" } });
-    // Later pages plan nothing more.
     const asPage = (page: number) => all.replaceAll('id="searchpage1-', `id="searchpage${page}-`);
     const page2 = parseWingamestoreListing(asPage(2), us, wingamestorePageEntry(us, "full", 2));
     expect(page2.next).toEqual([wingamestorePageEntry(us, "full", 3)]);
     expect(page2.total).toBeUndefined();
     expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
-    // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow("broken_wingamestore:wrong_page");
-    // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
     expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 88))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
-    // A listing that shrank mid-sweep: an empty later page ends the chain.
     const empty = all.replace(/<li id="searchpage[\s\S]*<\/ul>/, "</ul>");
     expect(parseWingamestoreListing(empty, us, wingamestorePageEntry(us, "full", 5))).toMatchObject({ offers: [], next: [] });
   });
@@ -125,7 +116,6 @@ describe("wingamestore product page", () => {
       discountPercent: 0,
       saleEndsAt: null,
     });
-    // A pre-order sells now.
     expect(parseWingamestoreProduct(product19260, us, detail("19260")).offers[0]).toMatchObject({
       status: "priced",
       initialMinor: 2999,
@@ -160,8 +150,6 @@ describe("wingamestore classify", () => {
     expect(classifyWingamestore(response(200, all))).toBe("ok");
     expect(classifyWingamestore(response(200, product8093))).toBe("ok");
     expect(classifyWingamestore(response(200, "<html><title>Just a moment...</title></html>"))).toBe("blocked");
-    // The browser followed an unknown product's redirect to the home page: a store answer, which the
-    // product parser rejects and the listing parser refuses.
     expect(classifyWingamestore(response(200, homePage))).toBe("ok");
     expect(parseWingamestoreProduct(homePage, us, detail("99999999")).rejected[0].reason).toBe("no product data on the page");
     expect(() => parseWingamestoreListing(homePage, us, wingamestorePageEntry(us, "hot", 1))).toThrow("broken_wingamestore:not_listing");
@@ -177,7 +165,6 @@ describe("wingamestore canary", () => {
   const reader = (pages: Record<string, string | null>) => async (entry: PlanEntry) => {
     const body = pages[entry.key];
     if (body === undefined) throw new Error(`unexpected read ${entry.key}`);
-    // What listing.ts's canary reader throws for a page classified empty.
     if (body === null) throw new FetchFailure(`canary_empty_${entry.key}`, false);
     return body;
   };
@@ -196,7 +183,6 @@ describe("wingamestore canary", () => {
   it("fails when the product page disagrees with the Specials", async () => {
     const ids = parseWingamestoreListing(specials, us, wingamestorePageEntry(us, "hot", 1)).offers.map((offer) => offer.productId);
     const pages: Record<string, string> = { "wingamestore:us:hot:p1": specials, "wingamestore:us:full:p1": all };
-    // Every sampled page is 18719's full-price page: not the listed product.
     for (const id of ids) pages[`wingamestore:us:product:${id}`] = product18719;
     const result = await wingamestoreCanary(reader(pages), 0);
     expect(result.failures.at(-1)).toMatch(/^no product page validated \(.*page is product "18719"/);

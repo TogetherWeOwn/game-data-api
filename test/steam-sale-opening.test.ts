@@ -19,7 +19,6 @@ function message(region: string, productIds = appIds, bucket = STEAM_OPENING_BUC
 }
 
 beforeAll(migrate);
-// Restores console spies even when an assertion fails before the test reaches its cleanup.
 afterEach(() => vi.restoreAllMocks());
 
 beforeEach(async () => {
@@ -62,7 +61,6 @@ it("adds just four tracked app-market checks at 18:07 UTC even when the cron is 
 
 it("queues through a back-off for the consumer to wait out, honors a closed canary, releases a failed queue lease, and uses tracked IDs only", async () => {
   const { scheduledEnv, sent } = captureQueue();
-  // A normal Steam job blocked one millisecond before the slot: normal sweeps pause, the opening still queues.
   await recordBlock(env.DB, "steam", "fixture back-off", slot - 1);
   await runScheduler(scheduledEnv, slot);
   expect(sent).toEqual([message("us"), message("gb")]);
@@ -149,7 +147,6 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       expect((await normal).changes).toBe(0);
     }
 
-    // A 503 records the standard 15-minute block; the opening job retries once just after it ends.
     const failure = await consume(message("gb"), async () => new Response(null, { status: 503 }));
     expect(failure.ack).not.toHaveBeenCalled();
     expect(failure.retry).toHaveBeenCalledOnce();
@@ -197,7 +194,6 @@ it("keeps consumer guards on for opening jobs and leaves a completely failed Ste
   const backedOff = await consume(message("gb"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
   expect(backedOff.retry).toHaveBeenCalledOnce();
-  // A second block pushes the back-off past the 18:30 deadline: the recorded block stands and the job acks.
   await recordBlock(env.DB, "steam", "fixture second block", slot);
   const late = await consume(message("gb"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
@@ -219,6 +215,5 @@ it("still blocks an opening read with no priced app, even when one entry parses 
   expect(fetcher).toHaveBeenCalledOnce();
   const health = await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'steam'").first();
   expect(health).toEqual({ state: "blocked", last_signal: "parse_rate_1_of_2" });
-  // The 15-minute back-off ends by 18:22, so the job retries rather than acking.
   expect(ack).not.toHaveBeenCalled();
 });

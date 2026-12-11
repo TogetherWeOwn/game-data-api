@@ -9,8 +9,6 @@ import { WINGAMESTORE_REGIONS, wingamestoreDetailEntry, wingamestorePageEntry } 
 import all from "../fixtures/wingamestore/all_p1.html?raw";
 import product8093 from "../fixtures/wingamestore/product_8093.html?raw";
 
-// The engine side of a signal-only store: the listing writes no price, a product page does, and a
-// product page commits only while no newer read of its product is recorded.
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const region = WINGAMESTORE_REGIONS[0];
 const page1 = wingamestorePageEntry(region, "full", 1);
@@ -72,10 +70,8 @@ describe("wingamestore over the listing engine", () => {
         bodyHash: "h",
         fetchedAt: t0 + 60_000,
       });
-    // Asked for before the newest recorded read: overtaken, so nothing is written.
     expect((await write(t0 + 5)).changes).toBe(0);
     expect(await current("8093")).toBeNull();
-    // Asked for after it: written.
     expect((await write(t0 + 20)).changes).toBe(1);
     expect((await current("8093"))?.final_minor).toBe(499);
   });

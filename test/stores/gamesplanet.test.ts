@@ -18,7 +18,6 @@ function priced(result: ListingParse, productId: string): PricedOffer {
   return offer as PricedOffer;
 }
 
-/** A feed of `count` plain products, priced 9.99 (struck 11.99) unless `bad` says otherwise. */
 function syntheticFeed(count: number, idOffset = 0, bad = 0): string {
   const products = Array.from({ length: count }, (_, index) => {
     const price = index < bad ? "n/a" : "9.99";
@@ -62,7 +61,6 @@ describe("gamesplanet feed", () => {
   });
 
   it("marks products the storefront's country may not buy as unavailable", () => {
-    // Whitelist without US, and a blacklist naming US.
     expect(us.offers.find((offer) => offer.productId === "8742-1")?.status).toBe("unavailable");
     expect(us.offers.find((offer) => offer.productId === "6167-1")?.status).toBe("unavailable");
     const de = parseGamesplanetFeed(feed.replace("<country_whitelist>BY,JP,RU,VN</country_whitelist>", "<country_whitelist>BY,DE,JP</country_whitelist>"), region("de"));
@@ -132,7 +130,6 @@ describe("gamesplanet plan and adapter", () => {
   });
 
   it("rejects the whole feed when a product's own fields do not nest", () => {
-    // Losing only </country_blacklist> must not read as "no blacklist" and publish a blocked price.
     const lost = feed.replace(/(<uid>6167-1<\/uid>[\s\S]*?<country_blacklist>[^<]*)<\/country_blacklist>/, "$1");
     expect(lost).not.toBe(feed);
     expect(parseGamesplanetFeed(lost, region("us"))).toEqual({ offers: [], rejected: [{ productId: "feed", reason: "incomplete_feed" }] });

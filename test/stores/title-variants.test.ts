@@ -30,7 +30,6 @@ describe("store title variants", () => {
       "edition_base:wintermoor tactics club",
     ]);
     expect(names("Wintermoor Tactics Club: Wintermost Edition")).toEqual(["cleaned:wintermoor tactics club - wintermost edition"]);
-    // "Standard" names no edition worth stripping on its own: the title is the game.
     expect(names("Orbital Bullet", "Standard Edition")).toEqual([]);
   });
 
@@ -57,7 +56,6 @@ describe("store title variants", () => {
     const bases = (title: string, edition: string) => names(title, edition).filter((name) => name.startsWith("edition_base:"));
     expect(bases("World of Warcraft: Midnight Heroic Edition", "Midnight Heroic Edition")).toEqual([]);
     expect(bases("World of Warcraft: Dragonflight Epic Edition", "Dragonflight Epic Edition")).toEqual([]);
-    // Only the edition words go: the base is the remake itself, never the original.
     expect(bases("Final Fantasy VII Remake Intergrade Deluxe Edition", "Remake Intergrade Deluxe Edition"))
       .toEqual(["edition_base:final fantasy vii remake intergrade"]);
   });

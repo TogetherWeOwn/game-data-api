@@ -1,7 +1,3 @@
-// Opening-day budget replay for the Steam Winter Sale on local D1 (Miniflare): 10,000 tracked apps in
-// six regions, the deployed schedule with and without the confirmed Steamworks start. Each hourly
-// tick runs the real planners, then every queued message through refreshBucket against a fake
-// storefront. Queue timing is modelled from the two consumers that read sequentially.
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { bucketOf, HOUR_MS } from "../src/prices/engine";
@@ -22,11 +18,9 @@ const FIRST_TICK = START - 6 * HOUR_MS + 7 * 60_000;
 const TICKS = 24;
 const APPS = Array.from({ length: 10_000 }, (_, index) => String(10_000 + index * 7));
 const REGIONS = steamAdapter.regions.map((region) => region.code);
-/** Conservative queue model: one storefront read, then the message's D1 and R2 bookkeeping. */
 const CALL_MS = 2_000;
 const MESSAGE_MS = 500;
 const CONSUMERS = 2;
-/** The opening may add at most one round of the two 40-message consumers to any slot. */
 const SLOT_EXTRA_MESSAGES = 2 * 40;
 
 const onSale = (id: string) => bucketOf(`sale:${id}`) % 10 < 7;
@@ -35,10 +29,8 @@ async function reset() {
   await env.DB.batch([
     ...["price_check", "price_current", "game_price_snapshot", "price_history_minimum", "price_refresh_day", "job_lease", "global_app"]
       .map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
-    // Global ranks for the top 6,000; the rest fall back to the manifest order.
     env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i < 5999)
       INSERT INTO global_app (appid, sampled_at, peak_24h) SELECT 10000 + i * 7, ?1, 100000 - i FROM n`).bind(FIRST_TICK),
-    // Every app was confirmed at full price before the day.
     env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i < 9999),
       r(region, currency) AS (VALUES ('us','USD'),('gb','GBP'),('de','EUR'),('jp','JPY'),('br','BRL'),('ca','CAD'))
       INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
@@ -60,7 +52,6 @@ interface Slot {
   drainMinutes: number;
 }
 
-/** Both runs keep the confirmed event (and its sale minimums); the baseline only skips the opening planner. */
 async function replay(withOpening: boolean) {
   await reset();
   const manifest = { store: "steam", generatedAt: FIRST_TICK, firstGeneratedAt: FIRST_TICK, productIds: APPS, sources: [] };
@@ -102,7 +93,6 @@ async function replay(withOpening: boolean) {
   return { slots, checked };
 }
 
-/** Hours from the confirmed start until every app of the cohort has a post-opening check in every region. */
 function coverageHours(checked: Map<string, number>, cohort: readonly string[]): number {
   let latest = START;
   for (const id of cohort) {
@@ -111,10 +101,6 @@ function coverageHours(checked: Map<string, number>, cohort: readonly string[]):
   return (latest - START) / HOUR_MS;
 }
 
-/**
- * The Steam call budget is the deployed schedule's own ceiling: every tracked app on sale, so every
- * app is HOT (docs/stores.md). Planned storefront reads per hour, without the opening.
- */
 async function allHotCeiling(): Promise<number[]> {
   await env.DB.prepare("UPDATE price_current SET final_minor = 1000, discount_percent = 50 WHERE store = 'steam'").run();
   const manifest = { store: "steam", generatedAt: FIRST_TICK, firstGeneratedAt: FIRST_TICK, productIds: APPS, sources: [] };
@@ -140,7 +126,6 @@ it.runIf(env.STEAM_OPENING_REPLAY === "on")("refreshes the top 500 within two ho
   const openingHot = coverageHours(opening.checked, hot);
   const openingWarm = coverageHours(opening.checked, warm);
 
-  // A product read since the opening shows the official post-opening price through the read path.
   const sample = [hot[0], hot[HOT_PRODUCTS - 1], warm[WARM_PRODUCTS - 1]];
   const read = await readCurrentPrices(env, steamAdapter, sample, ["us", "gb"], START + 6 * HOUR_MS);
   for (const id of sample) {

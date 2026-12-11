@@ -18,7 +18,6 @@ function pricesEntry(): PlanEntry {
 describe("muve listing", () => {
   it("plans the other pages and one price read for the page's skus", () => {
     const parsed = parseMuveListing(JSON.stringify(page1), de, muveListingEntry(de), 1);
-    // Shown without a final price: not sold in Germany.
     expect(parsed.offers).toEqual([{ productId: "6080", status: "unavailable", meta: { title: "Hunter’s Trophy 2 Australia", slug: page1.data[5].url_key } }]);
     expect(parsed.rejected).toEqual([]);
     expect(parsed.listed).toBe(2309);
@@ -91,7 +90,6 @@ describe("muve canary", () => {
   it("checks each price against the final price its listing item shows", async () => {
     const result = await muveCanary(reads(), SALE_ENDS - 1);
     expect(result.storeCalls).toBe(2);
-    // The trimmed fixture holds 5 priced products, under the live floor.
     expect(result.failures).toEqual(["only 5 priced products on page 1", "only 5 products comparable with their listing price"]);
     const off = { ...prices, data: prices.data.map((record, n) => (n === 2 ? { ...record, price: "11.90" } : record)) };
     expect((await muveCanary(reads(off), SALE_ENDS - 1)).failures).toContain("1 disagree, e.g. 2274328: listed 1290, priced 1190");

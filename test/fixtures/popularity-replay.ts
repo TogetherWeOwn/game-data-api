@@ -6,7 +6,6 @@ import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
 
 type Entries = Parameters<typeof storePopularity>[3];
 
-// Baseline statements from the pre-migration writer and blend reader.
 function storeLegacy(db: D1Database, type: number, now: number, entries: Entries) {
   const rows = JSON.stringify(entries.map((entry, index) => ({ ...entry, rank: index + 1 })));
   return db.batch([
@@ -48,12 +47,10 @@ async function seed(db: D1Database) {
     db.prepare("INSERT INTO global_app (appid, peak_24h, sampled_at) VALUES (42, 100, ?)").bind(start),
   ]);
   for (const type of types) await storeLegacy(db, type, start, entries);
-  // Mixed legacy timestamps must continue using their individual inclusive cutoffs.
   await db.prepare("UPDATE global_igdb_popularity SET updated_at = ? WHERE popularity_type = 4 AND igdb_id = 1")
     .bind(start - 3 * DAY_MS - 1).run();
 }
 
-/** Reusable on Miniflare and on two isolated hosted D1 databases. Only synthetic inputs. */
 export async function replayPopularity(before: D1Database, after: D1Database, migrate: () => Promise<void>) {
   await Promise.all([seed(before), seed(after)]);
   await migrate();
@@ -108,7 +105,6 @@ export async function replayPopularity(before: D1Database, after: D1Database, mi
   assert.equal((await save("rank and value changes", 1, changedAt, changed)).after.written, 4);
   assert.equal((await save("missing and new entry", 2, changedAt, [...entries.slice(0, -1), { igdb_id: 501, value: 1 }])).after.written, 3);
   assert.equal((await save("empty", 3, changedAt, [])).after.written, 501);
-  // The fourth fetch fails and leaves its previous data and cutoff in place.
   await compare("changed, missing, empty and failed", changedAt);
   assert.equal(await after.prepare("SELECT fetched_at FROM global_igdb_popularity_freshness WHERE popularity_type = 4")
     .first("fetched_at"), unchangedAt);
@@ -123,7 +119,6 @@ export async function replayPopularity(before: D1Database, after: D1Database, mi
   assert(!(await compare("one millisecond past cutoff", cutoff + 1, false)).some(({ popularity_type }) => popularity_type === 4));
   await compare("expired source", cutoff + HOUR_MS);
 
-  // Rehearse restoring the legacy reader's per-row timestamps before reverting the Worker.
   await after.prepare(`
     UPDATE global_igdb_popularity AS p SET updated_at = f.fetched_at
     FROM global_igdb_popularity_freshness AS f

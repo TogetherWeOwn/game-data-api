@@ -12,7 +12,6 @@ import { xboxAdapter } from "../../src/stores/xbox/adapter";
 import { emeraldBrowseEntry, xboxMarket } from "../../src/stores/xbox/plan";
 
 const US = xboxMarket({ code: "us" });
-// Before the fixtures' sale ends (2026-12-03 09:59:59Z).
 const T = Date.UTC(2026, 11, 2, 20);
 
 beforeAll(async () => {
@@ -76,7 +75,6 @@ describe("Xbox on the engine", () => {
       { path: "/v1/games/prices", init: { method: "POST", body: JSON.stringify({ ids: [gameId], region: "us" }) },
         expected: (offer: object, lowest: object | null) => ({ items: [{ id: gameId, prices: gamePrices(offer, lowest) }] }) },
     ];
-    // A separate DB wrapper bypasses the isolate cache but can read the same edge entry.
     const otherIsolate = { ...env, DB: new Proxy(env.DB, {
       get(target, property) {
         const value = Reflect.get(target, property, target);

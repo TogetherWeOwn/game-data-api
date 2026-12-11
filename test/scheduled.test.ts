@@ -182,7 +182,6 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     sampled: 0, opened: [], closed: [], d1_rows_read: expect.any(Number), d1_rows_written: 0,
   });
   expect(JSON.stringify(summary)).not.toContain("prune failed");
-  // A rejected job says why in a fixed class; a job that fulfilled carries none.
   expect(summary.jobs.find(({ name }: { name: string }) => name === "signup_prune")).toMatchObject({ error_class: "other" });
   expect(summary.jobs.filter(({ outcome }: { outcome: string }) => outcome === "fulfilled")
     .some((job: object) => "error_class" in job)).toBe(false);
@@ -221,7 +220,6 @@ it("classifies every rejected hourly job, including a failed store schedule, and
   const [summary] = calls.map((entry) => entry as { event?: string; jobs: { name: string; outcome: string; error_class?: string }[] })
     .filter((entry) => entry?.event === "cron_summary");
   const rejected = summary.jobs.filter(({ outcome }) => outcome === "rejected").map(({ name, error_class }) => [name, error_class]);
-  // The prices job aggregates the store failures; its class is that of the first one (the busy D1).
   expect(rejected).toEqual([["prices", "d1_busy"], ["signup_prune", "r2"]]);
   expect(calls.some((entry) => (entry as { event?: string })?.event === "price_schedule_failed")).toBe(true);
   // An Error stringifies to {}: spell out its message and cause so a logged one cannot hide.

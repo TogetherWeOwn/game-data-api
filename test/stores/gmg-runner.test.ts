@@ -54,7 +54,6 @@ const serve =
   async () =>
     new Response(body, { status });
 
-/** The slice with Castlevania's index price lowered by a dollar. */
 function sliceWithCastlevaniaAt(drp: number): string {
   const changed = structuredClone(us);
   const hit = changed.hits.find((candidate) => candidate.Url === `/games/${CASTLEVANIA}/`)!;
@@ -118,7 +117,6 @@ describe("gmg signal-only sweeps", () => {
       .first();
     expect(row).toMatchObject({ status: "priced", final_minor: 2249, initial_minor: 2999, source_route: "scrape" });
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 60_000);
-    // A product page writes no check row: the store keeps one row per index slice.
     const pageRows = await env.DB.prepare("SELECT check_key FROM price_check WHERE store = 'gmg' ORDER BY check_key").all<{ check_key: string }>();
     expect(pageRows.results.map((r) => r.check_key)).toEqual(["gmg:us:ids:58000-60000"]);
 
@@ -128,12 +126,10 @@ describe("gmg signal-only sweeps", () => {
 
     const changedAt = t0 + 12 * HOUR_MS;
     const changed = await refreshListingEntry(env, gmgAdapter, listing(changedAt), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt);
-    // A changed product goes before every never-read one, and is no longer confirmed by the index.
     expect(changed.details[0].key).toBe(gmgDetailEntry(CASTLEVANIA, region).key);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
     const stillListed = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'gmg' AND product_id = ?").bind(CASTLEVANIA).first<number>("final_minor");
     expect(stillListed).toBe(2249);
-    // A page read from before the index changed does not validate the new entry.
     expect((await signal(CASTLEVANIA))?.signal_since).toBe(changedAt);
   });
 
@@ -195,7 +191,6 @@ describe("gmg signal-only sweeps", () => {
     await refreshListingEntry(env, gmgAdapter, listing(old), serve(sliceBody), () => old);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
 
-    // A fresh read whose stored sale has since ended: read first, and not confirmed.
     await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, old), serve(castlevaniaPage), () => old + 1000);
     await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gmg' AND product_id = ?2").bind(old + HOUR_MS, CASTLEVANIA).run();
     const ended = await refreshListingEntry(env, gmgAdapter, listing(old + 6 * HOUR_MS), serve(sliceBody), () => old + 6 * HOUR_MS);
@@ -204,7 +199,6 @@ describe("gmg signal-only sweeps", () => {
   });
 
   it("leaves a product pending without backing off the store when its page is gone or does not validate, and asks again later", async () => {
-    // A slice of Castlevania alone, so no never-read product competes for the budget.
     const alone = JSON.stringify({ ...us, hits: us.hits.filter((hit) => hit.Url === `/games/${CASTLEVANIA}/`), nbHits: 1 });
     const key = gmgDetailEntry(CASTLEVANIA, region).key;
     const first = await refreshListingEntry(env, gmgAdapter, listing(t0), serve(alone), () => t0);
@@ -215,11 +209,9 @@ describe("gmg signal-only sweeps", () => {
     expect(elsewhere).toMatchObject({ result: "unchanged", rejected: 1 });
     expect(isBackingOff(await getStoreHealth(env.DB, "gmg"), t0 + 3000)).toBe(false);
     expect(await signal(CASTLEVANIA)).toMatchObject({ read_at: null, attempts: 1 });
-    // No check row per product, not even for a failure (the stale-region alert reads them all).
     const rows = await env.DB.prepare("SELECT check_key FROM price_check WHERE store = 'gmg'").all<{ check_key: string }>();
     expect(rows.results.map((row) => row.check_key)).toEqual([sliceEntry.key]);
 
-    // Asked once: it waits a day, then two after the second ask, whatever became of the reads.
     const at = (ms: number) => refreshListingEntry(env, gmgAdapter, listing(t0 + ms), serve(alone), () => t0 + ms);
     expect((await at(6 * HOUR_MS)).details).toEqual([]);
     expect((await at(DAY_MS + HOUR_MS)).details.map((entry) => entry.key)).toEqual([key]);
@@ -230,7 +222,6 @@ describe("gmg signal-only sweeps", () => {
   it("keeps a third of a page's reads for never-read products while products due again fill the rest", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     const offers = parseGmgSlice(sliceBody, region, sliceEntry).offers;
-    // Half the slice was read a long time ago (due again), half never.
     const read = offers.slice(0, Math.ceil(offers.length / 2)).map((offer) => offer.productId);
     await env.DB.prepare(
       "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL WHERE store = 'gmg' AND product_id IN (SELECT value FROM json_each(?2))",
@@ -249,14 +240,12 @@ describe("gmg signal-only sweeps", () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     const changedAt = t0 + 6 * HOUR_MS;
     await refreshListingEntry(env, gmgAdapter, listing(changedAt), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt);
-    // Asked for at t0 (the previous sweep), relayed after the change.
     const slow = { ...detail(CASTLEVANIA, t0), requestedAt: t0 + 1000 };
     await refreshListingEntry(env, gmgAdapter, slow, serve(castlevaniaPage), () => changedAt + 1000);
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 1000);
     const next = await refreshListingEntry(env, gmgAdapter, listing(changedAt + 6 * HOUR_MS), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt + 6 * HOUR_MS);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
     expect(next.details[0].key).toBe(gmgDetailEntry(CASTLEVANIA, region).key);
-    // And an older read relayed after a newer one was accepted writes nothing.
     await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + 2 * HOUR_MS }, serve(castlevaniaPage), () => changedAt + 3 * HOUR_MS);
     const stale = await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + HOUR_MS }, serve(castlevaniaPage.replace(/"Price": 22\.49/g, '"Price": 9.99')), () => changedAt + 4 * HOUR_MS);
     expect(stale).toMatchObject({ result: "unchanged", changes: 0 });
@@ -272,11 +261,9 @@ describe("gmg signal-only sweeps", () => {
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(t0 + 6 * HOUR_MS);
     const goneAt = t0 + DAY_MS + 2 * HOUR_MS;
     await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt }, serve("<html>Not found</html>", 404), () => goneAt + 1000);
-    // The index still lists it unchanged, but no longer confirms the old page price.
     const next = await refreshListingEntry(env, gmgAdapter, listing(goneAt + 6 * HOUR_MS), serve(sliceBody), () => goneAt + 6 * HOUR_MS);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
     expect(next.details.map((entry) => entry.key)).toContain(gmgDetailEntry(CASTLEVANIA, region).key);
-    // A later read that shows the product validates it again.
     await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt + 7 * HOUR_MS }, serve(castlevaniaPage), () => goneAt + 7 * HOUR_MS);
     await refreshListingEntry(env, gmgAdapter, listing(goneAt + 12 * HOUR_MS), serve(sliceBody), () => goneAt + 12 * HOUR_MS);
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(goneAt + 12 * HOUR_MS);
@@ -328,7 +315,6 @@ async function ingest(body: unknown, direct: EntryFetcher, at = t0) {
 type Issued = { ticket: string; entry: { key: string; url: string }; direct?: true };
 
 describe("gmg through the home-line collector", () => {
-  /** The Worker's own index reads: the canary slice answers, any other slice is empty. */
   const indexReads: string[] = [];
   const direct: EntryFetcher = async (entry) => {
     indexReads.push(entry.key);
@@ -361,7 +347,6 @@ describe("gmg through the home-line collector", () => {
     expect(pages.every((page) => page.direct === true)).toBe(true);
 
     const slicePage = pages.find((page) => page.entry.key === sliceEntry.key)!;
-    // A collector copy of an index page is never used: the Worker reads it.
     const relayed = await ingest({ type: "page", ticket: slicePage.ticket, status: 200, body: '{"hits":[]}' }, direct);
     expect(relayed.status).toBe(200);
     expect(indexReads).toContain(sliceEntry.key);

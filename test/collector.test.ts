@@ -105,7 +105,6 @@ describe("collector: read hosts", () => {
     expect(allowedHost("http://store.epicgames.com/graphql", hosts)).toBeNull();
     expect(allowedHost("https://evil.example/graphql", hosts)).toBeNull();
     expect(allowedHost("-rf", hosts)).toBeNull();
-    // Another service on the store's hostname, or credentials in the URL.
     expect(allowedHost("https://store.epicgames.com:8443/graphql", hosts)).toBeNull();
     expect(allowedHost("https://user:pw@store.epicgames.com/graphql", hosts)).toBeNull();
     expect(allowedHost("https://store.epicgames.com:443/graphql", hosts)).toBe("store.epicgames.com");
@@ -114,7 +113,6 @@ describe("collector: read hosts", () => {
 
 describe("collector: redirects off the store's hosts", () => {
   const hosts = ["www.nuuvem.com"];
-  // What a page-read run prints for a read that a redirect (HTTP or script) took to `final`.
   const stub = (final: string) => ({
     stdout: "<html><body>somewhere else</body></html>",
     stderr: `[page-read] ok tier=home status=200 cached=False changed=True tried=home+ final=${final}\n`,
@@ -163,11 +161,9 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, "<html><head></head><body class=x>ok</body></html>", stderr, hosts).problem).toBeNull();
     // A complete document whose <body> tag is omitted still has content after its head.
     expect(storeAnswer(false, "<!doctype html><html><head><title>x</title></head><main>ok</main></html>", stderr, hosts).problem).toBeNull();
-    // A cut-off document is judged by where it ends, not by tag-like text inside a script.
     const scripted = '<html><head><script>document.write("<body class=x>")</script></head></html>';
     expect(storeAnswer(false, scripted, stderr, hosts).problem).toBe("truncated_document");
     expect(storeAnswer(false, "<!doctype html><!-- build --><html><head><title>Deals</title></head></html>", stderr, hosts).problem).toBe("truncated_document");
-    // JSON (unwrapped from the viewer) and fragments are not documents.
     expect(storeAnswer(false, '<html><head></head><body><pre>{"a":1}</pre></body></html>', stderr, hosts).answer).toEqual({ status: 200, body: '{"a":1}' });
   });
 
@@ -196,7 +192,6 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(true, "", offsite, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
     const own = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/gone :: home: HTTP 404";
     expect(storeAnswer(true, "", own, hosts)).toEqual({ answer: { status: 404, body: "" }, problem: null });
-    // Verdict text after " :: " is never read as page-read's final URL.
     const spoof = "[page-read] FAILED tier=- status=0 tried=home- final=https://evil.example/ :: home: HTTP 404 final=https://www.nuuvem.com/";
     expect(storeAnswer(true, "", spoof, hosts).problem).toBe("offsite_redirect");
   });
@@ -204,7 +199,6 @@ describe("collector: redirects off the store's hosts", () => {
   it("relays page-read's verdict on a failed read only for a document it reached on the store", () => {
     const blocked = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/x :: home: blocked (HTTP 429)";
     expect(storeAnswer(true, "", blocked, hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
-    // No document: an error's diagnostics never become the store's status.
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/x :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: null, problem: "no_answer" });

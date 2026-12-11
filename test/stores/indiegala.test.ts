@@ -73,7 +73,6 @@ describe("indiegala feed", () => {
   it("marks products this region may not buy or that are out of stock here as unavailable", () => {
     const status = (result: ListingParse, id: string) => result.offers.find((offer) => offer.productId === id)?.status;
     expect(status(parse("us"), "00012_epic")).toBe("unavailable");
-    // EMBR: available and allowed in the US, but no regional stock anywhere.
     expect(status(parse("us"), "1062830")).toBe("unavailable");
     // Country lists mix in lower-case codes.
     const lower = page.replace("<notAvailableRegions>None</notAvailableRegions>", "<notAvailableRegions>us</notAvailableRegions>");
@@ -110,7 +109,6 @@ describe("indiegala feed", () => {
     const reason = (body: string, pageNo = 1) => parse("us", NOW, body, pageNo).rejected;
     const whole = (why: string, pageNo = 1) => [{ productId: `indiegala:us:page:${pageNo}`, reason: why }];
     expect(reason(page.replace(/<totalPages>[0-9]+<\/totalPages>/, ""))).toEqual(whole("no_header"));
-    // Header numbers inside an item never stand in for the channel's.
     const moved = page.replace("<currentPage>1</currentPage>", "").replace("<title>EMBR</title>", "<title>EMBR</title><currentPage>1</currentPage>");
     expect(reason(moved)).toEqual(whole("no_header"));
     expect(reason(page.replace("<totalGames>8<", "<totalGames>9411<"))).toEqual(whole("no_header"));

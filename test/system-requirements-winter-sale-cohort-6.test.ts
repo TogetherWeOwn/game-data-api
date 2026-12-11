@@ -13,7 +13,6 @@ const appIds = [
   "637090", "718850", "729040", "882100", "1286680",
   "1577120", "1867240", "2272360", "2300320", "2385530",
 ];
-// Apps owned by other requirements cohorts that can land before this one.
 const parallelCohortAppIds = [
   "8870", "200510", "255710", "360430", "368260", "457140", "1030830", "1030840", "1091500", "1203620", "2456740",
 ];
@@ -93,7 +92,6 @@ it("keeps publisher-stated edition scope and records no unstated video memory", 
   for (const app of appIds.filter((id) => id !== "729040")) {
     expect(winterSaleCohort6Profiles[app].every(({ edition }) => edition === "Base game"), app).toBe(true);
   }
-  // Dawn of War IV states video memory only as a lower bound, and BATTLETECH's single parenthetical is ambiguous.
   for (const app of ["2272360", "637090"]) {
     expect(winterSaleCohort6Profiles[app].map(({ gpu_vram }) => gpu_vram)).toEqual([undefined, undefined]);
   }

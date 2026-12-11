@@ -102,16 +102,12 @@ describe("nuuvem cards", () => {
     const parsed = parseCards(segaUs, us);
     expect(parsed.offers).toEqual([expect.objectContaining({ productId: "56c611bff372802d5f007905", status: "unavailable" })]);
     expect(parseCards(promo, us).rejected[0]).toEqual({ productId: "563ba53769702d0c6b004c3d", reason: "currency_mismatch" });
-    // Whole units that disagree with the minor-unit amount.
     const broken = promo.replace("&quot;iv&quot;:8,", "&quot;iv&quot;:9,");
     expect(parseCards(broken, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "unreadable_price" }]);
-    // A base price that does not read is a broken card, not a full price.
     const badBase = promo.replace('data-base-price="{', 'data-base-price="x{');
     expect(parseCards(badBase, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "unreadable_price" }]);
-    // A sale price (it ends) without its base price would erase the sale's end: rejected.
     const noBase = promo.replace(/ data-base-price="[^"]*"/, "");
     expect(parseCards(noBase, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "sale_without_base_price" }]);
-    // A malformed id is logged as a fixed placeholder, never the store's text.
     const badId = promo.replace('data-product-id="563ba53769702d0c6b004c3d"', 'data-product-id="<script>x</script>"');
     expect(parseCards(badId, br).rejected).toEqual([{ productId: "?", reason: "bad_id" }]);
   });

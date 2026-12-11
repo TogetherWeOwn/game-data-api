@@ -123,7 +123,6 @@ async function runExample(key: string, workerEnv = env, args: string[] = []) {
     expect(input).toBe(workerEnv.KEY_ENV === "live" ? `${PUBLIC_API_ORIGIN}/mcp` : "https://game-data-api-staging.5150.workers.dev/mcp");
     return worker.fetch(new Request(input, init), fixture, createExecutionContext());
   };
-  // Run the exact code shown in the docs against the real Worker and test bindings.
   const run = new Function("process", "fetch", "console", `return (async () => {\n${firstOfferExample}\n})();`);
   await run(process, fetcher, {
     log: (line: string) => output.push(line),

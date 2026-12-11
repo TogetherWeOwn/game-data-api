@@ -191,7 +191,6 @@ it("keeps an issued download intact when publishing a multipart replacement", as
     SELECT 'gamesporium', printf('%0255d', n), ? FROM seq
   `).bind(GAME).run();
 
-  // Advance the clock of the builder only. The existing paid URL is still live.
   const result = await buildExport(env, "mappings", Date.now() + DAY_MS);
   expect(result).toMatchObject({ result: "published", rows: 28006 });
   const replacement = await link("mappings");

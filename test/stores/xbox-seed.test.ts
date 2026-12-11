@@ -23,7 +23,6 @@ function gzip(text: string): ReadableStream<Uint8Array> {
   return new Response(bytes).body!.pipeThrough(new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
 }
 
-/** A sitemap with `count` synthetic product pages (ids 9N0000000000 upward). */
 function bigSitemap(count: number): string {
   const urls = Array.from({ length: count }, (_, i) => {
     const id = `9n${i.toString(36).padStart(10, "0")}`;
@@ -92,7 +91,6 @@ describe("Xbox seed", () => {
     expect(manifest.productIds).toContain("9MV3MNP9K5VD");
     expect(manifest.sources).toEqual([
       { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz", pages: 1, added: half + 3 },
-      // Shard 1 repeats shard 0's synthetic ids, so it adds only the ones after them.
       { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz", pages: 1, added: half },
     ]);
     expect(await env.DATA.head("manifests/xbox/2026-12-03.json")).not.toBeNull();
@@ -135,7 +133,6 @@ describe("Xbox seed", () => {
         () => Date.UTC(2026, 11, day),
       );
     expect(await seed(13_000, 6)).toMatchObject({ result: "done", products: 13_003 });
-    // 10,503 is above the floor but under 90% of 13,003.
     expect(await seed(10_500, 7)).toMatchObject({ result: "failed", signal: "shrunk" });
     expect(await env.DATA.head("manifests/xbox/2026-12-07.json")).toBeNull();
   });
@@ -153,7 +150,6 @@ describe("Xbox seed", () => {
   });
 
   it("holds back a list when the index stops naming a shard the previous list came from", async () => {
-    // The published list names shards 0 and 1; an index naming only shard 0 is unexplained.
     const onlyFirst = indexXml.replace(/<sitemap>\s*<loc>https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-1[\s\S]*?<\/sitemap>/, "");
     const result = await seedXboxFromSitemaps(
       env,

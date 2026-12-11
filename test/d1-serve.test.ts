@@ -14,7 +14,6 @@ const meta = (primary: boolean | undefined, region = "ENAM") => ({
   served_by_primary: primary, served_by_region: region, served_by_colo: "IAD",
 });
 
-/** A reader whose statements return the given rows and serving metadata. */
 function fakeReader(servedBy: (boolean | undefined)[], rows: Record<string, unknown>[] = [{ id: "a", n: 1 }]) {
   const batches: unknown[][] = [];
   let calls = 0;
@@ -64,7 +63,6 @@ describe("D1 serve observer", () => {
     const results = await db.batch(statements);
     expect(results).toHaveLength(2);
     expect(summary()).toEqual({ reads: 4, replicaReads: 3, primary: false, region: "ENAM", colo: "IAD" });
-    // The underlying batch receives the real statements, not the observing wrappers.
     expect(batches).toHaveLength(1);
     for (const statement of batches[0] as { target?: unknown }[]) expect(statement.target).toBeUndefined();
   });

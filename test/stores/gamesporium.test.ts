@@ -24,7 +24,6 @@ describe("gamesporium products page", () => {
       meta: { title: "Edge of Memories - Deluxe Edition", slug: "edge-of-memories-deluxe-edition", kind: "game" },
     });
     expect(parsed.offers.find((offer) => offer.productId === "the-tenants")).toMatchObject({ initialMinor: 1868, finalMinor: 1868, saleEndsAt: null });
-    // No German variant, or one not available: not sold in Germany.
     expect(parsed.offers.find((offer) => offer.productId === "graveyard-keeper-2")).toMatchObject({ status: "unavailable" });
     expect(parsed.offers.find((offer) => offer.productId === "disney-dreamlight-valley-wishblossom-ranch-edition")).toMatchObject({ status: "unavailable" });
     expect(parsed.next).toEqual([]);
@@ -55,7 +54,6 @@ describe("gamesporium canary", () => {
   it("checks page 1 against the product reads (thin fixture aside)", async () => {
     const result = await gamesporiumCanary(reads());
     expect(result.storeCalls).toBe(3);
-    // The second sample is answered with the first's product body, which names another handle.
     expect(result.failures).toEqual(["only 4 priced products on page 1", "edge-of-memories product: answered for edge-of-memories-deluxe-edition"]);
   });
 

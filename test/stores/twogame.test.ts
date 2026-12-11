@@ -16,7 +16,6 @@ import jpShard from "../fixtures/twogame/ja-jp-shard34.json";
 
 const region = (code: string) => TWOGAME_REGIONS.find((candidate) => candidate.code === code)!;
 const RELEASE = current.release;
-// Inside the fixtures' first price window (sale running), and after it (sale over).
 const DURING_SALE = 1_796_256_000_000;
 const AFTER_SALE = 1_796_330_000_000;
 const SALE_ENDS = 1_796_320_800_000;
@@ -53,7 +52,6 @@ describe("2game money", () => {
 
 describe("2game plan", () => {
   it("uses the storefront's own shard hash", () => {
-    // Live: Absolum (ztorm-87225) is in shard 0; every fixture parent is in shard 34.
     expect(twoGameShardOf("ztorm-87225")).toBe(0);
     for (const id of Object.keys(usShard.prices.parents)) expect(twoGameShardOf(id)).toBe(34);
   });
@@ -95,9 +93,7 @@ describe("2game shards", () => {
       productId: "01aed71a-9b81-4337-88fe-49ff20b0a269",
       status: "priced", currency: "USD", initialMinor: 999, finalMinor: 210, discountPercent: 79, saleEndsAt: SALE_ENDS,
     });
-    // Full price: no sale end.
     expect(priced(result, "06ad56bf-5267-4451-8262-d6a0f2b9a36e")).toMatchObject({ initialMinor: 3999, finalMinor: 3999, discountPercent: 0, saleEndsAt: null });
-    // Discounted up to the book's horizon: the end is not known yet.
     expect(priced(result, "695ddb1d-aaf8-5526-b6a2-c6e50d892cc5")).toMatchObject({ initialMinor: 1999, finalMinor: 800, saleEndsAt: undefined });
     expect(result.offers.find((offer) => offer.productId === "ztorm-35947")).toEqual({ productId: "ztorm-35947", status: "unavailable" });
   });
@@ -167,7 +163,6 @@ describe("2game shards", () => {
     const middle = 1_796_300_000;
     parent.choices[0].segments = [{ ...sale, until: middle }, { ...sale, from: middle }, after];
     expect(priced(parse(split, "us"), id).saleEndsAt).toBe(SALE_ENDS);
-    // A last discounted window that stops before the horizon ends the sale there.
     parent.choices[0].segments = [sale];
     expect(priced(parse(split, "us"), id).saleEndsAt).toBe(SALE_ENDS);
   });
@@ -205,11 +200,9 @@ describe("2game catalog hints", () => {
   });
 
   it("reads a product's slug from the id redirect and strips the key suffix", () => {
-    // Live 2026-12-03: /en-us/product/ztorm-87225 → 308 to this location.
     const slug = twoGameSlugFromLocation("https://www.2game.com/en-us/product/absolum-steam-key");
     expect(slug).toBe("absolum-steam-key");
     expect(twoGameTitleSlug(slug!)).toBe("absolum");
-    // Only the storefront's `-steam-key` suffix is stripped; "Escape Key" stays no hint at all.
     expect(twoGameTitleSlug("escape-key")).toBeNull();
     expect(twoGameTitleSlug("some-game-steam-key-88768")).toBeNull();
     expect(twoGameSlugFromLocation("https://evil.example/en-us/product/x")).toBeNull();

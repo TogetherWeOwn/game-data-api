@@ -404,7 +404,6 @@ it.each(["steam", "publisher"] as const)("blocks a first-seen copy after a %s ta
   const path = removedFirst === "steam" ? "/v1/admin/news/takedowns" : "/v1/admin/news/publisher-takedowns";
   const id = `late-copy-${event}`;
   if (removedFirst === "steam") {
-    // A row written before the title digest migration also protects late copies.
     await env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
       natural,title,title_key,source_url,kind,facts_kind,api_patch,rights) VALUES (?,?,'g-arena-news',?,?,0,?,?,?,'patch','patch',0,'clear')`)
       .bind(app, event, date, now, title, titleKey(title), steamUrl).run();

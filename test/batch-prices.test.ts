@@ -18,7 +18,6 @@ interface Change {
   final: number;
 }
 
-/** Records a product's price changes in one region, ending in its current row. */
 async function track(productId: string, region: string, currency: string, changes: Change[], store = "steam") {
   const statements = changes.map((change) =>
     env.DB.prepare(
@@ -53,7 +52,6 @@ async function track(productId: string, region: string, currency: string, change
   await env.DB.batch(statements);
 }
 
-/** A check row (bucket or listing page) that confirmed `confirmed` products at the given times. */
 async function check(store: string, region: string, checkKey: string, confirmed: Record<string, number>) {
   await env.DB.prepare(
     `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
@@ -63,7 +61,6 @@ async function check(store: string, region: string, checkKey: string, confirmed:
     .run();
 }
 
-/** Calls the list handler with a DB that records each batch's statement count and rows read. */
 async function handled<Body = BatchBody>(path: string, beforeBatch?: () => Promise<unknown>) {
   const batches: { statements: number; rowsRead: number[] }[] = [];
   const other: string[] = [];
@@ -121,7 +118,6 @@ beforeAll(async () => {
   ]);
   await track("9100001", "ca", "CAD", [{ at: now - 3 * DAY_MS, initial: 2599, final: 2599 }]);
   await track("9100002", "us", "USD", [{ at: now - DAY_MS, initial: 499, final: 499 }]);
-  // A 500 run of 60 changes (the initial price alternates) before the 12-month window, then 900.
   const windowStart = now - WINDOWS.months12;
   const run = Array.from({ length: 60 }, (_, index) => ({
     at: windowStart - (60 - index) * DAY_MS,
@@ -176,7 +172,6 @@ describe("batch current prices", () => {
   it("bounds the 12-month low's lookback to the last 50 changes before the window", async () => {
     const body = await (await get("/v1/prices/steam?ids=9100003&region=us")).json<BatchBody>();
     const lows = body.items[0].prices?.[0].lows as { months12: { finalMinor: number; since: string; sinceExact: boolean } };
-    // The 500 run started 60 changes before the window; the read sees only the last 50 of them.
     expect(lows.months12).toEqual({
       finalMinor: 500,
       since: new Date(now - WINDOWS.months12 - 50 * DAY_MS).toISOString(),
@@ -202,7 +197,6 @@ describe("batch current prices", () => {
        FROM seq`,
     ).bind(id, now).run();
     const body = await (await get(`/v1/prices/steam?ids=${id}&region=us`)).json<BatchBody>();
-    // The later 100 would win both windows if the per-pair LIMIT were missing.
     const low = { finalMinor: 500, since: new Date(now - 2).toISOString(), sinceExact: true };
     expect(body.items[0].prices?.[0].lows).toMatchObject({ months12: low, months3: low });
   });
@@ -223,7 +217,6 @@ describe("batch current prices", () => {
   });
 
   it("reads one product's history by primary-key range, not the store's", async () => {
-    // 9100005 holds 300 changes; 9100002's read must not walk them.
     const { body, batches } = await handled("/v1/prices/steam?ids=9100002&region=us");
     expect(body.items[0].prices).toHaveLength(1);
     const [, , history] = batches[0].rowsRead;
@@ -233,7 +226,6 @@ describe("batch current prices", () => {
   it("seeks the applicable Steam daily and heat buckets without reading the whole region", async () => {
     await Promise.all(Array.from({ length: 64 }, (_, index) => check("steam", "us", `unrelated:${index}`, {})));
     const { batches } = await handled("/v1/prices/steam?ids=9100002&region=us");
-    // At most six candidate keys, with one JSON expansion and an indexed seek per key.
     expect(batches[0].rowsRead[1]).toBeLessThan(24);
   });
 
@@ -293,14 +285,12 @@ describe("batch current prices", () => {
   it("serves explicit checked times, staleness and an exact low", async () => {
     const body = (await (await get("/v1/prices/steam?ids=9100001,9100002,9100004&region=us")).json()) as BatchBody;
     const [first, second, unconfirmed] = body.items.map((item) => item.prices?.[0] as Record<string, unknown>);
-    // No check row: checked by its own change two days ago, still fresh; history starts at first sight.
     expect(first).toMatchObject({
       status: "priced",
       checkedAt: new Date(now - 2 * DAY_MS).toISOString(),
       lows: { months12: { finalMinor: 999, since: new Date(now - 2 * DAY_MS).toISOString(), sinceExact: true } },
     });
     expect(second).toMatchObject({ status: "priced", checkedAt: new Date(now - HOUR_MS).toISOString() });
-    // 9100004 sits in 9100002's bucket map from an older assignment: that row must not confirm it.
     expect(unconfirmed).toMatchObject({ status: "stale", price: null, checkedAt: new Date(now - 10 * DAY_MS).toISOString() });
     const alone = (await (await get("/v1/prices/steam/9100004?region=us")).json()) as { prices: Record<string, unknown>[] };
     expect(alone.prices[0]).toEqual({ ...unconfirmed, checked_ago_seconds: expect.any(Number) });
@@ -328,7 +318,6 @@ describe("batch current prices", () => {
     await check("gog", "us", "page:older", { [fresh]: now - 2 * HOUR_MS, [expired]: expiredAt });
     await check("gog", "us", "hot:detail", { [fresh]: newest });
     await check("gog", "de", "page:other-region", { [expired]: now, [missing]: now });
-    // A later failure or partial refresh advances the unit's checked time without confirming the rejected price.
     await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed)
       VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2)`)
       .bind(now, `{"${fresh}":${newest}.0,"${expired}":${now},"${expired}":"${now}","${missing}":true}`).run();
@@ -385,7 +374,6 @@ describe("batch current prices", () => {
   });
 
   it("confirms a full page of spread-out IDs through the grouped fallback", async () => {
-    // Random base-36 IDs make more than 32 prefix groups, which takes the block-split branch.
     let seed = 12345;
     const ids = new Set<string>();
     while (ids.size < 1000) {

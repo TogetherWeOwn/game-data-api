@@ -73,7 +73,6 @@ describe("reseller products to catalog games", () => {
     const renamed = await steam("20001");
     await importStoreGames(env.DB, "steam", [{ external_id: "20001", name: "New Title" }]);
     await importStoreGames(env.DB, "gog", [{ external_id: "30001", name: "Old Title" }]);
-    // "old-title" still points at the renamed game in game_slugs; the current "Old Title" is another game.
     const mapped = await resolveCatalogGames(env.DB, [{ productId: "x", title: "Old Title" }, { productId: "y", title: "old-title" }]);
     expect(mapped.get("x")).toBe(await gog("30001"));
     expect(mapped.get("x")).not.toBe(renamed);
@@ -90,7 +89,6 @@ describe("reseller products to catalog games", () => {
     const mapped = await resolveCatalogGames(env.DB, [
       { productId: "chain", steamAppId: "20002" },
       { productId: "loop", steamAppId: "20005" },
-      // A Steam id stuck in a cycle is still decisive: no fallback to the title, nor to another id.
       { productId: "loop-titled", steamAppId: "20005", title: "Absolum" },
       { productId: "loop-and-good", steamAppId: "20005" },
       { productId: "loop-and-good", steamAppId: "4231820" },
@@ -121,7 +119,6 @@ describe("reseller products to catalog games", () => {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind("[]").all<{ detail: string }>();
       const games = results.map((row) => row.detail).filter((detail) => /\bgames\b/.test(detail));
       expect(games.length).toBeGreaterThan(0);
-      // An equality SEARCH, never a SCAN of the catalog (even one walking an index).
       for (const detail of games) expect(detail).toMatch(/^SEARCH games USING (COVERING )?INDEX \S+ \((search_name|slug)=\?\)/);
     }
   });
@@ -134,7 +131,6 @@ describe("reseller products to catalog games", () => {
         "SEARCH ids USING PRIMARY KEY (provider=? AND external_id=?)",
       ]);
     }
-    // Rows read stay proportional to the ids asked for, whatever the provider's size.
     await env.DB.prepare(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
        INSERT INTO game_external_ids (provider, external_id, game_id)

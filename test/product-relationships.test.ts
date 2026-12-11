@@ -83,7 +83,6 @@ it("returns the attributed Steam and Xbox edges via current and old catalog IDs"
     expect(await (await call(path(old), { key })).json()).toEqual(merged);
   }
 
-  // A mapping correction restores the old Steam identity and leaves both sets of facts attached to their store IDs.
   await importIgdbGames(env.DB, [{ ...igdbGame, external_ids: igdbGame.external_ids.slice(1) }]);
   expect(await (await call(path(old), { key: starter })).json()).toEqual({
     data: { game_id: old, relationships: expectedSteam },

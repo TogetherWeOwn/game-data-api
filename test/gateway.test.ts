@@ -19,7 +19,6 @@ interface DataPoint {
   doubles?: number[];
 }
 
-/** Worker env whose D1 and Analytics Engine record what the request did. */
 function instrumentedEnv(beforePrepare?: (sql: string) => void) {
   const statements: string[] = [];
   const points: DataPoint[] = [];
@@ -160,7 +159,6 @@ describe("authentication", () => {
   it("403 account_suspended and back to 200 when reactivated", async () => {
     const account = await createAccount();
     expect((await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { status: "suspended" })).status).toBe(200);
-    // A fresh isolate view: drop the cached key row.
     const { forgetKey } = await import("../src/routes");
     forgetKey(env, account.keyId);
     const response = await call("/v1/account", { key: account.key });
@@ -174,7 +172,6 @@ describe("authentication", () => {
   it("suspension reaches isolates that still cache the key through the limiter", async () => {
     const account = await createAccount();
     expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
-    // Simulate another isolate suspending: only the limiter learns about it.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).configure({ limits: { requestsPerMinute: 60, monthlyQuota: 10_000 }, status: "suspended", revision: 99 });
     const { admissionFor } = await import("../src/routes");
     admissionFor(env).forget(account.keyId);
@@ -190,7 +187,6 @@ describe("plan change in another isolate", () => {
   it("reloads a stale cached principal before denying on entitlement, bounded per key", async () => {
     const account = await createAccount();
     const lows = `/v1/games/${crypto.randomUUID()}/prices/lows`;
-    // This probe's env is a second isolate: its own key cache, separate from the one `admin` settles in.
     const other = instrumentedEnv();
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -200,19 +196,16 @@ describe("plan change in another isolate", () => {
       expect(await errorCode(denied)).toBe("entitlement_required");
       expect(keyReads(other.statements)).toBe(1);
 
-      // Same-second denials of a Free key add no primary reads.
       expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
       expect(keyReads(other.statements)).toBe(1);
 
       expect((await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { plan: "starter" })).status).toBe(200);
-      // Still inside the bound: the cached Free row stands.
       expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
 
       now += 1_500;
       const paid = await other.fetch(lows, { key: account.key });
       expect(paid.status).not.toBe(403);
       expect(keyReads(other.statements)).toBe(2);
-      // The reloaded Starter principal is cached: no further reads for later calls.
       expect((await other.fetch(lows, { key: account.key })).status).not.toBe(403);
       expect(keyReads(other.statements)).toBe(2);
       expect(other.sessions.some((session) => session.constraint === "first-primary" && session.statements.some((sql) => sql.includes("FROM api_keys k JOIN accounts a")))).toBe(true);
@@ -296,10 +289,8 @@ describe("key lifecycle", () => {
     const rotation = (await rotated.json()) as { key: { secret: string; name: string }; previousKey: { id: string; expiresAt: string } };
     expect(rotation.key.name).toBe("ci");
     expect(Date.parse(rotation.previousKey.expiresAt) - Date.now()).toBeGreaterThan(3_500_000);
-    // Both keys work during the grace period.
     expect((await call("/v1/account", { key: key.secret })).status).toBe(200);
     expect((await call("/v1/account", { key: rotation.key.secret })).status).toBe(200);
-    // A rotated key cannot be rotated again.
     const again = await call(`/v1/keys/${key.id}/rotate`, { key: account.key, method: "POST" });
     expect(again.status).toBe(409);
     expect(await errorCode(again)).toBe("key_already_rotated");
@@ -334,10 +325,9 @@ describe("key lifecycle", () => {
   it("revocation reaches isolates that cached the key, through the limiter", async () => {
     const account = await createAccount();
     expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
-    // Another isolate revokes: this isolate keeps its cached key row, only the limiter knows.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).endKeyAt(account.keyId, Date.now(), "key_revoked");
     const { admissionFor } = await import("../src/routes");
-    admissionFor(env).forget(account.keyId); // the lease ran out
+    admissionFor(env).forget(account.keyId);
     const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(401);
     expect(await errorCode(response)).toBe("api_key_revoked");
@@ -364,8 +354,7 @@ describe("key lifecycle", () => {
     expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST", body: JSON.stringify({ name: 5 }) }))).toBe("invalid_request");
     const huge = await call("/v1/keys", { key: account.key, method: "POST", body: JSON.stringify({ name: "x".repeat(20_000) }) });
     expect(huge.status).toBe(413);
-    // No Content-Length (streamed): still capped by counted bytes, not characters.
-    const multibyte = "é".repeat(9_000); // 9,000 characters, 18,000 bytes
+    const multibyte = "é".repeat(9_000);
     const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ name: multibyte }))); controller.close(); } });
     const streamed = await call("/v1/keys", { key: account.key, method: "POST", body: stream, duplex: "half" } as RequestInit);
     expect(streamed.status).toBe(413);
@@ -377,7 +366,6 @@ describe("management checks fresh credentials", () => {
     const account = await createAccount();
     const other = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string } };
     expect((await call("/v1/account", { key: account.key })).status).toBe(200);
-    // Another isolate revokes it: only D1 knows.
     await env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?").bind(account.keyId).run();
     for (const [path, method] of [
       ["/v1/account", "GET"], ["/v1/keys", "GET"], ["/v1/keys", "POST"],
@@ -435,10 +423,8 @@ describe("management checks fresh credentials", () => {
     const blocked = await call(`/v1/keys/${first.key.id}/rotate`, { key: first.key.secret, method: "POST" });
     expect(blocked.status).toBe(409);
     expect(await errorCode(blocked)).toBe("predecessor_in_grace");
-    // 9 more keys reach the cap of 10 lineages; the key in grace does not count.
     for (let i = 0; i < 9; i++) expect((await call("/v1/keys", { key: first.key.secret, method: "POST" })).status).toBe(201);
     expect(await errorCode(await call("/v1/keys", { key: first.key.secret, method: "POST" }))).toBe("key_limit_reached");
-    // Ending the grace lets the successor rotate.
     await env.DB.prepare("UPDATE api_keys SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1).toISOString(), account.keyId).run();
     expect((await call(`/v1/keys/${first.key.id}/rotate`, { key: first.key.secret, method: "POST" })).status).toBe(201);
   });
@@ -515,7 +501,7 @@ describe("management checks fresh credentials", () => {
 describe("unauthenticated lookup gate", () => {
   it("rate limits D1 lookups of unknown key ids per client IP, but not cached keys", async () => {
     const account = await createAccount();
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200); // cached now
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
     let allowed = 2;
     const gated = { ...env, AUTH_LIMITER: { limit: async () => ({ success: allowed-- > 0 }) } as RateLimit };
     const send = (key: string) => worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${key}`, "CF-Connecting-IP": "203.0.113.9" } }), gated, createExecutionContext());
@@ -526,14 +512,13 @@ describe("unauthenticated lookup gate", () => {
     expect(blocked.headers.get("Retry-After")).toBe("10");
     expect(await errorCode(blocked)).toBe("too_many_auth_attempts");
     expect((await send(account.key)).status).toBe(200);
-    // Without the binding (e.g. a local run without rate limits) lookups are not gated.
     const ungated = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${(await issueKey("test")).plaintext}` } }), { ...env, AUTH_LIMITER: undefined }, createExecutionContext());
     expect(ungated.status).toBe(401);
   });
 
   it("logs one sampled auth_gate_denied line without any key, account or path, and answers as before", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.now() + 60_000); // past any interval an earlier denial opened
+    vi.setSystemTime(Date.now() + 60_000);
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
       const account = await createAccount();
@@ -578,11 +563,9 @@ describe("rate limits and quotas", () => {
     expect(freeRate.message).toBe("Rate limit reached: the Free plan allows 60 requests a minute per key. Retry after 2 seconds, or upgrade to Starter for 300 a minute.");
     expect(freeRate.help).toBe(`${BASE}/dashboard?plan=starter`);
     expect(denyError({ code: "account_suspended", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 403, code: "account_suspended", help: `${BASE}/contact` });
-    // Without Checkout a free account can't upgrade itself, so it goes to contact.
     const freeClosed = denyError(quota, "free", free, closed);
     expect(freeClosed.help).toBe(`${BASE}/contact`);
     expect(freeClosed.message).toContain("contact us to move to Starter");
-    // Subscribers can't start a second Checkout, so they go to contact, not the dashboard.
     const starter = denyError(quota, "starter", { requestsPerMinute: 300, monthlyQuota: 250_000, quotaResetsAt }, open);
     expect(starter.help).toBe(`${BASE}/contact`);
     expect(starter.message).toContain("resets at 2027-01-01T00:00:00.000Z");
@@ -593,14 +576,12 @@ describe("rate limits and quotas", () => {
     const proRate = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "pro", { requestsPerMinute: 1200, monthlyQuota: 2_000_000, quotaResetsAt }, open);
     expect(proRate.message).toContain("or contact us to move to Business for 3,000 a minute.");
     expect(proRate.help).toBe(`${BASE}/contact`);
-    // A just-upgraded key: the limiter already enforces Starter while this isolate caches Free.
     const stale = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "free", { requestsPerMinute: 300, monthlyQuota: 250_000, quotaResetsAt }, open);
     expect(stale.message).toBe("Rate limit reached: this key allows 300 requests a minute per key. Retry after 2 seconds.");
     expect(stale.help).toBe(`${BASE}/pricing`);
     const internal = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "internal", { requestsPerMinute: 3000, monthlyQuota: 10_000_000, quotaResetsAt }, open);
     expect(internal).toMatchObject({ status: 429, help: `${BASE}/docs#error-rate_limited` });
     expect(internal.message).toBe("Rate limit reached: the Internal plan allows 3,000 requests a minute per key. Retry after 2 seconds.");
-    // Key recovery by email sign-in only where links reach existing accounts.
     expect(denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 401, code: "api_key_revoked", help: `${BASE}/signup` });
     const revokedStaging = denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, closed);
     expect(revokedStaging.help).toBe(`${BASE}/contact`);
@@ -621,7 +602,6 @@ describe("rate limits and quotas", () => {
     expect(first.headers.get("Server-Timing")).toMatch(/^gateway;dur=\d+\.\d\d$/);
     const limited = responses[3];
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
-    // Custom limits aren't the Free plan's, so the message gives the limit without plan advice.
     expect(error.message).toMatch(/^Rate limit reached: this key allows 3 requests a minute per key\. Retry after \d+ seconds\.$/);
     expect(error.help).toBe(`${BASE}/pricing`);
     expect(await errorCode(limited)).toBe("rate_limited");
@@ -676,7 +656,6 @@ describe("rate limits and quotas", () => {
     expect(ok).toBe(40);
     expect(limited).toBe(260);
     const usage = (await (await call("/v1/usage", { key: account.key })).json()) as { quota: { used: number; reserved: number; remaining: number; limit: number } };
-    // Served units sit in unsettled leases (`reserved`) until they expire; the cap counts both.
     expect(usage.quota).toMatchObject({ remaining: 0, limit: 40 });
     expect(usage.quota.used + usage.quota.reserved).toBe(40);
   });
@@ -738,7 +717,7 @@ describe("hot path", () => {
     ]);
     expect(probe.sessions[0].statements).toHaveLength(1);
     for (const { statements } of probe.sessions.slice(1)) {
-      expect(statements).toHaveLength(3); // The listing query and both queries in the price batch.
+      expect(statements).toHaveLength(3);
       expect(statements.every((sql) => /^SELECT/.test(sql))).toBe(true);
     }
   });
@@ -746,14 +725,13 @@ describe("hot path", () => {
   it("does no D1 writes at all, and no D1 reads once the key is cached", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000 });
     const probe = instrumentedEnv();
-    // A key route whose handler does no I/O isolates the gateway's own D1 use.
     const { Router } = await import("../src/routes");
     const local = new Router([{ method: "GET", pattern: "/v1/test/noop", auth: "key", handler: async () => Response.json({ ok: true }) }]);
     for (let i = 0; i < 200; i++) {
       const response = await local.handle(new Request(`${BASE}/v1/test/noop`, { headers: { Authorization: `Bearer ${account.key}` } }), probe.env, createExecutionContext());
       expect(response.status).toBe(200);
     }
-    expect(probe.statements).toHaveLength(1); // the single cached key lookup
+    expect(probe.statements).toHaveLength(1);
     expect(probe.statements[0]).toMatch(/^SELECT/);
     expect(probe.points).toHaveLength(200);
   });
@@ -761,7 +739,7 @@ describe("hot path", () => {
   it("measures gateway overhead: p95 under 2 ms with warm leases", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
     const probe = instrumentedEnv();
-    for (let i = 0; i < 20; i++) expect((await probe.fetch(DATA_PATH, { key: account.key })).status).toBe(200); // warm-up
+    for (let i = 0; i < 20; i++) expect((await probe.fetch(DATA_PATH, { key: account.key })).status).toBe(200);
     probe.points.length = 0;
     for (let i = 0; i < 300; i++) expect((await probe.fetch(DATA_PATH, { key: account.key })).status).toBe(200);
     expect(probe.points).toHaveLength(300);
@@ -776,7 +754,6 @@ describe("hot path", () => {
     const probe = instrumentedEnv();
     const deferred: Promise<unknown>[] = [];
     const ctx = { waitUntil: (work: Promise<unknown>) => void deferred.push(work), passThroughOnException() {} } as unknown as ExecutionContext;
-    // Record the lease return's sleep instead of running it, so the deferred work stays open like waitUntil work in production.
     const realSetTimeout = globalThis.setTimeout;
     const sleeps: number[] = [];
     const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: TimerHandler, ms?: number) => {
@@ -789,7 +766,6 @@ describe("hot path", () => {
       expect(response.status).toBe(200);
       // Cause: the invocation, and so $workers.wallTimeMs, lasts until the lease expires.
       expect(deferred.length).toBeGreaterThan(0);
-      // The sleep is what remains of the lease. A loaded runner can spend seconds of it before the response, so bound it only by the TTL.
       expect(sleeps).toHaveLength(1);
       expect(sleeps[0]).toBeGreaterThan(0);
       expect(sleeps[0]).toBeLessThanOrEqual(LEASE_TTL_MS);
@@ -801,8 +777,6 @@ describe("hot path", () => {
     } finally {
       timer.mockRestore();
     }
-    // Fix: the point was written with the response while the lease return was still open, and its
-    // duration stays below the 10 s lease the invocation waits for.
     expect(probe.points).toHaveLength(1);
     const [point] = probe.points;
     expect(point.blobs?.[3]).toBe("ok");
@@ -815,9 +789,9 @@ describe("hot path", () => {
     const probe = instrumentedEnv();
     await probe.fetch(DATA_PATH, { key: account.key });
     await probe.fetch(DATA_PATH, { key: account.key });
-    await probe.fetch(DATA_PATH, { key: account.key }); // 429
-    await probe.fetch(DATA_PATH); // 401: no account to meter
-    await probe.fetch("/v1/usage", { key: account.key }); // not billable
+    await probe.fetch(DATA_PATH, { key: account.key });
+    await probe.fetch(DATA_PATH);
+    await probe.fetch("/v1/usage", { key: account.key });
     expect(probe.points).toHaveLength(4);
     const [ok, , limited, usage] = probe.points;
     expect(ok.indexes).toEqual([account.accountId]);
@@ -826,7 +800,6 @@ describe("hot path", () => {
     expect(ok.doubles?.[0]).toBe(1);
     expect(ok.doubles?.[1]).toBe(200);
     expect(ok.doubles?.[3]).toBe(1);
-    // Request duration (ms) follows gateway overhead and is never below it. Zero is reserved for older rows.
     for (const point of [ok, limited, usage]) {
       expect(point.doubles).toHaveLength(5);
       expect(point.doubles?.[4]).toBeGreaterThan(0);
@@ -837,7 +810,6 @@ describe("hot path", () => {
     expect(limited.doubles?.[3]).toBe(0);
     expect(usage.blobs?.[2]).toBe("/v1/usage");
     expect(usage.doubles?.[3]).toBe(0);
-    // Request ids are unique per data point: readback can dedupe on blob5.
     expect(new Set(probe.points.map((p) => p.blobs?.[4])).size).toBe(4);
   });
 

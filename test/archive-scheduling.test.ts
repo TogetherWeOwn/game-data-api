@@ -119,7 +119,6 @@ it("bounds promotion of legacy-only archives and visits every store before copyi
   expect(first.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
   expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(stores.length * days.length);
   expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(8);
-  // Slot markers (prices/slot/...) are separate puts; this test counts the archive marker copies.
   const archivePuts = () => put.mock.calls.filter(([key]) => key.startsWith("history/"));
   expect(archivePuts()).toHaveLength(8);
   expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(

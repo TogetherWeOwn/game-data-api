@@ -63,7 +63,6 @@ describe("GOG fetch plan", () => {
   });
 
   it("counts requests per full sweep from the measured totals", () => {
-    // 2026-12-02 US totals: 67 + 48 + 19 = 134 requests per region.
     expect(gogRequestsPerSweep({ game: usGame.productCount, dlc: usDlc.productCount, pack: usPack.productCount })).toBe(
       134,
     );

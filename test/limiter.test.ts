@@ -13,7 +13,6 @@ function freshLimiter() {
 function req(overrides: Partial<AcquireRequest> = {}): AcquireRequest {
   return { leaseId: crypto.randomUUID(), keyId: "k1", want: 10, account: state(), key: liveKey, ...overrides };
 }
-// Fixed time in the middle of a minute and a month, so windows do not roll during a test.
 const T0 = Date.UTC(2026, 11, 15, 12, 0, 30);
 async function atTime(stub: DurableObjectStub<AccountLimiter>, now: number) {
   await runInDurableObject(stub, (instance: AccountLimiter) => {
@@ -21,7 +20,6 @@ async function atTime(stub: DurableObjectStub<AccountLimiter>, now: number) {
   });
 }
 
-/** Units the limiter counts against the cap: spent plus still-returnable. */
 async function counted(stub: DurableObjectStub<AccountLimiter>): Promise<number> {
   const snap = await stub.usage("k1", state(), liveKey);
   return snap.used + snap.reserved;
@@ -99,7 +97,6 @@ describe("AccountLimiter", () => {
       const second = await stub.acquire(req({ want: 1, returned: { leaseId: first.leaseId, units: 7 } }));
       expect(second.rateRemaining).toBe(100 - 10 + 7 - 1);
       expect(second.quotaRemaining).toBe(1_000 - 10 + 7 - 1);
-      // A replay of the same return is ignored, through acquire or returnUnits.
       const third = await stub.acquire(req({ want: 1, returned: { leaseId: first.leaseId, units: 7 } }));
       expect(third.quotaRemaining).toBe(second.quotaRemaining - 1);
       await stub.returnUnits("k1", { leaseId: first.leaseId, units: 7 });
@@ -121,7 +118,6 @@ describe("AccountLimiter", () => {
       await stub.acquire(other);
       await stub.returnUnits("k1", { leaseId: other.leaseId, units: Number.NaN });
       expect(await counted(stub)).toBe(4);
-      // The NaN return used up the lease's one return.
       await stub.returnUnits("k1", { leaseId: other.leaseId, units: 4 });
       expect(await counted(stub)).toBe(4);
     });
@@ -151,14 +147,11 @@ describe("AccountLimiter", () => {
       const stub = freshLimiter();
       await atTime(stub, T0);
       await stub.configure(state({ limits: { requestsPerMinute: 2, monthlyQuota: 1_000 }, revision: 5 }));
-      // An older hint (a stale D1 read) does not undo revision 5.
       let total = 0;
       for (let i = 0; i < 5; i++) total += (await stub.acquire(req({ want: 10, account: state({ revision: 4 }) }))).granted;
       expect(total).toBe(2);
-      // An older configure is ignored too.
       await stub.configure(state({ revision: 3, status: "suspended" }));
       expect((await stub.acquire(req({ keyId: "k2", account: state({ revision: 4 }) }))).deny).toBeUndefined();
-      // A newer hint heals a lost configure.
       expect((await stub.acquire(req({ keyId: "k3", account: state({ revision: 6, status: "suspended" }) }))).deny?.code).toBe("account_suspended");
     });
 
@@ -169,14 +162,11 @@ describe("AccountLimiter", () => {
       expect((await stub.acquire(req())).deny?.code).toBe("key_revoked");
       await stub.endKeyAt("k2", T0 + 3_000, "key_expired");
       const lease = await stub.acquire(req({ keyId: "k2" }));
-      // The lease cannot outlive the key.
       expect(lease.expiresAt).toBe(T0 + 3_000);
       await atTime(stub, T0 + 3_000);
       expect((await stub.acquire(req({ keyId: "k2" }))).deny?.code).toBe("key_expired");
-      // A hint carries a rotation deadline that never reached the limiter.
       expect((await stub.acquire(req({ keyId: "k3", key: { revoked: false, expiresAt: T0 } }))).deny?.code).toBe("key_expired");
       expect((await stub.acquire(req({ keyId: "k4", key: { revoked: true, expiresAt: null } }))).deny?.code).toBe("key_revoked");
-      // A later end never extends an earlier one.
       await stub.endKeyAt("k1", T0 + 999_999, "key_expired");
       expect((await stub.acquire(req())).deny?.code).toBe("key_revoked");
     });
@@ -219,7 +209,6 @@ describe("AccountLimiter", () => {
         revoked: await fresh.acquire(req({ keyId: "gone" })),
       };
     });
-    // The first grant was capped at ceil(50 / 8) = 7 units.
     expect(restored.next).toMatchObject({ granted: 1, rateRemaining: 50 - 7 + 2 - 1, quotaRemaining: 500 - 7 + 2 - 1 });
     expect(restored.revoked.deny?.code).toBe("key_revoked");
   });
@@ -268,11 +257,9 @@ describe("AccountLimiter", () => {
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 0, quotaRemaining: 997 });
     await stub.acquire(req({ want: 2 }));
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
-    // Expired but unreturned: still returnable, so still reserved until it leaves the ledger.
     await atTime(stub, T0 + LEASE_TTL_MS);
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
     await atTime(stub, T0 + LEASE_TTL_MS + 120_001);
-    // Reads never prune: the lost lease stays reserved until the next acquire drops it.
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
     await stub.acquire(req({ keyId: "k2", want: 1 }));
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 1, quotaRemaining: 994 });
@@ -314,15 +301,12 @@ describe("AccountLimiter", () => {
       await stub.acquire(a);
       await stub.acquire(b);
       expect(await read()).toMatchObject({ used: 0, reserved: 30 });
-      // Isolate B refills early and hands back 4 of its 10.
       await stub.returnUnits("k2", { leaseId: b.leaseId, units: 4 });
       expect(await read()).toMatchObject({ used: 6, reserved: 20 });
-      // Both leases expire; isolate A forgets its key and returns 7 late, after expiry.
       await atTime(stub, T0 + LEASE_TTL_MS + 5_000);
       expect(await read()).toMatchObject({ used: 6, reserved: 20 });
       await stub.returnUnits("k1", { leaseId: a.leaseId, units: 7 });
       expect(await read()).toMatchObject({ used: 19, reserved: 0 });
-      // A second return of the same lease credits nothing.
       await stub.returnUnits("k1", { leaseId: a.leaseId, units: 7 });
       expect(await read()).toMatchObject({ used: 19, reserved: 0 });
     });

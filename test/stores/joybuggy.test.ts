@@ -24,7 +24,6 @@ describe("JoyBuggy plan", () => {
       url: "https://joybuggy.com/api/v1/product/products?skip=400&limit=200",
     });
     expect(adapterFor("joybuggy")?.regions).toEqual([{ code: "us", currency: "USD" }]);
-    // Linked to catalog games from the listing's titles and slugs (src/catalog/storelinks.ts).
     expect(isStoreLinkedProvider("joybuggy")).toBe(true);
   });
 
@@ -41,7 +40,6 @@ describe("JoyBuggy parse", () => {
     expect(parsed.count).toBe(200);
     expect(parsed.rejected).toEqual([]);
     const priced = parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
-    // 131 in stock with a worldwide or North American key; the rest are unavailable in the US.
     expect(priced).toHaveLength(131);
     expect(parsed.offers.filter((offer) => offer.status === "unavailable")).toHaveLength(69);
     expect(priced.some((offer) => offer.finalMinor < offer.initialMinor)).toBe(true);
@@ -110,7 +108,6 @@ describe("JoyBuggy canary", () => {
     expect(result.failures[0]).toMatch(/^6a75218efed33f4e18c89a43: listing 999\/200/);
   });
 
-  // 2026-12-04: the last sales on title-sorted page 1 ended and the canary failed every run after.
   describe("between sales", () => {
     const noSales = page1.map((entry) => ({ ...entry, isSaleActive: false, salePrice: null }));
     const first = parseJoyBuggyPage(body(noSales), us).offers.find((offer): offer is PricedOffer => offer.status === "priced")!;

@@ -4,7 +4,6 @@ import { PSN_CANARY_GRID, psnAdapter, psnCanary } from "../../../src/stores/psn/
 import grid from "../../fixtures/psn/grid-en-us-deals-newhash.json";
 import sale from "../../fixtures/psn/product-en-us-sale.json";
 
-// Product fixtures carry live member-price end times; read them at the time they were recorded.
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-12-02T12:00:00Z"));
@@ -15,8 +14,6 @@ afterAll(() => {
 
 const SALE_ID = "UP0002-CUSA08829_00-CODMWTHEGAME0001";
 
-/** A US deals page whose first product is the fixture's sale game at the
- * given grid price, padded with priced copies to a realistic size. */
 function dealsPage(discounted: string, count = 60, base = "$59.99", discountText = "-75%"): string {
   const body = structuredClone(grid) as typeof grid;
   const template = body.data.categoryGridRetrieve.products[0];

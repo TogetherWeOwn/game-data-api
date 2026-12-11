@@ -39,7 +39,6 @@ it("matches 100 cold single lookups with one metered request and indexed D1 read
   const { key } = await createAccount({ plan: "starter" });
   const fixtures = Array.from({ length: 30 }, (_, i) => ({ external_id: String(8000 + i), name: `Batch game ${i}` }));
   await importStoreGames(env.DB, "steam", fixtures);
-  // Listing links deliberately still point at the noncanonical store game after the IGDB merge.
   await env.DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
     SELECT 'fanatical', 'game/' || external_id, game_id, game_id FROM game_external_ids
     WHERE provider = 'steam' AND external_id BETWEEN '8000' AND '8029'`).run();
@@ -87,7 +86,7 @@ it("matches 100 cold single lookups with one metered request and indexed D1 read
     headers.set("Authorization", `Bearer ${key}`);
     return router.handle(new Request(origin + route, { ...init, headers }), bindings, createExecutionContext());
   };
-  await request("/v1/usage"); // Warm authentication before comparing catalog reads.
+  await request("/v1/usage");
   units.length = 0;
   const singles = [];
   const singleStart = performance.now();

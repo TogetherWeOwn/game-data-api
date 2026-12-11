@@ -18,13 +18,9 @@ import {
 import key from "../fixtures/allyouplay/key.json";
 import usFullQ0 from "../fixtures/allyouplay/us_full_q0.json";
 
-// Live fixtures from 2026-12-03: the config's key is replaced by a dummy, and one id slice's
-// page 0 is trimmed to a hit of each kind (USD prices only), its count cut to match.
-
 const region = (code: string): Region => ALLYOUPLAY_REGIONS.find((candidate) => candidate.code === code)!;
 const us = region("us");
 const keyBody = JSON.stringify(key);
-/** `count` real-shaped hits with distinct ids: a full page where a test needs one. */
 const fill = (count: number, from = 40_000) => Array.from({ length: count }, (_, index) => ({ ...usFullQ0.results[0].hits[0], id: from + index }));
 const result = (hits: unknown[], nbHits: number, page = 0) => ({ hits, nbHits, page, hitsPerPage: 50 });
 const sliceEntry = (lo: number): PlanEntry =>
@@ -93,7 +89,6 @@ describe("allyouplay parse", () => {
     const pages = (JSON.parse(parsed.next[0].init!.body!) as { requests: { params: string }[] }).requests.map((request) => sliceOf(request.params));
     expect(pages).toEqual([1, 2, 3, 4, 5].map((page) => ({ lo: 36000, hi: 37000, page })));
     expect(parsed.next[0].init!.headers!["x-algolia-api-key"]).toBe(key.SecuredApiKey);
-    // A further page reports no slice total and asks for nothing more; the last page holds the rest.
     const further = parseQueries(JSON.stringify({ results: pages.map((slice) => result(fill(slice.page < 5 ? 50 : 16, 40_000 + 50 * slice.page), 266, slice.page)) }), us, parsed.next[0], "full");
     expect(further.total).toBeUndefined();
     expect(further.next).toEqual([]);
@@ -142,7 +137,6 @@ describe("allyouplay parse", () => {
 describe("allyouplay registration and canary", () => {
   it("is registered as a home-line store API behind its canary", () => {
     expect(adapterFor("allyouplay")).toBe(allyouplayAdapter);
-    // Scheduled through the collector; the prices themselves are read by the Worker.
     expect(allyouplayAdapter).toMatchObject({ route: "store_api", fetchStep: "home_proxy", priceFetchStep: "direct", apiSellable: true });
     expect(allyouplayAdapter.productUrl("36033", "us", "aragami-2")).toBe("https://allyouplay.com/aragami-2");
   });

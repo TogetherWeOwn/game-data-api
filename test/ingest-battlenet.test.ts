@@ -117,7 +117,7 @@ describe("Battle.net through the signed home-line ingest", () => {
     const expansion = await resolveExternalGameId(env.DB, "igdb", "381239");
     expect(expansion).toBeTruthy();
     expect(await resolveExternalGameId(env.DB, "battlenet", "1971190")).toBe(expansion);
-    expect(await resolveExternalGameId(env.DB, "battlenet", "2027418")).toBeNull(); // Bundle
+    expect(await resolveExternalGameId(env.DB, "battlenet", "2027418")).toBeNull();
 
     const koreanHome = due.pages.find((page) => page.entry.url === "https://kr.shop.battle.net/ko-kr")!;
     const koreanHomeReply = await ingest({ type: "page", ticket: koreanHome.ticket, status: 200, body: homeUs });
@@ -127,7 +127,6 @@ describe("Battle.net through the signed home-line ingest", () => {
     expect(koreanReply.body).toMatchObject({ result: "written" });
     expect(await env.DB.prepare("SELECT currency FROM price_current WHERE store = 'battlenet' AND product_id = '1971190' AND region = 'kr'").first()).toEqual({ currency: "KRW" });
     expect(await resolveExternalGameId(env.DB, "battlenet", "1971190")).toBe(expansion);
-    // A delisted product page is empty, not a block.
     const product = (familyReply.body.next as Ticketed[])[0]!;
     expect((await ingest({ type: "page", ticket: product.ticket, status: 404, body: "" })).body).not.toMatchObject({ result: "blocked" });
   });

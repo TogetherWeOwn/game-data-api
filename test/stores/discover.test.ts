@@ -85,10 +85,8 @@ describe("discover canary", () => {
   it("checks each sampled card's discount and its end against the product's German SKU", async () => {
     const result = await discoverCanary(reads(), SALE_ENDS - 1);
     expect(result.storeCalls).toBe(4);
-    // Only the first sample shares the fixture's product body (-30% until SALE_ENDS); the trimmed page is thin.
     expect(result.failures).toEqual([
       "only 5 priced products on page 0",
-      // The trimmed page holds 6 items, so 9 pages of it cannot cover 823 products.
       "823 products listed but only 54 planned",
       "okko-the-exiled product: broken_discover_detail_identity_mismatch",
       "mad-metal product: broken_discover_detail_identity_mismatch",
@@ -96,11 +94,9 @@ describe("discover canary", () => {
   });
 
   it("passes whatever amounts the card shows: they come from the reader's IP country", async () => {
-    // A Worker read the rest-of-world SKU converted to EUR (13.86 where Germany pays 14.99, 2026-12-03).
     const converted = { ...sale, pricing: { ...sale.pricing, price: 461, finalPrice: 322 } };
     const page = { ...page0, content: [converted], totalElements: 1, totalPages: 1 };
     const result = await discoverCanary(async (entry) => JSON.stringify(entry.key.includes(":product:") ? product : page), SALE_ENDS - 1);
-    // Only the one-card page's size checks fail: the card's sale agrees with the German SKU.
     expect(result.failures).toEqual(["only 1 products listed", "only 1 priced products on page 0"]);
     expect(result.storeCalls).toBe(2);
   });

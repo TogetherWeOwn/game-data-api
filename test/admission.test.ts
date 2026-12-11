@@ -27,7 +27,6 @@ async function setup(limits = { requestsPerMinute: 6_000, monthlyQuota: 1_000_00
   });
   const input: AdmissionInput = { accountId, keyId: "key-a", account: { limits, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
   const isolate = (options: ConstructorParameters<typeof Admission>[1] = {}) => new Admission(lookup as never, { clock: () => now, ...options });
-  /** Units the limiter counts against the cap: spent plus still-returnable. */
   const used = async () => {
     const snap = await stub.usage("probe", input.account, input.key);
     return snap.used + snap.reserved;
@@ -61,13 +60,12 @@ describe("Admission (per-isolate leases)", () => {
     for (let i = 0; i < 64; i++) await admission.admit(input);
     const before = calls.length;
     const last = calls[before - 1];
-    advance(11_000); // lease expired with units left
+    advance(11_000);
     await admission.admit(input);
     const refill = calls[before];
     expect(refill.want).toBe(Math.ceil(last.want / 2));
     expect(refill.returned?.leaseId).toBe(last.leaseId);
     expect(refill.returned?.units).toBeGreaterThan(0);
-    // Exactly what was served plus what the current lease still holds: nothing lost.
     expect(await used()).toBe(65 + (refill.want - 1));
   });
 
@@ -188,8 +186,8 @@ describe("Admission (per-isolate leases)", () => {
     const deferred: Promise<unknown>[] = [];
     let wake: () => void = () => {};
     const admission = isolate({ sleep: () => new Promise<void>((resolve) => (wake = resolve)) });
-    await admission.admit(input, (work) => deferred.push(work)); // lease of 1, spent
-    await admission.admit(input, (work) => deferred.push(work)); // lease of 2, one spent
+    await admission.admit(input, (work) => deferred.push(work));
+    await admission.admit(input, (work) => deferred.push(work));
     expect(deferred.length).toBe(2);
     expect(await used()).toBe(3);
     advance(10_000);
@@ -205,19 +203,17 @@ describe("Admission (per-isolate leases)", () => {
     const deferred: Promise<unknown>[] = [];
     const defer = (work: Promise<unknown>) => deferred.push(work);
     const admission = isolate({ sleep: () => new Promise<void>(() => {}), maxTrackedKeys: 1 });
-    // A burst that ends partway through a lease: 1 + 2 + 4 units leased, 4 served.
     for (let i = 0; i < 4; i++) await admission.admit(input, defer);
     expect(await used()).toBe(7);
     const settled: Promise<unknown>[] = [];
     admission.forget(input.keyId, (work) => settled.push(work));
     await Promise.all(settled);
     expect(await used()).toBe(4);
-    // Eviction: tracking a second key evicts the first, returning its leftovers.
     await admission.admit(input, defer);
     await admission.admit(input, defer);
     const before = returns.length;
     await admission.admit({ ...input, keyId: "key-b" }, defer);
-    await new Promise((resolve) => setTimeout(resolve, 50)); // let the deferred eviction return land
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(returns.length).toBe(before + 1);
     expect(await used()).toBe(4 + 2 + 1);
     expect(returns.length).toBe(2);
@@ -244,7 +240,6 @@ describe("Admission (per-isolate leases)", () => {
       if (i % 3 === 0) await b.admit({ ...input, keyId: "key-b" });
       if (i % 5 === 0) await read();
     }
-    // Both leases expire; A refills (returning its leftovers), B forgets and returns after expiry.
     advance(11_000);
     await read();
     await a.admit(input);
@@ -254,13 +249,10 @@ describe("Admission (per-isolate leases)", () => {
     await Promise.all(returning);
     await read();
     advance(135_000);
-    // A third isolate's first lease is the next acquire, which drops A's lost lease from the ledger.
     await isolate().admit({ ...input, keyId: "key-c" });
     const settled = await read();
-    // The 40 requests served before expiry are spent, plus A's unreturned refill lease.
     expect(settled.used).toBeGreaterThanOrEqual(41);
     expect(settled.reserved).toBe(1);
-    // Rollover restarts the month: stale leases are neither spent nor reserved.
     advance(Date.UTC(2027, 0, 1, 0, 0, 1) - (Date.UTC(2026, 11, 15, 12, 0, 5) + 11_000 + 135_000));
     expect(await read()).toMatchObject({ period: "2027-01", used: 0, reserved: 0 });
   });
@@ -270,7 +262,7 @@ describe("Admission (per-isolate leases)", () => {
     const wakes: (() => void)[] = [];
     const deferred: Promise<unknown>[] = [];
     const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
-    for (let i = 0; i < 4; i++) await admission.admit(input, (work) => deferred.push(work)); // want 4 lease, 1 spent
+    for (let i = 0; i < 4; i++) await admission.admit(input, (work) => deferred.push(work));
     advance(10_000);
     wakes.forEach((wake) => wake());
     await Promise.all(deferred);
@@ -298,8 +290,7 @@ describe("Admission (per-isolate leases)", () => {
     const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
     for (let i = 0; i < 4; i++) await admission.admit(input, (work) => deferred.push(work));
     advance(11_000);
-    await admission.admit(input, (work) => deferred.push(work)); // refill returns the leftover
-    // Wake the expired leases' tasks (not the fresh lease's).
+    await admission.admit(input, (work) => deferred.push(work));
     wakes.slice(0, -1).forEach((wake) => wake());
     await Promise.all(deferred.slice(0, -1));
     expect(returns).toHaveLength(0);
@@ -413,7 +404,6 @@ describe("Admission (per-isolate leases)", () => {
     it("one isolate, 500 parallel requests, quota 137", async () => {
       const { isolate, input, used } = await setup({ requestsPerMinute: 100_000, monthlyQuota: 137 });
       const results = await Promise.all(Array.from({ length: 500 }, () => isolate().admit(input)));
-      // (a fresh isolate per request: the harshest case for leftovers)
       expect(results.filter((r) => r.allowed).length).toBeLessThanOrEqual(137);
       expect(await used()).toBeLessThanOrEqual(137);
       const shared = await setup({ requestsPerMinute: 100_000, monthlyQuota: 137 });
@@ -429,8 +419,6 @@ describe("Admission (per-isolate leases)", () => {
       const isolates = Array.from({ length: 20 }, () => isolate());
       const results = await Promise.all(Array.from({ length: 1_200 }, (_, i) => isolates[i % 20].admit({ ...input, keyId: `key-${i % 3}` })));
       const allowed = results.filter((r) => r.allowed).length;
-      // Never more than the quota served. A few units can sit unspent in leases of isolates
-      // whose burst ended; they come back at expiry or on that isolate's next refill.
       expect(allowed).toBeLessThanOrEqual(250);
       expect(await used()).toBe(250);
       expect(allowed).toBeGreaterThanOrEqual(235);

@@ -1,11 +1,8 @@
-// PSN T0 round-2 review: malformed or contradictory store data must never
-// replace a confirmed price (it is rejected, and the last price stays).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Offer, Region } from "../../../src/prices/types";
 import { psnAdapter } from "../../../src/stores/psn/adapter";
 import productPlus from "../../fixtures/psn/product-en-us-plus-discount.json";
 
-// Product fixtures carry live member-price end times; read them at the time they were recorded.
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-12-02T12:00:00Z"));

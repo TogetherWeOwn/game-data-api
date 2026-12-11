@@ -29,7 +29,6 @@ it("links an importable Postman download to both docs pages and leaves the API k
   for (const path of ["/docs", "/steam-winter-sale"]) {
     expect(await (await call(path)).text()).toContain(`href="${downloadPath}" download`);
   }
-  // Live and test exports use their canonical API origins even on another hostname.
   const response = await worker.fetch(new Request(BASE + downloadPath), { ...env, KEY_ENV: "live" }, createExecutionContext());
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
@@ -45,7 +44,7 @@ it("links an importable Postman download to both docs pages and leaves the API k
   ]);
   expect(collection.auth).toEqual({ type: "bearer", bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }] });
   expect(text).not.toMatch(/gda_(test|live)_[A-Za-z0-9]/);
-  expect(text).not.toContain('"event":'); // Neither request runs a Postman script.
+  expect(text).not.toContain('"event":');
   expect(collection.item).toHaveLength(2);
 });
 

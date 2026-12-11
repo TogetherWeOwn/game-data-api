@@ -212,14 +212,11 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
       .bind(at, rank, subject, gameId, appid, score);
   await env.DB.batch([
     row(hour - DAY_MS, 1, `game:${topGame}`, topGame, 730, 70), row(hour - DAY_MS, 2, "steam:570", null, 570, 65),
-    // Before it was linked to a catalog game, app 999 was listed under its Steam ID.
     row(hour - DAY_MS, 3, "steam:999", null, 999, 30),
-    // The 7-day mark is missing its exact hour; the snapshot an hour before it stands in.
     row(hour - 7 * DAY_MS - HOUR_MS, 1, "steam:570", null, 570, 90), row(hour - 7 * DAY_MS - HOUR_MS, 2, `game:${topGame}`, topGame, 730, 20),
     row(hour - 7 * DAY_MS - HOUR_MS, 3, "steam:1", null, 1, 5),
     env.DB.prepare("INSERT INTO global_twitch VALUES ('9', 1942, 4, 1234, 7, ?)").bind(now),
   ]);
-  // The current hour is written the way the hourly snapshot writes it, changes included.
   const current = [
     { rank: 1, subject: "steam:570", game_id: null, steam_appid: 570, score: 80 },
     { rank: 2, subject: `game:${topGame}`, game_id: topGame, steam_appid: 730, score: 60.123 },
@@ -261,7 +258,6 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   const week = await (await call("/v1/charts/global-trending?window=7d", { key: freeKey })).json() as {
     data: { entries: Record<string, unknown>[] };
   };
-  // A game outside the earlier list rises from that list's lowest score and has no rank change.
   expect(week.data.entries.map((entry) => [entry.game_id, entry.rank_change_7d, entry.score_change_7d]))
     .toEqual([[topGame, 0, 40.12], [unrankedGame, null, 5]]);
   expect(week.data.entries[0]).toHaveProperty("igdb_url", igdbAttribution.game_url);
@@ -278,14 +274,12 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   }
   expect((await call("/v1/charts/global-top?offset=1000", { key: freeKey })).status).toBe(400);
 
-  // Restoring the exact 7-day hour later does not relabel the comparison these changes used.
   await row(hour - 7 * DAY_MS, 1, "steam:570", null, 570, 1).run();
   const restored = await (await call("/v1/charts/global-trending?window=7d", { key: freeKey })).json() as {
     data: { compared_to: string };
   };
   expect(restored.data.compared_to).toBe(new Date(hour - 7 * DAY_MS - HOUR_MS).toISOString());
 
-  // A snapshot written before comparisons were stored (the migration cutover) claims none.
   await env.DB.prepare("DELETE FROM global_blend_meta WHERE at = ?").bind(hour).run();
   for (const window of ["24h", "7d"]) {
     const legacy = await (await call(`/v1/charts/global-trending?window=${window}`, { key: freeKey })).json() as {

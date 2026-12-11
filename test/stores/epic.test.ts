@@ -64,7 +64,6 @@ describe("Epic fetch plan", () => {
 
   it("counts requests per sweep from the measured 2026-12-02 totals", () => {
     expect(epicRequestsPerSweep({ editions: 8558, addons: 6542, other: 167 })).toBe(383);
-    // US on-sale sweep: 211 offers across the partitions is at most 8 requests.
     expect(epicRequestsPerSweep({ editions: 149, addons: 55, other: 7 })).toBe(7);
   });
 

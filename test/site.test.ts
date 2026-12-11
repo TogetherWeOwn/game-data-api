@@ -16,7 +16,6 @@ import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "../src/site/pri
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
-// Pages read plan prices through stripeHttp; never reach the real Stripe from tests.
 beforeAll(() => {
   stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
 });
@@ -31,7 +30,6 @@ async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Prom
   const source = guide.match(/aria-labelledby="sale-lows-script"[^>]*><code>([\s\S]*?)<\/code>/)?.[1];
   expect(source).toBeDefined();
   const run = new Function("process", "fetch", "console", "Date", `return (async () => {\n${decodeHTML(source!)}\n})();`);
-  // The script sees a fixed clock so sale-opening messages don't depend on the test date.
   const FixedDate = class extends Date {
     static now() { return now; }
   };
@@ -44,7 +42,6 @@ async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Prom
 describe("search discovery", () => {
   const production = "https://game-data-api-production.5150.workers.dev";
   const acquisition = ["/", "/docs", "/pricing", "/docs/coverage", "/docs/mcp", "/steam-winter-sale", "/status", "/about", "/terms"];
-  // The status page answers 503 until the database has its tables.
   beforeAll(migrate);
   const fetchSite = (url: string, keyEnv: "live" | "test", extra: Partial<typeof env> = { PUBLIC_STATUS: "on" }) =>
     worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined, ...extra }, createExecutionContext());
@@ -104,7 +101,6 @@ describe("search discovery", () => {
       expect(page.headers.get("X-Robots-Tag")).toBe("noindex");
       const body = await page.text();
       expect(body).not.toContain('rel="canonical"');
-      // A preview on a test site names that site, never production.
       const card = load(body);
       expect(card('meta[property="og:url"]').attr("content")).toBe(host + path);
       expect(card('meta[property="og:image"]').attr("content")).toBe(`${host}/assets/share.png`);
@@ -148,7 +144,6 @@ describe("link previews and icons", () => {
     expect(meta('meta[property="og:image:height"]')).toEqual(["630"]);
     expect(meta('meta[property="og:image:alt"]')).toHaveLength(1);
     expect(page('link[rel="icon"]').map((_, tag) => page(tag).attr("href")).get()).toEqual(["/favicon.svg", "/favicon.ico"]);
-    // Every tag sits in the head and nothing points off this origin except the production URLs above.
     expect(page('head meta[property^="og:"]').length).toBe(page('meta[property^="og:"]').length);
   });
 
@@ -244,7 +239,6 @@ describe("public site pages", () => {
     expect(csp).toContain("frame-ancestors 'none'");
     expect(response.headers.get("X-Frame-Options")).toBe("DENY");
     const body = await response.text();
-    // IGDB attribution and the company links are in every footer.
     expect(body).toContain('Game IDs: <a href="https://www.igdb.com">IGDB.com</a>');
     if (path === "/contact" || path === "/about") {
       expect(body.split("</main>")[0]).toContain('<a href="https://www.igdb.com">IGDB.com</a>');
@@ -413,7 +407,6 @@ describe("public site pages", () => {
     const body = await (await get("/")).text();
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain(`${origin}/v1/games/external/steam/1245620`);
-    // The head names the card type "summary_large_image"; the page itself has no catalog fields.
     expect(body.split("</head>")[1]).not.toMatch(/summary|genres|cover_url/);
   });
 
@@ -426,7 +419,6 @@ describe("public site pages", () => {
     expect(body).toContain('Requests per key per minute</th><td>60</td><td>300</td><td>1,200</td><td>3,000</td>');
     expect(body).toContain('Price history</a></th><td>7 days</td><td>90 days</td><td>365 days</td><td>All recorded history</td>');
     expect(body).toContain("$0 / month");
-    // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
     expect(body).toContain("Monthly price shown at checkout");
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
@@ -503,7 +495,6 @@ describe("public site pages", () => {
 
 describe("price freshness contract", () => {
   it("pins the public numbers: changing a scheduler constant needs a reviewed wording change", () => {
-    // A public target. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
     expect({ ...freshnessFacts }).toEqual({
       hotHours: 4, hotProducts: 500, warmHours: 12, warmProducts: 5_000, dailyHours: 24, staleHours: 72,
       saleLookaheadHours: 48, watchedPerHour: 400, trackedProducts: 10_000, openingWarmWithinHours: 6, openingWindowHours: 12,

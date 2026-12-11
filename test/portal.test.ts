@@ -23,18 +23,14 @@ const realFetch = stripeHttp.fetch;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
-  // Checkout opens only after a Stripe event has verified under the webhook secret.
   await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)")
     .bind(await webhookProofId({ secretKey: "sk_test_vitest", webhookSecret: "whsec_test_only_secret" }), new Date().toISOString()).run();
 });
 
-// Every test request comes from the same local client: start each test with a fresh
-// per-network signup count (the per-network cap has its own tests).
 beforeEach(async () => {
   await env.DB.prepare("UPDATE signup_tokens SET ip_hash = NULL, net_hash = NULL").run();
 });
 
-// Never reach the real Stripe: pages read plan prices through stripeHttp.
 const noStripe = (async () => Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
 beforeEach(() => {
   stripeHttp.fetch = noStripe;
@@ -46,14 +42,12 @@ afterEach(() => {
 
 async function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
   if (!Object.keys(overrides).length) return exports.default.fetch(`${origin}${path}`, init);
-  // Background work (an emailed link is sent after the response) finishes before the test reads.
   const ctx = createExecutionContext();
   const response = await worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides } as WorkerEnv, ctx);
   await waitOnExecutionContext(ctx);
   return response;
 }
 
-/** Loads a form page like a browser: returns its nonce and the cookie binding it. */
 async function formSession(path: string, overrides: Partial<WorkerEnv> = {}) {
   const response = await call(path, undefined, overrides);
   const cookie = (response.headers.get("Set-Cookie") ?? "").split(";")[0];
@@ -63,7 +57,6 @@ async function formSession(path: string, overrides: Partial<WorkerEnv> = {}) {
   return { nonce, cookie, body };
 }
 
-/** A same-origin form POST with this browser's cookie and nonce. */
 function post(fields: Record<string, string>, session: { nonce: string; cookie: string }, headers: Record<string, string> = {}): RequestInit {
   return {
     method: "POST",
@@ -82,7 +75,6 @@ function post(fields: Record<string, string>, session: { nonce: string; cookie: 
 const uniqueEmail = () => `dev-${crypto.randomUUID().slice(0, 8)}@example.com`;
 const signupTokenFromUrl = /^#token=([A-Za-z0-9_-]{43})$/;
 
-/** The browser cookie set by the last link request, and the cookie that asked for each token. */
 let lastBrowser = "";
 const browsers = new Map<string, string>();
 
@@ -112,7 +104,6 @@ function latestSignupLink(): URL {
   return new URL(/https:\/\/game-data-api\.test\/signup\/verify[^\s]+/.exec(sent.at(-1)!.text)![0]);
 }
 
-/** A link delivered by email (the only kind that may sign in to an existing account). */
 async function emailLink(email: string, plan?: string, source?: string): Promise<string> {
   const response = await postSignup({ email, ...(plan ? { plan } : {}), ...(source ? { source } : {}) }, emailDelivery);
   expect(response.status).toBe(200);
@@ -621,17 +612,13 @@ describe("signup pages", () => {
     expect(source).toContain("sessionStorage");
     expect(source).toContain("generation++");
     expect(source).not.toContain("innerHTML");
-    // The plan-switch prompt needs the machine-readable checkout_pending error.
     expect(source).toContain("error.code = data.error && data.error.code;");
-    // A rejected key shows its request ID and the API's deployment-specific recovery advice.
     expect(source).toContain('error.requestId = response.headers.get("X-Request-Id");');
     expect(source).toContain("const message = withRequestId(error.message, error.requestId);");
     expect(source).toContain('alert(message + (error.help ? "\\n" + error.help : ""));');
   });
 });
 
-// Run the served script with a small DOM stand-in. Each instance has its own document
-// and session storage, and its fetch is routed through the real Worker for the signup test.
 function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>,
   { key, hasOpener = false, issuedKey, search = "", checkoutPlan, plans = [], onDelay }: {
     key?: string; hasOpener?: boolean; issuedKey?: string; search?: string; checkoutPlan?: string;
@@ -790,7 +777,6 @@ describe("dashboard Checkout return", () => {
     };
     read.resolve(response);
     await consumed.promise;
-    // Let the dashboard handle the parsed result after the key is gone.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(requests).toEqual(["/v1/account"]);
     expect(tab.get("checkout-return").hidden).toBe(true);
@@ -1093,7 +1079,6 @@ describe("signup and sign-in", () => {
     const otherKeys = await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, (_, index) =>
       createKey(env.DB, "test", account.id, `Integration ${index}`, "admin")));
     const untouched = otherKeys[0].key.plaintext;
-    // Prime the real API's authentication and limiter caches before revocation.
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
 
     const token = await emailLink(email);
@@ -1182,14 +1167,12 @@ describe("signup and sign-in", () => {
     const email = uniqueEmail();
     const token = await requestLink(email);
     const asker = browsers.get(token)!;
-    // A forwarded link, opened in a browser with no cookie or another one, is refused.
     expect((await redeem(token, { Cookie: (await formSession("/signup/verify")).cookie })).status).toBe(403);
     browsers.set(token, "__Host-gda_browser=" + "B".repeat(43));
     const other = await redeem(token);
     expect(other.status).toBe(403);
     expect(other.body).toContain("browser where you asked for it");
     expect((await tokenRow(token))?.used_at).toBeNull();
-    // The same browser keeps its id across requests, so its earlier link still works.
     const session = await formSession("/signup");
     const again = await call("/signup", post({ email: uniqueEmail() }, session, { Cookie: `${session.cookie}; ${asker}` }));
     expect(again.headers.get("Set-Cookie")).toContain(asker);
@@ -1229,7 +1212,6 @@ describe("signup and sign-in", () => {
     await pruneSignupTokens(env.DB, now);
     expect(await tokenRow(token)).not.toBeNull();
     await env.DB.prepare("UPDATE signup_tokens SET created_at = ? WHERE token_hash = ?").bind(now - TOKEN_RETENTION_MS - 1, hash).run();
-    // Through the Worker's own cron handler (queue sends stubbed), not only the helper.
     const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
     const controller = { cron: "7 * * * *", scheduledTime: now, noRetry() {} } as ScheduledController;
     await worker.scheduled(controller, { ...env, REFRESH_QUEUE: queue } as WorkerEnv);
@@ -1267,7 +1249,6 @@ describe("signup and sign-in", () => {
     for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
     expect(statuses.every((status) => status === 200)).toBe(true);
     expect((await postSignup({ email: uniqueEmail() }, {}, ip)).status).toBe(429);
-    // A customer behind the same busy network (NAT, carrier) can still get a sign-in link.
     expect((await postSignup({ email: existing }, {}, ip)).status).toBe(200);
     expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": "198.51.100.7" })).status).toBe(200);
   });
@@ -1305,7 +1286,6 @@ describe("signup and sign-in", () => {
     expect(host("::1")).toBe("0:0:0:0::/64");
     // A dotted IPv4 tail is two groups: both spellings are one network.
     expect(host("2001:db8::1:2:3:192.0.2.9")).toBe(host("2001:db8:0:1:2:3:c000:209"));
-    // IPv4-mapped addresses count as their IPv4 address, not as one shared ::ffff network.
     expect(clientNetworksOf("::ffff:192.0.2.9")).toEqual({ host: "192.0.2.9", wide: "192.0.2.0/24" });
     expect(host("::ffff:c633:6407")).toBe("198.51.100.7");
     expect(clientNetworksOf("203.0.113.9")).toEqual({ host: "203.0.113.9", wide: "203.0.113.0/24" });
@@ -1320,10 +1300,8 @@ describe("signup and sign-in", () => {
     const row = () =>
       env.DB.prepare("SELECT new_account, ip_hash FROM signup_tokens WHERE email = ?").bind(email).first<{ new_account: number; ip_hash: string }>();
     expect(await row()).toMatchObject({ new_account: 1, ip_hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
-    // Redeeming creates the account; the link it was issued as still holds its shared slot.
     expect((await redeem(token)).status).toBe(200);
     expect((await row())?.new_account).toBe(1);
-    // A later link to the same address is a sign-in link and takes no shared slot.
     await requestLink(email);
     const classes = await env.DB.prepare("SELECT new_account FROM signup_tokens WHERE email = ? ORDER BY created_at, rowid").bind(email).all<{ new_account: number }>();
     expect(classes.results.map((r) => r.new_account)).toEqual([1, 0]);
@@ -1331,7 +1309,6 @@ describe("signup and sign-in", () => {
 
   it("keeps a redeemed new-account link in the shared daily cap", async () => {
     const now = Date.now();
-    // Links earlier tests issued today count too: fill up to one slot short of the cap.
     const counted = (await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND created_at > ?").bind(now - 86_400_000).first<number>("n")) ?? 0;
     await env.DB.batch(
       Array.from({ length: LINKS_PER_DAY - 1 - counted }, (_, i) =>
@@ -1340,9 +1317,7 @@ describe("signup and sign-in", () => {
       ),
     );
     try {
-      // The 500th link of the day goes to a new address, which then becomes an account...
       expect((await redeem(await requestLink(uniqueEmail()))).status).toBe(200);
-      // ...and its link still fills the cap: the next new address is refused.
       expect((await postSignup({ email: uniqueEmail() })).status).toBe(503);
     } finally {
       await env.DB.prepare("DELETE FROM signup_tokens WHERE email LIKE 'fill%@example.com'").run();
@@ -1390,7 +1365,6 @@ describe("signup and sign-in", () => {
     const failing = uniqueEmail();
     const broken = { send: async () => { throw new Error("E_SENDER_DOMAIN_NOT_AVAILABLE"); } } as unknown as SendEmail;
     const failed = await postSignup({ email: failing }, { ...emailDelivery, SIGNUP_EMAIL: broken });
-    // The send runs after the response: the page is the same, and the failed link is withdrawn.
     expect(failed.status).toBe(200);
     expect(await failed.text()).toBe(body.replaceAll(email, failing));
     expect(logs.mock.calls).toEqual([[{ code: "signup_email_failed", name: "Error" }]]);
@@ -1448,10 +1422,8 @@ describe("signup and sign-in", () => {
         expect(body).toContain("Check your email");
         pages.push(body.replaceAll(email, "fixture@example.com"));
       }
-      // The refused request still sets the browser cookie, like a sent link.
       const refused = await postSignup({ email, plan: "starter" }, emailDelivery);
       expect(refused.headers.get("Set-Cookie")).toMatch(/__Host-gda_browser=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
-      // Only the links within the cap were emailed.
       expect(sent.length - before).toBe(LINKS_PER_EMAIL_PER_HOUR);
     }
     expect(new Set(pages).size).toBe(1);
@@ -1459,8 +1431,6 @@ describe("signup and sign-in", () => {
   });
 
   it("answers before issuing or sending the emailed link", async () => {
-    // Hold every D1 batch (the capped insert of the link) and the email send until released:
-    // the page must be complete with neither done.
     let release = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));
     const held: string[] = [];
@@ -1607,7 +1577,6 @@ describe("test-mode purchase end to end", () => {
     const link = await emailLink(email, undefined, "public-apis");
     expect(latestSignupLink().search).toBe("?source=public-apis");
     expect((await redeem(link)).status).toBe(200);
-    // A later sign-in link for the same address is not a new listing signup.
     expect((await redeem(await emailLink(email, undefined, "public-apis"))).status).toBe(200);
     expect(await env.DB.prepare("SELECT listing_source, funnel_source FROM accounts WHERE email = ?").bind(email).first())
       .toEqual({ listing_source: "public-apis", funnel_source: null });
@@ -1814,7 +1783,6 @@ describe("test-mode purchase end to end", () => {
     const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
     const cohortDay = await env.DB.prepare("SELECT funnel_day FROM accounts WHERE id = ?").bind(accountId).first<string>("funnel_day");
     if (!activateFirst) {
-      // Keep a tagged link attempt on the untagged account's actual signup day.
       await env.DB.prepare(`UPDATE signup_funnel_days SET signup_attempts = signup_attempts + 1,
         winter_sale_attempts = winter_sale_attempts + 1 WHERE day = ?`).bind(cohortDay).run();
     }
@@ -1926,7 +1894,6 @@ describe("Stripe live switch and display prices", () => {
     const input = { accountId: "acct_x", stripeCustomerId: null, email: null, plan: "pro", successUrl: `${origin}/s`, cancelUrl: `${origin}/c` };
     await expect(createCheckoutSession(live, input, fetcher)).resolves.toMatchObject({ sessionId: "cs_live_1" });
     await expect(fetchSubscription(live, "sub_1", fetcher)).resolves.toMatchObject({ priceId: "price_live_pro" });
-    // A test-mode object under a live key is refused.
     const testObjects = (async () => Response.json({ id: "cus_1", livemode: false })) as unknown as typeof fetch;
     await expect(createCheckoutSession(live, input, testObjects)).rejects.toMatchObject({ code: "billing_unavailable" });
   });
@@ -1942,7 +1909,6 @@ describe("Stripe live switch and display prices", () => {
     expect(((await closed.json()) as { error: { code: string } }).error.code).toBe("billing_unavailable");
     const probe = (extra: Record<string, unknown> = {}) =>
       JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_probe", metadata: { purpose: "deploy_webhook_proof" }, ...extra } } });
-    // Stripe, under this deployment's key: the probe session exists and has expired.
     stripeHttp.fetch = (async (input: RequestInfo | URL) =>
       String(input).endsWith("/checkout/sessions/cs_probe")
         ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "local" } })
@@ -1951,9 +1917,7 @@ describe("Stripe live switch and display prices", () => {
         : Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
     const deliver = async (payload: string, secret = "whsec_not_yet_proven", overrides: Partial<WorkerEnv> = fresh) =>
       call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await signWith(payload, secret) } }, overrides);
-    // An event signed with another secret proves nothing.
     expect((await deliver(probe(), "whsec_test_only_secret")).status).toBe(400);
-    // Nor does an ordinary event, or a probe this key's account does not have.
     expect((await deliver(probe({ metadata: {} }))).status).toBe(200);
     expect((await deliver(probe({ id: "cs_other_account" }))).status).toBe(200);
     // A retried probe from an earlier deploy attempt (Stripe re-signs retries) proves nothing.
@@ -1964,10 +1928,8 @@ describe("Stripe live switch and display prices", () => {
     expect((await deliver(probe())).status).toBe(503);
     stripeHttp.fetch = realProbe;
     expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
-    // The deploy's probe: Stripe delivers the expiry of the session CI opened.
     expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
     expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "verified" });
-    // The proof is per deployed commit and Stripe key: a new deploy or key starts closed.
     for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_otheraccount" }]) {
       expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toMatchObject({ mode: "test", webhook: "unverified" });
     }
@@ -2025,7 +1987,6 @@ describe("one open Checkout per account", () => {
   const startCheckout = (key: string, plan = "starter", replaceSessionId?: string) =>
     call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan, replaceSessionId) });
 
-  /** A fake Stripe: creates sessions, reports each one's status from `states`, records expiries. */
   function fakeStripe(states: Map<string, string>) {
     const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
     const attempts = new Map<string, Record<string, unknown>>();
@@ -2058,7 +2019,6 @@ describe("one open Checkout per account", () => {
         return Response.json({ id, customer: "cus_x", status: states.get(id) ?? "active", livemode: false, items: { data: [{ price: { id: "price_test_pro" } }] } });
       }
       log.read.push(id);
-      // "complete:sub_…" is a paid session and the subscription it made.
       const [status, subscription] = (states.get(id) ?? "expired").split(":");
       return Response.json({ id, status, subscription: subscription ?? null, url: status === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
     }) as typeof fetch;
@@ -2109,7 +2069,6 @@ describe("one open Checkout per account", () => {
     const [old] = log.created;
     expect((await startCheckout(key, "pro", "cs_test_not_the_open_session")).status).toBe(409);
     expect(log.expired).toEqual([]);
-    // Both requests see the same old session, but send different Stripe create payloads.
     const [a, b] = await Promise.all([
       startCheckout(key, "pro", old),
       call("/v1/billing/checkout", {
@@ -2269,7 +2228,6 @@ describe("one open Checkout per account", () => {
     const fake = stripeHttp.fetch;
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/checkout/sessions")) {
-        // The parallel request commits its session while ours is being created.
         await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?, ?, ?)")
           .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100, `${origin}/dashboard?checkout=success`, `${origin}/dashboard`).run();
         states.set("cs_test_first", "open");
@@ -2280,7 +2238,6 @@ describe("one open Checkout per account", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "checkout_pending" } });
     expect(log.expired).toEqual([log.created[0]]);
-    // The retry hands back the session that won.
     stripeHttp.fetch = fake;
     expect(await (await startCheckout(key)).json()).toMatchObject({ sessionId: "cs_test_first", reused: true });
   });

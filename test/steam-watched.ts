@@ -8,7 +8,6 @@ export interface Watched {
   verified?: boolean;
 }
 
-/** In bulk: one game per app with its Steam id, and one drop-percent rule on that game. */
 export async function seedWatched(keyId: string, watched: readonly Watched[]): Promise<void> {
   const json = JSON.stringify(watched.map((item) => ({ region: "us", store: "steam", verified: true, ...item })));
   await env.DB.batch([

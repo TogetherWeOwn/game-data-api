@@ -8,7 +8,6 @@ import gridUs from "../../fixtures/psn/grid-en-us-ps5-page1.json";
 import productPlus from "../../fixtures/psn/product-en-us-plus-discount.json";
 import productJp from "../../fixtures/psn/product-ja-jp.json";
 
-// Product fixtures carry live member-price end times; read them at the time they were recorded.
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-12-02T12:00:00Z"));
@@ -17,9 +16,7 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
-/** A last page as we request it (1000 per page), for tests not about paging. */
 const LAST = { offset: 0, size: 1000, totalCount: 1, isLast: true };
-/** A recording re-labelled with the page size we request: the web app's 24 is never trusted. */
 const asRequested = (fixture: unknown) => {
   const copy = structuredClone(fixture) as { data: { categoryGridRetrieve: { pageInfo: Record<string, unknown> } } };
   copy.data.categoryGridRetrieve.pageInfo = { ...copy.data.categoryGridRetrieve.pageInfo, size: 1000 };
@@ -44,8 +41,6 @@ describe("psnAdapter (GAME-PRICE-CORE ListingAdapter)", () => {
   });
 
   it("maps grid offers to core offers without sale end; member price only as 'none' or unknown", () => {
-    // This recording was taken at the web app's 24-per-page size, below anything we request:
-    // not trusted for paging, so the page fails instead of ending the sweep early.
     expect(() => psnAdapter.parseListing(JSON.stringify(gridDe), region("de"), entryFor("de", 0))).toThrow("broken_psn_page_info");
     const res = psnAdapter.parseListing(asRequested(gridDe), region("de"), entryFor("de", 0));
     expect(res.offers.length).toBeGreaterThan(0);
@@ -62,7 +57,6 @@ describe("psnAdapter (GAME-PRICE-CORE ListingAdapter)", () => {
 
   it("rejects offers in the wrong currency for the region", () => {
     const res = psnAdapter.parseListing(asRequested(gridUs), region("gb"), entryFor("us", 1));
-    // The key names US, so offers are USD and the gb region rejects them.
     expect(res.offers).toHaveLength(0);
     expect(res.rejected.every((r) => r.reason === "currency_mismatch" || r.reason === "unparsed_grid_price")).toBe(true);
   });
@@ -131,7 +125,6 @@ describe("psnAdapter hardening (T0 security review on a5c2228)", () => {
       { offset: 0, size: 1, totalCount: 5000, isLast: false },
       { offset: 0, size: 1000.5, totalCount: 5000, isLast: false },
       { offset: 0, size: 1000, totalCount: "5000", isLast: false },
-      // An answer for another page than the one asked for.
       { offset: 1000, size: 1000, totalCount: 5000, isLast: false },
     ]) {
       expect(() => psnAdapter.parseListing(page(one, bad), us(), deals)).toThrow("broken_psn_page_info");

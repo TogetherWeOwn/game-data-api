@@ -23,7 +23,6 @@ import prodKr from "../../fixtures/psn/product-ko-kr.json";
 import notWhitelisted from "../../fixtures/psn/error-not-whitelisted.json";
 import akamai from "../../fixtures/psn/blocked-akamai.html?raw";
 
-// Product fixtures carry live member-price end times; read them at the time they were recorded.
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-12-02T12:00:00Z"));
@@ -44,8 +43,6 @@ describe("parseGrid", () => {
   const res = parseGrid(gridKey("US", ps5, 0), gridUs);
 
   it("parses purchasable products and reports unavailable ones as unpriced", () => {
-    // 7 in the fixture; the "Unavailable" one is listed without a price, so an
-    // earlier price for it does not linger.
     expect(res.seen).toBe(7);
     expect(res.parsed).toBe(7);
     const unpriced = res.offers.filter((o) => o.unpriced);
@@ -110,7 +107,6 @@ describe("parseGrid", () => {
     const r = parseGrid(gridKey("DE", deals, 0), gridDe);
     const fc = byId(r.offers, "UP0006-PPSA34015_00-27ULTIMATEBUNDLE");
     expect([fc.currency, fc.priceMinor, fc.basePriceMinor, fc.discountPercent]).toEqual(["EUR", 5499, 10999, 50]);
-    // Localised upsell text ("Spare 15 %") is not read as a catalog mark.
     expect(byId(r.offers, "UP2282-PPSA25907_00-0800523305631713").subscriptions).toBeUndefined();
     expect(fc.url).toContain("/de-de/product/");
   });
@@ -174,7 +170,6 @@ describe("helpers", () => {
     expect(valueToMinor(9900, "¥9,900", "JPY")).toBe(9900);
     expect(valueToMinor(34990, "R$ 349,90", "BRL")).toBe(34990);
     expect(valueToMinor(0, "Included", "USD")).toBe(0);
-    // No rescaling, and no foreign token that merely contains the region's mark.
     expect(valueToMinor(1299, "$0.13", "USD")).toBeNull();
     expect(valueToMinor(1299, "R$0.13", "USD")).toBeNull();
     expect(valueToMinor(1299, "A$12.99", "USD")).toBeNull();
@@ -194,9 +189,7 @@ describe("classifyResponse", () => {
     expect(classifyResponse(200, JSON.stringify(prodSale))).toBe("ok");
     const grid = (products: unknown[], pageInfo?: unknown) => JSON.stringify({ data: { categoryGridRetrieve: { products, pageInfo } } });
     expect(classifyResponse(200, grid([], { offset: 0, totalCount: 0 }))).toBe("empty");
-    // An empty page with usable paging is left to the parser, which checks it against the request.
     expect(classifyResponse(200, grid([], { offset: 2000, size: 1000, totalCount: 1500, isLast: true }))).toBe("ok");
-    // No prices on a page the store says has some: a block signal, not an empty page.
     expect(classifyResponse(200, grid([], { offset: 0, totalCount: 5000 }))).toBe("blocked");
     expect(classifyResponse(200, grid([]))).toBe("blocked");
     expect(classifyResponse(200, JSON.stringify({ data: 42 }))).toBe("broken");
@@ -209,9 +202,7 @@ describe("classifyResponse", () => {
     expect(classifyResponse(403, "")).toBe("blocked");
     expect(classifyResponse(429, "{}")).toBe("blocked");
     expect(classifyResponse(302, "", "https://my.account.sony.com/central/signin/")).toBe("blocked");
-    // Any other redirect is unexpected for a GraphQL GET: never parsed, alert without back-off.
     expect(classifyResponse(302, JSON.stringify(gridUs), "https://web.np.playstation.com/elsewhere")).toBe("broken");
-    // A game named "...Challenge" inside valid JSON is not a block.
     expect(classifyResponse(200, JSON.stringify({ data: { productRetrieve: { id: "x", name: "Captcha Challenge" } } }))).toBe("ok");
   });
 });

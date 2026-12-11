@@ -160,7 +160,6 @@ it("bootstraps existing snapshots, including ties and private inputs, and mainta
     snapshot("1234811", 0, 10, { sellable: 0, db }),
   ]);
   await applyD1Migrations(db, migrations.filter(({ name }) => name >= firstMigration && name < "0028_price_history_minimums.sql"));
-  // Price writes can continue between migration transactions.
   await snapshot("1234812", 10, 225, { db }).run();
   await applyD1Migrations(db, migrations.filter(({ name }) => name === "0028_price_history_minimums.sql"));
   expect(await db.prepare("SELECT MAX(version) AS version FROM schema_version").first("version")).toBe(28);
@@ -172,11 +171,9 @@ it("bootstraps existing snapshots, including ties and private inputs, and mainta
     .toEqual({ observed_at: daysAgo(350), final_minor: 50 });
   expect(await db.prepare("SELECT final_minor FROM price_history_minimum WHERE product_id = '1234812'").first("final_minor")).toBe(225);
 
-  // A late historical insert cannot displace a better observation already in its future.
   await snapshot("1234811", 9, 225, { db }).run();
   expect((await candidates()).results).toHaveLength(2);
 
-  // The current price writer expects the fully migrated schema.
   await applyD1Migrations(db, migrations.filter(({ name }) => name > "0028_price_history_minimums.sql"));
   const apply = (after: D1PreparedStatement[] = []) => applyOffers({ ...env, DB: db }, steamAdapter, {
     region: "us", checkKey: "bucket:12", unconfirmedIds: [], fetchedAt: now + 1, after,

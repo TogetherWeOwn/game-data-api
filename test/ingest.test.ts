@@ -17,7 +17,6 @@ import wingamestoreListing from "./fixtures/wingamestore/all_p1.html?raw";
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 const collectorKey = "test-collector-key";
 const ingestEnv = { ...env, INGEST_KEY_EPIC: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
-/** The free-games feed is read by the Worker itself, never taken from the collector. */
 const directFeed: EntryFetcher = async () => new Response(JSON.stringify(freeGamesUs), { status: 200 });
 
 beforeAll(async () => {
@@ -25,7 +24,6 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  // Tickets handed out by earlier tests must not leak into this one.
   await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
   await env.DB.batch(
     ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch", "ingest_followup"].map(
@@ -41,7 +39,6 @@ async function ingest(
 ) {
   const store = options.store ?? "epic";
   const text = JSON.stringify(body);
-  // A distinct timestamp per call, so each request has its own (single-use) signature.
   const signedAt = options.signedAt ?? (options.at ?? t0) + (clock += 1);
   const headers = options.raw
     ? { "X-GDA-Timestamp": options.raw.timestamp, "X-GDA-Signature": options.raw.signature }
@@ -60,7 +57,6 @@ async function openGate(store = "epic") {
     .run();
 }
 
-/** An on-sale page of `n` priced offers (copies of the fixture's first element with new ids) out of `total`. */
 function onSalePage(n: number, total = 211) {
   const page = structuredClone(usOnSale);
   const template = page.data.Catalog.searchStore.elements[0];
@@ -227,13 +223,10 @@ describe("ingest due work (Epic)", () => {
     const first = (await ingest({ type: "due" })).body as Work;
     expect(first.canary?.ticket).toEqual(expect.any(String));
     expect(first.pages).toEqual([]);
-    // The slot's unused canary ticket is handed out again (a lost reply loses nothing)...
     expect(((await ingest({ type: "due" }, { at: t0 + 30 * 60_000 })).body as Work).canary).toEqual(first.canary);
-    // ...and while the gate is closed every hourly run gets a canary of its own.
     const next = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary;
     expect(next?.ticket).toEqual(expect.any(String));
     expect(next).not.toEqual(first.canary);
-    // The Worker's own scheduler never queues home-line work.
     expect((await dueListingMessages(env, epicAdapter, t0 + 7 * HOUR_MS)).messages).toEqual([]);
   });
 
@@ -242,11 +235,8 @@ describe("ingest due work (Epic)", () => {
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     expect(due.pages).toHaveLength(36);
     expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
-    // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
     const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
     expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
-    // Once expired (30 min), unrelayed tickets are dead. The next HOT slot starts a new on-sale
-    // sweep (the old one ends); the full sweep's starts are re-issued with fresh tickets.
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
     expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
     expect(later.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
@@ -283,7 +273,6 @@ describe("ingest canary (Epic)", () => {
     return ((await ingest({ type: "due" })).body as Work).canary!.ticket;
   }
 
-  /** catalogOffer answers for the feed's paid offers, as Epic would give them (or changed by `tweak`). */
   function offerResponses(tweak: (id: string, element: Record<string, unknown>) => void = () => {}) {
     const responses: Record<string, { status: number; body: string }> = {};
     for (const element of freeGamesUs.data.Catalog.searchStore.elements) {
@@ -377,7 +366,6 @@ describe("ingest pages (Epic)", () => {
     const { ticket } = await onSaleTicket();
     const staging = { ...ingestEnv, STAGING_PRICE_SAMPLE: { everyHours: 12, regions: ["us"], products: {} } };
     expect((await ingest({ type: "due" }, { target: staging, key: "nope" })).status).toBe(401);
-    // The gate is open, yet staging hands out the canary and no sweep starts.
     expect((await ingest({ type: "due" }, { target: staging, at: t0 + HOUR_MS })).body).toEqual({
       canary: { ticket: expect.any(String) }, pages: [],
     });
@@ -397,7 +385,6 @@ describe("ingest pages (Epic)", () => {
     expect(reply.status).toBe(200);
     expect(reply.body).toMatchObject({ result: "written", changes: 40 });
     const next = reply.body.next as { ticket: string; entry: { key: string } }[];
-    // Chained paging: each page plans the next one from its own total.
     expect(next.map((page) => page.entry.key)).toEqual(["epic:us:on_sale:editions:40"]);
     const row = await env.DB.prepare(
       "SELECT final_minor, sale_ends_at, fetch_step, source_route FROM price_current WHERE store = 'epic' AND product_id = ?",
@@ -405,8 +392,6 @@ describe("ingest pages (Epic)", () => {
       .bind("0".repeat(32))
       .first();
     expect(row).toMatchObject({ final_minor: 4949, sale_ends_at: Date.parse("2027-01-28T14:00:00.000Z"), fetch_step: "home_proxy", source_route: "store_api" });
-    // A ticket is single use: a repeated relay (a retry after a lost reply) gets the stored
-    // answer with the same follow-up tickets, and writes nothing again.
     const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
     expect(retry).toMatchObject({ status: 200, body: reply.body });
     const confirmations = await env.DATA.list({ prefix: "history/epic/2026/12/02/confirmations/us/" });
@@ -431,7 +416,6 @@ describe("ingest pages (Epic)", () => {
 
   it("answers 409 canary_gate_closed, commits no prices and frees the ticket when the gate closes mid-relay", async () => {
     const { ticket } = await onSaleTicket();
-    // A late canary failure closes the gate after the relay's own gate check, just before the write.
     const db = env.DB;
     const racingDb = new Proxy(db, {
       get(target, property) {
@@ -451,7 +435,6 @@ describe("ingest pages (Epic)", () => {
     expect(await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n")).toBe(0);
     expect(await db.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'epic'").first("n")).toBe(0);
     expect(await db.prepare("SELECT COUNT(*) AS n FROM job_lease WHERE name LIKE 'ingest-ticket:%'").first("n")).toBe(0);
-    // Once the gate is open again, the same ticket relays and writes.
     await db.prepare("UPDATE store_canary SET enabled_at = ?1 WHERE store = 'epic'").bind(t0).run();
     expect((await ingest(body, { at: t0 + HOUR_MS })).body).toMatchObject({ result: "written", changes: 40 });
   });
@@ -479,20 +462,14 @@ describe("ingest follow-up re-issue (Epic)", () => {
   it("re-issues a follow-up whose ticket expired unused, once per expiry, and settles it when relayed", async () => {
     const lost = await relayFirstPage();
     expect(lost.entry.key).toBe(followKey);
-    // Its ticket can still be relayed: not handed out again yet.
     expect(await pagesAt(t0 + HOUR_MS + 10 * 60_000)).toEqual([]);
     const [again] = await pagesAt(t0 + 2 * HOUR_MS);
     expect(again.ticket).not.toBe(lost.ticket);
-    // Concurrent `due` requests hand it out once.
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toEqual([]);
-    // The lost ticket is dead; the fresh one is used, and the page is settled.
     expect((await ingest({ type: "page", ticket: lost.ticket, status: 200, body: "{}" }, { at: t0 + 2 * HOUR_MS })).status).toBe(400);
     const reply = await ingest({ type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
-    // The same offers as page 0: a used read with nothing new.
     expect(reply.body).toMatchObject({ result: "unchanged" });
-    // Settled: not issued again once that ticket has expired either.
     expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
-    // Its own follow-up is tracked in turn.
     const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL AND json_extract(job, '$.first') IS NULL").all<{ name: string }>();
     expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
   });
@@ -501,7 +478,6 @@ describe("ingest follow-up re-issue (Epic)", () => {
     await openGate();
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
-    // The reply cannot be stored: the relay fails after its dispatch claim, and is never retried.
     const data = new Proxy(env.DATA, {
       get: (target, property) =>
         property === "put"
@@ -517,7 +493,6 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const lost = await relayFirstPage();
     const reply = await ingest({ type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS + 60_000 });
     expect(reply.body).toMatchObject({ result: "unchanged" });
-    // A second parent of this sweep plans page 40 again: its row stays settled and counts nothing.
     const name = (await env.DB.prepare("SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'").first<string>("name"))!;
     const dispatch = `listing:epic:us:${name.split(":")[2]}:second-parent:${t0 + HOUR_MS}`;
     await env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)")
@@ -536,7 +511,6 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const startKey = "epic:us:on_sale:editions:0";
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     const start = due.pages.find((page) => page.entry.key === startKey)!;
-    // The Worker died mid-relay: the ticket is consumed, nothing else happened.
     const nonce = (JSON.parse(atob(start.ticket.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))) as { n: string }).n;
     await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)").bind(`ingest-ticket:${nonce}`, t0 + 2 * HOUR_MS).run();
     const again = ((await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work).pages.filter((page) => page.entry.key === startKey);
@@ -551,7 +525,6 @@ describe("ingest follow-up re-issue (Epic)", () => {
     expect(blocked.body).toMatchObject({ result: "blocked" });
     await env.DB.prepare("DELETE FROM store_health").run();
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
-    // Issued a fourth time and lost again: given up.
     await env.DB.prepare("UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'").run();
     expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'").first("n")).toBe(0);
@@ -568,14 +541,12 @@ describe("ingest follow-up re-issue (Epic)", () => {
       ),
       ...sweepStartStatements(env.DB, "epic", [{ region: "us", sweep: "hot", sweepAt: at + 2 * HOUR_MS, entry: { key: "new-start", url: "https://store.epicgames.com/x" } }], at + 2 * HOUR_MS),
     ]);
-    // A still-live ticket of the old sweep is relayed after the new sweep started.
     await env.DB.batch(followupClaimStatements(env.DB, "epic", { region: "us", sweep: "hot", sweepAt: at }, dispatch, { key: "old-parent", url: "https://store.epicgames.com/y" }, at + 2 * HOUR_MS + 60_000));
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE sweep_at = ?1").bind(at).first("n")).toBe(0);
   });
 
   it("ends an older sweep's lost pages when a new sweep of its kind starts", async () => {
     await relayFirstPage();
-    // The next on-sale slot (t0 + 3 h) starts a new sweep: the old one's page 40 is not issued again.
     const due = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
     expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:")).map((page) => page.entry.key)).not.toContain(followKey);
     expect(due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0")).toHaveLength(1);
@@ -608,7 +579,6 @@ describe("ingest observation order (Epic)", () => {
     expect((await ingest({ type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) }, { at: t0 + 3 * HOUR_MS })).body).toMatchObject({
       result: "written",
     });
-    // The older ticket's relay window has closed: refused, not written as a fresh observation.
     const late = await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
     expect(late.status).toBe(400);
     const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
@@ -646,7 +616,6 @@ describe("ingest arrival clock", () => {
       headers: { "X-GDA-Timestamp": String(started), "X-GDA-Signature": signature },
       body: text,
     });
-    // The first clock read is the request's start; the body finishes arriving two minutes later.
     const times = [started, started + 2 * 60_000];
     const response = await handleIngest(request, ingestEnv, "epic", () => times.shift() ?? started + 2 * 60_000, directFeed);
     expect(response.status).toBe(400);

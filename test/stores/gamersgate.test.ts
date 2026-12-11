@@ -7,9 +7,6 @@ import { GAMERSGATE_REGIONS, gamersgatePageEntry, gamersgatePageOf } from "../..
 import games from "../fixtures/gamersgate/games_p1.json?raw";
 import offers from "../fixtures/gamersgate/offers_p1.json?raw";
 
-// Live pages read through page-read on the home line on 2026-12-03 (the collector unwraps the
-// browser's JSON viewer), cut down: catalog page 1 (11 of 90 entries: games, add-ons, one sale)
-// and offers page 1 (8 of 90).
 const us = GAMERSGATE_REGIONS[0];
 const full1 = gamersgatePageEntry(us, "full", 1);
 const hot1 = gamersgatePageEntry(us, "hot", 1);
@@ -54,13 +51,11 @@ describe("gamersgate parse", () => {
     });
     expect(byId.get("24852700")).toMatchObject({ initialMinor: 1999, finalMinor: 1999, discountPercent: 0, saleEndsAt: null });
     expect(byId.get("4129182")!.meta!.kind).toBe("dlc");
-    // Pages are chained; later pages claim no total.
     const asPage = (page: number) => JSON.stringify({ ...JSON.parse(games), page_number: String(page) });
     const page2 = parseGamersgateListing(asPage(2), us, gamersgatePageEntry(us, "full", 2));
     expect(page2.next).toEqual([gamersgatePageEntry(us, "full", 3)]);
     expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 119)).next).toEqual([]);
     expect(page2.total).toBeUndefined();
-    // An API that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow("broken_gamersgate:wrong_page");
     expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });

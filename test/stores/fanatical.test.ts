@@ -23,9 +23,6 @@ import key from "../fixtures/fanatical/key.json";
 import usFullPage0 from "../fixtures/fanatical/us_full_page0.json";
 import usHotCanary from "../fixtures/fanatical/us_hot_canary.json";
 
-// Live fixtures from a full sweep of all regions on 2026-12-03: the Algolia key is replaced by a dummy,
-// and pages are trimmed to a few hits. ca_cases puts one real hit of each kind into one result.
-
 const region = (code: string): Region => FANATICAL_REGIONS.find((candidate) => candidate.code === code)!;
 const fixtureEntry = (fixture: { entry: unknown }) => fixture.entry as PlanEntry;
 const body = (fixture: { body: unknown }) => JSON.stringify(fixture.body);
@@ -185,7 +182,6 @@ describe("fanatical parse", () => {
     expect(byId.get("bundle/action-mystery-bundle")).toMatchObject({ status: "no_price" });
     // CAD 999 is the index's placeholder for "not sold in this currency".
     expect(byId.get("game/company-of-heroes-3-final-stand")).toMatchObject({ status: "unavailable" });
-    // A bundle's real value above the placeholder stays a price.
     expect(byId.get("bundle/cloud-and-network-certification-elearning-bundle")).toMatchObject({
       status: "priced", initialMinor: 158220, finalMinor: 630, discountPercent: 99,
     });
@@ -248,7 +244,6 @@ describe("fanatical classify and canary", () => {
     const late = await fanaticalCanary(reader(body(usHotCanary), lateAt), lateAt);
     expect(late.failures[0]).toMatch(/sale ended/);
 
-    // A sub-1% discount still has to have a future end.
     const tiny = structuredClone(usHotCanary);
     const hit = tiny.body.results[0].hits.find((candidate: { available_valid_until: number }) => candidate.available_valid_until < 4_102_444_800)!;
     for (const other of tiny.body.results[0].hits) if (other !== hit) other.available_valid_until = 32_535_216_000;

@@ -41,13 +41,11 @@ async function replay(warm: boolean, clock: { mockReturnValue: (at: number) => u
   const prefix = warm ? "warm/" : "cold/";
   const calls = { heads: 0, puts: 0, gets: 0, lists: 0 };
   let { bucket } = trackBucket(prefix, calls);
-  // Replay all 24 hourly slots, recycle the isolate once mid-day, then cross UTC midnight.
   for (let hour = 0; hour <= 24; hour += 1) {
     const fetchedAt = midnight + hour * HOUR_MS;
     clock.mockReturnValue(fetchedAt);
     if (hour === 11) ({ bucket } = trackBucket(prefix, calls));
     for (const [store, region] of [["steam", "us"], ["steam", "gb"], ["epic", "us"]]) {
-      // Cold bindings force the R2 HEAD path for every observation, as on the baseline.
       if (!warm) ({ bucket } = trackBucket(prefix, calls));
       const sourceRef = `raw/${store}/${region}/bucket-42/${hour}.json`;
       const productIds = store === "epic" && hour >= 8 && hour < 16
@@ -60,7 +58,6 @@ async function replay(warm: boolean, clock: { mockReturnValue: (at: number) => u
     }
   }
 
-  // Measure only refresh I/O. Read back the full confirmation and its source separately.
   const { objects } = await env.DATA.list({ prefix: `${prefix}history/` });
   const evidence = await Promise.all(objects.map(async ({ key }) => {
     const object = (await env.DATA.get(key))!;

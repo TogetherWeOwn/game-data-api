@@ -123,7 +123,6 @@ async function replacement(): Promise<PriceGogHotMessage> {
 
 it("keeps four normal sweeps until six consecutive, same-hour warm-up passes", async () => {
   await warmup(-1);
-  // The next regular pass may not turn five warm-up passes into qualification.
   const canary = (await plan(0)).find((message) => message.kind === "price.canary")!;
   await runCanary(pilotEnv(), gogAdapter, canary, officialFeed().fetcher, () => at(0) + 1);
   const messages = await plan(12);

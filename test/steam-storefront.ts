@@ -5,7 +5,6 @@ const SYMBOL: Record<string, (amount: string) => string> = {
   JPY: (a) => `¥ ${a}`, BRL: (a) => `R$ ${a.replace(".", ",")}`, CAD: (a) => `CDN$ ${a}`,
 };
 
-/** A Steam appdetails price_overview reply in the region's currency: 20.00, or 10.00 at 50% off. */
 export function storefront(url: string, onSale: (id: string) => boolean): Response {
   const parsed = new URL(url);
   const currency = steamAdapter.regions.find((region) => region.code === parsed.searchParams.get("cc"))!.currency;

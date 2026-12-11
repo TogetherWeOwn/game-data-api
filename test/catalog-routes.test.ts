@@ -122,9 +122,8 @@ it("reuses a catalog cache entry across isolates after enforcing plan and quota"
   };
   const first = await router.handle(request(), env, ctx);
   expect(first.headers.get("X-Read-Cache")).toBe("miss");
-  await background.at(-1); // The cache write is scheduled after admission's lease expiry.
+  await background.at(-1);
 
-  // A separate DB wrapper gives the router and read cache fresh isolate-local state.
   const DB = new Proxy(env.DB, {
     get(target, property) {
       const value = Reflect.get(target, property, target);

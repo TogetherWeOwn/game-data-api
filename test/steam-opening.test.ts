@@ -28,7 +28,6 @@ beforeAll(migrate);
 
 const START = Date.parse("2026-12-17T18:00:00Z");
 const tick = (slot: number) => START + slot * HOUR_MS + 7 * 60_000;
-// No Global ranks: the first 500 apps in list order are HOT, the other 100 WARM.
 const APPS = Array.from({ length: 600 }, (_, index) => String(20_000 + index));
 const HOT = APPS.slice(0, 500);
 const WARM = APPS.slice(500);
@@ -124,7 +123,6 @@ it("starts over when the event moves, so reads before the new start do not count
 
 it("queues buckets again after back-off or failed reads, without duplicate history", async () => {
   const first = await plan(0);
-  // One region's first read is blocked: the store backs off and the remaining reads are skipped.
   const blocked = first.messages.find((message) => message.region === "gb")!;
   const results = await run(first.messages, tick(0), (message) => message === blocked ? new Response("", { status: 429 }) : null);
   expect(results.filter((result) => result === "blocked")).toHaveLength(1);
@@ -137,7 +135,6 @@ it("queues buckets again after back-off or failed reads, without duplicate histo
   expect(retry.hotChecks).toBe(skipped.reduce((sum, message) => sum + message.productIds.length, 0));
   await env.DB.prepare("DELETE FROM store_health").run();
   await run(retry.messages, tick(1));
-  // The same prices read again (a redelivered message) add no history.
   await run(first.messages.slice(0, 2), tick(1) + 60_000);
   const history = await env.DB.prepare(
     "SELECT COUNT(*) AS rows, COUNT(DISTINCT product_id || region) AS pairs FROM game_price_snapshot WHERE store = 'steam'",

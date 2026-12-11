@@ -223,9 +223,7 @@ describe("bnetAdapter hardening", () => {
       { currency: "USD", raw: 0, fullAmount: "$$89.99", rawDiscountAmount: 0 },
       { currency: "USD", raw: 0, fullAmount: "$$89.99", discountAmount: "" },
       { currency: "USD", raw: 0, fullAmount: "$$89.99", discountAmount: null, rawDiscountAmount: null },
-      // On sale, a supplied discount amount must be the difference.
       { currency: "USD", raw: 19.99, fullAmount: "$$39.99", rawDiscountAmount: 5, discountPercentage: 50 },
-      // 100% off with no base shown says nothing about the price.
       { currency: "USD", raw: 0, discountPercentage: 100 },
     ]) {
       const res = bnetAdapter.parseListing(card(price), region("us"), famEntry());

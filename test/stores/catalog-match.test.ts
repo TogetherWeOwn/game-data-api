@@ -110,7 +110,6 @@ describe("listing links with the review list", () => {
       { external_id: "twin", title: "Twin", candidates: JSON.stringify([await game("1003"), await game("1004")].sort()), observed_at: t0 },
     ]);
 
-    // An older read changes nothing a newer one wrote.
     await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin Deluxe Edition" }], t0 - 1000);
     expect((await reviewRows("fortuna"))[0].title).toBe("Twin");
 
@@ -155,7 +154,6 @@ describe("mapping admin routes", () => {
       unavailable("epic", "chaser", "us"),
     ]);
 
-    // Chaser spans four pages with alternating availability.
     expect(await snapshotMappingStatus(env, t0, 1)).toMatchObject({ r2_heads: 1, r2_puts: 1 });
     const status = await (await admin(statusPath)).json<{ computed_at: string; stores: unknown[] }>();
     expect(status).toEqual({ computed_at: new Date(t0).toISOString(), stores: [

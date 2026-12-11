@@ -229,7 +229,6 @@ describe("parseUbisoftListing", () => {
     expect(() => parseUbisoftListing(body({ hits: many(60, { BRL: 9.99 }), nbHits: 60 }), mx)).toThrow(
       "broken_ubisoft:currency_mismatch:mx/MXN",
     );
-    // Review repro: 59 BRL-only hits and one with `MXN: null` must not write 59 unavailable.
     const nullMxn = [...many(59, { BRL: 9.99 }), { ...many(1, { BRL: 9.99, MXN: null })[0], id: "ffffffffffffffffffffff00" }];
     expect(() => parseUbisoftListing(body({ hits: nullMxn, nbHits: 60 }), mx)).toThrow("broken_ubisoft:currency_mismatch:mx/MXN");
 

@@ -311,7 +311,6 @@ it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives 
   await receiver.consume(lost, lost.dispatchAt);
   expect(receiver.receipts).toEqual([]);
 
-  // A fresh worker sees only this message and D1 when handling the dead letter.
   await receiver.consume(reclaimed, lost.dispatchAt, true);
   const path = `/v1/admin/news-webhooks/deliveries/${lost.id}/retry`;
   const redrive = (token?: string) => worker.fetch(new Request(BASE + path, { method: "POST",

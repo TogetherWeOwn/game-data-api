@@ -13,7 +13,6 @@ const appId = evidence.steam_identity.base_app.id;
 const path = REQUIREMENTS_PATH.replace("{appId}", appId);
 let starter: string;
 
-// A published profile answers a purchase lookup only when edition, platform and product all agree.
 const profileMatches = (profile: Published[number], scope: Scope) =>
   profile.edition?.value === scope.edition
   && profile.os?.[0].value.family === scope.platform

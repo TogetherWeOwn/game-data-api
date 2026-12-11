@@ -7,8 +7,6 @@ import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
 import deals from "../fixtures/dreamgame/deals_p1.html?raw";
 import games from "../fixtures/dreamgame/games_p2.html?raw";
 
-// Live pages from the home line on 2026-12-03, cut down to their catalog model: deals page 1 with
-// 8 products (descriptions reduced to their Steam image URLs), games page 2 with all 24.
 const us = DREAMGAME_REGIONS[0];
 
 describe("dreamgame plan", () => {
@@ -35,10 +33,8 @@ describe("dreamgame parse", () => {
       meta: { kind: "game", title: "STAR WARS: Galactic Racer™", slug: "star-wars-galactic-racer" },
     });
     expect(byId.get("69f9e12eb34db7b3e9b5cf9c")).not.toHaveProperty("saleEndsAt");
-    // The buy button is off: listed, not for sale.
     expect(byId.get("6a444d12795823e48d1f75ed")).toMatchObject({ status: "unavailable" });
     expect(byId.get("6aa41578c95cf8a12dcc86f6")!.meta!.kind).toBe("bundle");
-    // Description images may show another game: never a Steam id.
     expect(parsed.offers.some((offer) => offer.meta?.steamAppId !== undefined)).toBe(false);
   });
 
@@ -66,13 +62,10 @@ describe("dreamgame parse", () => {
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
     const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
     expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
-    // The listing shrank during the sweep: a page past its new end is empty by right, without a total.
     const shrunk = emptied.replace('"TotalItems": 370', '"TotalItems": 24').replace('"TotalPages": 16', '"TotalPages": 1').replace('"PageNumber": 1', '"PageNumber": 2');
     expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
-    // The page count must follow from the item count, or planned pages would skip products.
     expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages, not pages of 24/);
     expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
-    // Upstream values never reach the failure text, however large or whatever their type.
     for (const size of ['"' + "x".repeat(5000) + '"', '{"a": [1, 2]}', "1e308"]) {
       expect(() => parseListingPage(deals.replace('"PageSize": 24', `"PageSize": ${size}`), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
     }

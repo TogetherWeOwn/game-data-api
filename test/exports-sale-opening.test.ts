@@ -38,7 +38,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The drop for `product` landed at `at`, so a build that reads after `at` includes it. */
 const drop = (product: string, at: number) => env.DB.prepare(`
   INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
     discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
@@ -64,7 +63,6 @@ async function resetPrices() {
   await env.DATA.delete("exports/v1/latest/prices");
 }
 
-/** Plant a published snapshot as of `asOf` without going through the builder. */
 async function plant(asOf: number, kind = "prices", id = crypto.randomUUID()) {
   await env.DATA.put(`exports/v1/files/${kind}/${id}.ndjson`, "");
   await env.DATA.put(`exports/v1/latest/${kind}`, "", {
@@ -96,7 +94,6 @@ it("never hands out the pre-opening snapshot after the sale opens: the first exp
   expect(Date.parse((await ready.response.json<{ as_of: string }>()).as_of)).toBeGreaterThanOrEqual(opening);
 });
 
-/** Ask for the prices link at `now` with a snapshot planted as of `asOf`. */
 async function serve(now: number, asOf: number) {
   await resetPrices();
   await plant(asOf);
@@ -107,7 +104,6 @@ async function serve(now: number, asOf: number) {
 }
 
 it("serves a post-opening snapshot inside the floor without a build and rebuilds past it while serving", async () => {
-  // The first 30 minutes: a build that ran before the opening reads landed is replaced after 10 minutes.
   const early = opening + 10_000;
   expect(await serve(opening + 5 * MINUTE, early)).toEqual({ status: 200, asOf: early, sent: 0 });
   expect(await serve(early + 10 * MINUTE - 1, early)).toEqual({ status: 200, asOf: early, sent: 0 });
@@ -115,21 +111,16 @@ it("serves a post-opening snapshot inside the floor without a build and rebuilds
   expect(await serve(opening + 30 * MINUTE - 1, opening + 21 * MINUTE)).toMatchObject({ status: 200, sent: 0 });
   expect(await serve(opening + 30 * MINUTE - 1, opening + 20 * MINUTE - 1)).toMatchObject({ status: 200, sent: 1 });
 
-  // From 30 minutes to 12 hours the floor is one hour.
   const fresh = opening + 31 * MINUTE;
   expect(await serve(fresh + MINUTE, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
   expect(await serve(fresh + HOUR_MS - 1, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
-  // At exactly one hour old it is refresh-eligible and still served during the rebuild.
   expect(await serve(fresh + HOUR_MS, fresh)).toEqual({ status: 200, asOf: fresh, sent: 1 });
   expect(await serve(opening + 5 * HOUR_MS, opening + 3 * HOUR_MS)).toEqual({ status: 200, asOf: opening + 3 * HOUR_MS, sent: 1 });
-  // A snapshot taken exactly at the opening is not a pre-sale snapshot.
   expect(await serve(opening + 5 * MINUTE, opening)).toEqual({ status: 200, asOf: opening, sent: 0 });
 
-  // From 12 h to 48 h after the opening the floor is 4 h.
   const ramp = opening + 13 * HOUR_MS;
   expect(await serve(ramp, ramp - 4 * HOUR_MS + 1)).toEqual({ status: 200, asOf: ramp - 4 * HOUR_MS + 1, sent: 0 });
   expect(await serve(ramp, ramp - 4 * HOUR_MS)).toEqual({ status: 200, asOf: ramp - 4 * HOUR_MS, sent: 1 });
-  // The window edges: 12 h is the ramp, 48 h is the ordinary rule.
   const twelve = opening + 12 * HOUR_MS;
   expect(await serve(twelve, twelve - 3 * HOUR_MS)).toMatchObject({ status: 200, sent: 0 });
   expect(await serve(twelve - 1, twelve - 1 - 2 * HOUR_MS)).toMatchObject({ status: 200, sent: 1 });
@@ -156,7 +147,6 @@ it("keeps the 20 h refresh and 24 h limit byte for byte when no sale is open", a
     expect(await serve(now, now - 20 * HOUR_MS), label).toMatchObject({ status: 200, sent: 1 });
     expect(await serve(now, now - (24 * HOUR_MS - MINUTE)), label).toMatchObject({ status: 200, sent: 1 });
     expect(await serve(now, now - 24 * HOUR_MS), label).toEqual({ status: 202, asOf: null, sent: 1 });
-    // A snapshot from before an event that has not started yet is not stale.
     expect(await serve(now, now - HOUR_MS - 5 * MINUTE), label).toMatchObject({ status: 200, sent: 0 });
   }
   expect(await serve(opening - 1, opening - 1 - 3 * HOUR_MS)).toMatchObject({ status: 200, sent: 0 });
@@ -182,13 +172,10 @@ it("ignores cancelled, regional, unconfirmed, other-store and later-moved events
     await set("name = NULL, source_url = NULL");
     expect(await serve(now, pre)).toMatchObject({ status: 200, asOf: pre, sent: 0 });
     await restore();
-    // Moved later: the sale has not opened at `now`.
     await set(`starts_at = ${opening + 2 * DAY_MS}, ends_at = ${endsAt + 2 * DAY_MS}`);
     expect(await serve(now, pre)).toMatchObject({ status: 200, asOf: pre, sent: 0 });
-    // Moved earlier: the snapshot was taken after the new opening.
     await set(`starts_at = ${pre - HOUR_MS}`);
     expect(await serve(now, pre)).toMatchObject({ status: 200, asOf: pre, sent: 0 });
-    // Moved to now: a snapshot from before the move target is pre-sale.
     await set(`starts_at = ${pre + MINUTE}`);
     expect(await serve(now, pre)).toEqual({ status: 202, asOf: null, sent: 1 });
     await restore();
@@ -214,7 +201,6 @@ it("makes one build for concurrent link requests and one rebuild after opening",
   const responses = await Promise.all([ask(), ask(), ask()]);
   expect(responses.map((response) => response.status)).toEqual([202, 202, 202]);
   expect(send).toHaveBeenCalledExactlyOnceWith({ kind: EXPORT_JOB, dataset: "prices" });
-  // Delivering the one message builds once; a duplicate delivery finds the snapshot ready.
   expect(await buildExport(workerEnv, "prices", Date.now())).toMatchObject({ result: "published" });
   expect(await buildExport(workerEnv, "prices", Date.now())).toEqual({ result: "already_ready" });
   expect((await ask()).status).toBe(200);

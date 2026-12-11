@@ -4,7 +4,6 @@ import { FAVICON_ICO_BASE64, SHARE_IMAGE_PNG_BASE64 } from "../src/site/share-as
 
 const bytes = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 
-/** Reads an 8-bit RGBA PNG whose rows all use filter 0, as scripts/build-share-assets.mjs writes. */
 async function decodePng(png: Uint8Array): Promise<Raster> {
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   expect(Array.from(png.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -32,7 +31,6 @@ describe("static share assets", () => {
     const image = await decodePng(bytes(SHARE_IMAGE_PNG_BASE64));
     expect(image).toEqual(renderShareImage());
     expect({ width: image.width, height: image.height }).toEqual(SHARE_IMAGE_SIZE);
-    // Fully opaque, so a card shows no transparent edge on a dark or light page.
     for (let at = 3; at < image.rgba.length; at += 4) expect(image.rgba[at]).toBe(255);
   });
 
@@ -50,7 +48,6 @@ describe("static share assets", () => {
   });
 
   it("draws only letters it has glyphs for, inside the image", () => {
-    // The renderer throws on a missing glyph or text wider than the image.
     expect(() => renderShareImage()).not.toThrow();
   });
 });

@@ -110,7 +110,6 @@ describe("discover signal-only sweeps", () => {
       expect(await readState()).toEqual(before);
     }
 
-    // The same decrease with the correct UUID would have written a price, snapshot and alert.
     const matched = await refreshListingEntry(env, discoverAdapter, detail(at), serve({ sellableProductDetail: cheaper }), () => at + 10);
     expect(matched).toMatchObject({ result: "written", changes: 1, storeCalls: 1 });
     expect((await readState())[4]).toMatchObject([{ previous_minor: 349, final_minor: 175 }]);
@@ -177,7 +176,6 @@ describe("discover signal-only sweeps", () => {
         const value = Reflect.get(target, property, target);
         if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
         return async (statements: D1PreparedStatement[]) => {
-          // Interleave after the older page plans its detail, at the batch after slug bookkeeping.
           batches += 1;
           if (batches === 2) {
             const rebound = await refreshListingEntry(env, discoverAdapter, listing(sweep), serve(reboundPage), () => sweep + 10);
