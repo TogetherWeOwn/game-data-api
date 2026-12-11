@@ -27,7 +27,7 @@ Collectors that need a residential browser run on the ops server and post normal
 
 ## Feature switches
 
-New paid or risky paths ship behind a deploy variable that defaults to `off` in [`scripts/ci-deploy.sh`](../../scripts/ci-deploy.sh) (for example `NEWS_PAID_READ`, `NEWS_WEBHOOKS`, `PUBLISHER_NEWS`, `INGEST_STORES`, `BATTLENET_INGEST`, `ESHOP_PRICE_INGEST`, `SALE_CALENDAR`). They are switched on through the GitHub environment and a release, never by hand on the Worker.
+New paid or risky paths ship behind a deploy variable that defaults to `off` in [`scripts/ci-deploy.sh`](../../scripts/ci-deploy.sh). They are switched on through the GitHub environment and the next production deploy, never by hand on the Worker.
 
 ## Store and product references
 
