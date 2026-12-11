@@ -52,7 +52,7 @@ function deps(fetcher: Fetch, now = t0): HourlyDeps {
   return {
     steamFetch: fetcher,
     now: () => now,
-    igdbFetch: (async () => { throw new Error("no IGDB in this test"); }) as typeof fetch,
+    igdbFetch: async () => { throw new Error("no IGDB in this test"); },
   };
 }
 
@@ -550,7 +550,7 @@ function watchedDb(onBatch: (statements: D1PreparedStatement[], sqls: string[]) 
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as D1Database;
+  });
 }
 
 describe("Global blend and Twitch", () => {
@@ -713,7 +713,7 @@ describe("Global blend and Twitch", () => {
         const value = Reflect.get(target, key, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
-    }) as D1Database;
+    });
     const entries = games.map((game, i) => ({
       rank: i + 1, subject: `game:${game.game_id}`, game_id: game.game_id, steam_appid: Number(game.external_id), score: 99 - i / 20,
     }));
@@ -733,7 +733,7 @@ describe("Global blend and Twitch", () => {
                 return async (...args: unknown[]) => {
                   const result = await inner.all();
                   read += result.meta.rows_read ?? 0;
-                  return name === "all" ? result : (result.results[0] ?? null) && (args[0] ? (result.results[0] as Record<string, unknown>)[args[0] as string] : result.results[0]);
+                  return name === "all" ? result : (result.results[0] ?? null) && (args[0] ? result.results[0][args[0] as string] : result.results[0]);
                 };
               }
               const value = Reflect.get(inner, name, inner);
@@ -743,7 +743,7 @@ describe("Global blend and Twitch", () => {
           return wrap(target.prepare(sql));
         };
       },
-    }) as D1Database;
+    });
     const snaps = (await snapshots(env.DB, t0))!;
     expect(snaps).toEqual({ at: hour, at_24h: hour - DAY_MS, at_7d: hour - 7 * DAY_MS });
     expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(80);

@@ -58,7 +58,7 @@ function harness(options: {
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as D1Database;
+  });
   const data = new Proxy(env.DATA, {
     get(target, key) {
       if (key === "put" && options.failMarkerPut) {
@@ -68,7 +68,7 @@ function harness(options: {
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as R2Bucket;
+  });
   const queue = {
     send: async () => undefined,
     sendBatch: async (batch: { body: Sent["body"]; delaySeconds?: number }[]) => {

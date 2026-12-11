@@ -242,7 +242,7 @@ describe("observed sale cron", () => {
     await sweep(replays.direct, replays.direct.usual, T0);
     await sweep(replays.home_line, replays.home_line.usual, T0);
     const run = (scheduledTime: number) =>
-      worker.scheduled({ cron: "*/5 * * * *", scheduledTime, noRetry() {} } as ScheduledController, env);
+      worker.scheduled({ cron: "*/5 * * * *", scheduledTime, noRetry() {} }, env);
     const samples = async () => (await env.DB.prepare("SELECT store, sampled_at FROM store_discount_sample ORDER BY sampled_at, store").all()).results;
     await run(T0 + 28 * 60_000);
     expect(await samples()).toEqual([]);
@@ -312,7 +312,7 @@ describe("observed sale D1 pacing", () => {
     const failing = { ...db, prepare: (sql: string) => {
       if (sql.includes("COUNT(*) AS priced")) { state.attempts += 1; throw new Error("D1_ERROR: no such table: price_current"); }
       return db.prepare(sql);
-    } } as typeof db;
+    } };
     await expect(observeSaleWindows(failing, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(/no such table/);
     expect(state.attempts).toBe(1);
   });

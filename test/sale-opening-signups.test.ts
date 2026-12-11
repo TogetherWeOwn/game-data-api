@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
-import type { WorkerEnv } from "../src/env";
 import { signupFunnel } from "../src/funnel";
 import { createSignupToken, issueEmailedLink, markOpeningSignupTracking, pruneSignupTokens, randomToken, TOKEN_RETENTION_MS } from "../src/signup";
 import { WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "../src/signup-source";
@@ -60,7 +59,7 @@ it("reverses a failed email withdrawal without changing daily accounting", async
       expect(await attempts()).toBe(priorAttempts + 1);
       throw new Error("fixture delivery failed");
     } } as unknown as SendEmail;
-    await issueEmailedLink({ ...env, SIGNUP_EMAIL: failingSender, EMAIL_FROM: "no-reply@example.com" } as WorkerEnv,
+    await issueEmailedLink({ ...env, SIGNUP_EMAIL: failingSender, EMAIL_FROM: "no-reply@example.com" },
       failed, null, randomToken(), end - 1, null, "https://game-data-api.test", source);
     expect(logs).toHaveBeenCalledWith({ code: "signup_email_failed", name: "Error" });
     expect(await env.DB.prepare("SELECT 1 FROM signup_tokens WHERE email = ?").bind(failed).first()).toBeNull();

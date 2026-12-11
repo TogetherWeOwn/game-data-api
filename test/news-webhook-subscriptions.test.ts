@@ -1,7 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import worker, { type WorkerEnv } from "../src/index";
+import worker from "../src/index";
 import { BASE, createAccount, migrate } from "./helpers";
 
 const root = "/v1/news-webhooks";
@@ -20,7 +20,7 @@ function request(key: string, method: string, path = root, body?: unknown, enabl
     method,
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }), { ...env, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: enabled ? "on" : undefined } as WorkerEnv, createExecutionContext());
+  }), { ...env, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: enabled ? "on" : undefined }, createExecutionContext());
 }
 
 interface Created {

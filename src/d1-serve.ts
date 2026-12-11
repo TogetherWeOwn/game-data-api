@@ -58,7 +58,7 @@ export function observeD1Serves(inner: D1Reader): D1ServeObserver {
     }
 
     raw(options?: { columnNames?: boolean }): Promise<unknown[]> {
-      return this.target.raw(options as { columnNames: true }) as Promise<unknown[]>;
+      return this.target.raw(options as { columnNames: true });
     }
   }
 

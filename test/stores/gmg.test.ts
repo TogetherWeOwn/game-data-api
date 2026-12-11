@@ -81,8 +81,8 @@ describe("gmg index slices", () => {
 
   it("refuses a hit priced in another currency or above its was-price", () => {
     const bad = structuredClone(us);
-    bad.hits[0].Regions!.US!.CurrencyCode = "EUR";
-    bad.hits[1].Regions!.US!.Drp = 99.99;
+    bad.hits[0].Regions!.US.CurrencyCode = "EUR";
+    bad.hits[1].Regions!.US.Drp = 99.99;
     const result = slice(bad, "us");
     expect(result.rejected).toEqual([
       { productId: "phantom-blade-zero-pc", reason: 'currency "EUR"' },

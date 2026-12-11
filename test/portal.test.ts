@@ -43,7 +43,7 @@ afterEach(() => {
 async function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
   if (!Object.keys(overrides).length) return exports.default.fetch(`${origin}${path}`, init);
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides } as WorkerEnv, ctx);
+  const response = await worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides }, ctx);
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -236,7 +236,7 @@ describe("Stripe customer portal", () => {
 
     let status = "active";
     let portalRequests = 0;
-    stripeHttp.fetch = (async (input, init) => {
+    stripeHttp.fetch = async (input, init) => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) {
         return Response.json({ customer, status, livemode: false, cancel_at_period_end: true, items: { data: [{ price: { id: "price_test_pro" } }] } });
       }
@@ -245,7 +245,7 @@ describe("Stripe customer portal", () => {
       expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({ customer, configuration, return_url: `${origin}/dashboard` });
       portalRequests++;
       return Response.json({ customer, configuration, livemode: false, url: "https://billing.stripe.com/p/session?secret=testexample" });
-    }) as typeof fetch;
+    };
     expect((await redeemInBrowser(token!, "__Host-gda_browser=" + "a".repeat(43))).status).toBe(400);
     expect((await redeemInBrowser(token!, browser, "https://example.net")).status).toBe(403);
     expect((await redeemInBrowser(await emailLink(email))).status).toBe(400);
@@ -280,14 +280,14 @@ describe("Stripe customer portal", () => {
   it("refuses a stale account binding and a portal configuration that allows immediate cancellation", async () => {
     const { email, accountId, customer, subscription } = await subscriber();
     let portalRequests = 0;
-    stripeHttp.fetch = (async (input) => {
+    stripeHttp.fetch = async (input) => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) return Response.json({ customer, status: "active", livemode: false });
       if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({
         ...stripeConfiguration, features: { ...features, subscription_cancel: { enabled: true, mode: "immediately", proration_behavior: "none" } },
       });
       portalRequests++;
       return Response.json({});
-    }) as typeof fetch;
+    };
     const { token, browser } = await billingLink(email);
     const redeemWith = async (overrides: Partial<WorkerEnv> = portalEnv) => {
       const session = await formSession(verify, overrides);
@@ -313,7 +313,7 @@ describe("Stripe customer portal", () => {
     const { email, customer, subscription } = await subscriber();
     const { token, browser } = await billingLink(email);
     let portalRequests = 0;
-    stripeHttp.fetch = (async (input) => {
+    stripeHttp.fetch = async (input) => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) {
         return Response.json({ customer, status: "active", livemode: false, ...subscriptionPatch });
       }
@@ -322,7 +322,7 @@ describe("Stripe customer portal", () => {
       }
       portalRequests++;
       return Response.json({ customer, configuration, livemode: false, ...sessionPatch });
-    }) as typeof fetch;
+    };
     const session = await formSession(verify, portalEnv);
     const reply = await call(verify, post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }), portalEnv);
     expect(reply.status).toBe(status);
@@ -368,7 +368,7 @@ describe("Stripe customer portal", () => {
     overrides: { features?: object; configuration?: object; status?: string; price?: string; beforeOpen?: () => Promise<unknown> } = {},
   ) {
     const opened: Record<string, string>[] = [];
-    stripeHttp.fetch = (async (input, init) => {
+    stripeHttp.fetch = async (input, init) => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) {
         return Response.json({ customer, status: overrides.status ?? "active", livemode: false, items: {
           data: [{ id: item, price: { id: overrides.price ?? starterPrice } }],
@@ -384,7 +384,7 @@ describe("Stripe customer portal", () => {
       opened.push(Object.fromEntries(init?.body as URLSearchParams));
       await overrides.beforeOpen?.();
       return Response.json({ customer, configuration: upgradeConfiguration, livemode: false, url: "https://billing.stripe.com/p/session" });
-    }) as typeof fetch;
+    };
     return opened;
   }
 
@@ -439,10 +439,10 @@ describe("Stripe customer portal", () => {
     expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
 
     let paid = false;
-    stripeHttp.fetch = (async (input) => String(input).endsWith("/invoices/in_upgrade")
+    stripeHttp.fetch = async (input) => String(input).endsWith("/invoices/in_upgrade")
       ? Response.json(paidInvoice(customer, item, proPrice, paid))
       : Response.json({ customer, status: "active", livemode: false, latest_invoice: "in_upgrade",
-        items: { data: [{ id: item, price: { id: proPrice } }] } })) as typeof fetch;
+        items: { data: [{ id: item, price: { id: proPrice } }] } });
     expect(await (await stripeEvent("customer.subscription.updated", { id: subscription }, upgradeEnv)()).json())
       .toMatchObject({ received: true });
     expect((await getAccount(env.DB, accountId))?.plan).toBe("starter");
@@ -1214,7 +1214,7 @@ describe("signup and sign-in", () => {
     await env.DB.prepare("UPDATE signup_tokens SET created_at = ? WHERE token_hash = ?").bind(now - TOKEN_RETENTION_MS - 1, hash).run();
     const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
     const controller = { cron: "7 * * * *", scheduledTime: now, noRetry() {} } as ScheduledController;
-    await worker.scheduled(controller, { ...env, REFRESH_QUEUE: queue } as WorkerEnv);
+    await worker.scheduled(controller, { ...env, REFRESH_QUEUE: queue });
     expect(await tokenRow(token)).toBeNull();
     expect(TOKEN_RETENTION_MS).toBe(2 * 24 * 3_600_000);
   });
@@ -1447,7 +1447,7 @@ describe("signup and sign-in", () => {
     const email = uniqueEmail();
     const session = await formSession("/signup", overrides);
     const ctx = createExecutionContext();
-    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides, DB: heldDb } as WorkerEnv, ctx);
+    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides, DB: heldDb }, ctx);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Check your email");
     expect(held).toEqual([]);
@@ -1460,7 +1460,7 @@ describe("signup and sign-in", () => {
 
   it("limits link requests and redemptions per IP in separate buckets", async () => {
     const keys: string[] = [];
-    const limiter = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) } as unknown as RateLimit;
+    const limiter = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) };
     await postSignup({ email: uniqueEmail() }, { SIGNUP_LIMITER: limiter }, { "CF-Connecting-IP": "192.0.2.5" });
     const session = await formSession("/signup/verify");
     await call("/signup/verify", post({ token: "A".repeat(43) }, session, { "CF-Connecting-IP": "192.0.2.5" }), { SIGNUP_LIMITER: limiter });
@@ -1610,13 +1610,13 @@ describe("test-mode purchase end to end", () => {
 
     const sessionId = "cs_test_winter_starter";
     const checkoutUrl = `https://checkout.stripe.com/c/pay/${sessionId}`;
-    stripeHttp.fetch = (async (input, init) => {
+    stripeHttp.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/customers") return Response.json({ id: "cus_winter_starter", livemode: false });
       expect(path).toBe("/v1/checkout/sessions");
       expect(new URLSearchParams(String(init?.body)).get("line_items[0][price]")).toBe("price_test_starter");
       return Response.json({ id: sessionId, livemode: false, url: checkoutUrl });
-    }) as typeof fetch;
+    };
     const tab = dashboardTab(await (await call("/assets/dashboard.js")).text(), (path, init) => call(path, {
       method: init?.method, headers: init?.headers, body: init?.body,
     }), {
@@ -1726,7 +1726,7 @@ describe("test-mode purchase end to end", () => {
     await addNudge(accountId, period, "free", 100);
     let status = "active";
     let stripeCustomer = customer;
-    stripeHttp.fetch = (async (input) => {
+    stripeHttp.fetch = async (input) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/customers") return Response.json({ id: customer, livemode: false });
       if (path === "/v1/checkout/sessions") {
@@ -1736,7 +1736,7 @@ describe("test-mode purchase end to end", () => {
       expect(path).toBe(`/v1/subscriptions/${subscription}`);
       return Response.json({ customer: stripeCustomer, livemode: false, status, latest_invoice: "in_upgrade",
         items: { data: [{ id: item, price: { id: "price_test_starter" } }] } });
-    }) as typeof fetch;
+    };
     const checkout = await call("/v1/billing/checkout", {
       ...bearer(issued.key!), method: "POST",
       body: JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard`, cancelUrl: `${origin}/dashboard` }),
@@ -1813,7 +1813,7 @@ describe("test-mode purchase end to end", () => {
     const subscription = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const customer = `cus_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     let sessionId = "";
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/customers")) return Response.json({ id: customer, livemode: false });
       if (url.endsWith("/checkout/sessions")) {
@@ -1822,7 +1822,7 @@ describe("test-mode purchase end to end", () => {
         return Response.json({ id: sessionId, url: `https://checkout.stripe.com/c/pay/${sessionId}`, livemode: false });
       }
       return Response.json({ id: subscription, livemode: false, customer, status: "active", items: { data: [{ price: { id: "price_test_pro" } }] } });
-    }) as typeof fetch;
+    };
 
     const startCheckout = () => call("/v1/billing/checkout", {
       method: "POST",
@@ -1887,10 +1887,10 @@ async function signWith(payload: string, secret: string): Promise<string> {
 describe("Stripe live switch and display prices", () => {
   it("accepts live objects with a live key only where live is allowed", async () => {
     const live = { secretKey: "sk_live_abc", webhookSecret: "whsec_live", prices: { pro: "price_live_pro" }, mode: "live" as const };
-    const fetcher = (async (input: RequestInfo | URL) =>
+    const fetcher = async (input: RequestInfo | URL) =>
       String(input).includes("subscriptions")
         ? Response.json({ id: "sub_1", customer: "cus_1", status: "active", livemode: true, items: { data: [{ price: { id: "price_live_pro" } }] } })
-        : Response.json({ id: String(input).endsWith("/customers") ? "cus_1" : "cs_live_1", url: "https://checkout.stripe.com/c/pay/cs_live_1", livemode: true })) as unknown as typeof fetch;
+        : Response.json({ id: String(input).endsWith("/customers") ? "cus_1" : "cs_live_1", url: "https://checkout.stripe.com/c/pay/cs_live_1", livemode: true });
     const input = { accountId: "acct_x", stripeCustomerId: null, email: null, plan: "pro", successUrl: `${origin}/s`, cancelUrl: `${origin}/c` };
     await expect(createCheckoutSession(live, input, fetcher)).resolves.toMatchObject({ sessionId: "cs_live_1" });
     await expect(fetchSubscription(live, "sub_1", fetcher)).resolves.toMatchObject({ priceId: "price_live_pro" });
@@ -1909,12 +1909,12 @@ describe("Stripe live switch and display prices", () => {
     expect(((await closed.json()) as { error: { code: string } }).error.code).toBe("billing_unavailable");
     const probe = (extra: Record<string, unknown> = {}) =>
       JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_probe", metadata: { purpose: "deploy_webhook_proof" }, ...extra } } });
-    stripeHttp.fetch = (async (input: RequestInfo | URL) =>
+    stripeHttp.fetch = async (input: RequestInfo | URL) =>
       String(input).endsWith("/checkout/sessions/cs_probe")
         ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "local" } })
         : String(input).endsWith("/checkout/sessions/cs_old_deploy")
         ? Response.json({ id: "cs_old_deploy", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "earlier-run.1" } })
-        : Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+        : Response.json({ error: {} }, { status: 404 });
     const deliver = async (payload: string, secret = "whsec_not_yet_proven", overrides: Partial<WorkerEnv> = fresh) =>
       call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await signWith(payload, secret) } }, overrides);
     expect((await deliver(probe(), "whsec_test_only_secret")).status).toBe(400);
@@ -1924,7 +1924,7 @@ describe("Stripe live switch and display prices", () => {
     expect((await deliver(probe({ id: "cs_old_deploy" }))).status).toBe(200);
     // A probe Stripe can't confirm yet is redelivered (503), not acknowledged without proof.
     const realProbe = stripeHttp.fetch;
-    stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 500 })) as unknown as typeof fetch;
+    stripeHttp.fetch = async () => Response.json({ error: {} }, { status: 500 });
     expect((await deliver(probe())).status).toBe(503);
     stripeHttp.fetch = realProbe;
     expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
@@ -1952,11 +1952,11 @@ describe("Stripe live switch and display prices", () => {
 
   it("reads plan prices from Stripe once and serves them from cache; failures fall back", async () => {
     const calls: string[] = [];
-    const fetcher = (async (input: RequestInfo | URL) => {
+    const fetcher = async (input: RequestInfo | URL) => {
       calls.push(String(input));
       if (String(input).endsWith("price_test_pro")) return Response.json({ livemode: false, unit_amount: 19900, currency: "usd", recurring: { interval: "month" } });
       return Response.json({ error: {} }, { status: 404 });
-    }) as unknown as typeof fetch;
+    };
     const store = new Map<string, Response>();
     const cache = {
       match: async (key: string) => store.get(key)?.clone(),
@@ -1974,7 +1974,7 @@ describe("Stripe live switch and display prices", () => {
   });
 
   it("shows Stripe prices and signup links on the pricing page", async () => {
-    stripeHttp.fetch = (async () => Response.json({ livemode: false, unit_amount: 4900, currency: "usd", recurring: { interval: "month" } })) as unknown as typeof fetch;
+    stripeHttp.fetch = async () => Response.json({ livemode: false, unit_amount: 4900, currency: "usd", recurring: { interval: "month" } });
     const body = await (await call("/pricing")).text();
     expect(body).toContain('href="/signup?plan=pro">Choose Pro');
     expect(body).toMatch(/\$49 \/ month|Price shown at checkout/);
@@ -1990,7 +1990,7 @@ describe("one open Checkout per account", () => {
   function fakeStripe(states: Map<string, string>) {
     const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
     const attempts = new Map<string, Record<string, unknown>>();
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/customers")) return Response.json({ id: `cus_${crypto.randomUUID().slice(0, 8)}`, livemode: false });
       if (url.endsWith("/expire")) {
@@ -2021,7 +2021,7 @@ describe("one open Checkout per account", () => {
       log.read.push(id);
       const [status, subscription] = (states.get(id) ?? "expired").split(":");
       return Response.json({ id, status, subscription: subscription ?? null, url: status === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
-    }) as typeof fetch;
+    };
     return log;
   }
 
@@ -2093,13 +2093,13 @@ describe("one open Checkout per account", () => {
       expect((await startCheckout(key)).status).toBe(201);
       const [old] = log.created;
       const fake = stripeHttp.fetch;
-      stripeHttp.fetch = (async (input, init) => {
+      stripeHttp.fetch = async (input, init) => {
         if (String(input).endsWith("/expire")) {
           states.set(old, status);
           return Response.json({ error: {} }, { status: 400 });
         }
         return fake(input, init);
-      }) as typeof fetch;
+      };
       const response = await startCheckout(key, "pro", old);
       expect(response.status).toBe(expected);
       if (expected === 409) expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
@@ -2112,10 +2112,10 @@ describe("one open Checkout per account", () => {
     const key = (await redeem(await requestLink(uniqueEmail()))).key!;
     const log = fakeStripe(new Map());
     const fake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input, init) => {
+    stripeHttp.fetch = async (input, init) => {
       const response = await fake(input, init);
       return String(input).endsWith("/checkout/sessions") ? Response.json({}, { status: 500 }) : response;
-    }) as typeof fetch;
+    };
     expect((await startCheckout(key)).status).toBe(502);
     expect((await startCheckout(key, "pro")).status).toBe(409);
     stripeHttp.fetch = fake;
@@ -2179,12 +2179,12 @@ describe("one open Checkout per account", () => {
     const accountId = await accountOf(key);
     const log = fakeStripe(new Map());
     const fake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/checkout/sessions")) {
         await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = 'sub_linked_meanwhile' WHERE id = ?").bind(accountId).run();
       }
       return fake(input, init);
-    }) as typeof fetch;
+    };
     const response = await startCheckout(key);
     expect(response.status).toBe(409);
     expect(log.expired).toEqual([log.created[0]]);
@@ -2192,8 +2192,8 @@ describe("one open Checkout per account", () => {
 
   it("treats an empty Stripe answer as unreachable", async () => {
     const config = { secretKey: "sk_test_x", webhookSecret: "whsec_x", prices: {} };
-    await expect(fetchCheckoutSession(config, "cs_test_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
-    await expect(fetchSubscription(config, "sub_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
+    await expect(fetchCheckoutSession(config, "cs_test_x", async () => Response.json(null))).rejects.toMatchObject({ status: 502 });
+    await expect(fetchSubscription(config, "sub_x", async () => Response.json(null))).rejects.toMatchObject({ status: 502 });
   });
 
   it("sets aside sessions Stripe has expired and opens a new one", async () => {
@@ -2212,10 +2212,10 @@ describe("one open Checkout per account", () => {
     await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_unknown', ?, 'starter', 'price_test_starter', ?)")
       .bind(await accountOf(key), new Date().toISOString()).run();
     let created = 0;
-    stripeHttp.fetch = (async (input: RequestInfo | URL) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL) => {
       if (String(input).endsWith("/checkout/sessions")) created++;
       return Response.json({ error: {} }, { status: 500 });
-    }) as unknown as typeof fetch;
+    };
     expect((await startCheckout(key)).status).toBe(502);
     expect(created).toBe(0);
   });
@@ -2226,14 +2226,14 @@ describe("one open Checkout per account", () => {
     const states = new Map<string, string>();
     const log = fakeStripe(states);
     const fake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/checkout/sessions")) {
         await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?, ?, ?)")
           .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100, `${origin}/dashboard?checkout=success`, `${origin}/dashboard`).run();
         states.set("cs_test_first", "open");
       }
       return fake(input, init);
-    }) as typeof fetch;
+    };
     const response = await startCheckout(key);
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "checkout_pending" } });

@@ -417,7 +417,7 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
   }
   // A purchase CTA must carry a complete outright price: not tied to a
   // subscription, no service branding. An incomplete one is unknown, not "no price".
-  const outright = purchases[0]!;
+  const outright = purchases[0];
   if (
     !purchases.every((c) => c.price && !c.price.isTiedToSubscription && (c.price.serviceBranding ?? ["NONE"]).every((b) => b === "NONE"))
   ) {

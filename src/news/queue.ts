@@ -94,7 +94,7 @@ function work(value: unknown, now: number): { slot: number; apps: number[] } | n
   if (row?.kind !== MESSAGE || typeof row.slot !== "number" || !Number.isSafeInteger(row.slot) ||
       row.slot % SLOT_MS !== 0 || row.slot > now || row.slot < now - 2 * SLOT_MS ||
       !Array.isArray(row.apps) || row.apps.length > COHORT || !row.apps.every(validApp)) return null;
-  return { slot: row.slot, apps: [...new Set(row.apps as number[])] };
+  return { slot: row.slot, apps: [...new Set(row.apps)] };
 }
 
 export async function handleNewsQueue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {

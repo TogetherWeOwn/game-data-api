@@ -36,7 +36,7 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
 export function stripeMode(config: Pick<BillingConfig, "secretKey" | "mode">): StripeMode | null {
   const match = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.exec(config.secretKey ?? "");
   if (!match || match[1] !== (config.mode ?? "test")) return null;
-  return match[1] as StripeMode;
+  return match[1];
 }
 
 function requireMode(config: BillingConfig): StripeMode {
@@ -594,7 +594,7 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
     if (!lines.has_more) return net > 0 && due > other;
     const last = lines.data.at(-1)?.id;
     if (typeof last !== "string") throw upstream();
-    lines = (await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`)) as Lines;
+    lines = await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`);
   }
   return false;
 }

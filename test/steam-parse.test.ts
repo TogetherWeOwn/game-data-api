@@ -75,8 +75,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects entries that disagree with the store's own display string or region", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final = 899;
-    tampered["1091500"].data.price_overview!.currency = "EUR";
+    tampered["620"].data.price_overview.final = 899;
+    tampered["1091500"].data.price_overview.currency = "EUR";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1091500", reason: "currency_mismatch" },
@@ -86,8 +86,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects a display string that disagrees with the amount", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final_formatted = "$9";
-    tampered["1675200"].data.price_overview!.final_formatted = "$399.01";
+    tampered["620"].data.price_overview.final_formatted = "$9";
+    tampered["1675200"].data.price_overview.final_formatted = "$399.01";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1675200", reason: "formatted_final_mismatch" },
@@ -108,8 +108,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("accepts the observed 'Free' display but not an empty or signed one", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final_formatted = "";
-    tampered["1675200"].data.price_overview!.final_formatted = "-$399.00";
+    tampered["620"].data.price_overview.final_formatted = "";
+    tampered["1675200"].data.price_overview.final_formatted = "-$399.00";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1675200", reason: "formatted_final_mismatch" },
@@ -119,14 +119,14 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects a 100% discount that leaves a price", () => {
     const tampered = structuredClone(us);
-    Object.assign(tampered["1091500"].data.price_overview!, { initial: 1000, final: 1, discount_percent: 100, initial_formatted: "$10.00", final_formatted: "$0.01" });
+    Object.assign(tampered["1091500"].data.price_overview, { initial: 1000, final: 1, discount_percent: 100, initial_formatted: "$10.00", final_formatted: "$0.01" });
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([{ productId: "1091500", reason: "inconsistent_discount" }]);
   });
 
   it("rejects a discount percentage that contradicts the amounts", () => {
     const tampered = structuredClone(us);
-    tampered["1091500"].data.price_overview!.discount_percent = 1;
+    tampered["1091500"].data.price_overview.discount_percent = 1;
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([{ productId: "1091500", reason: "inconsistent_discount" }]);
   });

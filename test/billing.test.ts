@@ -277,7 +277,7 @@ describe("POST /v1/billing/webhook", () => {
   const stripeSessions = new Map<string, { subscription: string; customer: string; invoice?: string }>();
   const realFetch = stripeHttp.fetch;
   beforeAll(() => {
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const linePage = /\/invoices\/(in_[A-Za-z0-9]+)\/lines\?limit=100&starting_after=([^&]+)$/.exec(url);
       if (linePage) {
@@ -313,7 +313,7 @@ describe("POST /v1/billing/webhook", () => {
       if (!sub) return Response.json({ error: { message: "No such subscription" } }, { status: 404 });
       if (init?.method === "DELETE") sub.status = "canceled";
       return Response.json({ id, object: "subscription", livemode: false, customer: sub.customer, status: sub.status, latest_invoice: sub.invoice ?? null, items: { data: [{ id: itemFor(id), price: { id: sub.price } }] } });
-    }) as typeof fetch;
+    };
   });
   afterAll(() => {
     stripeHttp.fetch = realFetch;
@@ -473,13 +473,13 @@ describe("POST /v1/billing/webhook", () => {
     invoices.set("in_paid1", "open");
     const secondSession = await session(paid.accountId, "starter");
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/void")) {
         invoices.set("in_paid1", "paid");
         subscriptions.set(second.subscription, { ...subscriptions.get(second.subscription)!, status: "active" });
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(failed(secondSession, second))).json()).toEqual({ received: true, applied: true });
     } finally {
@@ -556,13 +556,13 @@ describe("POST /v1/billing/webhook", () => {
     stripeSessions.set(sessionId, ids);
     await proveWebhook();
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(init?.method).not.toBe("POST");
       if (String(input).endsWith(`/subscriptions/${ids.subscription}`)) {
         await env.DB.prepare("UPDATE checkout_sessions SET expires_at = ? WHERE id = ?").bind(updated, sessionId).run();
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect(await checkoutError(created.key)).toBe(code);
     } finally {
@@ -579,11 +579,11 @@ describe("POST /v1/billing/webhook", () => {
     const failed = paymentFailed(sessionId, ids);
     const original = stripeSessions.get(sessionId)?.invoice;
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const response = await realFake(input, init);
       if (String(input).endsWith(`/invoices/${original}`)) payFor(ids.subscription, "price_test_pro");
       return response;
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
     } finally {
@@ -600,11 +600,11 @@ describe("POST /v1/billing/webhook", () => {
     const sessionId = await session(created.accountId, "starter");
     const failed = paymentFailed(sessionId, ids);
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const response = await realFake(input, init);
       if (String(input).endsWith("/void")) subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, status: "active" });
       return response;
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
     } finally {
@@ -623,14 +623,14 @@ describe("POST /v1/billing/webhook", () => {
       id: sessionId, mode: "subscription", payment_status: "paid", ...ids,
     });
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/void")) {
         invoices.set("in_racepaid1", "paid");
         subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, status: "active", invoice: "in_racepaid1" });
         expect((await sendEvent(paid)).status).toBe(503);
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
     } finally {
@@ -648,13 +648,13 @@ describe("POST /v1/billing/webhook", () => {
     const sessionId = await session(created.accountId, "starter");
     const failed = paymentFailed(sessionId, ids);
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "DELETE") {
         invoices.set("in_latepaid1", "paid");
         subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, invoice: "in_latepaid1" });
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
     } finally {
@@ -673,14 +673,14 @@ describe("POST /v1/billing/webhook", () => {
     const failed = paymentFailed(sessionId, ids);
     const realFake = stripeHttp.fetch;
     let canceled = false;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "DELETE") canceled = true;
       else if (canceled && String(input).includes("/subscriptions/")) {
         canceled = false;
         return Response.json({ error: {} }, { status: 500 });
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect((await sendEvent(failed)).status).toBe(502);
     } finally {
@@ -943,8 +943,8 @@ describe("POST /v1/billing/webhook", () => {
     const sessionId = await session(created.accountId, "starter");
     const failed = paymentFailed(sessionId, { customer, subscription });
     const realFake = stripeHttp.fetch;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "DELETE" ? Response.json({ error: {} }, { status: 500 }) : realFake(input, init)) as typeof fetch;
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE" ? Response.json({ error: {} }, { status: 500 }) : realFake(input, init);
     try {
       expect((await sendEvent(failed)).status).toBe(502);
     } finally {
@@ -979,14 +979,14 @@ describe("POST /v1/billing/webhook", () => {
     subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
     const realFake = stripeHttp.fetch;
     let reads = 0;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = await (await realFake(input, init)).text();
       if (++reads === 1) {
         subscriptions.set(subscription, { customer, status: "active", price: "price_test_starter" });
         await env.DB.prepare("UPDATE accounts SET plan = 'starter', revision = revision + 1 WHERE id = ?").bind(created.accountId).run();
       }
       return new Response(body, { headers: { "Content-Type": "application/json" } });
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
     } finally {
@@ -1035,11 +1035,11 @@ describe("POST /v1/billing/webhook", () => {
     const sessionId = await session(created.accountId, "pro");
     const realFake = stripeHttp.fetch;
     let reads = 0;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       reads++;
       if (reads === 2) subscriptions.set(subscription, { customer, status: "canceled", price: "price_test_pro" });
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: true });
     } finally {
@@ -1055,14 +1055,14 @@ describe("POST /v1/billing/webhook", () => {
     const event = completed(sessionId, customer, subscription);
     const realFake = stripeHttp.fetch;
     let reads = 0;
-    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       reads++;
       if (reads === 2) {
         subscriptions.set(subscription, { customer, status: "canceled", price: "price_test_pro" });
         return Response.json({ error: {} }, { status: 500 });
       }
       return realFake(input, init);
-    }) as typeof fetch;
+    };
     try {
       expect((await sendEvent(event)).status).toBe(502);
     } finally {

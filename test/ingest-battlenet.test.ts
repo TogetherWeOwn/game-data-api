@@ -127,7 +127,7 @@ describe("Battle.net through the signed home-line ingest", () => {
     expect(koreanReply.body).toMatchObject({ result: "written" });
     expect(await env.DB.prepare("SELECT currency FROM price_current WHERE store = 'battlenet' AND product_id = '1971190' AND region = 'kr'").first()).toEqual({ currency: "KRW" });
     expect(await resolveExternalGameId(env.DB, "battlenet", "1971190")).toBe(expansion);
-    const product = (familyReply.body.next as Ticketed[])[0]!;
+    const product = (familyReply.body.next as Ticketed[])[0];
     expect((await ingest({ type: "page", ticket: product.ticket, status: 404, body: "" })).body).not.toMatchObject({ result: "blocked" });
   });
 });

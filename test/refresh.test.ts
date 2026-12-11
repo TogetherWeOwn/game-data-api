@@ -1192,7 +1192,7 @@ describe("worker entry points", () => {
   it("runs the scheduler on cron and the dispatcher on queue batches", async () => {
     const sent: unknown[] = [];
     const queue = { sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)), send: async () => undefined } as unknown as Queue;
-    await worker.scheduled({ scheduledTime: t0 + 20 * DAY_MS, cron: "7 * * * *", noRetry: () => undefined } as ScheduledController, { ...env, REFRESH_QUEUE: queue });
+    await worker.scheduled({ scheduledTime: t0 + 20 * DAY_MS, cron: "7 * * * *", noRetry: () => undefined }, { ...env, REFRESH_QUEUE: queue });
     expect(sent.length).toBeGreaterThan(0);
     let acked = 0;
     await worker.queue(

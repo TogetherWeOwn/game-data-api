@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
-import worker, { type WorkerEnv } from "../src/index";
+import worker from "../src/index";
 import { archiveMarkerKey } from "../src/prices/archive";
 import { bucketOf, HOUR_MS } from "../src/prices/engine";
 import type { PriceRefreshMessage } from "../src/prices/types";
@@ -122,7 +122,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as D1Database;
+  });
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
   const listedPrefixes: (string | undefined)[] = [];
   const data = new Proxy(env.DATA, {
@@ -136,8 +136,8 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as R2Bucket;
-  await expect(worker.scheduled(controller, { ...env, KEY_ENV: "live", STAGING_PRICE_SAMPLE: sample, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
+  });
+  await expect(worker.scheduled(controller, { ...env, KEY_ENV: "live", STAGING_PRICE_SAMPLE: sample, DB: db, DATA: data, REFRESH_QUEUE: queue }))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
   expect(listedPrefixes).not.toContain("exports/v1/files/");
@@ -210,11 +210,11 @@ it("classifies every rejected hourly job, including a failed store schedule, and
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as D1Database;
+  });
   const queue = { send: async () => undefined, sendBatch: async () => undefined } as unknown as Queue;
   const scheduledTime = Date.parse("2026-12-05T08:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
-  await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
+  await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue }))
     .rejects.toThrow("scheduled jobs failed: prices, signup_prune");
 
   const [summary] = calls.map((entry) => entry as { event?: string; jobs: { name: string; outcome: string; error_class?: string }[] })

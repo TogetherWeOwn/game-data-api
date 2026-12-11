@@ -17,7 +17,7 @@ import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "../src/site/pri
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
 beforeAll(() => {
-  stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+  stripeHttp.fetch = async () => Response.json({ error: {} }, { status: 404 });
 });
 afterAll(() => {
   stripeHttp.fetch = realFetch;

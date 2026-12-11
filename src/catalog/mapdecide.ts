@@ -59,7 +59,7 @@ export function decisionInput(
 }
 
 export function readDecision(raw: unknown, candidates: readonly Candidate[], model: string): Decision | null {
-  const body = raw !== null && typeof raw === "object" && "result" in raw ? (raw as { result: unknown }).result : raw;
+  const body = raw !== null && typeof raw === "object" && "result" in raw ? raw.result : raw;
   const game = (body as { answers?: { game?: { choice?: unknown; probabilities?: Record<string, unknown> } } } | null)?.answers?.game;
   const choice = game?.choice;
   const probability = typeof choice === "string" ? game?.probabilities?.[choice] : undefined;

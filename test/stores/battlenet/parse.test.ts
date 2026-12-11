@@ -39,7 +39,7 @@ describe("Battle.net plan", () => {
       "https://kr.shop.battle.net/ko-kr",
       "https://tw.shop.battle.net/zh-tw",
     ]);
-    expect(plan[0]!.headers).toBeUndefined();
+    expect(plan[0].headers).toBeUndefined();
   });
 
   it("round-trips request keys", () => {
@@ -83,8 +83,8 @@ describe("Battle.net parse", () => {
       url: "https://us.shop.battle.net/en-us/product/diablo-iv-lord-of-hatred?p=1971190",
       slug: "diablo-iv-lord-of-hatred",
     });
-    expect(byId["1831178"]!.kind).toBe("game");
-    expect(byId["2027418"]!.kind).toBe("bundle");
+    expect(byId["1831178"].kind).toBe("game");
+    expect(byId["2027418"].kind).toBe("bundle");
     expect(res.next.map((r) => r.url)).toEqual(["https://us.shop.battle.net/en-us/product/diablo-iv-platinum"]);
     expect(res.parsed).toBe(res.seen);
   });
@@ -96,11 +96,11 @@ describe("Battle.net parse", () => {
   });
 
   it("uses per-currency scale for EUR, KRW and TWD (Blizzard TPT)", () => {
-    const eu = parseBattlenet(familyRequest("EU", "diablo-iv"), d4eu).offers[0]!;
+    const eu = parseBattlenet(familyRequest("EU", "diablo-iv"), d4eu).offers[0];
     expect([eu.currency, eu.priceMinor, eu.region]).toEqual(["EUR", 8999, "EU"]);
-    const kr = parseBattlenet(familyRequest("KR", "diablo-iv"), d4kr).offers[0]!;
+    const kr = parseBattlenet(familyRequest("KR", "diablo-iv"), d4kr).offers[0];
     expect([kr.currency, kr.priceMinor]).toEqual(["KRW", 99900]);
-    const tw = parseBattlenet(familyRequest("TW", "diablo-iv"), d4tw).offers[0]!;
+    const tw = parseBattlenet(familyRequest("TW", "diablo-iv"), d4tw).offers[0];
     expect([tw.currency, tw.priceMinor]).toEqual(["TWD", 261000]);
   });
 
@@ -125,7 +125,7 @@ describe("Battle.net parse", () => {
     const res = parseBattlenet(familyRequest("US", "overwatch"), owUs);
     expect(res.offers).toEqual([]);
     expect(res.next).toHaveLength(1);
-    expect(res.next[0]!.url).toContain("/product/");
+    expect(res.next[0].url).toContain("/product/");
   });
 
   it("queues the WoW subscription (multi-term) and keeps single products", () => {

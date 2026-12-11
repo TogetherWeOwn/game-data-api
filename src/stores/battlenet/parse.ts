@@ -44,7 +44,7 @@ export function flightText(body: string): string {
   const re = /self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g;
   for (const m of body.matchAll(re)) {
     try {
-      out += JSON.parse(m[1]!) as string;
+      out += JSON.parse(m[1]) as string;
     } catch {
       // malformed chunk: skip, the success-rate signal catches real breakage
     }
@@ -58,7 +58,7 @@ export function* flightRows(text: string): Generator<unknown> {
     const m = /^[0-9a-f]+:([[{].*)$/.exec(line);
     if (!m) continue;
     try {
-      yield JSON.parse(m[1]!);
+      yield JSON.parse(m[1]);
     } catch {
       // text/module rows that happen to start with a bracket
     }
@@ -228,7 +228,7 @@ function familiesFrom(dest: Iterable<string>): string[] {
   const out = new Set<string>();
   for (const d of dest) {
     const m = /^\/family\/([^/?#]+)$/.exec(d);
-    if (m && SLUG.test(m[1]!)) out.add(m[1]!);
+    if (m && SLUG.test(m[1])) out.add(m[1]);
     if (out.size >= MAX_FAMILIES) break;
   }
   return [...out];
@@ -380,6 +380,6 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
     const pool = local.length > 0 ? local : valid;
     const same = (a: PriceFields, b: PriceFields) =>
       a.currency === b.currency && a.priceMinor === b.priceMinor && a.basePriceMinor === b.basePriceMinor;
-    return pool.every((c) => same(c.fields, pool[0]!.fields)) ? pool[0]! : "conflicting_prices";
+    return pool.every((c) => same(c.fields, pool[0].fields)) ? pool[0] : "conflicting_prices";
   }
 }

@@ -42,14 +42,14 @@ export function displayPriceToMinor(display: string, currency: string): number |
   // Exactly one amount: "$10.00–$20.00" or "From $5 to $9" is not a price.
   const match = /^[^\d]*(\d(?:[\d.,\s']*\d)?)[^\d]*$/.exec(display);
   if (!match) return null;
-  const token = match[1]!;
+  const token = match[1];
   const scale = currencyScale(currency);
   // Split off a decimal part: the last "." or "," followed by 1–2 digits (3 for
   // three-decimal currencies). Anything else is digit grouping.
   let intPart = token;
   let frac = "";
   const dec = /([.,])(\d+)$/.exec(token);
-  if (dec && (dec[2]!.length <= 2 || (scale === 3 && dec[2]!.length === 3))) {
+  if (dec && (dec[2].length <= 2 || (scale === 3 && dec[2].length === 3))) {
     intPart = token.slice(0, dec.index);
     frac = dec[2]!;
   }

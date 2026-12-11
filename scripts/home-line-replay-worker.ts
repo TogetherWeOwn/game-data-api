@@ -75,7 +75,7 @@ function database(real: D1Database | D1DatabaseSession): D1Database {
       return (real as D1Database).exec(query);
     },
     withSession: (constraint?: string) => {
-      const session = (real as D1Database).withSession(constraint as D1SessionConstraint);
+      const session = (real as D1Database).withSession(constraint);
       return Object.assign(database(session), { getBookmark: () => session.getBookmark() });
     },
     dump: () => (real as D1Database).dump(),
@@ -139,9 +139,9 @@ function wrap(env: WorkerEnv): WorkerEnv {
       REFRESH_QUEUE: queue("refresh", env.REFRESH_QUEUE)!,
       PRICE_ALERT_QUEUE: queue("alerts", env.PRICE_ALERT_QUEUE),
       STEAM_NEWS_QUEUE: queue("news", env.STEAM_NEWS_QUEUE),
-      METERING: { writeDataPoint: () => void (meter.metering += 1) } as unknown as AnalyticsEngineDataset,
+      METERING: { writeDataPoint: () => void (meter.metering += 1) },
       AI: { run: async () => { meter.ai += 1; throw new Error("Workers AI is off in the replay"); } } as unknown as Ai,
-    } as WorkerEnv;
+    };
     wrappedEnvs.set(env, wrapped);
   }
   return wrapped;

@@ -256,7 +256,7 @@ describe("reseller catalog links", () => {
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution(candidates) as never,
+        resolution(candidates),
         () => t0,
       );
       expect(await watermarkWrites()).toBe(1);
@@ -272,7 +272,7 @@ describe("reseller catalog links", () => {
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution(candidates) as never,
+        resolution(candidates),
         () => t0 + 60_000,
       );
       expect(same).toMatchObject({ linked: 1, written: 0, unlinked: 0 });
@@ -282,7 +282,7 @@ describe("reseller catalog links", () => {
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution([candidates[1]]) as never,
+        resolution([candidates[1]]),
         () => t0 + 120_000,
       );
       expect(changed.unlinked).toBe(1);

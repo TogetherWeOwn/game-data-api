@@ -114,7 +114,7 @@ function lane() {
   }
   async function dispatch(at: number, recover = false) {
     if (recover) {
-      await worker.scheduled({ cron: NEWS_CRON, scheduledTime: at, noRetry() {} } as ScheduledController, isolated);
+      await worker.scheduled({ cron: NEWS_CRON, scheduledTime: at, noRetry() {} }, isolated);
     } else {
       work.push({ kind: NEWS_DRAIN });
     }

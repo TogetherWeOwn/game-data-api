@@ -26,7 +26,7 @@ async function setup(limits = { requestsPerMinute: 6_000, monthlyQuota: 1_000_00
     },
   });
   const input: AdmissionInput = { accountId, keyId: "key-a", account: { limits, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
-  const isolate = (options: ConstructorParameters<typeof Admission>[1] = {}) => new Admission(lookup as never, { clock: () => now, ...options });
+  const isolate = (options: ConstructorParameters<typeof Admission>[1] = {}) => new Admission(lookup, { clock: () => now, ...options });
   const used = async () => {
     const snap = await stub.usage("probe", input.account, input.key);
     return snap.used + snap.reserved;

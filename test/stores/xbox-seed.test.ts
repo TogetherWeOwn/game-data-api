@@ -20,7 +20,7 @@ beforeAll(async () => {
 
 function gzip(text: string): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
-  return new Response(bytes).body!.pipeThrough(new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
+  return new Response(bytes).body!.pipeThrough(new CompressionStream("gzip"));
 }
 
 function bigSitemap(count: number): string {

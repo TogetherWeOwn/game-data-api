@@ -155,9 +155,9 @@ describe("PSN T0 round-3 blockers", () => {
 
   it("keeps the stored member price when the member CTA has no price object or another currency", () => {
     const missing = priced(product((c) => ((c.find((x) => x.type === "UPSELL_PS_PLUS_DISCOUNT") as { price: unknown }).price = null)).offers);
-    expect(missing[0]!.member).toBeUndefined();
+    expect(missing[0].member).toBeUndefined();
     const foreign = priced(product((c) => Object.assign(plus(c), { currencyCode: "EUR", discountedPrice: "€25,49" })).offers);
-    expect(foreign[0]!.member).toBeUndefined();
+    expect(foreign[0].member).toBeUndefined();
   });
 
   it("rejects a USD value beside a display of another amount, without rescaling", () => {
@@ -185,7 +185,7 @@ describe("PSN T0 round-3 paging", () => {
   });
 
   it("writes nothing and reports no total for a later page past a listing that shrank", () => {
-    const later = psnAdapter.listingPlan(us)[0]!;
+    const later = psnAdapter.listingPlan(us)[0];
     const entry = { ...later, key: later.key.replace(/:0$/, ":5000") };
     expect(page([], { offset: 5000, size: 1000, totalCount: 4993, isLast: true }, entry)).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
   });

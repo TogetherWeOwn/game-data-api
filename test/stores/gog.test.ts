@@ -140,7 +140,7 @@ describe("parseGogCatalogPage", () => {
 
   it("rejects a product whose display string disagrees with its numeric amount", () => {
     const broken = structuredClone(usGame);
-    broken.products[0].price!.final = "$2.94";
+    broken.products[0].price.final = "$2.94";
     const result = parseGogCatalogPage(body(broken), us);
     expect(result.rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
     expect(result.offers).toHaveLength(1);
@@ -196,8 +196,8 @@ describe("GOG parser bounds", () => {
 
   it("rejects a numeric field off by a factor that the display string contradicts", () => {
     const scaled = structuredClone(usGame);
-    scaled.products[0].price!.finalMoney.amount = "249";
-    scaled.products[0].price!.baseMoney.amount = "999";
+    scaled.products[0].price.finalMoney.amount = "249";
+    scaled.products[0].price.baseMoney.amount = "999";
     expect(parseGogCatalogPage(body(scaled), us).rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
   });
 

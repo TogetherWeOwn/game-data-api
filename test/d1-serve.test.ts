@@ -120,7 +120,7 @@ describe("keyed read logging", () => {
       const wrap = (db: D1Database | D1DatabaseSession): D1Database => new Proxy(db, {
         get(target, prop, receiver) {
           if (prop === "prepare") return (sql: string) => (sqls.push(sql), (target as D1Database).prepare(sql));
-          if (prop === "withSession") return (c: string) => wrap((target as D1Database).withSession(c as never));
+          if (prop === "withSession") return (c: string) => wrap((target as D1Database).withSession(c));
           if (prop === "batch") return (target as D1Database).batch.bind(target);
           return Reflect.get(target, prop, receiver);
         },

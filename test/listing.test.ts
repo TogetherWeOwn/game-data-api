@@ -165,7 +165,7 @@ describe("refreshListingEntry (GOG)", () => {
       discount: "-50%",
       finalMoney: { amount: "14.99", currency: "USD", discount: "15.00" },
       baseMoney: { amount: "29.99", currency: "USD" },
-    } as (typeof cheaper.products)[1]["price"];
+    };
     const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(), first: false }, respond({ "*": cheaper }), () => t0 + HOUR_MS);
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
     expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(101);
