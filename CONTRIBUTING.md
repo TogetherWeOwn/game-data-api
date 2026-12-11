@@ -36,7 +36,7 @@ A maintainer can ask you to open a PR that is not a bug fix. Link the request.
 <a id="vouched-features"></a>
 
 Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) can also open a small, focused
-feature PR without a request. Everything else on the list above is still closed: new data sources outside the owner rules, scraping changes, new dependencies, and large rewrites.
+feature PR without a request. Everything else stays closed: new data sources outside the owner rules, scraping changes, new dependencies, and large rewrites.
 
 You can have 3 of these feature PRs open. A fourth is closed. Get one merged or closed, then open it
 again. Bug fix PRs do not count.
