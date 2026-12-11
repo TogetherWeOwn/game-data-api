@@ -314,7 +314,7 @@ function parseCurrentPrices(
 ): Map<string, ProductPrice[]> {
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
-    for (const row of result.results as unknown as PairHistoryRow[]) {
+    for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
         .map(([observed_at, status, currency, final_minor]) => ({ observed_at, status, currency, final_minor }));
@@ -322,7 +322,7 @@ function parseCurrentPrices(
     }
   }
   const confirmedByPair = new Map<string, number>();
-  for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
+  for (const row of checks.results as { region: string; check_key: string; confirmed: string }[]) {
     const confirmed = parseConfirmed(row.confirmed);
     for (const id of productIds) {
       const at = confirmed[id];
@@ -334,7 +334,7 @@ function parseCurrentPrices(
     }
   }
   const pricesById = new Map<string, ProductPrice[]>();
-  for (const row of current.results as unknown as StoredCurrentRow[]) {
+  for (const row of current.results as StoredCurrentRow[]) {
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);

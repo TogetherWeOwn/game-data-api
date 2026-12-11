@@ -104,7 +104,7 @@ export async function snapshotBlend(db: D1Database, clock: () => number, at: num
   if (!(await acquireLease(db, lease, now, BLEND_CLAIM_MS))) throw new Error("blend_in_progress");
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
-    const [steam, igdb] = await db.batch<Record<string, unknown>>([
+    const [steam, igdb] = await db.batch([
       db.prepare(`
         SELECT a.appid, ids.game_id FROM global_app AS a
         LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(a.appid AS TEXT)
@@ -118,7 +118,7 @@ export async function snapshotBlend(db: D1Database, clock: () => number, at: num
     }
     const entries = blend(
       (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({ ...row, rank: index + 1 })),
-      igdb.results as unknown as IgdbInput[],
+      igdb.results as IgdbInput[],
     );
     const statements = await snapshotWrites(db, at, entries, done);
     statements.push(db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(done, at + HOUR_MS));

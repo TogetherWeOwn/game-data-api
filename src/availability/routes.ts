@@ -87,8 +87,8 @@ async function platforms(c: RouteContext): Promise<Response> {
       LEFT JOIN store_product_slug AS slug ON slug.store = listing.store AND slug.product_id = listing.product_id
     `).bind(ids),
   ]);
-  const rows = platforms.results as unknown as Evidence[];
-  const storeListings = observed.results as unknown as {
+  const rows = platforms.results as Evidence[];
+  const storeListings = observed.results as {
     store: string; product_id: string; slug: string | null; region: string | null;
   }[];
   const distinct = new Map(rows.map((row) => [`${row.store}/${row.product_id}/${row.platform}`, row]));
