@@ -1,6 +1,5 @@
 export type AiFeature = "catalog-mapping" | "steam-news";
 
-/** Meter the binding call even if the caller cannot use the returned answer. */
 export async function runMeasuredAi(
   ai: Ai, mode: "test" | "live", feature: AiFeature, model: string, input: Record<string, unknown>,
 ): Promise<unknown> {

@@ -7,8 +7,6 @@ import { isSignupToken, LINKS_PER_EMAIL_PER_HOUR, randomToken, sendVerificationE
 
 type Subscriber = { plan: string; id: string; email: string; stripe_customer_id: string; stripe_subscription_id: string };
 
-// Require an unambiguous exact email address, including when another account has a
-// case variant. A trial signup link, an API key, or a suspended account cannot open billing.
 const SUBSCRIBER = `status = 'active' AND plan != 'internal'
   AND stripe_customer_id IS NOT NULL AND stripe_subscription_id IS NOT NULL
   AND (SELECT count(*) FROM accounts AS same WHERE lower(same.email) = lower(a.email)) = 1`;
@@ -21,15 +19,11 @@ export function billingUpgradeAvailable(env: WorkerEnv): boolean {
   return Boolean(env.SIGNUP_EMAIL && env.EMAIL_FROM && billingUpgradeEnabled(billingConfig(env)));
 }
 
-// Domain separation lets billing links share the sign-in link store, expiry and send cap
-// without making either link usable for the other's purpose. The account ID in the fragment
-// only locates the row. Authority comes from the random secret scoped to the current binding.
 function billingTokenHash(account: Subscriber, token: string, upgrade: boolean): Promise<string> {
   return sha256Hex(JSON.stringify([upgrade ? "billing-upgrade-pro" : "billing-portal",
     account.id, account.email, account.stripe_customer_id, account.stripe_subscription_id, token]));
 }
 
-/** Sent after the generic response, so neither the reply nor its timing reveals eligibility. */
 export async function issueBillingLink(env: WorkerEnv, email: string, browser: string, origin: string, now: number, upgrade = false): Promise<void> {
   try {
     const account = await env.DB.prepare(`SELECT id, email, plan, stripe_customer_id, stripe_subscription_id FROM accounts AS a

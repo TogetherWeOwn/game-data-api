@@ -1,5 +1,5 @@
 // The D1 binding wraps query failures in Error("D1_ERROR: …"), with the
-// provider's error as its cause. Match the transient messages at that boundary.
+// provider's error as its cause.
 export function isD1BusyError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const prefix = /^D1_ERROR:\s*/i;

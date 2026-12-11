@@ -7,7 +7,6 @@ const DATA_ROUTE = /^\/v1\/(prices|games|deals|ranks|charts)(\/|$)/;
 const MAX_CACHED_ACCOUNTS = 10_000;
 const activations = new WeakMap<D1Database, Map<string, true>>();
 
-/** Deduplicate within an isolate and conditionally write once across isolates and keys. */
 export function trackFirstCall(c: BaseContext, principal: Principal, path: string, response: Response): void {
   if (!principal.activationPending || !response.ok || !DATA_ROUTE.test(path)) return;
   const { DB } = c.env;
@@ -35,7 +34,6 @@ interface Cohort {
   activatedAndPaid: number;
 }
 
-// Let background link issuance and failed-send withdrawal finish after midnight.
 const OPENING_SETTLED = OPENING_END + 60_000;
 
 async function openingSignups(db: D1Database, now: number) {
@@ -79,7 +77,6 @@ export async function signupFunnel(db: D1Database, now = Date.now()) {
        FROM quota_upgrade_funnel WHERE period >= strftime('%Y-%m', 'now', '-89 days')
        GROUP BY period, plan, threshold ORDER BY period DESC, plan, threshold`,
   ).all<{ period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number }>();
-  // Developer listing channels, totalled over the same 90 days (docs/go-to-market.md).
   const listings = await db.prepare(
     `SELECT d.source, d.signupAttempts, count(a.id) AS keysIssued,
          coalesce(sum(a.funnel_activated), 0) AS firstCalls,

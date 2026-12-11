@@ -35,7 +35,6 @@ import {
 
 const TITLES: Record<number, string> = { 400: "Link not valid", 403: "Not allowed", 409: "Try again", 415: "Not allowed", 429: "Slow down", 503: "Not available" };
 
-/** Renders a form page with a fresh nonce and sets the cookie that binds it to this browser. */
 function withNonce(render: (nonce: string) => Response): Response {
   const { nonce, cookie } = formNonce();
   const response = render(nonce);
@@ -48,7 +47,6 @@ function verificationQuery(url: URL): string {
   return signupQuery(plans.length === 1 ? paidPlan(plans[0]) : null, signupSource(url.searchParams));
 }
 
-/** Form routes answer with pages, not JSON: HttpErrors become a message page. */
 function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseContext) => Promise<Response>): Route {
   return {
     method,
@@ -73,7 +71,6 @@ export interface PortalDeps {
   webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean>;
 }
 
-/** Self-serve signup, email sign-in and the key dashboard (GDA-PORTAL 2/2). */
 export function portalRoutes(deps: PortalDeps): Route[] {
   return [
     pageRoute("GET", "/signup", async (c) =>
@@ -101,11 +98,6 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       const ip = c.request.headers.get("CF-Connecting-IP");
       const retryUrl = "/signup" + signupQuery(plan, source);
       if (delivery === "email") {
-        // Emailed links (production): the response is built before any account-dependent work,
-        // and the same for every request. Issuing the link (whose caps differ for an account and
-        // a new address) and sending it both run after the response, so neither the status, the
-        // body, the cookie nor the response time shows whether an account exists, a cap refused
-        // the link, or the send failed.
         const now = Date.now();
         c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin, source));
         const response = linkSentPage(email, null, retryUrl);
@@ -134,7 +126,6 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       if (!isSignupToken(token)) throw new HttpError(400, "link_invalid", "Open the full link from your email and try again.");
       const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now(), replaceKeyId);
       if (redeemed.kind === "choose_key") {
-        // Keep the nonce so multiple open forms in this browser do not invalidate each other.
         const recovery = await recoveryForm(token);
         const response = replaceKeyPage(recovery.formId, nonce, redeemed.keys, redeemed.selectionChanged, verificationQuery(c.url));
         response.headers.append("Set-Cookie", recovery.cookie);

@@ -31,43 +31,14 @@ import {
 } from "./prices/types";
 import { ESHOP_PRICE_HEALTH, eshopPriceRelayAdapter, eshopPriceRelayKeys, isEshopPriceRelay } from "./stores/eshop/adapter";
 
-/**
- * Signed ingest for home-line collectors (pipeline §0). A store the Worker cannot read itself is
- * read on the ops server through `page-read --tier home`, and the store's raw answer is relayed
- * here. The Worker decides every job and does all parsing, validation and writes, so a
- * collector can only relay what it was asked to read.
- *
- * POST /v1/ingest/<store>
- *   X-GDA-Timestamp: epoch ms (±5 min)
- *   X-GDA-Signature: hex HMAC-SHA256(INGEST_KEY_<STORE>, `${timestamp}.${store}.${body}`), single use
- * Bodies:
- *   { type: "due" } → { canary: { ticket } | null, pages: [{ ticket, entry }] }
- *   { type: "canary", ticket, responses: { [entryKey]: { status, body } } }
- *       → { need: entry } until every read is relayed, then the canary result
- *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
- *   eShop page relays also include observedAt, the signed epoch ms when the home-line read ended
- *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
- *   { type: "usage", runId, days: { YYYY-MM-DD: count } } records a collector's home-line attempts
- *
- * The Worker signs each ticket with the ticket secret for that store. The ticket expires, is single use,
- * and carries the region, sweep, entry and sweep start used to process the job.
- */
 const MAX_SKEW_MS = 5 * 60_000;
 /** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 const CANARY_TICKET_MS = 2 * 3_600_000;
-/** Statuses whose responses carry no body. */
 const BODYLESS = [204, 205, 304];
-/** More relayed responses than any canary reads is not a canary run. */
 const MAX_CANARY_RESPONSES = 16;
-/**
- * A listing follow-up page is handed out at most this many times in all (its first ticket and its
- * re-issues), and never after this long. Later `due` requests can re-issue an unsettled page
- * after its ticket expires, such as after a dead run, a block or a deferred read.
- */
 const MAX_FOLLOWUP_ISSUES = 4;
 const FOLLOWUP_MAX_AGE_MS = 24 * 3_600_000;
-/** Re-issued follow-ups per `due` reply. */
 const MAX_FOLLOWUPS_PER_DUE = 500;
 
 interface PageTicket {
@@ -79,7 +50,6 @@ interface PageTicket {
   a: number;
   f: boolean;
   e: PlanEntry;
-  /** Issued at. An eShop observation cannot predate its ticket. */
   i: number;
   x: number;
   n: string;
@@ -137,7 +107,6 @@ async function openTicket(secret: string, store: string, text: unknown, now: num
   return ticket.v === 1 && ticket.s === store && ticket.x > now ? ticket : null;
 }
 
-/** Marks a ticket used. Returns false if it already was. */
 function consumeTicket(db: D1Database, ticket: Ticket, now: number): Promise<boolean> {
   return acquireLease(db, `ingest-ticket:${ticket.n}`, now, ticket.x - now + MAX_SKEW_MS);
 }
@@ -150,7 +119,6 @@ function ticketUsed(db: D1Database, ticket: Ticket, now: number): Promise<boolea
     .then((used) => used !== null);
 }
 
-/** A fetcher that answers only from what the collector read, except entries the Worker reads itself. */
 function relayFetcher(
   adapter: StoreAdapter,
   responses: Record<string, StoreResponse>,
@@ -188,7 +156,6 @@ async function pageTickets(
   return Promise.all(
     pages.map(async (page) => ({
       entry: page.entry,
-      // Entries the Worker reads itself: the collector relays only the ticket, never a copy.
       ...(adapter.readsDirectly?.(page.entry) ? { direct: true as const } : {}),
       ticket: await issueTicket(secret, {
         v: 1,
@@ -211,7 +178,6 @@ type IssuedPage = { ticket: string; entry: PlanEntry; direct?: true };
 
 async function outstandingPages(env: WorkerEnv, secret: string, store: string, issued: IssuedPage[], now: number): Promise<IssuedPage[]> {
   const key = `ingest/outstanding/${store}.json`;
-  // Conditional on the object read, so concurrent `due` requests cannot overwrite each other.
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const stored = await env.DATA.get(key);
     const pending = await livePages(env, secret, store, stored === null ? [] : await stored.json<IssuedPage[]>(), issued, now);
@@ -260,18 +226,12 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
     if (canaryOnly) return json({ canary, pages: [] });
     const starts = work.pages.map((page) => ({ region: page.region, sweep: page.sweep, sweepAt: now, entry: page.entry }));
     const issued = await pageTickets(secret, adapter, starts.map((job) => ({ kind: "listing", ...job, first: true })), now);
-    // Tracked like follow-ups, so a start whose relay dies after taking its ticket is re-issued.
     if (starts.length > 0) await env.DB.batch(sweepStartStatements(env.DB, adapter.store, starts, now));
-    // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
-    // handed out again until they are used or expire, so a slot's work is never stranded.
     pages = await outstandingPages(env, secret, adapter.store, issued, now);
   } catch (error) {
-    // The work could not be saved for re-handing: free its leases so the next `due` issues it.
     await releaseLeases(env.DB, work.leases);
     throw error;
   }
-  // Pages handed out earlier (follow-ups and sweep starts) whose tickets expired before a usable
-  // relay. The slot's own work is saved by now: a failure here must not free its leases.
   let reissued: IssuedPage[] = [];
   try {
     reissued = await reissueFollowups(env, secret, adapter, now);
@@ -281,29 +241,18 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
   return json({ canary, pages: [...pages, ...reissued] });
 }
 
-/**
- * Fresh tickets for listing follow-ups whose last ticket expired without a usable relay. Each row
- * is claimed by moving its expiry forward, so concurrent `due` requests hand a page out once, and
- * a page is never handed out while an earlier ticket for it can still be relayed.
- */
 async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAdapter, now: number): Promise<IssuedPage[]> {
   const maxAge = Math.min(adapter.followupReissueMs ?? FOLLOWUP_MAX_AGE_MS, FOLLOWUP_MAX_AGE_MS);
-  // Keep the reservation for a direct sweep even when its relay expired or exhausted retries.
   const drop = adapter.store === "eshop" ? "UPDATE ingest_followup SET settled_at = ?2" : "DELETE FROM ingest_followup";
-  // Both range over the `due` index: expired unsettled rows, and settled rows by age.
   const [dropped] = await env.DB.batch([
-    // Given up: too many issues, a sweep too old (measured from its start, so no store credential
-    // planned in it can be older), or a newer sweep of its kind has started.
     env.DB.prepare(
       `${drop} WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR sweep_at <= ?4 OR EXISTS (
          SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?1 AND newer.region = ingest_followup.region
            AND newer.sweep = ingest_followup.sweep AND newer.sweep_at > ingest_followup.sweep_at))`,
     ).bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - maxAge),
-    // Settled rows only stop a page being issued again in their sweep.
     env.DB.prepare("DELETE FROM ingest_followup WHERE store = ?1 AND settled_at <= ?2").bind(adapter.store, now - FOLLOWUP_MAX_AGE_MS),
   ]);
   if (dropped.meta.changes > 0) {
-    // Given up: the page waits for the store's next sweep.
     console.warn({ event: "ingest_followup_dropped", store: adapter.store, count: dropped.meta.changes });
   }
   const rows = (
@@ -334,13 +283,10 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
   return pageTickets(secret, adapter, jobs.map(({ first, ...job }) => ({ kind: "listing", ...job, first: first === true })), now);
 }
 
-/** The slot's canary ticket, issued once and handed out again until it is used or expires. */
 async function outstandingCanary(env: WorkerEnv, secret: string, store: string, due: boolean, now: number): Promise<{ ticket: string } | null> {
   const key = `ingest/outstanding-canary/${store}.json`;
   if (due) {
     const ticket = await issueTicket(secret, { v: 1, s: store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() });
-    // Compare-and-swap on the object's etag: a slower request from an earlier slot never replaces a
-    // newer slot's ticket, whichever write lands last.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const current = await env.DATA.get(key);
       if (current !== null) {
@@ -348,11 +294,9 @@ async function outstandingCanary(env: WorkerEnv, secret: string, store: string, 
         const open = await openTicket(secret, store, kept.ticket, now).catch(() => null);
         if (open !== null && open.a > now) break;
       }
-      // (The store's first ticket ever is written unconditionally.)
       const put = await env.DATA.put(key, JSON.stringify({ ticket }), current === null ? undefined : { onlyIf: { etagMatches: current.etag } });
       if (put !== null) break;
     }
-    // This slot's ticket is valid whether or not it is the one kept for re-handing.
     return { ticket };
   }
   const stored = await env.DATA.get(key);
@@ -378,11 +322,7 @@ async function handleCanary(
   if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
     return fail(409, "store_backoff", "This store is backing off");
   }
-  // The Worker's own reads are taken once per canary run and kept, so every negotiation round and
-  // the final run see the same bytes, and concurrent submissions cannot multiply store fetches.
   const snapshot = snapshotDirect(env, ticket, direct);
-  // Dry run first, through the same validation as the real run: a missing read is asked for
-  // without touching any state.
   const asked: { entry?: PlanEntry } = {};
   try {
     const dry = relayFetcher(adapter, responses, asked, snapshot);
@@ -393,14 +333,12 @@ async function handleCanary(
     }, now);
   } catch (error) {
     if (error instanceof MissingRelayBody && asked.entry) return json({ need: asked.entry });
-    // Any other failure is the canary's verdict, recorded by the real run below.
   }
   if (!(await consumeTicket(env.DB, ticket, now))) return fail(409, "ticket_used", "This canary run is already complete");
   const message = { kind: "price.canary" as const, store: adapter.store, scheduledAt: ticket.a };
   return json(await runCanary(env, adapter, message, relayFetcher(adapter, responses, {}, snapshot), () => now));
 }
 
-/** Direct reads for one canary run, fetched once and kept in R2 under the run's ticket. */
 function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetcher): EntryFetcher {
   return async (entry) => {
     const key = `ingest/canary/${ticket.s}/${ticket.n}/${await sha256Hex(entry.key)}.json`;
@@ -409,7 +347,6 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
     if (stored !== null) return replay(await stored.json<StoreResponse>());
     const response = await direct(entry);
     const fetched = { status: response.status, body: await readBounded(response, MAX_REQUEST_BYTES) };
-    // Create-only: if a concurrent submission stored its read first, both use that one.
     const written = await env.DATA.put(key, JSON.stringify(fetched), {
       onlyIf: { etagDoesNotMatch: "*" },
       customMetadata: { expires: String(ticket.x) },
@@ -422,7 +359,6 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
   };
 }
 
-/** Undoes a listing relay's follow-up claim (its prices are idempotent; its follow-ups are not saved). */
 function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Promise<unknown> {
   const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
   return db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
@@ -444,7 +380,6 @@ async function handlePage(
   }
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
-    // A retry after a lost reply gets the same answer (with the same follow-up tickets).
     const stored = await env.DATA.get(replyKey);
     return stored === null ? fail(409, "ticket_used", "This read was already relayed") : json(await stored.json());
   }
@@ -462,14 +397,10 @@ async function handlePage(
       ...(exact && { healthScope: ESHOP_PRICE_HEALTH, observedAt: response?.observedAt, crossCheckKeys: eshopPriceRelayKeys(ticket.r) }),
     });
   } catch (error) {
-    // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
-    // collector may relay again and a `due` hands a sweep start out again: every write is idempotent.
-    // A follow-up claim the failed read made is undone too, so the retry hands its follow-ups out.
     if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
       await unclaimDispatch(env.DB, adapter.store, ticket);
     }
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
-    // Lost the race with a late canary failure: the same answer as a relay arriving after it.
     if (error instanceof CanaryGateClosed) return gateClosed();
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
@@ -487,8 +418,6 @@ async function handlePage(
   try {
     await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) } });
   } catch (error) {
-    // Without a stored reply a retry could not recover the follow-ups: undo the dispatch claim and
-    // free the ticket, so the retried relay produces them again (prices are already idempotent).
     if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
     throw error;
@@ -496,14 +425,12 @@ async function handlePage(
   return json(reply);
 }
 
-/** Collector stores whose signed ingest this deployment accepts, for `/v1/health`. */
 export function enabledIngestStores(env: WorkerEnv): string[] {
   return Object.keys(ADAPTERS)
     .filter((store) => (ADAPTERS[store].fetchStep === "home_proxy" || store === "eshop") && storeIngestEnabled(env, store))
     .sort();
 }
 
-/** The ingest route. Authentication and size checks come before the body is parsed. */
 export async function handleIngest(
   request: Request,
   env: WorkerEnv,
@@ -521,9 +448,6 @@ export async function handleIngest(
   if (!snapshotCollector && (adapter === null || (adapter.fetchStep !== "home_proxy" && store !== "eshop"))) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
-  // A deliberately closed gate is a client-side refusal (403), so probes and default-off
-  // collectors never count as server errors. A gate that is open but missing its credentials
-  // is a broken deployment and stays a 503.
   if (!snapshotCollector && !ingestGateOpen(env, store)) {
     return fail(403, "ingest_disabled", "Ingest is not enabled for this store");
   }
@@ -535,7 +459,6 @@ export async function handleIngest(
   }
   const key = env[`INGEST_KEY_${store.toUpperCase().replaceAll("-", "_")}`];
   const ticketSecret = ingestTicketSecret(env, store);
-  // Snapshot collectors have no switch and optional keys: an unprovisioned key is their closed gate.
   if (!key && snapshotCollector) return fail(403, "ingest_disabled", "Ingest is not enabled for this collector");
   if (!key || (!snapshotCollector && !ticketSecret)) {
     return fail(503, "ingest_disabled", "Ingest is not configured");
@@ -545,7 +468,6 @@ export async function handleIngest(
   if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
     return fail(401, "bad_signature", "Missing, stale or malformed signature");
   }
-  // Per-IP limit before any body is read or hashed.
   if (env.AUTH_LIMITER) {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     if (!(await env.AUTH_LIMITER.limit({ key: `ingest:${ip}` })).success) {
@@ -558,8 +480,6 @@ export async function handleIngest(
   } catch {
     return fail(413, "too_large", "Body too large");
   }
-  // Every later check (ticket expiry, leases, the observation time) uses the time the body finished
-  // arriving, so a slow upload cannot stretch a ticket's lifetime.
   const now = time();
   if (Math.abs(now - timestamp) > MAX_SKEW_MS) return fail(401, "bad_signature", "Missing, stale or malformed signature");
   // crypto.subtle.verify compares in constant time.
@@ -572,8 +492,6 @@ export async function handleIngest(
     if (!observed) return fail(400, "bad_body", "Invalid Steamworks seasonal sale dates");
     const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now);
     if (!changes.length) return json({ changed: 0, review });
-    // Claim a signed request only when it can write. The guarded upserts also make retries
-    // with an equivalent fresh signature idempotent.
     if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
       return fail(409, "replayed", "This signed request was already received");
     }
@@ -603,8 +521,6 @@ export async function handleIngest(
     return json({ recorded: true });
   }
   if (!adapter || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
-  // Shared staging hands every collector its canary only, so canary gates keep evaluating while
-  // sweeps (and pages issued before cutover) stay off the home line.
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now, sample !== undefined);
   if (sample && body?.type === "page") return fail(403, "ingest_disabled", "Collector sweeps are paused on shared staging");
   if (body?.type === "usage") {
@@ -631,7 +547,6 @@ export async function handleIngest(
     return handleCanary(env, adapter, ticket, responses as Record<string, StoreResponse>, now, direct, fail);
   }
   if (body.type === "page" && ticket.t !== "canary") {
-    // A page the Worker reads itself needs no relayed copy (one sent anyway is never used).
     if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct, fail);
     if (isStoreResponse(body)) {
       const observedAt = body.observedAt;

@@ -27,14 +27,9 @@ export { AccountLimiter } from "./limiter";
 
 export const router = new Router(routes);
 
-/**
- * Every hourly job runs to completion even when another fails, so one failing job never cuts the
- * others' queue sends short; the failures are reported together once all have settled.
- */
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const started = performance.now();
   const sample = stagingPriceSample(env);
-  // Sampled before prices are scheduled, so a window that opens now sets this hour's canary cadence.
   const saleWindows = observeSaleWindows(env.DB, scheduledTime);
   const jobs = [
     ["sale_windows", () => saleWindows],
@@ -75,7 +70,6 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       else if (name === "sale_windows") usage = await run();
       else await run();
     } catch (error) {
-      // Exception text can carry fragments of stored or upstream data: only its class is kept.
       outcome = "rejected";
       errorClass = cronErrorClass(error);
     }

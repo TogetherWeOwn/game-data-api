@@ -10,7 +10,6 @@ if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
 
 const api = createGameDataClient({ apiKey, baseUrl: process.env.GDA_URL });
 type DealsQuery = NonNullable<RequestOptions<"listDeals">["query"]>;
-// Keep this query fixed throughout the walk. Only the cursor changes.
 const filters: Readonly<Omit<DealsQuery, "cursor">> = {
   store: "steam",
   region: "us",
@@ -38,7 +37,6 @@ try {
     cursor = page.next;
     const requestId = response.headers.get("X-Request-Id") ?? "unavailable";
     console.error(`Page ${requests}: ${page.items.length} deals, request ID ${requestId}`);
-    // Even an empty page can have a continuation. Treat the cursor as opaque.
   } while (cursor !== null);
 } catch (error) {
   if (controller.signal.aborted) {
@@ -53,7 +51,6 @@ try {
         console.error(`Retry-After: ${retryAfter}. If retrying, wait until ${retryAt.toISOString()}.`);
       }
     }
-    // Stop here. A caller can decide whether to resume with this cursor after the cooldown.
     process.exitCode = 1;
   } else {
     throw error;

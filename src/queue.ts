@@ -40,13 +40,10 @@ import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refr
 export interface QueueDeps {
   fetcher: Fetcher;
   now: () => number;
-  /** Steam Web API reads for Global popularity. */
   steamFetch?: Fetch;
   igdbFetch?: typeof fetch;
   subscriptionFetch?: typeof fetch;
-  /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
   fetchEntry?: EntryFetcher;
-  /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
   fetchSlug?: SlugFetcher;
   psnDetailRead?: PsnDetailRead;
   recordDay?: RecordRefreshDay;
@@ -54,7 +51,6 @@ export interface QueueDeps {
 
 type QueueBatchDeps = QueueDeps & { authorizeFanaticalEntry: EntryAuthorizer };
 
-/** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
 }
@@ -80,10 +76,6 @@ async function readPsnGuard(db: D1Database) {
   };
 }
 
-/**
- * One sweep page or detail read. A page queued while the gate was open (or redelivered) is
- * dropped if the gate has closed since: a late canary failure must stop the sweep it started.
- */
 async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueBatchDeps) {
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
@@ -101,8 +93,6 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
     }
     return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, options));
   }
-  // Prepare one guard while the previous read is in flight. A failed
-  // predecessor may have just set back-off, so reload the guard in that case.
   const [previousPassed, prepared] = await Promise.all([psn.previous ?? true, readPsnGuard(env.DB)]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
   if (!gateOpen) return { result: "skipped_canary_gate" };
@@ -112,7 +102,6 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
   }, deps.now, { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay }));
 }
 
-/** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
 function directAdapter(store: string): StoreAdapter {
   const adapter = adapterFor(store);
   if (adapter === null || adapter.fetchStep !== "direct") {
@@ -130,17 +119,13 @@ const globalDeps = (deps: QueueDeps) => ({
 
 type Handler = (body: never, env: WorkerEnv, deps: QueueBatchDeps) => Promise<unknown>;
 
-/** A handler failure that should be retried after a specific delay instead of the default backoff. */
 class RetryAfter extends Error {
   constructor(message: string, readonly delaySeconds: number) {
     super(message);
   }
 }
 
-/**
- * Every REFRESH_QUEUE message is `{ kind, ... }`. Add a feature's jobs as one entry here.
- * Handlers must be idempotent: Queues delivers at least once.
- */
+/** Handlers must be idempotent: Queues delivers at least once. */
 const HANDLERS: Record<string, Handler> = {
   [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
   [SUBSCRIPTION_REFRESH]: (body: Parameters<typeof refreshSubscriptions>[1], env, deps) =>
@@ -153,19 +138,15 @@ const HANDLERS: Record<string, Handler> = {
     if (adapter?.mode !== "batch") {
       throw new Error(`No batch adapter for store ${body.store}`);
     }
-    // A refresh queued before the store had a canary (or redelivered since) waits for the gate too.
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
     if (body.store === "steam" && body.bucket === STEAM_OPENING_BUCKET && !isSteamOpeningRefresh(body)) {
-      // Can never succeed, so acknowledge it instead of retrying.
       console.error({ event: "steam_sale_opening_invalid" });
       return { result: "invalid_opening" };
     }
     const outcome = await refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
     if (isSteamOpeningRefresh(body) && (outcome.result === "blocked" || outcome.result === "skipped_backoff")) {
-      // The block is already recorded. Try once more after the back-off if that can still confirm the
-      // opening price by the deadline; otherwise the recorded block is the opening's source failure.
       const health = await getStoreHealth(env.DB, adapter.store);
       const delaySeconds = steamOpeningRetryDelay(health?.blocked_until ?? null, deps.now(), Math.floor(Math.random() * 30_000));
       if (delaySeconds !== null) throw new RetryAfter(`steam sale opening ${outcome.result}`, delaySeconds);
@@ -210,7 +191,6 @@ const MAX_PENDING_PSN_DETAILS = 6;
 const UNCHANGED_PRICE_LOG_RATE = 0.1;
 
 function isRoutineCompletion(kind: unknown, attempts: number, outcome: unknown): boolean {
-  // Keep retries, changed prices, rejections, and every blocked or broken read.
   return attempts === 1
     && (kind === "price.refresh" || kind === "price.listing" || kind === "price.detail")
     && outcome !== null && typeof outcome === "object"
@@ -250,7 +230,6 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
       error: error instanceof Error ? error.message : String(error),
       ...opening,
     });
-    // Jittered so an hourly burst that failed together does not retry together.
     message.retry({
       delaySeconds: error instanceof RetryAfter
         ? error.delaySeconds
@@ -270,8 +249,6 @@ export async function handleQueue(
     recordDay: refreshDays.record,
     authorizeFanaticalEntry: fanaticalEntryAuthorizer(deps.now),
   };
-  // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
-  // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
   const pending = new Set<Promise<void>>();
   let previous: Promise<boolean> | undefined;
   for (const message of batch.messages) {
@@ -296,7 +273,6 @@ export async function handleQueue(
       pending.delete(finished);
     });
     pending.add(finished);
-    // Keep an earlier read in the chain if this message fails before starting its read.
     previous = previous === undefined ? read.promise : previous.then(() => read.promise);
     await Promise.race([started.promise, finished]);
   }
@@ -304,7 +280,6 @@ export async function handleQueue(
   try {
     await refreshDays.flush();
   } catch (error) {
-    // Prices and checks have committed. Retrying them would replay the upstream calls for telemetry.
     console.error({ event: "price_refresh_day_flush_failed", error: error instanceof Error ? error.message : String(error) });
   }
 }

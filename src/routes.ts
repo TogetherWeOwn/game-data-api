@@ -43,23 +43,14 @@ export type Route =
       method: Method;
       pattern: string;
       auth: "key";
-      /** Required plan entitlement for the whole route. */
       entitlement?: Entitlement;
-      /** Customer guidance when the route's entitlement is missing. */
       entitlementDenial?: { message: string; help: string };
-      /** An unset or disabled feature switch leaves the route unavailable. */
       enabled?: (env: WorkerEnv) => boolean;
-      /** Only for handlers whose D1 queries read catalog, price or rank data. */
       replicaRead?: true;
-      /**
-       * `false` skips the lease (no rate limit or quota spend). Only for routes that do
-       * their own limiting, like /v1/usage. Every key route is still metered.
-       */
       quota?: false;
       handler(c: RouteContext): Promise<Response>;
     };
 
-/** Throws a 403 unless the caller's plan has the entitlement. For per-request checks. */
 export function requireEntitlement(c: RouteContext, entitlement: Entitlement): void {
   if (!c.principal.entitlements.has(entitlement)) {
     throw new HttpError(403, "entitlement_required", `This request needs the '${entitlement}' entitlement on your plan`);
@@ -87,7 +78,6 @@ function compile(route: Route): CompiledRoute {
   return { route, regex: new RegExp(`^${source}$`), names };
 }
 
-// Per-isolate state, keyed by binding so tests that swap bindings get fresh state.
 const resolvers = new WeakMap<D1Database, KeyResolver>();
 const admissions = new WeakMap<DurableObjectNamespace, Admission>();
 
@@ -113,18 +103,14 @@ export function admissionFor(env: WorkerEnv): Admission {
   return admission;
 }
 
-/** Drops this isolate's cached state for a key after it changes. */
 export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<unknown>) => void): void {
   resolverFor(env).forget(keyId);
   admissionFor(env).forget(keyId, defer);
 }
 
-/** What this deployment lets a customer do on their own, so error help never points at a dead end. */
 export interface SelfService {
   origin: string;
-  /** Emailed sign-in links reach existing accounts (staging links only create new ones). */
   emailSignIn: boolean;
-  /** Stripe Checkout is open, so a free account can upgrade from the dashboard. */
   checkout: boolean;
 }
 
@@ -132,7 +118,6 @@ export function selfServiceFor(env: WorkerEnv, origin: string): SelfService {
   return { origin, emailSignIn: signupDelivery(env) === "email", checkout: checkoutEnabled(billingConfig(env)) };
 }
 
-/** The plan a customer moves to next. Business and internal have none. */
 const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = { free: "starter", starter: "pro", pro: "business" };
 const count = new Intl.NumberFormat("en-US");
 
@@ -143,7 +128,6 @@ interface PublicError {
   help: string;
 }
 
-/** Revoked and expired keys, from either the key cache or the limiter. */
 function keyRecovery(code: "api_key_revoked" | "api_key_expired", self: SelfService): PublicError {
   const getNew = self.emailSignIn
     ? { text: "sign in again to get a new key", help: `${self.origin}/signup` }
@@ -155,14 +139,6 @@ function keyRecovery(code: "api_key_revoked" | "api_key_expired", self: SelfServ
   return { status: 401, code, message, help: getNew.help };
 }
 
-/**
- * Limiter denies as public errors (codes match the authentication errors for the same cause).
- * Each message says what happened and the next step, and `help` links to where to take it.
- * Limits come from the limiter's answer, so the message matches the RateLimit and quota headers.
- * Only a free account can start Checkout from the dashboard; a subscriber changes plan through us.
- * Plan advice is given only when the limiter's limits are the cached plan's, since a plan change
- * reaches the limiter before every isolate's key cache.
- */
 export function denyError(
   deny: { code: string; retryAfterMs: number },
   plan: PlanId,
@@ -219,7 +195,6 @@ export function denyError(
   }
 }
 
-/** Public form of errors raised before or outside the limiter, with `help` where there is a next step. */
 function publicError(error: HttpError, self: SelfService): PublicError {
   const { status, code, message } = error;
   switch (code) {
@@ -239,7 +214,6 @@ function publicError(error: HttpError, self: SelfService): PublicError {
   }
 }
 
-/** Lookups of uncached key ids per client IP; unauthenticated traffic can force these. */
 async function gateKeyLookup(request: Request, env: WorkerEnv, route: string): Promise<void> {
   if (!env.AUTH_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP");
@@ -317,8 +291,6 @@ export class Router {
     if (response.headers.get("X-Request-Id") !== requestId) headers["X-Request-Id"] = requestId;
     if (!productionSite) headers["X-Robots-Tag"] = "noindex";
     const decorated = Object.keys(headers).length ? withHeaders(response, headers) : response;
-    // A listed page names itself and its preview image on its own origin: production pages
-    // carry the canonical, and no other site ever advertises a production URL.
     const listed = request.method === "GET" && response.status === 200 && isAcquisitionPath(url.pathname);
     const origin = productionSite ? PRODUCTION_SITE_ORIGIN : url.origin;
     const card = listed ? { url: origin + url.pathname, image: origin + SHARE_IMAGE_PATH } : undefined;
@@ -373,7 +345,6 @@ export class Router {
     try {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
     } catch (error) {
-      // Unauthenticated: nothing to meter against.
       return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
 
@@ -388,9 +359,6 @@ export class Router {
     };
 
     if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
-      // A plan change settled in another isolate is not visible here until the cache expires.
-      // Reload before denying, then authenticate again (also when another request's reload just
-      // landed) so revocation and suspension still apply.
       await resolverFor(env).refresh(principal.keyId, gate);
       try {
         principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
@@ -454,16 +422,13 @@ export class Router {
     let observer: D1ServeObserver | undefined;
     const handlerStarted = performance.now();
     try {
-      // D1 carries the bookmark between queries in this session. Start a new one
-      // on every request, independently of authentication and any response cache.
+      // D1 carries the bookmark between queries in this session.
       const session = route.replicaRead ? env.DB.withSession("first-unconstrained") : env.DB;
-      // A sampled request's own query results say where D1 served them: no extra query.
       observer = route.replicaRead && sampleD1Serve() ? observeD1Serves(session) : undefined;
       response = await route.handler({ ...base, principal, db: observer?.db ?? session });
     } catch (error) {
       response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
-    // The response is ready here. Work deferred with waitUntil (the lease return) keeps the invocation open for up to 10 s but is not response time.
     const durationMs = performance.now() - started;
     if (observer) logD1Serve(observer, { build: env.BUILD_COMMIT, route: route.pattern, colo, status: response.status, handlerMs: performance.now() - handlerStarted });
     trackFirstCall(base, principal, route.pattern, response);

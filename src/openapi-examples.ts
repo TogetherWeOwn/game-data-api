@@ -7,7 +7,6 @@ import { PLANS, publicPlans } from "./plans";
 import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 import { REQUIREMENTS_PATH } from "./requirements/route";
 
-// Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
 const relationshipGameId = "437c448b-52ee-4ed1-8c08-eac3d87c2384";
 const keyId = "abcdefghijklmnop";
@@ -380,7 +379,6 @@ function errorExamples(operation: OpenApiOperation, example: Example) {
   return byStatus;
 }
 
-/** Attach standard OpenAPI examples to customer operations using the same paths the Worker serves. */
 export function addOpenApiExamples(paths: Record<string, Record<string, unknown>>): void {
   for (const [path, methods] of Object.entries(paths)) {
     for (const [method, raw] of Object.entries(methods)) {

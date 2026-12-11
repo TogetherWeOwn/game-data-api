@@ -8,7 +8,6 @@ export interface KeyRecord {
   accountId: string;
   keyHash: string;
   keyStatus: "active" | "revoked";
-  /** Epoch ms after which a rotated key stops working, or null. */
   expiresAt: number | null;
   plan: PlanId;
   accountStatus: AccountStatus;
@@ -27,19 +26,12 @@ export interface Principal {
   entitlements: ReadonlySet<Entitlement>;
   limits: Limits;
   accountStatus: AccountStatus;
-  /** Account revision from D1, passed to the limiter so the newest limits win. */
   revision: number;
-  /** When this (rotated) key stops working, or null. */
   keyExpiresAt: number | null;
   activationPending: boolean;
 }
 
-/** How long an isolate trusts a key row read from D1. Revocation also goes through the limiter. */
 export const KEY_CACHE_TTL_MS = 30_000;
-/**
- * A cached key row younger than this is not reloaded when a request is denied for a missing
- * entitlement, which caps those primary reads at one per key per second in each isolate.
- */
 export const ENTITLEMENT_RELOAD_MIN_AGE_MS = 1_000;
 const MAX_CACHED_KEYS = 10_000;
 
@@ -92,7 +84,6 @@ export function keyRecordFromRow(row: KeyRow): KeyRecord {
   };
 }
 
-/** Reads the presented key from `Authorization: Bearer` or `X-API-Key`. Query strings are never read. */
 export function presentedKey(request: Request): string | null {
   const authorization = request.headers.get("Authorization");
   if (authorization) {
@@ -116,16 +107,6 @@ export class KeyResolver {
     this.cache.delete(keyId);
   }
 
-  /**
-   * Reloads a cached key row from D1 so a plan change that another isolate settled shows up
-   * before this one denies a request for a missing entitlement. Returns whether the row is
-   * newly loaded, so the caller can authenticate again; false when the cached row is younger
-   * than ENTITLEMENT_RELOAD_MIN_AGE_MS or the gate or the load failed (the denial then stands).
-   * If another lookup or forget() replaced the entry during the load, that newer state is kept
-   * and the result is true so the caller authenticates against it.
-   * @param beforeLoad rate limits the primary read, like the one in authenticate().
-   * Concurrent callers for one key share a single load.
-   */
   refresh(keyId: string, beforeLoad?: () => Promise<void>): Promise<boolean> {
     const pending = this.reloading.get(keyId);
     if (pending) return pending;
@@ -136,7 +117,6 @@ export class KeyResolver {
         await beforeLoad?.();
         const startedAt = this.clock();
         const record = await this.load(keyId);
-        // A forget() or lookup() that ran during the load wins: this row may be older than theirs.
         if (this.cache.get(keyId) !== cached) return true;
         this.store(keyId, record, startedAt);
         return true;
@@ -148,10 +128,6 @@ export class KeyResolver {
     return reload;
   }
 
-  /**
-   * @param beforeLoad runs before a key id that is not cached is looked up in D1, so callers
-   *   can rate limit lookups that unauthenticated traffic can force.
-   */
   async authenticate(request: Request, keyEnv: KeyEnv, beforeLoad?: () => Promise<void>): Promise<Principal> {
     const candidate = presentedKey(request);
     if (candidate === null) {
@@ -171,7 +147,6 @@ export class KeyResolver {
     }
 
     const record = await this.lookup(parsed.id, beforeLoad);
-    // Hash even when the row is missing so timing does not reveal which key ids exist.
     const presentedHash = await sha256Hex(parsed.plaintext);
     const matches = timingSafeEqualText(presentedHash, record?.keyHash ?? "0".repeat(64));
     if (!record || !matches) {
@@ -220,7 +195,6 @@ export class KeyResolver {
 
 export function d1KeyLoader(db: D1Database): (keyId: string) => Promise<KeyRecord | null> {
   return async (keyId) => {
-    // Load the latest key and account state whenever the isolate cache misses.
     const row = await db.withSession("first-primary").prepare(KEY_LOOKUP_SQL).bind(keyId).first<KeyRow>();
     return row ? keyRecordFromRow(row) : null;
   };

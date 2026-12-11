@@ -59,7 +59,6 @@ function monthlyCents(sub: Subscription, id: string): number {
   }, 0);
 }
 
-/** Use this deployment's configured prices and its recorded past sales after price rotation. */
 async function scorecardPrices(db: D1Database, configured: Partial<Record<PaidPlan, string>>) {
   const { results: retired } = await db.prepare(
     "SELECT DISTINCT plan, price_id FROM checkout_sessions WHERE completed_at IS NOT NULL LIMIT ?",
@@ -125,7 +124,6 @@ export async function stripeRevenue(env: WorkerEnv) {
     if (!Number.isSafeInteger(totalMrrUsdCents)) throw new Error("Subscription total out of range");
     return { status: "available" as const, reason: null, basis: "gross_list" as const, totalMrrUsdCents, byPlan };
   } catch {
-    // Stripe responses, price ids, and exception details stay out of the report and logs.
     return unavailable("source_incomplete");
   }
 }

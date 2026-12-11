@@ -5,34 +5,14 @@ import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey 
 import { listingSource, OPENING_END, OPENING_START, WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
 import { CONTACT_EMAIL } from "./site/html";
 
-/**
- * Self-serve signup and email sign-in (GDA-PORTAL). A visitor asks for a link; opening
- * it and confirming (a POST, so mail scanners that prefetch links cannot use it) creates a
- * free account with its first key, or issues a new key on the one account registered with
- * exactly that address. Accounts exist only after the email is proven. The link carries
- * its token in the URL fragment, so it never reaches a server log.
- */
-
 export const TOKEN_TTL_MS = 30 * 60_000;
-/** Links per email address per hour. */
 export const LINKS_PER_EMAIL_PER_HOUR = 3;
-/**
- * Links per deployment per day for addresses with no account when the link was issued: caps
- * email spend and bulk abuse. Sign-in links neither count nor are refused by it, so filling
- * it cannot lock customers out.
- */
 export const LINKS_PER_DAY = 500;
-/**
- * New-account links per client network per day, so one source cannot spend the shared cap: per
- * IPv4 address or IPv6 /64, and per IPv4 /24 or IPv6 /48 (a delegated prefix holds many /64s).
- * Sign-in links are exempt, so a busy shared network (NAT, a carrier) can't lock customers out.
- */
 export const LINKS_PER_NETWORK_PER_DAY = 20;
 export const LINKS_PER_WIDE_NETWORK_PER_DAY = 100;
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
-/** The eight 16-bit groups of an IPv6 address (zone dropped, dotted IPv4 tail folded), or null. */
 function ipv6Groups(text: string): number[] | null {
   const [bare, zone] = text.toLowerCase().split(/%(.*)/s);
   if (zone !== undefined && !/^[0-9a-z._-]+$/.test(zone)) return null;
@@ -56,16 +36,10 @@ function ipv6Groups(text: string): number[] | null {
 }
 
 export interface ClientNetworks {
-  /** IPv4 address, or IPv6 /64. */
   host: string;
-  /** IPv4 /24, or IPv6 /48. */
   wide: string;
 }
 
-/**
- * The client's networks for the per-network caps (IPv4-mapped addresses count as IPv4). A missing
- * or malformed address counts as the one shared `unknown` network.
- */
 export function clientNetworksOf(ip: string | null): ClientNetworks {
   const text = (ip ?? "").trim();
   const v4 = (address: string): ClientNetworks => ({ host: address, wide: `${address.split(".").slice(0, 3).join(".")}.0/24` });
@@ -79,12 +53,6 @@ export function clientNetworksOf(ip: string | null): ClientNetworks {
   return { host: `${hex.slice(0, 4).join(":")}::/64`, wide: `${hex.slice(0, 3).join(":")}::/48` };
 }
 
-/**
- * Keyed hashes of the client's networks: HMACs under a key derived from the Worker's admin
- * secret, so a database copy cannot be matched against the IPv4 space. Null where no admin
- * secret is configured (local, or a staging deploy without one): nothing about the client is
- * stored and the per-network caps do not apply.
- */
 export async function clientNetworkHashes(env: WorkerEnv, ip: string | null): Promise<ClientNetworks | null> {
   if (!env.ADMIN_TOKEN_SHA256) return null;
   const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256}`);
@@ -94,17 +62,14 @@ export async function clientNetworkHashes(env: WorkerEnv, ip: string | null): Pr
   const networks = clientNetworksOf(ip);
   return { host: await mac(`host:${networks.host}`), wide: await mac(`wide:${networks.wide}`) };
 }
-/** Sign-in link rows are deleted after this (the privacy notice says 2 days). */
 export const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
-/** Identifies the browser that asked for a link; only that browser can spend it. */
 export const BROWSER_COOKIE = "__Host-gda_browser";
 const RECOVERY_COOKIE_PREFIX = "__Host-gda_recovery_";
 
 export type Delivery = "email" | "response";
 
-/** How links reach visitors here, or null when signup is closed. `response` never on live keys. */
 export function signupDelivery(env: WorkerEnv): Delivery | null {
   if (env.SIGNUP_DELIVERY === "response") return env.KEY_ENV === "test" ? "response" : null;
   if (env.SIGNUP_DELIVERY === "email") return env.SIGNUP_EMAIL && env.EMAIL_FROM ? "email" : null;
@@ -113,8 +78,7 @@ export function signupDelivery(env: WorkerEnv): Delivery | null {
 
 /**
  * The address with its domain lower-cased; the local part keeps its case, since a mail
- * server may treat it as case-sensitive. No spaces, CR/LF or angle brackets, so it is safe
- * as a header.
+ * server may treat it as case-sensitive.
  */
 export function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -136,7 +100,6 @@ export function paidPlan(value: unknown): PaidPlan | null {
   return value === "starter" || value === "pro" || value === "business" ? value : null;
 }
 
-/** Public form choices that can travel with the link even when redemption fails. */
 export function signupQuery(plan: PaidPlan | null, source: SignupSource | null): string {
   const params = new URLSearchParams();
   if (source) params.set("source", source);
@@ -149,7 +112,6 @@ export function signupVerificationLink(origin: string, token: string, plan: Paid
   return `${origin}/signup/verify${signupQuery(plan, source)}#token=${token}`;
 }
 
-/** Reads an urlencoded form body (bounded). */
 export async function readForm(request: Request): Promise<URLSearchParams> {
   const type = request.headers.get("Content-Type") ?? "";
   if (!type.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
@@ -158,10 +120,6 @@ export async function readForm(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(await readBoundedText(request, MAX_FORM_BYTES));
 }
 
-/**
- * Per-IP gate on every signup POST, with separate buckets for asking for a link and redeeming
- * one, so link requests from a busy shared IP cannot stop a customer spending a valid link.
- */
 export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem" | "billing-request" | "billing-redeem"): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
@@ -183,7 +141,6 @@ export function isSignupToken(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 }
 
-/** A fresh form nonce and the cookie that binds it to this browser (double submit). */
 export function formNonce(): { nonce: string; cookie: string } {
   const nonce = randomToken();
   return { nonce, cookie: `${CSRF_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
@@ -192,23 +149,17 @@ export function formNonce(): { nonce: string; cookie: string } {
 const cookieValue = (request: Request, name: string) =>
   new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43})(?:;|$)`).exec(request.headers.get("Cookie") ?? "")?.[1];
 
-/**
- * This browser's id (reused while its cookie lasts, so earlier links keep working) and the
- * cookie that sets it. It lasts a little longer than a link.
- */
 export function browserId(request: Request): { id: string; cookie: string } {
   const id = cookieValue(request, BROWSER_COOKIE) ?? randomToken();
   return { id, cookie: `${BROWSER_COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
 }
 
-/** The id of the browser posting this request, if it has one. */
 export const requestBrowserId = (request: Request) => cookieValue(request, BROWSER_COOKIE) ?? null;
 
 function recoveryCookie(formId: string, token: string, maxAge: number): string {
   return `${RECOVERY_COOKIE_PREFIX}${formId}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 }
 
-/** Keeps the verified link out of the key picker's HTML. Tie the form to this specific link. */
 export async function recoveryForm(token: string): Promise<{ formId: string; cookie: string }> {
   const formId = await sha256Hex(`gda-recovery-form:${token}`);
   return { formId, cookie: recoveryCookie(formId, token, TOKEN_TTL_MS / 1000) };
@@ -221,10 +172,6 @@ export async function readRecoveryForm(request: Request, formId: string | null):
   return { token, clearCookie: recoveryCookie(formId, "", 0) };
 }
 
-/**
- * Refuses cross-site form posts: the Origin must be this site (when sent) and the form's
- * nonce must match this browser's cookie.
- */
 export function checkFormOrigin(request: Request, form: URLSearchParams, origin: string): string {
   const sentOrigin = request.headers.get("Origin");
   const site = request.headers.get("Sec-Fetch-Site");
@@ -246,7 +193,6 @@ function openingAttempt(source: SignupSource | null, createdAt: number): boolean
   return source === WINTER_SALE_SIGNUP_SOURCE && createdAt >= OPENING_START && createdAt < OPENING_END;
 }
 
-/** Use the same inserted token as the daily write, including for a failed send's reversal. */
 function changeOpeningAttempts(db: D1Database, tokenHash: string, delta: 1 | -1) {
   return db.prepare(
     `UPDATE sale_opening_signups SET attempts = attempts + ?1
@@ -257,11 +203,6 @@ function changeOpeningAttempts(db: D1Database, tokenHash: string, delta: 1 | -1)
   ).bind(delta, OPENING_START, OPENING_END, tokenHash, WINTER_SALE_SIGNUP_SOURCE);
 }
 
-/**
- * Records a new single-use link for `email` and returns its token. The per-email and daily
- * caps are checked in the same statement as the insert, so parallel requests cannot pass
- * them together. Old rows are pruned in the same batch.
- */
 export async function createSignupToken(
   db: D1Database,
   email: string,
@@ -276,13 +217,8 @@ export async function createSignupToken(
   const tokenHash = await sha256Hex(token);
   const host = networks?.host ?? null;
   const wide = networks?.wide ?? null;
-  // Sign-in links (an account has this address) are exempt from the shared and per-network caps,
-  // so neither a full day nor a busy shared network locks customers out. Only the per-address
-  // cap applies to every link.
   const hasAccount = `EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
   const since = now - 86_400_000;
-  // The refusal reason is read in the same transaction as the insert, so a link withdrawn
-  // concurrently (a failed send) cannot change the answer.
   const [, insert, , , perAddress, perHost, perWide] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
@@ -331,12 +267,10 @@ export async function createSignupToken(
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
 }
 
-/** Deletes sign-in link rows past retention. Runs hourly, so quiet days still clear them. */
 export async function pruneSignupTokens(db: D1Database, now: number): Promise<void> {
   await db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS).run();
 }
 
-/** Confirm the running Worker supports opening-hour accounting before the interval. */
 export async function markOpeningSignupTracking(db: D1Database, now: number): Promise<void> {
   if (now > OPENING_START) return;
   await db.prepare(
@@ -344,13 +278,8 @@ export async function markOpeningSignupTracking(db: D1Database, now: number): Pr
   ).bind(now, OPENING_START, OPENING_END).run();
 }
 
-/** Cap refusals: where links are emailed, these send nothing (the caller has already answered). */
 const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
 
-/**
- * Issues and emails a link after the response was sent (ctx.waitUntil). Never throws: a cap
- * refusal sends nothing, and any other failure is logged by code and name only.
- */
 export async function issueEmailedLink(
   env: WorkerEnv,
   email: string,
@@ -373,7 +302,6 @@ export async function issueEmailedLink(
   }
 }
 
-/** Sends the link by Email Service and withdraws it on failure. */
 async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string, countOpeningAttempt: boolean): Promise<void> {
   await sendVerificationEmail(env, {
     email,
@@ -406,7 +334,6 @@ export async function sendVerificationEmail(
       if (message.countOpeningAttempt) await env.DB.batch([changeOpeningAttempts(env.DB, message.tokenHash, -1), withdraw]);
       else await withdraw.run();
     } catch (cleanup) {
-      // The unsent link then holds its cap slot until it ages out; say so.
       console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });
     }
     throw new HttpError(503, "email_unavailable", "We could not send the email. Try again later or contact us.");
@@ -426,10 +353,6 @@ type Redeemed = {
 
 const INVALID_LINK = () => new HttpError(400, "link_invalid", "This link has expired or was already used. Ask for a new one.");
 
-/**
- * Spends a link and issues a key, committing both in one batch: the key insert requires
- * the link to have been spent by this redemption, and a refused key un-spends it.
- */
 export async function redeemSignupToken(
   env: WorkerEnv, token: string, browser: string | null, now: number, replaceKeyId: string | null,
 ): Promise<Redeemed> {
@@ -440,8 +363,6 @@ export async function redeemSignupToken(
     .bind(tokenHash, now)
     .first<{ email: string; plan: string | null; delivery: Delivery; browser_hash: string }>();
   if (!row) throw INVALID_LINK();
-  // Only the browser that asked for the link may spend it (no signing in through a
-  // forwarded or planted link).
   if (!browser || !timingSafeEqualText(await sha256Hex(browser), row.browser_hash)) {
     throw new HttpError(403, "link_other_browser", "Open this link in the browser where you asked for it, or ask for a new link here.");
   }
@@ -453,8 +374,6 @@ export async function redeemSignupToken(
     const spend = db
       .prepare("UPDATE signup_tokens SET used_at = ?, redemption = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
       .bind(now, redemption, tokenHash, now);
-    // Last statement of each batch: hands the link back unless this redemption's key exists,
-    // so a refused key and the spend commit (or roll back) together.
     const unspendUnless = (keyId: string) =>
       db
         .prepare(
@@ -474,7 +393,6 @@ export async function redeemSignupToken(
     }
     const existing = matches.results[0];
     if (existing) {
-      // Exactly the address on the account, never a differently spelled one.
       if (existing.email !== row.email) throw new HttpError(403, "signin_not_allowed", "This account was registered with a different spelling of the address. Contact us.");
       if (existing.plan === "internal") throw new HttpError(403, "signin_not_allowed", "This account cannot sign in by email. Contact us.");
       if (existing.status !== "active") throw new HttpError(403, "account_suspended", "This account is suspended. Contact us.");
@@ -496,8 +414,6 @@ export async function redeemSignupToken(
         ...(replaceKeyId === null ? [] : [replaceKeyId, existing.id, at]));
       const writes = [spend, insert];
       if (replaceKeyId !== null) {
-        // The insert proves the chosen key still counts at the cap. End exactly that key and
-        // move any live rotation predecessor to the new key without changing its deadline.
         writes.push(db.prepare(
           `UPDATE api_keys SET
              status = CASE WHEN id = ? THEN 'revoked' ELSE status END,
@@ -520,8 +436,6 @@ export async function redeemSignupToken(
         return { kind: "issued", account: existing, key, created: false, plan, replacedKeyId: replaceKeyId };
       }
 
-      // Check authorization again before showing metadata from an account that may have
-      // changed since the write. A concurrent redemption may also have spent the link.
       const { results: keys } = await db.prepare(
         `SELECT id, name, last4, created_at,
            (SELECT max(p.expires_at) FROM api_keys p
@@ -537,7 +451,6 @@ export async function redeemSignupToken(
     }
 
     if (replaceKeyId !== null) throw INVALID_LINK();
-    // New account and its first key, only if no account took this address meanwhile.
     const id = newAccountId();
     const [spent, account] = await db.batch([
       spend,
@@ -563,8 +476,6 @@ export async function redeemSignupToken(
     if (account.meta.changes === 1) {
       return { kind: "issued", account: (await getAccount(db, id)) as AccountRow, key, created: true, plan, replacedKeyId: null };
     }
-    // Another redemption created the account first; the batch handed the link back, so
-    // sign in to that account instead.
   }
   throw new HttpError(409, "signup_conflict", "Try the link again.");
 }

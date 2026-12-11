@@ -1,4 +1,3 @@
-/** Customer error codes and recovery guidance, shared by the API and its documentation. */
 export const API_ERRORS = {
   invalid_path: [400, "Encode each URL path segment and try again."],
   invalid_json: [400, "Send a JSON object with Content-Type `application/json`."],

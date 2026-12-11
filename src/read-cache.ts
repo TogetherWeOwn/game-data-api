@@ -5,8 +5,6 @@ const CACHE_NAME = "game-data-api-reads-v1";
 const TTL_MS = 60_000;
 const MAX_ENTRIES = 128;
 const MAX_BODY_LENGTH = 256 * 1024;
-// Cap the combined string lengths as well as entry count. Larger pages share the old
-// total budget of 128 × 64 Ki characters with smaller reads.
 const MAX_CACHE_LENGTH = 8 * 1024 * 1024;
 const MAX_KEY_LENGTH = 8 * 1024;
 const EXPIRY_HEADER = "X-GDA-Cache-Expires";
@@ -54,14 +52,10 @@ function remember(cache: IsolateCache, key: string, entry: Entry): void {
   }
 }
 
-/** First values only, matching searchParams.get. Pass a fixed order of names used by the route. */
 export function readParams(url: URL, names: readonly string[]): (string | null)[] {
   return names.map((name) => url.searchParams.get(name));
 }
 
-/** Called after gateway admission and any handler-level entitlement checks. Entries contain only
- * route JSON. The router adds request IDs, timing and quota headers afresh on every response.
- */
 export async function cachedRead(
   c: BaseContext & { principal?: Principal },
   parts: readonly unknown[],
@@ -94,9 +88,7 @@ export async function cachedRead(
     }
     if (hit?.body) await hit.body.cancel();
     edge = { cache, request };
-  } catch {
-    // Serve from D1 when the Cache API is unavailable.
-  }
+  } catch {}
 
   const result = await produce();
   if (result instanceof Response) return result;

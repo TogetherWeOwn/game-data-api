@@ -3,14 +3,6 @@ import { sha256Hex, timingSafeEqualText } from "./keys";
 import type { WorkerEnv } from "./env";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 
-/**
- * Stripe billing. Each environment has exactly one Stripe mode, like its API keys:
- * test (`sk_test_`/`rk_test_`) on local and staging, live (`sk_live_`/`rk_live_`) on
- * production (KEY_ENV=live). A key of the other mode is refused, so billing state never
- * crosses modes. Every Stripe object and webhook event must match the mode. Turning on
- * live billing is only setting production's live secrets (key, webhook secret, prices).
- */
-
 export type StripeMode = "test" | "live";
 
 export interface BillingConfig {
@@ -19,13 +11,10 @@ export interface BillingConfig {
   portalConfiguration?: string;
   upgradeConfiguration?: string;
   prices: Partial<Record<PlanId, string>>;
-  /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
-  /** False when the deploy switched billing off (BILLING): no new Stripe sessions. */
   checkout?: boolean;
 }
 
-/** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
 const STRIPE_TIMEOUT_MS = 5_000;
 
 export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
@@ -35,8 +24,6 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
     mode: env.KEY_ENV === "live" ? "live" : "test",
     // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
     // deploy leaves out, so removing the Stripe secrets alone would not close Checkout.
-    // Off closes new Checkout and portal sessions. Webhooks keep settling sessions already open and the
-    // subscriptions already sold, for as long as the secrets remain.
     checkout: env.BILLING === "on",
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
@@ -46,7 +33,6 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
   };
 }
 
-/** The key's mode, or null when the key is malformed or not this environment's mode. */
 export function stripeMode(config: Pick<BillingConfig, "secretKey" | "mode">): StripeMode | null {
   const match = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.exec(config.secretKey ?? "");
   if (!match || match[1] !== (config.mode ?? "test")) return null;
@@ -59,7 +45,6 @@ function requireMode(config: BillingConfig): StripeMode {
   return mode;
 }
 
-/** Checkout opens only when payments can also be fulfilled: a key and a webhook secret. */
 export function checkoutEnabled(config: BillingConfig): boolean {
   return config.checkout !== false && stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
 }
@@ -106,7 +91,6 @@ async function portalFeatures(config: BillingConfig, configuration: string, expa
   return portalConfig.features;
 }
 
-/** Create a session using our dedicated configuration, never the Stripe account's default. */
 export async function createBillingPortalSession(
   config: BillingConfig,
   customer: string,
@@ -174,7 +158,6 @@ async function openPortal(config: BillingConfig, form: Record<string, string>): 
   return url.href;
 }
 
-/** Maps a Stripe price id back to a plan, using only configured prices. */
 export function planForPrice(config: BillingConfig, priceId: string): PlanId | null {
   for (const [plan, price] of Object.entries(config.prices)) {
     if (price && price === priceId && isPlanId(plan)) return plan;
@@ -211,7 +194,6 @@ async function stripeRequest(
     throw new HttpError(502, "billing_upstream_error", "The payment provider rejected the request");
   }
   if (body.livemode !== (mode === "live")) {
-    // Defence in depth: a key never yields objects of the other mode.
     throw new HttpError(503, "billing_unavailable", "Billing mode mismatch");
   }
   return body;
@@ -252,7 +234,6 @@ export interface CheckoutInput {
   plan: unknown;
   successUrl: unknown;
   cancelUrl: unknown;
-  /** Unix seconds when Stripe expires the session (at least 30 minutes ahead). */
   expiresAt?: number;
   attemptId?: string;
 }
@@ -318,7 +299,6 @@ export interface CheckoutState {
   metadata: Record<string, unknown>;
 }
 
-/** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
 export async function fetchCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<CheckoutState> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
@@ -353,11 +333,8 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
 }
 
 /**
- * Whether this is the proof session CI opened for this deploy attempt, expired, under this
- * key: Stripe's own copy must carry the proof purpose and this `deployId`, so a probe from
- * an earlier deploy (Stripe re-signs retries) never counts. False when this key's account
- * has no such session (Stripe 404), it is another deploy's, or it was paid; still open or
- * unreadable is a 503, so Stripe redelivers and the proof isn't lost to a transient failure.
+ * Stripe's own copy must carry the proof purpose and this `deployId`, so a probe from
+ * an earlier deploy (Stripe re-signs retries) never counts.
  */
 export async function proofSessionExpired(config: BillingConfig, sessionId: string, deployId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
   requireMode(config);
@@ -379,7 +356,7 @@ export async function proofSessionExpired(config: BillingConfig, sessionId: stri
   }
 }
 
-/** Stripe arbitrates expiration against payment. Read back the state if the POST loses or times out. */
+/** Stripe arbitrates expiration against payment. */
 export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"expired" | "complete"> {
   const unexpected = () => new HttpError(502, "billing_upstream_error", "The payment provider could not confirm the checkout closed");
   try {
@@ -395,7 +372,6 @@ export async function expireCheckoutSession(config: BillingConfig, sessionId: st
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 
-/** Verifies a `Stripe-Signature` header (v1 scheme, HMAC-SHA256 over `${t}.${payload}`). */
 export async function verifyStripeSignature(
   payload: string,
   header: string | null,
@@ -426,26 +402,18 @@ export interface StripeEvent {
   id: string;
   type: string;
   livemode: boolean;
-  /** Unix seconds. Used to ignore events older than the last one applied to an account. */
   created: number;
   data: { object: Record<string, unknown> };
 }
 
 export type BillingChange =
-  /** A paid Checkout session we created: link its customer and subscription, set its plan. */
   | { kind: "link"; sessionId: string; customerId: string; subscriptionId: string }
-  /**
-   * A Checkout session that will never be paid (expired, or its delayed payment failed): it
-   * stops blocking a new Checkout, and a subscription it made without payment is canceled.
-   */
   | { kind: "unpaid"; sessionId: string; subscriptionId: string | null }
-  /** Some change to a subscription: re-read it and apply its current state to the account whose current subscription it is. */
   | { kind: "plan"; subscriptionId: string }
   | { kind: "ignore" };
 
 const PAID_CHECKOUT = new Set(["paid", "no_payment_required"]);
 
-/** Turns a verified Stripe event into the account change it implies. Pure. */
 export function billingChangeFor(config: BillingConfig, event: StripeEvent): BillingChange {
   const object = event.data.object;
   if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
@@ -481,7 +449,6 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
   return { kind: "ignore" };
 }
 
-/** Parses the `t=` and `v1=` parts of a Stripe-Signature header, or null if malformed. */
 export function parseSignatureHeader(header: string | null): { timestamp: string; signatures: string[] } | null {
   if (!header || header.length > 1024) return null;
   let timestamp = "";
@@ -501,11 +468,9 @@ export interface SubscriptionState {
   status: string;
   priceId: string | null;
   itemId: string | null;
-  /** The subscription's most recent invoice, when Stripe reports one. */
   latestInvoice?: string | null;
 }
 
-/** Reads the state of the exact invoice issued for a Checkout. */
 export async function checkoutInvoiceStatus(config: BillingConfig, invoice: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<string> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
@@ -523,7 +488,6 @@ export async function checkoutInvoiceStatus(config: BillingConfig, invoice: stri
   }
 }
 
-/** Reads a subscription's current state from Stripe, in the key's mode. */
 export async function fetchSubscription(
   config: BillingConfig,
   subscriptionId: string,
@@ -544,7 +508,6 @@ export async function fetchSubscription(
     if (!response.ok) throw upstream();
     body = (await response.json()) as Record<string, unknown>;
   } catch {
-    // Timeouts, connection errors, bad JSON and HTTP errors are all retryable for Stripe.
     throw upstream();
   }
   if (typeof body !== "object" || body === null || body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
@@ -562,10 +525,6 @@ export async function fetchSubscription(
   };
 }
 
-/**
- * The latest invoice must show a positive collection attributable to the current item
- * and price. An unreadable invoice is a 502 so Stripe retries the event.
- */
 export async function priceSettled(config: BillingConfig, subscription: SubscriptionState, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
   const mode = requireMode(config);
   const invoice = subscription.latestInvoice;
@@ -613,9 +572,6 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
   const due = body.amount_due;
   if (body.status !== "paid" || !integer(paid) || !integer(due) || due <= 0 || paid < due || body.amount_remaining !== 0) return false;
 
-  // Count discounts and credits once. Same-item, same-price credits offset its charge
-  // across all pages. The collected amount, capped at what was due, must exceed the
-  // other charges, taxes, shipping and prior debt to prove some of it covered the upgrade.
   let net = 0;
   const balance = body.starting_balance;
   const shipping = body.amount_shipping;
@@ -647,19 +603,14 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
 export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 /**
- * Ends a subscription whose first payment failed, so it can never charge for access we
- * never granted, unless it has been paid meanwhile: returns "paid" (fulfil it), "ended",
- * or "reconcile" when newer billing activity makes canceling unsafe (logged; left open).
  * The open invoice is voided before the cancel, and a voided invoice can't be paid, so a
  * payment can't slip in between; a void refused because the invoice was paid means "paid".
- * Anything unsettled is a 502, so Stripe retries the event.
  */
 export async function endUnpaidSubscription(
   config: BillingConfig,
   subscriptionId: string,
   checkoutInvoice: string | null,
   fetcher: typeof fetch = stripeHttp.fetch,
-  /** Reserves the Checkout for cleanup before the first destructive Stripe call. */
   reserveCleanup: () => Promise<boolean> = async () => true,
 ): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
@@ -679,18 +630,12 @@ export async function endUnpaidSubscription(
       return { ok: false, body: null };
     }
   };
-  // Every decision is about the Checkout's own invoice (from Stripe's copy of the
-  // session), never whatever invoice the subscription made last.
   const invoice = checkoutInvoice;
   if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   const before = await fetchSubscription(config, subscriptionId, fetcher);
   const status = () => checkoutInvoiceStatus(config, invoice, fetcher);
   if ((await status()) === "paid") return "paid";
-  // Already ended (say by an earlier delivery whose final read failed): safe to release only
-  // if nothing newer was billed before it ended.
   if (TERMINAL_STATUSES.has(before.status)) return before.latestInvoice === invoice ? "ended" : "reconcile";
-  // Newer billing activity on a subscription no account holds (say a price change made a
-  // proration invoice): canceling could undo something else, so leave it for a person.
   if (before.latestInvoice !== invoice || !(await reserveCleanup())) return "reconcile";
   const preVoid = await fetchSubscription(config, subscriptionId, fetcher);
   if (preVoid.latestInvoice !== invoice || preVoid.status !== before.status || preVoid.priceId !== before.priceId ||
@@ -700,8 +645,6 @@ export async function endUnpaidSubscription(
     if (now === "paid") return "paid";
     if (now !== "void") throw upstream();
   }
-  // Billing can move while the void runs (say a proration invoice paid meanwhile): cancel
-  // only a subscription that still shows exactly what was checked above.
   const after = await fetchSubscription(config, subscriptionId, fetcher);
   if (after.latestInvoice !== invoice || after.priceId !== before.priceId || after.itemId !== before.itemId ||
       after.customer !== before.customer) return "reconcile";
@@ -719,47 +662,27 @@ export async function endUnpaidSubscription(
   return "ended";
 }
 
-/**
- * The `billing_events` row recording that a Stripe event verified under this webhook secret
- * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
- * is not the endpoint's signing secret would take payments it can never fulfil. The proof
- * is scoped to the deploy attempt (DEPLOY_ID), Stripe key and webhook secret, and only CI's
- * own probe counts: the expiry of the Checkout session it opened for this deploy attempt
- * (scripts/ci-stripe-proof.sh), which the Worker reads back under its own key.
- */
 export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, deployId = "local"): Promise<string> {
   const scope = `game-data-api webhook proof ${deployId} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
   return `webhook-proof:${(await sha256Hex(scope)).slice(0, 32)}`;
 }
 
-/** Metadata CI puts on its proof Checkout session (scripts/ci-stripe-proof.sh). */
 export const PROOF_SESSION_PURPOSE = "deploy_webhook_proof";
 
-/**
- * The access a subscription's *current* state grants. Webhooks only say which
- * subscription changed; access always follows this, so delivery order does not matter.
- * Returns null when the state grants nothing new (e.g. incomplete) and changes nothing.
- */
 export function accessFor(
   config: BillingConfig,
   subscription: SubscriptionState,
   retiredPlan: PlanId | null = null,
 ): { plan: PlanId; ended: boolean } | null {
-  // Only states Stripe never leaves end the link to the account. `unpaid` grants nothing
-  // but stays linked, so paying it later (Stripe reactivates it) finds the account again,
-  // and no second Checkout opens while it can still be paid.
   if (TERMINAL_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
   if (subscription.status === "unpaid") return { plan: "free", ended: false };
   if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
-  // A price no longer configured still maps to the plan it was sold as (`retiredPlan`,
-  // from our own Checkout records), so rotating a price never strands a subscriber.
   const plan = planForPrice(config, subscription.priceId ?? "") ?? retiredPlan;
   return plan ? { plan, ended: false } : null;
 }
 
 const PRICE_CACHE_SECONDS = 3_600;
 
-/** "$49 / month" from a Stripe Price, or null if it is not a plain recurring amount. */
 export function formatPrice(price: Record<string, unknown>): string | null {
   const amount = price.unit_amount;
   const currency = price.currency;
@@ -780,10 +703,6 @@ export function formatPrice(price: Record<string, unknown>): string | null {
   return `${whole} / ${interval}`;
 }
 
-/**
- * Display prices for the purchasable plans, read from Stripe and cached for an hour in the
- * edge cache. Any failure leaves that plan out ("shown at checkout"); pages never fail on it.
- */
 export async function planAmounts(
   config: BillingConfig,
   fetcher: typeof fetch = stripeHttp.fetch,

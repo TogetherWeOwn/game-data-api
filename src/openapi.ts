@@ -25,8 +25,6 @@ import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { COMPANY, CONTACT_EMAIL } from "./site/html";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
-/** OpenAPI 3.1 description of the routes the Worker serves. */
-
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
 
@@ -228,7 +226,6 @@ const priceErrors = {
   "404": { description: "Unknown store (`unknown_store`) or nothing tracked (`not_tracked`).", content: jsonContent(ref("Error")) },
 };
 
-/** A server-rendered HTML page of the public site. */
 const sitePage = (summary: string) => ({
   summary,
   tags: ["site"],
@@ -337,7 +334,6 @@ const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "
   keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
 export function openApiDocument(publicStatus = true, newsPaidRead = false, newsWebhooks = false) {
-  // Text only, the enum is unchanged. The pointer exists only while /status answers.
   const storeParam = {
     name: "store",
     description: `Not every store listed is live yet.${publicStatus ? " See /status for the current list." : ""}`,

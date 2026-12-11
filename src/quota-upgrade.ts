@@ -48,8 +48,6 @@ async function recordNudge(c: BaseContext, principal: Principal, period: string,
   ).bind(period, upgrade.threshold, accountId, plan, revision);
   if (signupDelivery(c.env) !== "email") { await show.run(); return; }
 
-  // Claim before sending. An ambiguous provider failure must not produce a second email.
-  // Live historical signup cohorts were created only after an emailed link was redeemed.
   const claim = DB.prepare(
     `UPDATE OR IGNORE quota_upgrade_funnel SET email_attempted = 1
      WHERE account_id = ? AND period = ? AND plan = ? AND threshold = ? AND email_attempted = 0
@@ -71,7 +69,6 @@ async function recordNudge(c: BaseContext, principal: Principal, period: string,
   }
 }
 
-/** Attribute each flow to the highest threshold shown when the upgrade was started. */
 export function quotaCheckout(
   db: D1Database, accountId: string, from: PlanId, to: PlanId, reference: string, now: number,
 ): D1PreparedStatement {
@@ -84,7 +81,6 @@ export function quotaCheckout(
   ).bind(reference, to, accountId, monthPeriod(now), from, now);
 }
 
-/** Run after a guarded Checkout link so a later settlement can still find the nudge. */
 export function quotaLinkCheckout(
   db: D1Database, accountId: string, sessionId: string, subscriptionId: string, grant: PlanId | null,
 ): D1PreparedStatement {
@@ -94,11 +90,8 @@ export function quotaLinkCheckout(
   ).bind(subscriptionId, grant, accountId, sessionId);
 }
 
-// A portal session references an existing subscription. Attribute a later payment only to a
-// recent start, and credit the most recent start when the customer opened the flow twice.
 const PORTAL_ATTRIBUTION_MS = 24 * 60 * 60_000;
 
-/** Run immediately after the guarded subscription write in the same D1 batch. */
 export function quotaPaid(
   db: D1Database, accountId: string, subscriptionId: string, to: PlanId, now: number,
 ): D1PreparedStatement {
