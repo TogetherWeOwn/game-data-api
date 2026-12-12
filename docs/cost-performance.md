@@ -88,6 +88,48 @@ Logging overhead is one event per completed cron and zero additional Worker requ
 The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
 and storage accounting. Use the payload total for the day and the event count in the next cost pass.
 
+### D1 rows per hourly job
+
+Each of the 14 jobs in `runScheduled` gets its own D1 counter. The counter replaces any
+job-supplied row totals in `cron_summary` and preserves the other fields. It sums metadata
+from completed statements, including batches and sessions. It uses `all()` for `first()`
+because D1 omits metadata from `first()`. Failed statements without metadata, `raw()` and
+`exec()` contribute no counts. No hourly job uses either of those methods.
+
+`scripts/read-cron-timings.mjs` reports p50 and p95 reads and writes per job. It accepts
+older successful `mapping_status` records with reads and R2 counts only. Missing write
+counts leave `d1_rows_reported_by_every_job` false.
+
+Run `npx vitest run test/cron-scan-budget.test.ts` on local D1. The fixture uses 500 priced
+products per store at N and 2,000 at 4N for Steam, GOG and Xbox. The table shows rows read.
+The default limit is `max(1.5 × reads(N), 200)`. Four jobs use absolute limits because they
+scan current prices, dispatch records, freshness checks or catalog mappings. The test
+requires each exception in `SCALING_JOBS` to exceed the default on at least one tick.
+
+| Job                       | Midday N | Midday 4N | Opening N | Opening 4N | 4N ceiling |
+| ------------------------- | -------: | --------: | --------: | ---------: | ---------: |
+| `sale_windows`            |    1,507 |     6,007 |     1,507 |      6,007 |      9,000 |
+| `prices`                  |   19,228 |    76,538 |    19,854 |     78,674 |    120,000 |
+| `price_freshness`         |      382 |     1,282 |       382 |      1,282 |      2,000 |
+| `price_alerts`            |        5 |         5 |         5 |          5 |    Default |
+| `news_takedowns`          |        6 |         6 |         6 |          6 |    Default |
+| `catalog`                 |        6 |         6 |         6 |          6 |    Default |
+| `subscriptions`           |        1 |         1 |         1 |          1 |    Default |
+| `global`                  |        0 |         0 |         0 |          0 |    Default |
+| `igdb_dump`               |        1 |         1 |         1 |          1 |    Default |
+| `signup_prune`            |        1 |         1 |         1 |          1 |    Default |
+| `signup_opening_tracking` |        1 |         1 |         0 |          0 |    Default |
+| `map_decisions`           |        1 |         1 |         1 |          1 |    Default |
+| `mapping_status`          |    3,501 |    14,001 |     3,501 |     14,001 |     21,000 |
+| `endpoint_status`         |        0 |         0 |         0 |          0 |    Default |
+
+The fixture stubs queues and omits Cloudflare credentials, so it skips queue consumers
+and the credentialed endpoint status path. Alert delivery, usage and subscription tables
+stay empty. Scans of those tables can pass undetected.
+
+To reproduce the failure locally, add `await env.DB.prepare("SELECT COUNT(*) FROM price_current").all()`
+to `schedulePriceAlerts` and rerun the test. Remove the line after the check.
+
 ### Mapping status coverage
 
 The hourly mapping job reads up to 8,000 regional prices per D1 keyset page. It counts a

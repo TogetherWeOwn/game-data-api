@@ -272,6 +272,8 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   expect(JSON.stringify(summary)).not.toContain("prune failed");
   expect(summary.jobs.find(({ name }: { name: string }) => name === "signup_prune")).toMatchObject({
     error_class: "other",
+    d1_rows_read: 0,
+    d1_rows_written: 0,
   });
   expect(
     summary.jobs
@@ -299,6 +301,18 @@ it("classifies every rejected hourly job, including a failed store schedule, and
         return (sql: string) => {
           if (sql.includes("DELETE FROM signup_tokens"))
             throw new Error(`R2 operation failed ${canary}`);
+          if (sql.startsWith("UPDATE steam_news_takedowns"))
+            throw new Error(`D1_ERROR: D1 DB is overloaded. ${canary}`);
+          if (sql.startsWith("UPDATE publisher_news_takedowns")) {
+            return {
+              bind: () => ({
+                async all() {
+                  await new Promise((resolve) => setTimeout(resolve, 0));
+                  return { results: [], meta: { rows_read: 3, rows_written: 1 } };
+                },
+              }),
+            };
+          }
           const statement = target.prepare(sql);
           if (!sql.startsWith("SELECT * FROM store_health")) return statement;
           return {
@@ -321,7 +335,7 @@ it("classifies every rejected hourly job, including a failed store schedule, and
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
   await expect(
     worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue }),
-  ).rejects.toThrow("scheduled jobs failed: prices, signup_prune");
+  ).rejects.toThrow("scheduled jobs failed: prices, news_takedowns, signup_prune");
 
   const [summary] = calls
     .map(
@@ -337,8 +351,13 @@ it("classifies every rejected hourly job, including a failed store schedule, and
     .map(({ name, error_class }) => [name, error_class]);
   expect(rejected).toEqual([
     ["prices", "d1_busy"],
+    ["news_takedowns", "d1_busy"],
     ["signup_prune", "r2"],
   ]);
+  expect(summary.jobs.find(({ name }) => name === "news_takedowns")).toMatchObject({
+    d1_rows_read: 3,
+    d1_rows_written: 1,
+  });
   expect(
     calls.some((entry) => (entry as { event?: string })?.event === "price_schedule_failed"),
   ).toBe(true);
