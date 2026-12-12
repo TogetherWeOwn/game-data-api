@@ -46,6 +46,7 @@ Trust these checks. Each error names the fix. When a correction repeats, add a c
 | Documented routes match served routes, and examples match their schemas   | `test/gateway.test.ts`, `scripts/build-client.mjs`           |
 | The MCP registry lists the tools `src/mcp/tools.ts` serves                | `test/mcp-registry.test.ts`                                  |
 | TypeScript checks test imports against the local `.mjs` exports           | `make typecheck` (`allowJs` in `tsconfig.json`)              |
+| Worker code casts `.results` to `Row[]` without `as unknown as`           | `eslint.config.mjs` (`no-restricted-syntax`)                 |
 | Worker `fetch` never uses `redirect: "error"` or a bare `fetch` reference | `eslint.config.mjs`                                          |
 | An upsert writes only on change, newest wins, or says why it overwrites   | `eslint.config.mjs` (`local/upsert-guard`)                   |
 | PR evidence is never committed                                            | CI `Reject repository-owned PR assets`                       |

@@ -38,6 +38,12 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         {
+          selector:
+            'TSAsExpression[typeAnnotation.type="TSArrayType"] > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"] > MemberExpression[computed=false][property.name="results"]',
+          message:
+            "Use result.results as Row[] without the intermediate cast to unknown. For mixed D1 queries, omit the type argument to db.batch().",
+        },
+        {
           selector: 'Property[key.name="redirect"][value.value="error"]',
           message:
             'Workers fetch throws on redirect: "error" (#29, #150, #182). Use redirect: "manual" and treat any 3xx as a failure.',
