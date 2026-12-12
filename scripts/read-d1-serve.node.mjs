@@ -10,9 +10,18 @@ const to = from + 24 * 60 * 60_000;
 const event = (route, colo, primary, handler_ms, extra = {}) => ({
   timestamp: from + 1_000,
   source: {
-    event: "d1_serve", build: "abc1234", route, colo, status: 200, handler_ms,
-    served_by_primary: primary, served_by_region: primary ? "WEUR" : "ENAM", served_by_colo: "IAD",
-    reads: 2, replica_reads: primary ? 0 : 2, ...extra,
+    event: "d1_serve",
+    build: "abc1234",
+    route,
+    colo,
+    status: 200,
+    handler_ms,
+    served_by_primary: primary,
+    served_by_region: primary ? "WEUR" : "ENAM",
+    served_by_colo: "IAD",
+    reads: 2,
+    replica_reads: primary ? 0 : 2,
+    ...extra,
   },
 });
 
@@ -37,7 +46,10 @@ test("reports replica share and handler percentiles per family and location", ()
   assert.equal(rank.replica_samples, 2);
   assert.equal(rank.replica_share, 0.5);
   assert.deepEqual(rank.handler_ms, { p50: 100, p95: 700 });
-  assert.deepEqual(rank.by_colo.map((row) => row.colo), ["CDG", "IAD"]);
+  assert.deepEqual(
+    rank.by_colo.map((row) => row.colo),
+    ["CDG", "IAD"],
+  );
   const iad = rank.by_colo[1];
   assert.deepEqual([iad.samples, iad.replica_share, iad.handler_ms.p50], [3, 0.667, 300]);
   assert.deepEqual(iad.served_by_region, { ENAM: 2, WEUR: 1 });
@@ -46,9 +58,15 @@ test("reports replica share and handler percentiles per family and location", ()
 });
 
 test("flags a window that spans more than one build", () => {
-  const result = report("game-data-api-production", from, to, [
-    event("/v1/deals", "IAD", true, 1), event("/v1/deals", "IAD", true, 1, { build: "def5678" }),
-  ].map((e, i) => (i ? { ...e, source: { ...e.source, build: "def5678" } } : e)));
+  const result = report(
+    "game-data-api-production",
+    from,
+    to,
+    [
+      event("/v1/deals", "IAD", true, 1),
+      event("/v1/deals", "IAD", true, 1, { build: "def5678" }),
+    ].map((e, i) => (i ? { ...e, source: { ...e.source, build: "def5678" } } : e)),
+  );
   assert.equal(result.single_build, false);
   assert.deepEqual(result.builds, ["abc1234", "def5678"]);
 });
@@ -56,12 +74,24 @@ test("flags a window that spans more than one build", () => {
 test("ignores events outside the window and rejects malformed ones", () => {
   const outside = { ...event("/v1/deals", "IAD", true, 1), timestamp: to };
   assert.equal(report("w", from, to, [outside]).sampled_events, 0);
-  assert.throws(() => report("w", from, to, [event("/v1/deals", "IAD", true, -1)]), /Invalid d1_serve event/);
-  assert.throws(() => report("w", from, to, [event("/v1/deals", "IAD", "yes", 1)]), /Invalid d1_serve event/);
-  assert.throws(() => report("w", from, to, [event("/v1/deals", "IAD", true, 1, { replica_reads: 9 })]), /Invalid d1_serve event/);
+  assert.throws(
+    () => report("w", from, to, [event("/v1/deals", "IAD", true, -1)]),
+    /Invalid d1_serve event/,
+  );
+  assert.throws(
+    () => report("w", from, to, [event("/v1/deals", "IAD", "yes", 1)]),
+    /Invalid d1_serve event/,
+  );
+  assert.throws(
+    () => report("w", from, to, [event("/v1/deals", "IAD", true, 1, { replica_reads: 9 })]),
+    /Invalid d1_serve event/,
+  );
 });
 
-const env = { CF_ACCOUNT_ID: "a".repeat(32), CF_OBSERVABILITY_TOKEN: "fixture-observability-token" };
+const env = {
+  CF_ACCOUNT_ID: "a".repeat(32),
+  CF_OBSERVABILITY_TOKEN: "fixture-observability-token",
+};
 const mockFetch = `
   globalThis.fetch = async (url, init) => {
     const details = url + " " + init.headers.Authorization;
@@ -72,7 +102,6 @@ const mockFetch = `
       case "json": return new Response(details);
       case "api": return Response.json({ success: false, errors: [{ message: details }] });
       case "split": {
-        // Pretend the full day holds more events than one page, so it must split.
         const event = (timestamp) => ({ timestamp, source: { event: "d1_serve", build: "b", route: "/v1/deals", colo: "IAD",
           status: 200, handler_ms: 5, served_by_primary: false, served_by_region: "ENAM", reads: 1, replica_reads: 1 } });
         const span = timeframe.to - timeframe.from;
@@ -86,13 +115,22 @@ const mockFetch = `
 const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
 
 function run(mode) {
-  return spawnSync(process.execPath, ["--import", preload, script, "game-data-api-production", "2026-12-01"], {
-    encoding: "utf8", timeout: 10_000, env: { ...env, D1_SERVE_TEST_CASE: mode },
-  });
+  return spawnSync(
+    process.execPath,
+    ["--import", preload, script, "game-data-api-production", "2026-12-01"],
+    {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...env, D1_SERVE_TEST_CASE: mode },
+    },
+  );
 }
 
 for (const [mode, diagnostic] of [
-  ["http", "HTTP 503"], ["transport", "request failed"], ["json", "invalid JSON response"], ["api", "query failed"],
+  ["http", "HTTP 503"],
+  ["transport", "request failed"],
+  ["json", "invalid JSON response"],
+  ["api", "query failed"],
 ]) {
   test(`readout reports the ${mode} failure without request details`, () => {
     const result = run(mode);

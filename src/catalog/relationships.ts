@@ -67,8 +67,6 @@ export async function getProductRelationships(db: D1Reader, id: string) {
       JOIN game_external_ids AS mapping ON mapping.game_id = identities.id
       CROSS JOIN product_relationships AS edge INDEXED BY product_relationships_base
         ON edge.store = mapping.provider AND edge.object_id = mapping.external_id AND edge.object_kind = 'base_game'
-      -- A DLC or edition needs one store parent. Competing store IDs stay ambiguous
-      -- even when the catalog maps both to the same GDA game.
       WHERE edge.relation = 'contains' OR NOT EXISTS (
         SELECT 1 FROM product_relationships AS other
         WHERE other.store = edge.store AND other.subject_namespace = edge.subject_namespace

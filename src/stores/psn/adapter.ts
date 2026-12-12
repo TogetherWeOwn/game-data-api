@@ -90,8 +90,6 @@ export function validOffer(o: Offer): boolean {
     return false;
   // The stated discount must match the amounts (the store rounds, so within 1 point).
   const implied = initialMinor === 0 ? 0 : Math.round((1 - finalMinor / initialMinor) * 100);
-  // Within one point, or within one minor unit of the stated percentage (a 50%
-  // sale on €0.25 is €0.12, which is 52%).
   const consistent =
     Math.abs(implied - discountPercent) <= 1 ||
     Math.abs(finalMinor - initialMinor * (1 - discountPercent / 100)) <= 1;

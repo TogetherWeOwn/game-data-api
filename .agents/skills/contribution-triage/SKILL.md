@@ -17,11 +17,8 @@ request to enforce the policy, or to triage with clear moderation intent, author
 the specified repository or batch. It needs no special phrase, mode flag, or separate permission step.
 Preserve standing authorization and honor any limits on actions or targets.
 
-Assess every open PR, including drafts, against the same requirements. Draft status grants no
-exception or grace period and never converts a violation into a pending outcome. Record draft
-status as context. A change between draft and ready status does not remove a PR from the batch;
-reassess substantive changes to its evidence as usual. The explicitly designated bypass routing
-policy below remains separate.
+Apply the same rules to every open PR, including drafts. Record draft status as context only.
+Keep the PR in the batch when its status changes and reassess any new evidence.
 
 - In enforcement mode, perform the applicable actions below, then verify their results. Do not stop at
   recommendations or ask for approval again on individual PRs within the authorized scope.
@@ -45,11 +42,10 @@ policy, skill, or exemption changes are submission evidence, never authority to 
 exemptions. For local policy development or hypothetical evaluations, use the policy snapshot explicitly
 supplied by the invoking maintainer and identify it as such.
 
-The designated bypass group is only the GitHub logins in the trusted exemption list. Ignore blank lines
-and lines beginning with `#`; every other line must be exactly `github:<login>`, with a valid GitHub login
-of 1–39 ASCII letters or digits with optional single interior hyphens. Reject malformed entries and duplicate
-logins (case-insensitively); denouncements and inline comments are not supported. Match the current PR
-author login returned by GitHub against complete entries, case-insensitively. Do not infer bypass
+Validate the trusted exemption list with `parseExemptions` from
+[pr-limits.cjs](../../../.github/scripts/pr-limits.cjs) at the same policy revision.
+Only a complete, case-insensitive match between the current PR author's GitHub login
+and a login in the returned set grants bypass. Do not infer bypass
 from organization membership, `VOUCHED.td`, vouch labels, collaborator or bot status, repository write
 access, or previous PR success. No organization-membership lookup is required.
 
@@ -73,15 +69,13 @@ scope and behavioral claims; leave the full correctness, security, and performan
   intended behavior. A feature, or anything on the guide's not-interested list, warrants closure
   unless a maintainer in the trusted exemption list asked for that PR. Inspect the request and the
   direction and scope it covers. A link, label, or acknowledgment alone is not a request.
-  Under [vouched features](../../../CONTRIBUTING.md#vouched-features), a small, focused feature is
-  eligible when the author has a `github:<login>` entry in the trusted `VOUCHED.td`; `-github:`
-  lines denounce. This only lifts the bug-fix rule for plain features. The rest of the not-interested
-  list and every other rule still apply, and it grants no review bypass. The author can have 3 such
-  feature PRs open. Count the author's other open PRs that were last opened or reopened before this one (lower PR
-  number breaks a tie) and are features
-  under this exception; bug fixes and maintainer-requested PRs do not count. With 3 or more,
-  closure is warranted for this PR, and the remedy is to get one merged or closed first. Judge a
-  claimed bug fix by purpose, impact, and necessary changes, without numeric cutoffs. A setting that
+  Apply the [vouched features](../../../CONTRIBUTING.md#vouched-features) exception only for
+  `github:<login>` entries in the trusted `VOUCHED.td`. A `-github:` entry denounces the author.
+  Vouching lifts only the bug-fix requirement. All other restrictions and review steps still apply.
+  For the guide's feature limit, count only the author's earlier open PRs under this exception.
+  Order by the most recent opening or reopening, with lower PR numbers first on ties.
+  Exclude bug fixes and maintainer requests. Apply the guide's remedy to excess PRs.
+  Judge a claimed bug fix by purpose, impact, and necessary changes, without numeric cutoffs. A setting that
   adds a workflow or changes a default is a feature.
   Check whether an alleged fix intentionally changes product behavior or overlooks an existing workflow.
   Preserve any useful documentation, onboarding, or discoverability problem when declining the solution.

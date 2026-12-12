@@ -215,8 +215,9 @@ export async function readSlugRedirects(
     const at = now();
     await db
       .prepare(
-        // eslint-disable-next-line local/upsert-guard -- each stop restarts the cooldown from now
-        "INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until",
+        `INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
+         ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until
+         WHERE excluded.leased_until IS NOT job_lease.leased_until`,
       )
       .bind(cooldownLease(store), at + COOLDOWN_MS)
       .run();

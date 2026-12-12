@@ -454,8 +454,6 @@ const withMappings = `canonical.*,
   (SELECT json_group_array(json_object('provider', provider, 'external_id', external_id))
     FROM (
       SELECT provider, external_id FROM game_external_ids
-      -- Store-linked ids (Humble, Fanatical) point at the slug's own game, which may since have
-      -- been merged into this one.
       WHERE game_id = canonical.id
         OR game_id IN (SELECT id FROM games WHERE merged_into = canonical.id)
       ORDER BY provider, external_id

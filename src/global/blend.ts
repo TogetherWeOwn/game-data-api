@@ -122,7 +122,6 @@ export function igdbBlendInputsStatement(db: D1Database, now: number): D1Prepare
   return db
     .prepare(`
     SELECT p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p
-    -- Scan the bounded popularity pool and seek each mapping by its primary key.
     CROSS JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
     -- The uncorrelated freshness lookup runs once. Keep legacy row timestamps during cutover.
     WHERE (p.updated_at >= ?1 OR p.popularity_type IN (

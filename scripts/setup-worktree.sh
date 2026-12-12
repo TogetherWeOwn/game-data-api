@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # T3 runs setup in the background, so agents can start before it ends.
-# `setup-running` holds this PID until setup ends with `setup-done` or
-# `setup-failed`, so agents wait instead of racing it with their own install.
 set -euo pipefail
 
 worktree=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -36,16 +34,12 @@ cd "$worktree"
 git config core.hooksPath .githooks
 npm ci --no-audit --no-fund 2>&1 | tee "$log"
 
-# shellcheck disable=SC2043
-for file in .dev.vars; do
-  source_file="$T3CODE_PROJECT_ROOT/$file"
-  [ -e "$source_file" ] || [ -L "$source_file" ] || continue
-  if [ ! -f "$source_file" ]; then
-    echo "Skipping $file: $source_file is not a regular file." >&2
-    continue
+source_file="$T3CODE_PROJECT_ROOT/.dev.vars"
+target="$worktree/.dev.vars"
+if [ -f "$source_file" ]; then
+  if [ ! -e "$target" ] || [ -L "$target" ]; then
+    ln -sfn "$source_file" "$target"
   fi
-  target="$worktree/$file"
-  if [ -e "$target" ] && [ ! -L "$target" ]; then continue; fi
-  mkdir -p "$(dirname "$target")"
-  ln -sfn "$source_file" "$target"
-done
+elif [ -e "$source_file" ] || [ -L "$source_file" ]; then
+  echo "Skipping .dev.vars: $source_file is not a regular file." >&2
+fi
