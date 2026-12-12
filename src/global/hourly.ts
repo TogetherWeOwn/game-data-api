@@ -266,9 +266,6 @@ async function snapshotRanks(
       INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
       SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM (
         SELECT appid, peak_24h FROM global_app WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid
-        -- A day that already has rows (an older Worker's committed snapshot) is never added to, and
-        -- an older Worker's lease taken within LEGACY_WRITE_MS may still be about to write: the
-        -- next hour looks again.
         LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?4)
           OR EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?1)
           OR EXISTS (SELECT 1 FROM job_lease WHERE name = ?5 AND leased_until > ?6) THEN 0 ELSE ?2 END

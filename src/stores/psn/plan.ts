@@ -40,7 +40,6 @@ export const PSN_CATEGORIES = {
 } as const;
 
 export interface PsnRegion {
-  /** Store locale for the `x-psn-store-locale-override` header. */
   locale: string;
   region: string;
   currency: string;

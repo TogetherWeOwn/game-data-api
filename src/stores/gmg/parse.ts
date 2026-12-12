@@ -127,7 +127,6 @@ export function parseGmgSlice(
   }
   const total = page.nbHits as number;
   // Algolia may estimate counts; only an exhaustive count equal to the hits returned is complete.
-  // Both flags where present must say exhaustive, and at least one must be present.
   const flags = [page.exhaustiveNbHits, object(page.exhaustive)?.nbHits].filter(
     (flag) => flag !== undefined,
   );

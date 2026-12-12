@@ -72,9 +72,7 @@ if [[ "$status" != 200 ]] || ! jq -e '.openapi == "3.1.0" and (.paths | has("/v1
 fi
 require_request_id /v1/openapi.json
 
-# Record which common client User-Agents reach the Worker. The documented examples must;
 # Cloudflare's edge refuses default Python urllib with 403 error 1010 on workers.dev.
-# Retry like the health loop so one network blip cannot fail a deploy that already landed.
 user_agent_status() {
   local status attempt
   for attempt in 1 2 3; do

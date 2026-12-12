@@ -117,7 +117,6 @@ export function productUrl(r: PsnRegion, productId: string): string {
   return `https://store.playstation.com/${r.locale.toLowerCase()}/product/${productId}`;
 }
 
-/** `-75%`, `–50 %` (de, en dash + NBSP) → 75. */
 function parseDiscountText(t: string | null | undefined): number | undefined {
   if (!t) return undefined;
   const m = /(\d{1,3})\s*%/.exec(t.replace(/ /g, " "));
@@ -551,7 +550,6 @@ export function parseProduct(
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
     if (!service) continue;
     const cp = c.price;
-    // Included in a subscription catalog (PS Plus Extra/Premium, EA Play...).
     if (cp.isTiedToSubscription && amount(cp.discountedValue, cp.discountedPrice, currency) === 0) {
       const label = subscriptionLabel(service, cp.upsellText);
       if (label) subs.add(label);

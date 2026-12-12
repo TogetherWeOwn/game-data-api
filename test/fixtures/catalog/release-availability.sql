@@ -1,4 +1,3 @@
--- Synthetic states for local and isolated test-site proof. Store and announcement links are illustrative.
 INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata) VALUES
   ('b8a60000-1000-4000-8000-000000000001', 'availability-fixture', 'Fixture', 'fixture', 'igdb',
    '{"platforms":["IGDB-only platform"],"first_release_date":1234567890,"summary":"Third-party press body","cover_image_id":"co123","screenshot_image_ids":["sc123"]}'),

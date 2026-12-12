@@ -6,7 +6,6 @@ const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pr
 const CHECKOUT_RETRY_DELAYS = [0, 2000, 4000, 8000, 16000];
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
-// Bumped on sign-out and key change; responses for an older key are dropped.
 let generation = 0;
 
 const issued = $("issued-key");
@@ -163,7 +162,6 @@ async function run(action, report = say) {
     if (error.status === 401) {
       signOut();
       say("");
-      // The API's message and help link say how to recover on this deployment.
       alert(message + (error.help ? "\\n" + error.help : ""));
       return;
     }
@@ -423,7 +421,6 @@ function start() {
 `;
 
 export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43}(?:\\.pro)?)$/.exec(location.hash);
-// The server-rendered action keeps the allowlisted signup context after the fragment is scrubbed.
 history.replaceState(null, "", document.getElementById("confirm-form").getAttribute("action"));
 if (match) {
   document.getElementById("token").value = match[1];
