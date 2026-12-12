@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-// @ts-expect-error Plain ESM modules shared with the ops-server collector.
 import { readBoardRating, readUskRating } from "../scripts/board-rating-pages.mjs";
 
 const title = "Cyberpunk 2077";
@@ -41,7 +40,9 @@ it("extracts only ESRB facts from a unique exact title and platform match", () =
   });
   expect(readBoardRating("ESRB", title, page(other))).toBeNull();
   expect(readBoardRating("ESRB", title, page(correct + correct))).toBeUndefined();
-  expect(readBoardRating("ESRB", title, page(correct + '<div class="paginate"><a>Next</a></div>'))).toBeUndefined();
+  expect(
+    readBoardRating("ESRB", title, page(correct + '<div class="paginate"><a>Next</a></div>')),
+  ).toBeUndefined();
   expect(readBoardRating("ESRB", title, "<title>Challenge</title>")).toBeUndefined();
 });
 
@@ -67,21 +68,30 @@ it("uses the USK PC title's assigned rating and content terms", () => {
     rating: [735],
     descriptor: [100],
     date: "2020-12-10T00:00:00",
-    _embedded: { "wp:term": [
-      [{ id: 673, slug: "pc", taxonomy: "platform" }],
-      [{ id: 735, name: "keine Jugendfreigabe gemäß § 14 JuSchG", taxonomy: "rating" }],
-      [{ id: 100, name: "Gewalt", taxonomy: "descriptor" }],
-      [{ id: 101, name: "Irrelevant", taxonomy: "additional_descriptor" }],
-    ] },
+    _embedded: {
+      "wp:term": [
+        [{ id: 673, slug: "pc", taxonomy: "platform" }],
+        [{ id: 735, name: "keine Jugendfreigabe gemäß § 14 JuSchG", taxonomy: "rating" }],
+        [{ id: 100, name: "Gewalt", taxonomy: "descriptor" }],
+        [{ id: 101, name: "Irrelevant", taxonomy: "additional_descriptor" }],
+      ],
+    },
   };
-  const others = [{ ...row, title: { rendered: edition } }, { ...row, platform: [717] }];
+  const others = [
+    { ...row, title: { rendered: edition } },
+    { ...row, platform: [717] },
+  ];
   expect(readUskRating(title, [...others, row], 3)).toEqual({
-    rating: "USK 18", descriptors: ["Gewalt"], source_url: "https://usk.de/usktitle/48018/",
+    rating: "USK 18",
+    descriptors: ["Gewalt"],
+    source_url: "https://usk.de/usktitle/48018/",
   });
   expect(readUskRating(title, others, 2)).toBeNull();
   expect(readUskRating(title, [row], 2)).toBeUndefined();
   expect(readUskRating(title, [row, row], 2)).toBeUndefined();
-  expect(readUskRating("Game & Story", [{ ...row, title: { rendered: "Game &amp; Story" } }], 1)).toMatchObject({
+  expect(
+    readUskRating("Game & Story", [{ ...row, title: { rendered: "Game &amp; Story" } }], 1),
+  ).toMatchObject({
     rating: "USK 18",
   });
   expect(readUskRating(title, [{ ...row, descriptor: [101] }], 1)).toBeUndefined();

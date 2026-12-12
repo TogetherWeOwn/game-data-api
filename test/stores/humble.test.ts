@@ -5,7 +5,6 @@ import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
 import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, MissingRelayBody, type PlanEntry } from "../../src/prices/types";
-// @ts-expect-error plain ESM module of the ops-server collector, no type declarations
 import { humbleSearchLoading, isSearchUrl } from "../../scripts/collector-lib.mjs";
 import ageGate from "../fixtures/humble/product_age_gate.html?raw";
 import fullPrice from "../fixtures/humble/product_full_price.html?raw";

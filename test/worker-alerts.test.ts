@@ -11,13 +11,14 @@ import {
   readGateDenials,
   readMetrics,
   runCheck,
-  // @ts-expect-error plain ESM ops monitor
 } from "../scripts/check-worker-alerts.mjs";
+
+type Alert = { id: string; title: string; detail: string };
 
 const end = Date.parse("2026-12-04T15:15:00Z");
 const poll = 5 * 60_000;
 const cron = end - 8 * 60_000;
-const empty = { active: {}, cron: [], failures: 0, pending: [] };
+const empty = { active: {}, cron: new Array<number>(), failures: 0, pending: new Array<Alert>() };
 const saleIdle = { sale: { backlog: [null, null, null], lagMs: null, deadLetters: [] } };
 const healthy = {
   requests: 250,
@@ -449,7 +450,6 @@ function d1Rows(rows: Map<number, { read: number; written: number }>, when: numb
   return { d1Window, d1Days };
 }
 
-type Alert = { id: string; title: string; detail: string };
 async function replay(
   rows: Map<number, { read: number; written: number }>,
   from: number,
@@ -469,7 +469,7 @@ async function replay(
       when,
       await readMetrics("production", when, "test-token", request),
     );
-    alerts.push(...state.pending.map((alert: Alert) => ({ ...alert, end: when })));
+    alerts.push(...state.pending.map((alert) => ({ ...alert, end: when })));
     state = { ...state, pending: [] };
   }
   return { alerts, state };
@@ -713,12 +713,12 @@ describe("D1 rows alert", () => {
         ],
       },
     ]) {
-      expect((await read(extra)).d1).toBeNull();
+      expect(await read(extra)).toHaveProperty("d1", null);
     }
     const errored = await read(idleD1Rows, [
       { message: "boom", path: ["viewer", "accounts", 0, "d1Window"] },
     ]);
-    expect(errored.d1).toBeNull();
+    expect(errored).toHaveProperty("d1", null);
     const open = evaluate(empty, "production", end, {
       ...healthy,
       d1: { five: noise(1_200_000), days: [steady("2026-12-04", 1_200_000)] },

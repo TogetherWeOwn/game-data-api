@@ -5,9 +5,7 @@ import {
   pageReadMoved,
   readSpaced,
   storeAnswer,
-  // @ts-expect-error plain ESM module of the ops-server collector, no type declarations
 } from "../scripts/collector-lib.mjs";
-// @ts-expect-error plain ESM module of the ops-server monitor, no type declarations
 import { checkStoreHealth } from "../scripts/check-store-health.mjs";
 
 describe("store health monitor", () => {
@@ -100,20 +98,16 @@ describe("collector: page-read answers", () => {
   it("relays a store's HTML page whole, even with a <pre> in it (Battle.net shop pages)", () => {
     const html =
       '<!DOCTYPE html><html><body><pre>not json</pre><script>self.__next_f.push([1,"x"])</script></body></html>';
-    expect(pageReadAnswer(false, html, "[page-read] ok tier=home status=200")).toEqual({
-      status: 200,
-      body: html,
-    });
     const embedded =
       '<html><body><main><p>a</p><pre>{"a":1}</pre><script>self.__next_f.push([1,"x"])</script></main></body></html>';
-    expect(pageReadAnswer(false, embedded, "[page-read] ok tier=home status=200").body).toBe(
-      embedded,
-    );
     const preFirst =
       '<html><body><pre>{"a":1}</pre><script>self.__next_f.push([1,"x"])</script></body></html>';
-    expect(pageReadAnswer(false, preFirst, "[page-read] ok tier=home status=200").body).toBe(
-      preFirst,
-    );
+    for (const body of [html, embedded, preFirst]) {
+      expect(pageReadAnswer(false, body, "[page-read] ok tier=home status=200")).toEqual({
+        status: 200,
+        body,
+      });
+    }
   });
 
   it("relays page-read's block verdict as a block, whatever the HTTP status", () => {
