@@ -1,5 +1,9 @@
 import tseslint from "typescript-eslint";
 
+const arrayViaUnknown =
+  'TSAsExpression[typeAnnotation.type="TSArrayType"] > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"]';
+const resultsMember = 'MemberExpression[computed=false][property.name="results"]';
+
 const upsertGuard = {
   meta: {
     messages: {
@@ -38,8 +42,7 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         {
-          selector:
-            'TSAsExpression[typeAnnotation.type="TSArrayType"] > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"] > MemberExpression[computed=false][property.name="results"]',
+          selector: `${arrayViaUnknown} > ${resultsMember}, ${arrayViaUnknown} > ChainExpression > ${resultsMember}`,
           message:
             "Use result.results as Row[] without the intermediate cast to unknown. For mixed D1 queries, omit the type argument to db.batch().",
         },
