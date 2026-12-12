@@ -133,7 +133,10 @@ try {
     const [first, second] = starter.data;
     assert.equal(first.steam_trend.direction, "rising");
     assert.equal(second.steam_trend.direction, null);
-    const { data } = await get(`/v1/games/${first.game_id}/rank`, "starter");
+    const rankedGameId = "12345678-1000-4000-8000-000000000001";
+    const { data } = await get(`/v1/games/${rankedGameId}/rank`, "starter");
+    assert.equal(first.game_id, rankedGameId);
+    assert.equal(data.game_id, rankedGameId);
     assert.deepEqual(data.ranking.steam_trend, first.steam_trend);
     assert.deepEqual(data.global.steam_trend, first.steam_trend);
   }
