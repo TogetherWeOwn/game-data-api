@@ -102,6 +102,7 @@ try {
   if (feature === "all" || feature === "catalog") {
     const { data } = await get("/v1/games/external/steam/409810001", "free");
     assert.equal(data.id, game);
+    assert.deepEqual(data.external_ids.steam, ["409810001"]);
     assert.deepEqual(data.external_ids.xbox, ["ABC123456789"]);
     const xbox = await get(`/v1/games/external/xbox/${data.external_ids.xbox[0]}`, "free");
     assert.equal(xbox.data.id, data.id);
