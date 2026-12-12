@@ -3,14 +3,12 @@ import type { ListingParse, Offer, OfferMeta, PlanEntry, ResponseClass } from ".
 import { discountPercent, editionFromTitle, xmlChild, xmlElements } from "../shared";
 import { INDIEGALA_PRODUCT_ID, indieGalaFeedEntry, type IndieGalaRegion } from "./plan";
 
-/** Most feed pages one sweep follows; the store had 19 on 2026-12-03. */
 export const INDIEGALA_MAX_PAGES = 60;
 /** Items on every page but the last (pages 1 and 2 held exactly this on 2026-12-03). */
 export const INDIEGALA_PAGE_SIZE = 500;
 /** The feed's way of saying a discount has no end (seen on 7 of 1,000 items on 2026-12-03). */
 const NO_END = "2050-02-12T00:59:00Z";
 
-/** A feed page is XML; anything else on a 200 (a challenge page) is a block, and a 404 a moved feed. */
 export function classifyIndieGala(response: { status: number; body: string }): ResponseClass {
   if (response.status === 404) return "broken";
   if (response.status !== 200) return "blocked";
@@ -23,11 +21,16 @@ export function classifyIndieGala(response: { status: number; body: string }): R
  */
 function countries(list: string | undefined): string[] | null {
   if (list === undefined) return null;
-  return list.split(",").map((code) => code.trim().toUpperCase()).filter((code) => code !== "" && code !== "NONE");
+  return list
+    .split(",")
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => code !== "" && code !== "NONE");
 }
 
 /** `/store/game/<slug>/<id>` → id and slug. Ids keep their case: `1018010_US` is a regional variant. */
-export function indieGalaLink(link: string | undefined): { productId: string; slug: string } | null {
+export function indieGalaLink(
+  link: string | undefined,
+): { productId: string; slug: string } | null {
   const match = /\/store\/game\/([a-z0-9_-]+)\/([0-9A-Za-z_]+)$/.exec(link ?? "");
   return match === null ? null : { productId: match[2], slug: match[1] };
 }
@@ -36,7 +39,10 @@ function meta(item: string, slug: string): OfferMeta {
   const title = xmlChild(item, "title");
   // `isDLC` names the base game's id for add-ons and is "None" for full products.
   const dlcOf = xmlChild(item, "isDLC");
-  const result: OfferMeta = { kind: dlcOf !== undefined && dlcOf !== "None" && dlcOf !== "" ? "dlc" : "game", slug };
+  const result: OfferMeta = {
+    kind: dlcOf !== undefined && dlcOf !== "None" && dlcOf !== "" ? "dlc" : "game",
+    slug,
+  };
   if (title !== undefined && title !== "") {
     result.title = title;
     const edition = editionFromTitle(title);
@@ -50,32 +56,38 @@ function headerNumber(body: string, tag: string): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/**
- * The channel header, read only before the first item (never from item text): this page's number,
- * the page count and the store's game count. Null when any is missing or the count of pages does
- * not fit the game count at INDIEGALA_PAGE_SIZE a page.
- */
-export function indieGalaHeader(body: string): { page: number; pages: number; games: number } | null {
+export function indieGalaHeader(
+  body: string,
+): { page: number; pages: number; games: number } | null {
   const firstItem = body.indexOf("<item>");
   const channel = firstItem === -1 ? body : body.slice(0, firstItem);
   const page = headerNumber(channel, "currentPage");
   const pages = headerNumber(channel, "totalPages");
   const games = headerNumber(channel, "totalGames");
-  if (page === null || pages === null || games === null || pages !== Math.ceil(games / INDIEGALA_PAGE_SIZE)) return null;
+  if (
+    page === null ||
+    pages === null ||
+    games === null ||
+    pages !== Math.ceil(games / INDIEGALA_PAGE_SIZE)
+  )
+    return null;
   return { page, pages, games };
 }
 
-/** Items the feed's own counts say this page holds. */
 export function indieGalaPageItems(header: { page: number; pages: number; games: number }): number {
-  return header.page < header.pages ? INDIEGALA_PAGE_SIZE : header.games - (header.pages - 1) * INDIEGALA_PAGE_SIZE;
+  return header.page < header.pages
+    ? INDIEGALA_PAGE_SIZE
+    : header.games - (header.pages - 1) * INDIEGALA_PAGE_SIZE;
 }
 
-/** The feed's timestamp form (`2026-12-17T23:59:00Z`) as epoch ms, or null unless it is a real UTC time. */
 export function indieGalaTime(text: string | undefined): number | null {
-  if (text === undefined || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(text)) return null;
+  if (text === undefined || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(text))
+    return null;
   const value = Date.parse(text);
   // Date.parse rolls 2026-02-30 over to March: only a round trip proves the calendar date exists.
-  return Number.isFinite(value) && new Date(value).toISOString().slice(0, 19) === text.slice(0, 19) ? value : null;
+  return Number.isFinite(value) && new Date(value).toISOString().slice(0, 19) === text.slice(0, 19)
+    ? value
+    : null;
 }
 
 function pageOf(entry: PlanEntry): number {
@@ -84,14 +96,13 @@ function pageOf(entry: PlanEntry): number {
 
 type Priced = { initialMinor: number; finalMinor: number; saleEndsAt: number | null } | string;
 
-/** The price this region pays at `fetchedAt`, or the reason the item cannot be priced. */
 function price(item: string, currency: string, fetchedAt: number): Priced {
   const initialMinor = decimalTextToMinor(xmlChild(item, `price${currency}`) ?? "", currency);
   const saleMinor = decimalTextToMinor(xmlChild(item, `discountPrice${currency}`) ?? "", currency);
   if (initialMinor === null || saleMinor === null) return "bad_price";
   if (saleMinor > initialMinor) return "inconsistent_discount";
-  if (saleMinor === initialMinor) return { initialMinor, finalMinor: initialMinor, saleEndsAt: null };
-  // A discount is applied only inside a readable window: a malformed date never opens or extends one.
+  if (saleMinor === initialMinor)
+    return { initialMinor, finalMinor: initialMinor, saleEndsAt: null };
   const startText = xmlChild(item, "discountStart");
   const endText = xmlChild(item, "discountEnd");
   const start = indieGalaTime(startText);
@@ -102,34 +113,42 @@ function price(item: string, currency: string, fetchedAt: number): Priced {
   return { initialMinor, finalMinor: saleMinor, saleEndsAt: endText === NO_END ? null : end };
 }
 
-/**
- * One page of the games feed. Each item carries its regular price, discounted price and discount
- * window per currency; the discount counts only while `fetchedAt` is inside its window. A product
- * that is not `available`, that the region lists exclude, or that has no stock for this country
- * is `unavailable`. A page whose header is missing, names another page, is cut, or holds other than
- * the item count the header implies is rejected whole, so it never confirms products. Page 1 plans
- * the rest of the sweep.
- */
-export function parseIndieGalaPage(body: string, region: IndieGalaRegion, entry: PlanEntry, fetchedAt: number): ListingParse {
+export function parseIndieGalaPage(
+  body: string,
+  region: IndieGalaRegion,
+  entry: PlanEntry,
+  fetchedAt: number,
+): ListingParse {
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const header = indieGalaHeader(body);
   const items = xmlElements(body, "item");
   const page = pageOf(entry);
   const broken =
-    header === null ? "no_header"
-    : header.page !== page ? "wrong_page"
-    : items === null || !/<\/rss>\s*$/.test(body) ? "incomplete_page"
-    : items.length !== indieGalaPageItems(header) ? `items_${items.length}_of_${indieGalaPageItems(header)}`
-    : null;
+    header === null
+      ? "no_header"
+      : header.page !== page
+        ? "wrong_page"
+        : items === null || !/<\/rss>\s*$/.test(body)
+          ? "incomplete_page"
+          : items.length !== indieGalaPageItems(header)
+            ? `items_${items.length}_of_${indieGalaPageItems(header)}`
+            : null;
   if (broken !== null || header === null || items === null) {
-    return { offers, rejected: [{ productId: entry.key, reason: broken ?? "incomplete_page" }], next: [] };
+    return {
+      offers,
+      rejected: [{ productId: entry.key, reason: broken ?? "incomplete_page" }],
+      next: [],
+    };
   }
   const currency = region.currency;
   for (const item of items) {
     const link = indieGalaLink(xmlChild(item, "link"));
     if (link === null || !INDIEGALA_PRODUCT_ID.test(link.productId)) {
-      rejected.push({ productId: (xmlChild(item, "sku") ?? "unknown").slice(0, 48), reason: "bad_link" });
+      rejected.push({
+        productId: (xmlChild(item, "sku") ?? "unknown").slice(0, 48),
+        reason: "bad_link",
+      });
       continue;
     }
     const { productId } = link;
@@ -141,8 +160,11 @@ export function parseIndieGalaPage(body: string, region: IndieGalaRegion, entry:
       rejected.push({ productId, reason: "missing_regions" });
       continue;
     }
-    const sellable = xmlChild(item, "state") === "available" && !blocked.includes(region.country) &&
-      (allowed.length === 0 || allowed.includes(region.country)) && stocked.includes(region.country);
+    const sellable =
+      xmlChild(item, "state") === "available" &&
+      !blocked.includes(region.country) &&
+      (allowed.length === 0 || allowed.includes(region.country)) &&
+      stocked.includes(region.country);
     if (!sellable) {
       offers.push({ productId, status: "unavailable", meta: offerMeta });
       continue;
@@ -165,7 +187,8 @@ export function parseIndieGalaPage(body: string, region: IndieGalaRegion, entry:
   }
   const next: PlanEntry[] = [];
   if (page === 1) {
-    for (let more = 2; more <= Math.min(header.pages, INDIEGALA_MAX_PAGES); more += 1) next.push(indieGalaFeedEntry(region, more));
+    for (let more = 2; more <= Math.min(header.pages, INDIEGALA_MAX_PAGES); more += 1)
+      next.push(indieGalaFeedEntry(region, more));
   }
   return { offers, rejected, next };
 }

@@ -14,8 +14,17 @@ import {
   type EntryFetcher,
   runCanary,
 } from "../src/prices/listing";
-import { dispatchListings, LISTING_DISPATCH, wakeListingDispatch } from "../src/prices/listing-dispatch";
-import type { BatchAdapter, ListingAdapter, PriceDetailMessage, PriceListingMessage } from "../src/prices/types";
+import {
+  dispatchListings,
+  LISTING_DISPATCH,
+  wakeListingDispatch,
+} from "../src/prices/listing-dispatch";
+import type {
+  BatchAdapter,
+  ListingAdapter,
+  PriceDetailMessage,
+  PriceListingMessage,
+} from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -35,14 +44,14 @@ import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 
-/**
- * Page 1 of the US game partition, as GOG sends it: 100 products (the fixture's two, then copies
- * with new ids) for a partition of 6,669, so the runner's cardinality checks see a full page.
- */
 function fullPage(): typeof usGame {
   const page = structuredClone(usGame);
   for (let index = page.products.length; index < 100; index += 1) {
-    page.products.push({ ...structuredClone(usGame.products[1]), id: String(2_000_000_000 + index), slug: `copy_${index}` });
+    page.products.push({
+      ...structuredClone(usGame.products[1]),
+      id: String(2_000_000_000 + index),
+      slug: `copy_${index}`,
+    });
   }
   return page;
 }
@@ -55,16 +64,26 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map((table) =>
-      env.DB.prepare(`DELETE FROM ${table}`),
-    ),
+    [
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "store_health",
+      "store_canary",
+      "job_lease",
+      "store_product_slug",
+      "listing_dispatch",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 });
 
 function capturingEnv() {
   const sent: unknown[] = [];
   const wake = vi.fn(async () => {});
-  const queue = { send: wake, sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)) };
+  const queue = {
+    send: wake,
+    sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)),
+  };
   return { sent, wake, env: { ...env, REFRESH_QUEUE: queue as unknown as Queue } };
 }
 
@@ -109,18 +128,45 @@ it("maps EA game and edition IDs from price sweeps and detail reads", async () =
   const fetcher = respond({
     [listing.url]: {
       totalItems: 1,
-      items: [{
-        slug: "alchemy", franchiseSlug: "alchemy", title: "Alchemy™",
-        price: { displayTotal: "$9.99", displayTotalWithDiscount: "$9.99", discountPercentage: 0, currency: "USD" },
-      }],
+      items: [
+        {
+          slug: "alchemy",
+          franchiseSlug: "alchemy",
+          title: "Alchemy™",
+          price: {
+            displayTotal: "$9.99",
+            displayTotalWithDiscount: "$9.99",
+            discountPercentage: 0,
+            currency: "USD",
+          },
+        },
+      ],
     },
     [alchemy.url]: { ...eaDetail, slug: "alchemy", name: "Alchemy™" },
     [bf1.url]: eaDetail,
   });
   const job = { store: "ea", region: "us", sweepAt: t0 };
-  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.listing", entry: listing, sweep: "hot", first: true }, fetcher, () => t0);
-  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.listing", entry: alchemy, sweep: "hot", first: false }, fetcher, () => t0);
-  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.detail", entry: bf1 }, fetcher, () => t0);
+  await refreshListingEntry(
+    queued,
+    eaAdapter,
+    { ...job, kind: "price.listing", entry: listing, sweep: "hot", first: true },
+    fetcher,
+    () => t0,
+  );
+  await refreshListingEntry(
+    queued,
+    eaAdapter,
+    { ...job, kind: "price.listing", entry: alchemy, sweep: "hot", first: false },
+    fetcher,
+    () => t0,
+  );
+  await refreshListingEntry(
+    queued,
+    eaAdapter,
+    { ...job, kind: "price.detail", entry: bf1 },
+    fetcher,
+    () => t0,
+  );
 
   const alchemyGame = await resolveExternalGameId(env.DB, "igdb", "3754");
   const bf1Game = await resolveExternalGameId(env.DB, "igdb", "1877");
@@ -137,7 +183,12 @@ describe("refreshListingEntry (GOG)", () => {
     const { env: queued, sent, wake } = capturingEnv();
     const fetcher = respond({ "*": gamePage1 });
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0);
-    expect(outcome).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 100, changes: 100 });
+    expect(outcome).toMatchObject({
+      result: "written",
+      storeCalls: 1,
+      productsChecked: 100,
+      changes: 100,
+    });
     expect(outcome.next).toHaveLength(66);
     expect(sent).toEqual([]);
     expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
@@ -148,22 +199,50 @@ describe("refreshListingEntry (GOG)", () => {
     const expected = outcome.next.map((entry) => ({ ...firstPage(), entry, first: false }));
     expect(sent).toHaveLength(expected.length);
     expect(sent).toEqual(expect.arrayContaining(expected));
-    const row = await env.DB.prepare("SELECT * FROM price_current WHERE store = 'gog' AND product_id = '1207658787'").first();
-    expect(row).toMatchObject({ final_minor: 249, initial_minor: 999, currency: "USD", region: "us" });
+    const row = await env.DB.prepare(
+      "SELECT * FROM price_current WHERE store = 'gog' AND product_id = '1207658787'",
+    ).first();
+    expect(row).toMatchObject({
+      final_minor: 249,
+      initial_minor: 999,
+      currency: "USD",
+      region: "us",
+    });
 
-    // Queues delivered the same first page again, after the staged batches drained.
-    const replay = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0 + 180_000);
-    expect(replay).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0, next: [] });
+    const replay = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      fetcher,
+      () => t0 + 180_000,
+    );
+    expect(replay).toMatchObject({
+      result: "unchanged",
+      changes: 0,
+      priceRowsWritten: 0,
+      next: [],
+    });
     expect((await dispatchListings(queued, t0 + 240_000)).sent).toBe(0);
 
-    // The next sweep queues its own follow-ups.
-    const next = await refreshListingEntry(queued, gogAdapter, firstPage(t0 + 6 * HOUR_MS), fetcher, () => t0 + 6 * HOUR_MS);
+    const next = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(t0 + 6 * HOUR_MS),
+      fetcher,
+      () => t0 + 6 * HOUR_MS,
+    );
     expect(next.next).toHaveLength(66);
   });
 
   it("writes one snapshot when one price on the page changes", async () => {
     const { env: queued } = capturingEnv();
-    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": gamePage1 }),
+      () => t0,
+    );
     const cheaper = structuredClone(gamePage1);
     cheaper.products[1].price = {
       final: "$14.99",
@@ -171,10 +250,18 @@ describe("refreshListingEntry (GOG)", () => {
       discount: "-50%",
       finalMoney: { amount: "14.99", currency: "USD", discount: "15.00" },
       baseMoney: { amount: "29.99", currency: "USD" },
-    } as (typeof cheaper.products)[1]["price"];
-    const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(), first: false }, respond({ "*": cheaper }), () => t0 + HOUR_MS);
+    };
+    const outcome = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      { ...firstPage(), first: false },
+      respond({ "*": cheaper }),
+      () => t0 + HOUR_MS,
+    );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(101);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(
+      101,
+    );
   });
 
   it("revalidates only the matching listing request and still plans its follow-ups", async () => {
@@ -183,39 +270,83 @@ describe("refreshListingEntry (GOG)", () => {
     const modified = "Wed, 02 Dec 2026 11:00:00 GMT";
     const original: EntryFetcher = async (request) => {
       expect(request.init?.headers?.["If-Modified-Since"]).toBeUndefined();
-      return Response.json(gamePage1, { headers: { "Last-Modified": modified, Vary: "Accept-Language" } });
+      return Response.json(gamePage1, {
+        headers: { "Last-Modified": modified, Vary: "Accept-Language" },
+      });
     };
     await refreshListingEntry(queued, gogAdapter, { ...firstPage(), entry }, original, () => t0);
     const replay: EntryFetcher = async (request) => {
-      expect(request.init?.headers).toEqual({ "Accept-Language": "en-US", "If-Modified-Since": modified });
+      expect(request.init?.headers).toEqual({
+        "Accept-Language": "en-US",
+        "If-Modified-Since": modified,
+      });
       return new Response(null, { status: 304 });
     };
     const nextAt = t0 + HOUR_MS;
-    const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt), entry }, replay, () => nextAt);
-    expect(outcome).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0, storeCalls: 1 });
+    const outcome = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      { ...firstPage(nextAt), entry },
+      replay,
+      () => nextAt,
+    );
+    expect(outcome).toMatchObject({
+      result: "unchanged",
+      changes: 0,
+      priceRowsWritten: 0,
+      storeCalls: 1,
+    });
     expect(outcome.next).toHaveLength(66);
 
     const french = { ...entry, init: { headers: { "Accept-Language": "fr-FR" } } };
-    const frenchOutcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt + HOUR_MS), entry: french }, original, () => nextAt + HOUR_MS);
+    const frenchOutcome = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      { ...firstPage(nextAt + HOUR_MS), entry: french },
+      original,
+      () => nextAt + HOUR_MS,
+    );
     expect(frenchOutcome).toMatchObject({ result: "unchanged", changes: 0, storeCalls: 1 });
   });
 
   it("backs the store off on HTTP 403 and on a page whose prices vanished", async () => {
     const { env: queued } = capturingEnv();
-    const forbidden = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": new Response("denied", { status: 403 }) }), () => t0);
+    const forbidden = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": new Response("denied", { status: 403 }) }),
+      () => t0,
+    );
     expect(forbidden.result).toBe("blocked");
-    expect(await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'gog'").first()).toEqual({
+    expect(
+      await env.DB.prepare(
+        "SELECT state, last_signal FROM store_health WHERE store = 'gog'",
+      ).first(),
+    ).toEqual({
       state: "blocked",
       last_signal: "http_403",
     });
-    const skipped = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0 + 60_000);
+    const skipped = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": gamePage1 }),
+      () => t0 + 60_000,
+    );
     expect(skipped.result).toBe("skipped_backoff");
 
     // GOG answers an unsupported currency with `price: null` everywhere: a block, not "no price".
     await env.DB.prepare("DELETE FROM store_health").run();
     const priceless = structuredClone(gamePage1);
     for (const product of priceless.products) (product as { price: unknown }).price = null;
-    const garbled = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": priceless }), () => t0);
+    const garbled = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": priceless }),
+      () => t0,
+    );
     expect(garbled.result).toBe("blocked");
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
   });
@@ -223,46 +354,89 @@ describe("refreshListingEntry (GOG)", () => {
   it("fails a truncated page instead of ending the sweep, and accepts an empty partition", async () => {
     const { env: queued } = capturingEnv();
     const short = { ...gamePage1, products: gamePage1.products.slice(0, 40) };
-    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": short }), () => t0)).rejects.toThrow("short_page");
+    await expect(
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": short }), () => t0),
+    ).rejects.toThrow("short_page");
     const shrunk = { ...gamePage1, productCount: 50 };
-    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": shrunk }), () => t0)).rejects.toThrow("short_page");
+    await expect(
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": shrunk }), () => t0),
+    ).rejects.toThrow("short_page");
     const empty = { ...usGame, productCount: 0, pages: 0, products: [] };
-    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": empty }), () => t0);
+    const outcome = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": empty }),
+      () => t0,
+    );
     expect(outcome).toMatchObject({ result: "unchanged", next: [] });
   });
 });
 
-it.each([200, 409])("finishes a retired 2Game shard delivery when the replacement responds %i", async (statusCode) => {
-  const { env: queued } = capturingEnv();
-  const old = twoGameShardEntry(us, "a".repeat(64), 34);
-  const current = twoGameShardEntry(us, twoGameShard.release, 34);
-  const at = twoGameShard.prices.release.generatedAt * 1000;
-  await env.DB.prepare(`INSERT INTO store_canary
-    (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('2game', ?1, ?1, 6, 6, ?1)`).bind(at).run();
-  const body: PriceListingMessage = { kind: "price.listing", store: "2game", region: "us", entry: old,
-    sweep: "full", sweepAt: at, first: false };
-  const ack = vi.fn(), retry = vi.fn();
-  const fetchEntry = vi.fn<EntryFetcher>()
-    .mockResolvedValueOnce(Response.json({ status: "stale", current: twoGameShard.release }, { status: 409 }))
-    .mockResolvedValueOnce(statusCode === 200
-      ? Response.json(twoGameShard)
-      : Response.json({ status: "stale", current: "b".repeat(64) }, { status: 409 }));
-  const batch = { messages: [{ body, ack, retry, attempts: 1 }] } as unknown as MessageBatch<unknown>;
-  await handleQueue(batch, queued, { fetcher: (url) => fetch(url), now: () => at, fetchEntry });
-  expect(fetchEntry.mock.calls.map(([entry]) => entry)).toEqual([old, current]);
-  expect(ack).toHaveBeenCalledOnce();
-  expect(retry).not.toHaveBeenCalled();
-  const prices = await count("SELECT COUNT(*) AS n FROM price_current WHERE store = '2game'");
-  if (statusCode === 200) expect(prices).toBeGreaterThan(0);
-  else expect(prices).toBe(0);
-});
+it.each([200, 409])(
+  "finishes a retired 2Game shard delivery when the replacement responds %i",
+  async (statusCode) => {
+    const { env: queued } = capturingEnv();
+    const old = twoGameShardEntry(us, "a".repeat(64), 34);
+    const current = twoGameShardEntry(us, twoGameShard.release, 34);
+    const at = twoGameShard.prices.release.generatedAt * 1000;
+    await env.DB.prepare(`INSERT INTO store_canary
+    (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('2game', ?1, ?1, 6, 6, ?1)`)
+      .bind(at)
+      .run();
+    const body: PriceListingMessage = {
+      kind: "price.listing",
+      store: "2game",
+      region: "us",
+      entry: old,
+      sweep: "full",
+      sweepAt: at,
+      first: false,
+    };
+    const ack = vi.fn(),
+      retry = vi.fn();
+    const fetchEntry = vi
+      .fn<EntryFetcher>()
+      .mockResolvedValueOnce(
+        Response.json({ status: "stale", current: twoGameShard.release }, { status: 409 }),
+      )
+      .mockResolvedValueOnce(
+        statusCode === 200
+          ? Response.json(twoGameShard)
+          : Response.json({ status: "stale", current: "b".repeat(64) }, { status: 409 }),
+      );
+    const batch = {
+      messages: [{ body, ack, retry, attempts: 1 }],
+    } as unknown as MessageBatch<unknown>;
+    await handleQueue(batch, queued, { fetcher: (url) => fetch(url), now: () => at, fetchEntry });
+    expect(fetchEntry.mock.calls.map(([entry]) => entry)).toEqual([old, current]);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    const prices = await count("SELECT COUNT(*) AS n FROM price_current WHERE store = '2game'");
+    if (statusCode === 200) expect(prices).toBeGreaterThan(0);
+    else expect(prices).toBe(0);
+  },
+);
 
 it("keeps a DreamGame sweep healthy when a previously priced page is past the new end", async () => {
   const message: PriceListingMessage = {
-    kind: "price.listing", store: "dreamgame", region: us.code, sweep: "full",
-    sweepAt: t0, first: false, entry: dreamgamePage(us, "full", 2),
+    kind: "price.listing",
+    store: "dreamgame",
+    region: us.code,
+    sweep: "full",
+    sweepAt: t0,
+    first: false,
+    entry: dreamgamePage(us, "full", 2),
   };
-  expect(await refreshListingEntry(env, dreamgameAdapter, message, respond({ "*": dreamgameGames }), () => t0)).toMatchObject({
+  expect(
+    await refreshListingEntry(
+      env,
+      dreamgameAdapter,
+      message,
+      respond({ "*": dreamgameGames }),
+      () => t0,
+    ),
+  ).toMatchObject({
     result: "written",
   });
   const shrunk = `<html><script>this.Model = ${JSON.stringify({
@@ -270,17 +444,37 @@ it("keeps a DreamGame sweep healthy when a previously priced page is past the ne
     PagingFilteringContext: { TotalItems: 24, TotalPages: 1, PageNumber: 2, PageSize: 24 },
   })};</script></html>`;
   const later = { ...message, sweepAt: t0 + HOUR_MS };
-  expect(await refreshListingEntry(env, dreamgameAdapter, later, respond({ "*": shrunk }), () => later.sweepAt)).toMatchObject({
-    result: "unchanged", changes: 0, next: [],
+  expect(
+    await refreshListingEntry(
+      env,
+      dreamgameAdapter,
+      later,
+      respond({ "*": shrunk }),
+      () => later.sweepAt,
+    ),
+  ).toMatchObject({
+    result: "unchanged",
+    changes: 0,
+    next: [],
   });
   expect(await count("SELECT COUNT(*) AS n FROM store_health WHERE store = 'dreamgame'")).toBe(0);
-  expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'dreamgame'").first("last_success_at")).toBe(later.sweepAt);
+  expect(
+    await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'dreamgame'").first(
+      "last_success_at",
+    ),
+  ).toBe(later.sweepAt);
 });
 
 describe("canary gate", () => {
   it("opens after 6 passing runs in a row and stays open", () => {
     let state = nextCanaryState(null, "gog", true, null, t0);
-    expect(state).toMatchObject({ streak_started_at: t0, streak_runs: 1, enabled_at: null, runs: 1, passes: 1 });
+    expect(state).toMatchObject({
+      streak_started_at: t0,
+      streak_runs: 1,
+      enabled_at: null,
+      runs: 1,
+      passes: 1,
+    });
     for (let run = 2; run < CANARY_GATE_RUNS; run += 1) {
       state = nextCanaryState(state, "gog", true, null, t0 + (run - 1) * HOUR_MS);
       expect(state).toMatchObject({ streak_runs: run, enabled_at: null });
@@ -289,12 +483,18 @@ describe("canary gate", () => {
     state = nextCanaryState(state, "gog", true, null, sixth);
     expect(state).toMatchObject({ streak_runs: 6, enabled_at: sixth });
     state = nextCanaryState(state, "gog", false, "boom", sixth + 6 * HOUR_MS);
-    expect(state).toMatchObject({ streak_started_at: null, streak_runs: 0, last_failure: "boom", enabled_at: sixth });
+    expect(state).toMatchObject({
+      streak_started_at: null,
+      streak_runs: 0,
+      last_failure: "boom",
+      enabled_at: sixth,
+    });
   });
 
   it("counts one pass per UTC hour, so a backlog draining in minutes cannot open the gate", () => {
     let state = nextCanaryState(null, "gog", true, null, t0);
-    for (let minute = 1; minute < 50; minute += 5) state = nextCanaryState(state, "gog", true, null, t0 + minute * 60_000);
+    for (let minute = 1; minute < 50; minute += 5)
+      state = nextCanaryState(state, "gog", true, null, t0 + minute * 60_000);
     expect(state).toMatchObject({ streak_runs: 1, passes: 11, enabled_at: null });
     state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS);
     expect(state.streak_runs).toBe(2);
@@ -304,28 +504,40 @@ describe("canary gate", () => {
     let state = nextCanaryState(null, "gog", true, null, t0 + 60_000, t0);
     state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS + 60_000, t0);
     expect(state).toMatchObject({ streak_runs: 1, passes: 2 });
-    // The next hour's 13:59 and 14:00 tickets finishing 14:10 and 14:20: both recorded, one counted for hour 14.
     state = nextCanaryState(state, "gog", true, null, t0 + 2 * HOUR_MS + 10 * 60_000, t0 + HOUR_MS);
-    state = nextCanaryState(state, "gog", true, null, t0 + 2 * HOUR_MS + 20 * 60_000, t0 + 2 * HOUR_MS);
+    state = nextCanaryState(
+      state,
+      "gog",
+      true,
+      null,
+      t0 + 2 * HOUR_MS + 20 * 60_000,
+      t0 + 2 * HOUR_MS,
+    );
     expect(state).toMatchObject({ streak_runs: 2, passes: 4, streak_started_at: t0 + 60_000 });
   });
 
   it("closes the gate when a failure from a slot the opening streak covered lands late", () => {
     let state = nextCanaryState(null, "gog", true, null, t0);
-    for (let run = 1; run < 6; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    for (let run = 1; run < 6; run += 1)
+      state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
     const openedAt = t0 + 5 * HOUR_MS;
     expect(state.enabled_at).toBe(openedAt);
-    expect(nextCanaryState(state, "gog", false, "late", openedAt + 60_000, openedAt - HOUR_MS).enabled_at).toBeNull();
-    // A failure scheduled after the gate opened keeps it open.
-    expect(nextCanaryState(state, "gog", false, "later", openedAt + 6 * HOUR_MS, openedAt + 6 * HOUR_MS).enabled_at).toBe(openedAt);
+    expect(
+      nextCanaryState(state, "gog", false, "late", openedAt + 60_000, openedAt - HOUR_MS)
+        .enabled_at,
+    ).toBeNull();
+    expect(
+      nextCanaryState(state, "gog", false, "later", openedAt + 6 * HOUR_MS, openedAt + 6 * HOUR_MS)
+        .enabled_at,
+    ).toBe(openedAt);
   });
 
   it("never counts a delayed pass scheduled at or before a failed slot", () => {
-    // 12:00 fails first; the delayed 11:00 pass lands after it.
     let state = nextCanaryState(null, "gog", false, "x", t0 + 60_000, t0);
     state = nextCanaryState(state, "gog", true, null, t0 + 2 * 60_000, t0 - HOUR_MS);
     expect(state).toMatchObject({ streak_started_at: null, streak_runs: 0, passes: 1 });
-    for (let run = 1; run <= 5; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    for (let run = 1; run <= 5; run += 1)
+      state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 5, enabled_at: null });
   });
 
@@ -337,35 +549,42 @@ describe("canary gate", () => {
     expect(state).toMatchObject({ streak_started_at: t0 + 3 * HOUR_MS, streak_runs: 1 });
     state = nextCanaryState(state, "gog", true, null, t0 + 4 * HOUR_MS);
     expect(state.streak_runs).toBe(2);
-    // While the gate is closed a missed (late or lost) hourly slot restarts the streak.
     state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS);
-    expect(state).toMatchObject({ streak_started_at: t0 + 6 * HOUR_MS, streak_runs: 1, enabled_at: null });
-    // Twelve hours without a run: the streak starts again.
+    expect(state).toMatchObject({
+      streak_started_at: t0 + 6 * HOUR_MS,
+      streak_runs: 1,
+      enabled_at: null,
+    });
     state = nextCanaryState(state, "gog", true, null, t0 + 18 * HOUR_MS);
-    expect(state).toMatchObject({ streak_started_at: t0 + 18 * HOUR_MS, streak_runs: 1, enabled_at: null });
+    expect(state).toMatchObject({
+      streak_started_at: t0 + 18 * HOUR_MS,
+      streak_runs: 1,
+      enabled_at: null,
+    });
   });
 
   it("does not open the gate over an unresolved slot, and an open gate tolerates its 6 h cadence", () => {
-    // Slots 0-4 pass; slot 6 passes before slot 5 resolves: no gate, the streak restarts at slot 6.
     let state = nextCanaryState(null, "gog", true, null, t0);
-    for (let run = 1; run < 5; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    for (let run = 1; run < 5; run += 1)
+      state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
     state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 1, enabled_at: null });
-    // The late slot-5 pass counts for nothing.
     state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS + 60_000, t0 + 5 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 1, enabled_at: null });
-    for (let run = 7; run <= 11; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    for (let run = 7; run <= 11; run += 1)
+      state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 6, enabled_at: t0 + 11 * HOUR_MS });
-    // Open: the 6 h canary keeps counting.
     state = nextCanaryState(state, "gog", true, null, t0 + 17 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 7, enabled_at: t0 + 11 * HOUR_MS });
   });
 });
 
-/** A trending page of `n` priced games plus GOG's matching batch price answer. */
 function canaryFixtures(n: number) {
   const template = usGame.products[0];
-  const products = Array.from({ length: n }, (_, index) => ({ ...structuredClone(template), id: String(1000 + index) }));
+  const products = Array.from({ length: n }, (_, index) => ({
+    ...structuredClone(template),
+    id: String(1000 + index),
+  }));
   const page = { ...usGame, products };
   const items = products.map((product) => ({
     _embedded: {
@@ -381,10 +600,28 @@ describe("runCanary (GOG)", () => {
     const { page, prices } = canaryFixtures(60);
     const calls: string[] = [];
     const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices }, calls);
-    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
-    expect(outcome).toMatchObject({ passed: true, failures: [], storeCalls: 2, productsChecked: 60, enabledAt: null });
-    expect(calls[1]).toMatch(/^https:\/\/api\.gog\.com\/products\/prices\?countryCode=US&ids=1000,1001,/);
-    expect(await env.DB.prepare("SELECT passes, streak_started_at FROM store_canary WHERE store = 'gog'").first()).toEqual({
+    const outcome = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 },
+      fetcher,
+      () => t0,
+    );
+    expect(outcome).toMatchObject({
+      passed: true,
+      failures: [],
+      storeCalls: 2,
+      productsChecked: 60,
+      enabledAt: null,
+    });
+    expect(calls[1]).toMatch(
+      /^https:\/\/api\.gog\.com\/products\/prices\?countryCode=US&ids=1000,1001,/,
+    );
+    expect(
+      await env.DB.prepare(
+        "SELECT passes, streak_started_at FROM store_canary WHERE store = 'gog'",
+      ).first(),
+    ).toEqual({
       passes: 1,
       streak_started_at: t0,
     });
@@ -394,7 +631,13 @@ describe("runCanary (GOG)", () => {
     const { page, prices } = canaryFixtures(60);
     prices._embedded.items[7]._embedded.prices[0].finalPrice = "199 USD";
     const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
-    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    const outcome = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 },
+      fetcher,
+      () => t0,
+    );
     expect(outcome.passed).toBe(false);
     expect(outcome.failures).toEqual(["1007: listing 999/249, price API 999/199"]);
   });
@@ -406,14 +649,35 @@ describe("runCanary (GOG)", () => {
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'gog'").run();
     for (let run = 0; run < 5; run += 1) {
       const scheduledAt = t0 + run * HOUR_MS;
-      await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt }, good, () => scheduledAt + 60_000);
+      await runCanary(
+        env,
+        gogAdapter,
+        { kind: "price.canary", store: "gog", scheduledAt },
+        good,
+        () => scheduledAt + 60_000,
+      );
     }
-    // Slot 7 passes before slot 6 resolves: it may not open the gate over the unresolved slot.
-    const seventh = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 6 * HOUR_MS }, good, () => t0 + 6 * HOUR_MS + 60_000);
+    const seventh = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 + 6 * HOUR_MS },
+      good,
+      () => t0 + 6 * HOUR_MS + 60_000,
+    );
     expect(seventh.enabledAt).toBeNull();
-    const sixth = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 5 * HOUR_MS }, bad, () => t0 + 6 * HOUR_MS + 120_000);
+    const sixth = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 + 5 * HOUR_MS },
+      bad,
+      () => t0 + 6 * HOUR_MS + 120_000,
+    );
     expect(sixth.passed).toBe(false);
-    expect(await env.DB.prepare("SELECT streak_runs, streak_started_at, enabled_at FROM store_canary WHERE store = 'gog'").first()).toEqual({
+    expect(
+      await env.DB.prepare(
+        "SELECT streak_runs, streak_started_at, enabled_at FROM store_canary WHERE store = 'gog'",
+      ).first(),
+    ).toEqual({
       streak_runs: 0,
       streak_started_at: null,
       enabled_at: null,
@@ -422,9 +686,17 @@ describe("runCanary (GOG)", () => {
 
   it("records a blocked canary as a store block", async () => {
     const fetcher = respond({ "*": new Response("busy", { status: 429 }) });
-    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    const outcome = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 },
+      fetcher,
+      () => t0,
+    );
     expect(outcome).toMatchObject({ passed: false, failures: ["http_429"] });
-    expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'gog'").first("state")).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT state FROM store_health WHERE store = 'gog'").first("state"),
+    ).toBe("blocked");
   });
 });
 
@@ -440,14 +712,17 @@ describe("dueListingMessages", () => {
 
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?1, 6, 6, ?1)",
-    ).bind(opens - 12 * HOUR_MS).run();
+    )
+      .bind(opens - 12 * HOUR_MS)
+      .run();
     const adapter: BatchAdapter = {
       ...steamAdapter,
       regions: [us],
       hotSweepEveryMs: HOUR_MS,
       hotListingPlan: () => [{ key: "steam:hot", url: "https://store.steampowered.com/search/" }],
     };
-    const kinds = async (now: number) => (await dueListingMessages(env, adapter, now)).messages.map((message) => message.kind);
+    const kinds = async (now: number) =>
+      (await dueListingMessages(env, adapter, now)).messages.map((message) => message.kind);
     expect(await kinds(opens - 6 * HOUR_MS)).toEqual(["price.canary", "price.listing"]);
     expect(await kinds(opens - HOUR_MS)).toEqual(["price.listing"]);
     expect(await kinds(opens)).toEqual(["price.canary", "price.listing"]);
@@ -460,9 +735,10 @@ describe("dueListingMessages", () => {
   });
 
   it("queues only the canary until the gate opens, then one sweep per region per period", async () => {
-    expect((await dueListingMessages(env, gogAdapter, t0)).messages).toEqual([{ kind: "price.canary", store: "gog", scheduledAt: t0 }]);
+    expect((await dueListingMessages(env, gogAdapter, t0)).messages).toEqual([
+      { kind: "price.canary", store: "gog", scheduledAt: t0 },
+    ]);
     expect((await dueListingMessages(env, gogAdapter, t0 + 30 * 60_000)).messages).toEqual([]);
-    // While the gate is closed the canary is due every hour.
     expect((await dueListingMessages(env, gogAdapter, t0 + HOUR_MS)).messages).toEqual([
       { kind: "price.canary", store: "gog", scheduledAt: t0 + HOUR_MS },
     ]);
@@ -473,16 +749,17 @@ describe("dueListingMessages", () => {
       .bind(t0 - DAY_MS, t0)
       .run();
     const due = await dueListingMessages(env, gogAdapter, t0 + 2 * HOUR_MS);
-    // The open gate's 6 h canary, then 6 regions × 3 partitions, first pages only.
-    expect(due.messages[0]).toEqual({ kind: "price.canary", store: "gog", scheduledAt: t0 + 2 * HOUR_MS });
+    expect(due.messages[0]).toEqual({
+      kind: "price.canary",
+      store: "gog",
+      scheduledAt: t0 + 2 * HOUR_MS,
+    });
     expect(due.messages.slice(1)).toHaveLength(18);
     expect(due.messages.slice(1).every((m) => m.kind === "price.listing" && m.first)).toBe(true);
-    // The next canary is a 6 h slot away.
     expect((await dueListingMessages(env, gogAdapter, t0 + 3 * HOUR_MS)).messages).toEqual([]);
   });
 });
 
-/** A store whose pages are `{ offers, total?, next? }` JSON, with classify and detail reads. */
 const fakeAdapter: ListingAdapter = {
   store: "fake",
   mode: "listing",
@@ -494,7 +771,8 @@ const fakeAdapter: ListingAdapter = {
   productUrl: (id) => `https://store.test/product/${id}`,
   sweepEveryMs: 6 * HOUR_MS,
   listingPlan: () => [{ key: "fake:us:1", url: "https://store.test/list?page=1" }],
-  classify: ({ status }) => (status === 418 ? "broken" : status === 302 ? "blocked" : status === 204 ? "empty" : "ok"),
+  classify: ({ status }) =>
+    status === 418 ? "broken" : status === 302 ? "blocked" : status === 204 ? "empty" : "ok",
   parseListing: (body) => JSON.parse(body),
   detailRequest: (id) => ({
     key: `fake:detail:${id}`,
@@ -515,39 +793,90 @@ const priced = (productId: string, finalMinor: number) => ({
 });
 
 function fakeMessage(): PriceListingMessage {
-  return { kind: "price.listing", store: "fake", region: "us", entry: fakeAdapter.listingPlan(us)[0], sweep: "full", sweepAt: t0, first: true };
+  return {
+    kind: "price.listing",
+    store: "fake",
+    region: "us",
+    entry: fakeAdapter.listingPlan(us)[0],
+    sweep: "full",
+    sweepAt: t0,
+    first: true,
+  };
 }
 
 function status(code: number, body = ""): EntryFetcher {
-  return async () => new Response(code === 204 ? null : body, { status: code, headers: code === 302 ? { Location: "/login" } : {} });
+  return async () =>
+    new Response(code === 204 ? null : body, {
+      status: code,
+      headers: code === 302 ? { Location: "/login" } : {},
+    });
 }
 
 describe("refreshListingEntry with classify and detail reads", () => {
   it("queues one detail read per detail key, and none for a detail this read already is or queues", async () => {
     // Every product of game "x" maps to the same detail page, as EA's editions and add-ons do.
-    const shared: ListingAdapter = { ...fakeAdapter, detailRequest: (id) => fakeAdapter.detailRequest!(id.slice(0, 1), us) };
-    const page = (next: unknown[] = []) => JSON.stringify({ rejected: [], offers: [priced("xa", 999), priced("xb", 999), priced("yc", 999)], next });
+    const shared: ListingAdapter = {
+      ...fakeAdapter,
+      detailRequest: (id) => fakeAdapter.detailRequest!(id.slice(0, 1), us),
+    };
+    const page = (next: unknown[] = []) =>
+      JSON.stringify({
+        rejected: [],
+        offers: [priced("xa", 999), priced("xb", 999), priced("yc", 999)],
+        next,
+      });
 
     const once = capturingEnv();
     await refreshListingEntry(once.env, shared, fakeMessage(), status(200, page()), () => t0);
-    expect(once.sent.map((message) => (message as { entry: { key: string } }).entry.key)).toEqual(["fake:detail:x", "fake:detail:y"]);
+    expect(once.sent.map((message) => (message as { entry: { key: string } }).entry.key)).toEqual([
+      "fake:detail:x",
+      "fake:detail:y",
+    ]);
 
     await env.DB.prepare("DELETE FROM price_current").run();
     const viaNext = capturingEnv();
     const nextDetail = shared.detailRequest!("x", us);
-    const asDetailPage: PriceListingMessage = { ...fakeMessage(), entry: shared.detailRequest!("y", us), first: false };
-    await refreshListingEntry(viaNext.env, shared, asDetailPage, status(200, page([nextDetail])), () => t0 + 1);
+    const asDetailPage: PriceListingMessage = {
+      ...fakeMessage(),
+      entry: shared.detailRequest!("y", us),
+      first: false,
+    };
+    await refreshListingEntry(
+      viaNext.env,
+      shared,
+      asDetailPage,
+      status(200, page([nextDetail])),
+      () => t0 + 1,
+    );
     expect(viaNext.sent).toEqual([{ ...asDetailPage, entry: nextDetail, first: false }]);
   });
 
   it("queues a detail read with its request options for every changed product, once per sweep", async () => {
     const { env: queued, sent } = capturingEnv();
     const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 1999)] });
-    const outcome = await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
+    const outcome = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, page),
+      () => t0,
+    );
     expect(outcome).toMatchObject({ result: "written", changes: 2 });
     expect(sent).toEqual([
-      { kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("a", us), sweepAt: t0 },
-      { kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("b", us), sweepAt: t0 },
+      {
+        kind: "price.detail",
+        store: "fake",
+        region: "us",
+        entry: fakeAdapter.detailRequest!("a", us),
+        sweepAt: t0,
+      },
+      {
+        kind: "price.detail",
+        store: "fake",
+        region: "us",
+        entry: fakeAdapter.detailRequest!("b", us),
+        sweepAt: t0,
+      },
     ]);
 
     const seen: unknown[] = [];
@@ -557,15 +886,25 @@ describe("refreshListingEntry with classify and detail reads", () => {
       sent[0] as never,
       async (entry) => {
         seen.push(entry.init);
-        return new Response(JSON.stringify({ rejected: [], offers: [{ ...priced("a", 999), saleEndsAt: t0 + DAY_MS }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            rejected: [],
+            offers: [{ ...priced("a", 999), saleEndsAt: t0 + DAY_MS }],
+          }),
+          { status: 200 },
+        );
       },
       () => t0 + 1,
     );
-    expect(seen).toEqual([{ method: "POST", headers: { "x-locale": "en-US" }, body: '{"id":"a"}' }]);
+    expect(seen).toEqual([
+      { method: "POST", headers: { "x-locale": "en-US" }, body: '{"id":"a"}' },
+    ]);
     expect(detail).toMatchObject({ result: "written", changes: 1, next: [], details: [] });
-    expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'fake' AND product_id = 'a'").first("sale_ends_at")).toBe(
-      t0 + DAY_MS,
-    );
+    expect(
+      await env.DB.prepare(
+        "SELECT sale_ends_at FROM price_current WHERE store = 'fake' AND product_id = 'a'",
+      ).first("sale_ends_at"),
+    ).toBe(t0 + DAY_MS);
   });
 
   it("reads the adapter's detailIds even when unchanged, only for products on the page", async () => {
@@ -573,44 +912,96 @@ describe("refreshListingEntry with classify and detail reads", () => {
     const page = JSON.stringify({ rejected: [], offers: [priced("c", 999), priced("d", 1999)] });
     await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
     sent.length = 0;
-    const again = JSON.stringify({ rejected: [], offers: [priced("c", 999), priced("d", 1999)], detailIds: ["c", "zz"] });
+    const again = JSON.stringify({
+      rejected: [],
+      offers: [priced("c", 999), priced("d", 1999)],
+      detailIds: ["c", "zz"],
+    });
     const later = { ...fakeMessage(), sweepAt: t0 + DAY_MS };
-    const outcome = await refreshListingEntry(queued, fakeAdapter, later, status(200, again), () => t0 + DAY_MS);
+    const outcome = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      later,
+      status(200, again),
+      () => t0 + DAY_MS,
+    );
     expect(outcome).toMatchObject({ result: "unchanged", changes: 0 });
-    expect(sent).toEqual([{ kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("c", us), sweepAt: t0 + DAY_MS }]);
+    expect(sent).toEqual([
+      {
+        kind: "price.detail",
+        store: "fake",
+        region: "us",
+        entry: fakeAdapter.detailRequest!("c", us),
+        sweepAt: t0 + DAY_MS,
+      },
+    ]);
   });
 
   it("treats a block page too large to read as a block", async () => {
     const { env: queued } = capturingEnv();
     const huge = "x".repeat(MAX_BODY_BYTES + 1);
-    const outcome = await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(403, huge), () => t0 + 2 * DAY_MS);
+    const outcome = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      fakeMessage(),
+      status(403, huge),
+      () => t0 + 2 * DAY_MS,
+    );
     expect(outcome.result).toBe("blocked");
   });
 
   it("reads bodies up to the adapter's own limit", async () => {
     const { env: queued } = capturingEnv();
-    const page = JSON.stringify({ rejected: [], offers: [priced("big", 999)] }) + " ".repeat(MAX_BODY_BYTES);
-    await expect(refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 3 * DAY_MS)).rejects.toThrow("body_too_large");
+    const page =
+      JSON.stringify({ rejected: [], offers: [priced("big", 999)] }) + " ".repeat(MAX_BODY_BYTES);
+    await expect(
+      refreshListingEntry(
+        queued,
+        fakeAdapter,
+        fakeMessage(),
+        status(200, page),
+        () => t0 + 3 * DAY_MS,
+      ),
+    ).rejects.toThrow("body_too_large");
     const feedAdapter = { ...fakeAdapter, maxBodyBytes: 2 * MAX_BODY_BYTES };
-    const read = await refreshListingEntry(queued, feedAdapter, fakeMessage(), status(200, page), () => t0 + 3 * DAY_MS + 1);
+    const read = await refreshListingEntry(
+      queued,
+      feedAdapter,
+      fakeMessage(),
+      status(200, page),
+      () => t0 + 3 * DAY_MS + 1,
+    );
     expect(read).toMatchObject({ result: "written", changes: 1 });
   });
 
   it("backs off on blocked, alerts without back-off on broken, and accepts empty", async () => {
     const { env: queued } = capturingEnv();
-    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(418, "{}"), () => t0)).result).toBe("broken");
+    expect(
+      (await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(418, "{}"), () => t0))
+        .result,
+    ).toBe("broken");
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
     expect(
-      await env.DB.prepare("SELECT last_error FROM price_check WHERE store = 'fake' AND check_key = 'fake:us:1'").first("last_error"),
+      await env.DB.prepare(
+        "SELECT last_error FROM price_check WHERE store = 'fake' AND check_key = 'fake:us:1'",
+      ).first("last_error"),
     ).toBe("broken_418");
 
-    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(204), () => t0 + 1)).result).toBe("unchanged");
+    expect(
+      (await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(204), () => t0 + 1))
+        .result,
+    ).toBe("unchanged");
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
 
-    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(302), () => t0 + 2)).result).toBe("blocked");
-    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe(
-      "login_redirect",
-    );
+    expect(
+      (await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(302), () => t0 + 2))
+        .result,
+    ).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("login_redirect");
   });
 
   it.each([
@@ -619,25 +1010,53 @@ describe("refreshListingEntry with classify and detail reads", () => {
     [503, "", undefined, "classified_blocked_503"],
     [200, "<html><title>Just a moment...</title></html>", undefined, "challenge_cloudflare"],
     [200, "<html><h1>Access Denied</h1></html>", undefined, "challenge_access_denied"],
-    [200, '<html><iframe src="https://geo.captcha-delivery.com/captcha/"></iframe></html>', undefined, "challenge_datadome"],
+    [
+      200,
+      '<html><iframe src="https://geo.captcha-delivery.com/captcha/"></iframe></html>',
+      undefined,
+      "challenge_datadome",
+    ],
     [200, '<html><div id="px-captcha"></div></html>', undefined, "challenge_perimeterx"],
     [302, "", "/account/sign-in?return=%2Fdeals", "login_redirect"],
-  ] as const)("backs off on HTTP %i with body %s and location %s", async (code, body, location, signal) => {
-    const fetcher = vi.fn<EntryFetcher>().mockImplementation(async () => new Response(body, {
-      status: code,
-      headers: location === undefined ? {} : { Location: location },
-    }));
-    const warn = vi.spyOn(console, "warn");
-    try {
-      expect(await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0)).toMatchObject({ result: "blocked", changes: 0 });
-      expect(await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0 + 1)).toMatchObject({ result: "skipped_backoff" });
-      expect(fetcher).toHaveBeenCalledTimes(1);
-      expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe(signal);
-      expect(warn.mock.calls).toEqual([[expect.objectContaining({ event: "store_blocked", store: "fake", step: "direct", signal })]]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
+  ] as const)(
+    "backs off on HTTP %i with body %s and location %s",
+    async (code, body, location, signal) => {
+      const fetcher = vi.fn<EntryFetcher>().mockImplementation(
+        async () =>
+          new Response(body, {
+            status: code,
+            headers: location === undefined ? {} : { Location: location },
+          }),
+      );
+      const warn = vi.spyOn(console, "warn");
+      try {
+        expect(
+          await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0),
+        ).toMatchObject({ result: "blocked", changes: 0 });
+        expect(
+          await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0 + 1),
+        ).toMatchObject({ result: "skipped_backoff" });
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(
+          await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+            "last_signal",
+          ),
+        ).toBe(signal);
+        expect(warn.mock.calls).toEqual([
+          [
+            expect.objectContaining({
+              event: "store_blocked",
+              store: "fake",
+              step: "direct",
+              signal,
+            }),
+          ],
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("blocks an unexplained empty parse of a previously priced page", async () => {
     const { env: queued } = capturingEnv();
@@ -646,21 +1065,49 @@ describe("refreshListingEntry with classify and detail reads", () => {
     await refreshListingEntry(queued, fakeAdapter, message, status(200, page), () => t0);
 
     const empty = { rejected: [], offers: [] };
-    const explicit = await refreshListingEntry(queued, fakeAdapter, message, status(200, JSON.stringify({ ...empty, total: 0 })), () => t0 + 1);
+    const explicit = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      message,
+      status(200, JSON.stringify({ ...empty, total: 0 })),
+      () => t0 + 1,
+    );
     expect(explicit.result).toBe("unchanged");
     await refreshListingEntry(queued, fakeAdapter, message, status(200, page), () => t0 + 2);
 
-    const unexplained = await refreshListingEntry(queued, fakeAdapter, message, status(200, JSON.stringify(empty)), () => t0 + 3);
+    const unexplained = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      message,
+      status(200, JSON.stringify(empty)),
+      () => t0 + 3,
+    );
     expect(unexplained.result).toBe("blocked");
-    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe("empty_previously_priced_page");
-    expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'fake'").first("last_success_at")).toBe(t0 + 2);
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("empty_previously_priced_page");
+    expect(
+      await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'fake'").first(
+        "last_success_at",
+      ),
+    ).toBe(t0 + 2);
   });
 
   it("queues `next` pages found while reading a page", async () => {
     const { env: queued, sent } = capturingEnv();
-    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999)], next: [{ key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" }] });
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [priced("a", 999)],
+      next: [{ key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" }],
+    });
     await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
-    expect(sent).toContainEqual({ ...fakeMessage(), entry: { key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" }, first: false });
+    expect(sent).toContainEqual({
+      ...fakeMessage(),
+      entry: { key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" },
+      first: false,
+    });
   });
 });
 
@@ -675,15 +1122,32 @@ describe("follow-up dispatch", () => {
       },
     };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
-    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 1999)], next: [{ key: "fake:us:2", url: "https://store.test/list?page=2" }] });
-    await expect(refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0)).rejects.toThrow("queue unavailable");
-    // The prices committed; the redelivered read sees them unchanged but still sends the stored work.
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [priced("a", 999), priced("b", 1999)],
+      next: [{ key: "fake:us:2", url: "https://store.test/list?page=2" }],
+    });
+    await expect(
+      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0),
+    ).rejects.toThrow("queue unavailable");
     fail = false;
-    const retry = await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 60_000);
+    const retry = await refreshListingEntry(
+      flaky,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, page),
+      () => t0 + 60_000,
+    );
     expect(retry).toMatchObject({ result: "unchanged", next: [{ key: "fake:us:2" }] });
     expect(retry.details).toHaveLength(2);
     expect(sent.map((m) => m.kind)).toEqual(["price.listing", "price.detail", "price.detail"]);
-    const again = await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 120_000);
+    const again = await refreshListingEntry(
+      flaky,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, page),
+      () => t0 + 120_000,
+    );
     expect(again).toMatchObject({ next: [], details: [] });
     expect(sent).toHaveLength(3);
   });
@@ -692,21 +1156,38 @@ describe("follow-up dispatch", () => {
 describe("store slugs", () => {
   it("records slugs from listing reads, follows a rename, and builds GOG links from valid ones", async () => {
     const { env: queued } = capturingEnv();
-    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": gamePage1 }),
+      () => t0,
+    );
     const slugOf = () =>
-      env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first<string>("slug");
+      env.DB.prepare(
+        "SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'",
+      ).first<string>("slug");
     expect(await slugOf()).toBe("heroes_of_might_and_magic_3_complete_edition");
     const renamed = structuredClone(gamePage1);
     renamed.products[0].slug = "heroes_3_complete";
-    await refreshListingEntry(queued, gogAdapter, firstPage(t0 + HOUR_MS), respond({ "*": renamed }), () => t0 + HOUR_MS);
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(t0 + HOUR_MS),
+      respond({ "*": renamed }),
+      () => t0 + HOUR_MS,
+    );
     expect(await slugOf()).toBe("heroes_3_complete");
-    expect(gogAdapter.productUrl("1207658787", "us", "heroes_3_complete")).toBe("https://www.gog.com/en/game/heroes_3_complete");
+    expect(gogAdapter.productUrl("1207658787", "us", "heroes_3_complete")).toBe(
+      "https://www.gog.com/en/game/heroes_3_complete",
+    );
     expect(gogAdapter.productUrl("1207658787", "us", null)).toBe("https://www.gog.com/en/games");
-    expect(gogAdapter.productUrl("1207658787", "us", "../../account")).toBe("https://www.gog.com/en/games");
+    expect(gogAdapter.productUrl("1207658787", "us", "../../account")).toBe(
+      "https://www.gog.com/en/games",
+    );
   });
 });
 
-/** A batch store (prices by id lists) that also has HOT listing hooks and a canary, like Xbox. */
 const batchWithHot: BatchAdapter = {
   store: "fakebatch",
   mode: "batch",
@@ -738,21 +1219,70 @@ describe("HOT and canary hooks on a batch store", () => {
       .run();
     expect(await canaryGateOpen(env.DB, batchWithHot)).toBe(true);
     const work = await dueListingWork(env, batchWithHot, t0 + HOUR_MS);
-    expect(work.pages).toEqual([{ sweep: "hot", region: "us", entry: batchWithHot.hotListingPlan!(us)[0] }]);
+    expect(work.pages).toEqual([
+      { sweep: "hot", region: "us", entry: batchWithHot.hotListingPlan!(us)[0] },
+    ]);
 
     const { env: queued } = capturingEnv();
-    const message: PriceListingMessage = { kind: "price.listing", store: "fakebatch", region: "us", entry: work.pages[0].entry, sweep: "hot", sweepAt: t0, first: true };
-    const page = JSON.stringify({ rejected: [], offers: [{ productId: "abc", status: "priced", currency: "USD", initialMinor: 2000, finalMinor: 1000, discountPercent: 50, saleEndsAt: t0 + DAY_MS }] });
-    const outcome = await refreshListingEntry(queued, batchWithHot, message, async () => new Response(page, { status: 200 }), () => t0);
+    const message: PriceListingMessage = {
+      kind: "price.listing",
+      store: "fakebatch",
+      region: "us",
+      entry: work.pages[0].entry,
+      sweep: "hot",
+      sweepAt: t0,
+      first: true,
+    };
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [
+        {
+          productId: "abc",
+          status: "priced",
+          currency: "USD",
+          initialMinor: 2000,
+          finalMinor: 1000,
+          discountPercent: 50,
+          saleEndsAt: t0 + DAY_MS,
+        },
+      ],
+    });
+    const outcome = await refreshListingEntry(
+      queued,
+      batchWithHot,
+      message,
+      async () => new Response(page, { status: 200 }),
+      () => t0,
+    );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'fakebatch' AND product_id = 'abc'").first("sale_ends_at")).toBe(t0 + DAY_MS);
+    expect(
+      await env.DB.prepare(
+        "SELECT sale_ends_at FROM price_current WHERE store = 'fakebatch' AND product_id = 'abc'",
+      ).first("sale_ends_at"),
+    ).toBe(t0 + DAY_MS);
   });
 
   it("refuses a full-sweep page for a batch store that has no listing parser", async () => {
     const { env: queued } = capturingEnv();
-    const message: PriceListingMessage = { kind: "price.listing", store: "fakebatch", region: "us", entry: { key: "x", url: "https://batch.test/x" }, sweep: "full", sweepAt: t0, first: true };
+    const message: PriceListingMessage = {
+      kind: "price.listing",
+      store: "fakebatch",
+      region: "us",
+      entry: { key: "x", url: "https://batch.test/x" },
+      sweep: "full",
+      sweepAt: t0,
+      first: true,
+    };
     const noHot: BatchAdapter = { ...batchWithHot, parseHotListing: undefined };
-    await expect(refreshListingEntry(queued, noHot, message, async () => new Response("{}"), () => t0)).rejects.toThrow(/no parser/);
+    await expect(
+      refreshListingEntry(
+        queued,
+        noHot,
+        message,
+        async () => new Response("{}"),
+        () => t0,
+      ),
+    ).rejects.toThrow(/no parser/);
   });
 });
 
@@ -766,12 +1296,23 @@ describe("canary slots and scheduler leases", () => {
     expect((await runCanary(env, gogAdapter, message, fetcher, () => t0)).passed).toBe(true);
     const duplicate = await runCanary(env, gogAdapter, message, fetcher, () => t0 + 60_000);
     expect(duplicate).toMatchObject({ passed: false, failures: ["duplicate_slot"], storeCalls: 0 });
-    expect(await env.DB.prepare("SELECT runs, passes FROM store_canary WHERE store = 'gog'").first()).toEqual({ runs: 1, passes: 1 });
+    expect(
+      await env.DB.prepare("SELECT runs, passes FROM store_canary WHERE store = 'gog'").first(),
+    ).toEqual({ runs: 1, passes: 1 });
   });
 
   it("frees the canary lease when the scheduler cannot send, so the next tick retries", async () => {
-    const broken = { ...env, REFRESH_QUEUE: { sendBatch: async () => { throw new Error("queue down"); } } as unknown as Queue };
-    await expect(runScheduler(broken, t0)).rejects.toThrow(/^price scheduling failed for: .*\bgog\b/);
+    const broken = {
+      ...env,
+      REFRESH_QUEUE: {
+        sendBatch: async () => {
+          throw new Error("queue down");
+        },
+      } as unknown as Queue,
+    };
+    await expect(runScheduler(broken, t0)).rejects.toThrow(
+      /^price scheduling failed for: .*\bgog\b/,
+    );
     expect((await dueListingWork(env, gogAdapter, t0 + HOUR_MS)).canary).toBe(true);
   });
 });
@@ -781,7 +1322,11 @@ describe("canary timing", () => {
     const { page, prices } = canaryFixtures(60);
     const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
     for (let slot = 0; slot < 5; slot += 1) {
-      const message = { kind: "price.canary" as const, store: "gog", scheduledAt: t0 + slot * 6 * HOUR_MS };
+      const message = {
+        kind: "price.canary" as const,
+        store: "gog",
+        scheduledAt: t0 + slot * 6 * HOUR_MS,
+      };
       const outcome = await runCanary(env, gogAdapter, message, fetcher, () => t0 + 31 * HOUR_MS);
       expect(outcome.failures).toEqual(["stale_slot"]);
     }
@@ -804,8 +1349,12 @@ describe("canary timing", () => {
       },
     });
     const message = { kind: "price.canary" as const, store: "gog", scheduledAt: t0 };
-    await expect(runCanary({ ...env, DB: failingDb }, gogAdapter, message, fetcher, () => t0)).rejects.toThrow("D1 unavailable");
-    expect((await runCanary(env, gogAdapter, message, fetcher, () => t0 + 60_000)).passed).toBe(true);
+    await expect(
+      runCanary({ ...env, DB: failingDb }, gogAdapter, message, fetcher, () => t0),
+    ).rejects.toThrow("D1 unavailable");
+    expect((await runCanary(env, gogAdapter, message, fetcher, () => t0 + 60_000)).passed).toBe(
+      true,
+    );
   });
 });
 
@@ -814,14 +1363,24 @@ describe("GOG page integrity", () => {
     const { env: queued } = capturingEnv();
     const padded = structuredClone(gamePage1);
     padded.products[99] = padded.products[0];
-    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": padded }), () => t0)).rejects.toThrow("short_page");
+    await expect(
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": padded }), () => t0),
+    ).rejects.toThrow("short_page");
   });
 
   it("ignores price API records whose fields are not plain values", async () => {
     const { page, prices } = canaryFixtures(60);
-    (prices._embedded.items[3]._embedded.prices[0] as { finalPrice: unknown }).finalPrice = ["249 USD"];
+    (prices._embedded.items[3]._embedded.prices[0] as { finalPrice: unknown }).finalPrice = [
+      "249 USD",
+    ];
     const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
-    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    const outcome = await runCanary(
+      env,
+      gogAdapter,
+      { kind: "price.canary", store: "gog", scheduledAt: t0 },
+      fetcher,
+      () => t0,
+    );
     expect(outcome.failures).toEqual(["1003: missing from the price API"]);
   });
 });
@@ -831,21 +1390,52 @@ describe("round-3 follow-ups", () => {
     const { env: queued } = capturingEnv();
     const renamed = structuredClone(gamePage1);
     renamed.products[0].slug = "heroes_3_complete";
-    await refreshListingEntry(queued, gogAdapter, firstPage(t0 + HOUR_MS), respond({ "*": renamed }), () => t0 + HOUR_MS);
-    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
-    const slug = await env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first("slug");
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(t0 + HOUR_MS),
+      respond({ "*": renamed }),
+      () => t0 + HOUR_MS,
+    );
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": gamePage1 }),
+      () => t0,
+    );
+    const slug = await env.DB.prepare(
+      "SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'",
+    ).first("slug");
     expect(slug).toBe("heroes_3_complete");
   });
 
   it("reads product details again when a listing clears a stored sale end", async () => {
     const { env: queued, sent } = capturingEnv();
     const onSale = { ...priced("a", 999), saleEndsAt: t0 + DAY_MS };
-    await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, JSON.stringify({ rejected: [], offers: [onSale] })), () => t0);
+    await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, JSON.stringify({ rejected: [], offers: [onSale] })),
+      () => t0,
+    );
     sent.length = 0;
     const cleared = { ...priced("a", 999), saleEndsAt: null };
     const later = { ...fakeMessage(), sweepAt: t0 + HOUR_MS };
-    await refreshListingEntry(queued, fakeAdapter, later, status(200, JSON.stringify({ rejected: [], offers: [cleared] })), () => t0 + HOUR_MS);
-    expect(sent).toEqual([expect.objectContaining({ kind: "price.detail", entry: expect.objectContaining({ key: "fake:detail:a" }) })]);
+    await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      later,
+      status(200, JSON.stringify({ rejected: [], offers: [cleared] })),
+      () => t0 + HOUR_MS,
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        kind: "price.detail",
+        entry: expect.objectContaining({ key: "fake:detail:a" }),
+      }),
+    ]);
   });
 
   it("merges a failed read's follow-ups with its retry's instead of keeping only the first", async () => {
@@ -859,10 +1449,18 @@ describe("round-3 follow-ups", () => {
     };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     const first = JSON.stringify({ rejected: [], offers: [priced("a", 999)] });
-    await expect(refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, first), () => t0)).rejects.toThrow("queue unavailable");
+    await expect(
+      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, first), () => t0),
+    ).rejects.toThrow("queue unavailable");
     fail = false;
     const second = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 500)] });
-    await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, second), () => t0 + 60_000);
+    await refreshListingEntry(
+      flaky,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, second),
+      () => t0 + 60_000,
+    );
     expect(sent.map((m) => m.entry.key).sort()).toEqual(["fake:detail:a", "fake:detail:b"]);
   });
 });
@@ -871,7 +1469,12 @@ describe("PSN detail follow-ups", () => {
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
     const sent: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[] = [];
     const wake = vi.fn(async () => {});
-    const queue = { send: wake, sendBatch: async (batch: typeof sent) => { sent.push(...batch); } };
+    const queue = {
+      send: wake,
+      sendBatch: async (batch: typeof sent) => {
+        sent.push(...batch);
+      },
+    };
     const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     const psn = { ...fakeAdapter, store: "psn" };
     const next = { key: "fake:us:2", url: "https://store.test/list?page=2" };
@@ -892,9 +1495,14 @@ describe("PSN detail follow-ups", () => {
       () => t0,
     );
 
-    expect(sent.map((item) => item.body)).toEqual([expect.objectContaining({ kind: "price.listing", entry: next })]);
+    expect(sent.map((item) => item.body)).toEqual([
+      expect.objectContaining({ kind: "price.listing", entry: next }),
+    ]);
     expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
-    const first = await Promise.all([dispatchListings(runtime, t0 + 60_000), dispatchListings(runtime, t0 + 60_000)]);
+    const first = await Promise.all([
+      dispatchListings(runtime, t0 + 60_000),
+      dispatchListings(runtime, t0 + 60_000),
+    ]);
     expect(first.map(({ sent }) => sent).sort((a, b) => a - b)).toEqual([0, 24]);
     expect(await dispatchListings(runtime, t0 + 119_999)).toEqual({ sent: 0 });
     for (let minute = 2; minute <= 10; minute += 1) {
@@ -921,18 +1529,25 @@ describe("PSN detail follow-ups", () => {
     wake.mockClear();
     await wakeListingDispatch(runtime, t0 + HOUR_MS);
     expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
-    expect(await dispatchListings(runtime, t0 + HOUR_MS + 60_000)).toEqual({ sent: 1, waitedMs: HOUR_MS + 60_000 });
+    expect(await dispatchListings(runtime, t0 + HOUR_MS + 60_000)).toEqual({
+      sent: 1,
+      waitedMs: HOUR_MS + 60_000,
+    });
     expect(sendBatch.mock.calls[0]).toEqual(sendBatch.mock.calls[1]);
   });
 
   it("sends each changed product's detail read once, however often the page lists it", async () => {
     const { env: queued, sent } = capturingEnv();
-    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("a", 999), priced("b", 1999)] });
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [priced("a", 999), priced("a", 999), priced("b", 1999)],
+    });
     await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
-    expect((sent as { kind: string; entry: { key: string } }[]).filter((m) => m.kind === "price.detail").map((m) => m.entry.key)).toEqual([
-      "fake:detail:a",
-      "fake:detail:b",
-    ]);
+    expect(
+      (sent as { kind: string; entry: { key: string } }[])
+        .filter((m) => m.kind === "price.detail")
+        .map((m) => m.entry.key),
+    ).toEqual(["fake:detail:a", "fake:detail:b"]);
   });
 
   it("keeps a page's detail reads within one page's budget across a failed send and its retry", async () => {
@@ -945,9 +1560,16 @@ describe("PSN detail follow-ups", () => {
       },
     };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
-    const offers = (from: number) => Array.from({ length: 600 }, (_, i) => priced(`p${from + i}`, 999));
+    const offers = (from: number) =>
+      Array.from({ length: 600 }, (_, i) => priced(`p${from + i}`, 999));
     await expect(
-      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, JSON.stringify({ rejected: [], offers: offers(0) })), () => t0),
+      refreshListingEntry(
+        flaky,
+        fakeAdapter,
+        fakeMessage(),
+        status(200, JSON.stringify({ rejected: [], offers: offers(0) })),
+        () => t0,
+      ),
     ).rejects.toThrow("queue unavailable");
     fail = false;
     const retry = await refreshListingEntry(
@@ -969,7 +1591,9 @@ describe("PSN detail follow-ups", () => {
       .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
       .run();
     const check = (key: string, at: number) =>
-      env.DB.prepare("INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('psn', 'us', ?1, ?2, ?2)")
+      env.DB.prepare(
+        "INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('psn', 'us', ?1, ?2, ?2)",
+      )
         .bind(key, at)
         .run();
     await check("psn:product:us:UP0000-CUSA00000_00-TESTGAME00000001", t0 - 2 * DAY_MS);
@@ -977,7 +1601,9 @@ describe("PSN detail follow-ups", () => {
     const psn = (await runScheduler(queued, t0)).find((s) => s.store === "psn")!;
     expect(psn.staleRegions).toEqual([]);
     await check("psn:grid:us:ps5:0", t0 - 2 * DAY_MS);
-    expect((await runScheduler(queued, t0 + 1)).find((s) => s.store === "psn")!.staleRegions).toEqual(["us"]);
+    expect(
+      (await runScheduler(queued, t0 + 1)).find((s) => s.store === "psn")!.staleRegions,
+    ).toEqual(["us"]);
   });
 });
 
@@ -988,14 +1614,21 @@ describe("queued sweep pages", () => {
   ])("$scenario and observes a new block before reading again", async ({ expiredBackoff }) => {
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('psn', ?1, ?1, ?1, 6, 6, 6, ?1)",
-    ).bind(t0).run();
+    )
+      .bind(t0)
+      .run();
     if (expiredBackoff) {
       await env.DB.prepare(
         "INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at) VALUES ('psn', 'blocked', 2, ?1, ?2)",
-      ).bind(t0 - 1, t0 - HOUR_MS).run();
+      )
+        .bind(t0 - 1, t0 - HOUR_MS)
+        .run();
     }
     const body: PriceDetailMessage = {
-      kind: "price.detail", store: "psn", region: "us", sweepAt: t0,
+      kind: "price.detail",
+      store: "psn",
+      region: "us",
+      sweepAt: t0,
       entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
     };
     const writeStarted = Promise.withResolvers<void>();
@@ -1017,7 +1650,12 @@ describe("queued sweep pages", () => {
       {
         queue: "test",
         messages: ["success", "block", "backoff"].map((id) => ({
-          id, body, attempts: 1, timestamp: new Date(t0), ack: () => acked.push(id), retry: () => retried.push(id),
+          id,
+          body,
+          attempts: 1,
+          timestamp: new Date(t0),
+          ack: () => acked.push(id),
+          retry: () => retried.push(id),
         })),
       } as unknown as MessageBatch<unknown>,
       { ...env, DATA: data },
@@ -1042,8 +1680,12 @@ describe("queued sweep pages", () => {
     expect(reads).toBe(2);
     expect(acked.sort()).toEqual(["backoff", "block", "success"]);
     expect(retried).toEqual([]);
-    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'psn'")).toBe(1);
-    expect(await count("SELECT consecutive_blocks AS n FROM store_health WHERE store = 'psn'")).toBe(1);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'psn'")).toBe(
+      1,
+    );
+    expect(
+      await count("SELECT consecutive_blocks AS n FROM store_health WHERE store = 'psn'"),
+    ).toBe(1);
   });
 
   it("are dropped without a store read once the gate has closed", async () => {
@@ -1051,17 +1693,36 @@ describe("queued sweep pages", () => {
     const reads: string[] = [];
     const acked: string[] = [];
     const page: PriceListingMessage = {
-      kind: "price.listing", store: "gog", region: "us", entry: { key: "gog:us:game:1", url: "https://catalog.gog.com/v1/catalog?page=1" }, sweep: "full", sweepAt: t0, first: true,
+      kind: "price.listing",
+      store: "gog",
+      region: "us",
+      entry: { key: "gog:us:game:1", url: "https://catalog.gog.com/v1/catalog?page=1" },
+      sweep: "full",
+      sweepAt: t0,
+      first: true,
     };
     await handleQueue(
       {
         queue: "test",
-        messages: [{ id: "p", body: page, attempts: 1, timestamp: new Date(), ack: () => acked.push("p"), retry: () => undefined }],
+        messages: [
+          {
+            id: "p",
+            body: page,
+            attempts: 1,
+            timestamp: new Date(),
+            ack: () => acked.push("p"),
+            retry: () => undefined,
+          },
+        ],
         ackAll: () => undefined,
         retryAll: () => undefined,
       } as unknown as MessageBatch<unknown>,
       env,
-      { fetcher: async () => new Response(), now: () => t0, fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")) },
+      {
+        fetcher: async () => new Response(),
+        now: () => t0,
+        fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")),
+      },
     );
     expect(acked).toEqual(["p"]);
     expect(reads).toEqual([]);
@@ -1070,31 +1731,52 @@ describe("queued sweep pages", () => {
 
 describe("ship gate, round 2 of #77", () => {
   it("restarts a back-filled 6 h streak instead of opening it with two hourly passes", () => {
-    // Migration 0016 credits passes at hours 0, 6, 12 and 18 as 4 runs.
     const backfilled = {
-      store: "gog", streak_started_at: t0, last_run_at: t0 + 18 * HOUR_MS, last_pass_at: t0 + 18 * HOUR_MS, last_failure: null,
-      runs: 4, passes: 4, streak_runs: 4, streak_slot: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS), streak_hour: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS),
-      failed_slot: null, enabled_at: null,
+      store: "gog",
+      streak_started_at: t0,
+      last_run_at: t0 + 18 * HOUR_MS,
+      last_pass_at: t0 + 18 * HOUR_MS,
+      last_failure: null,
+      runs: 4,
+      passes: 4,
+      streak_runs: 4,
+      streak_slot: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS),
+      streak_hour: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS),
+      failed_slot: null,
+      enabled_at: null,
     };
     let state = nextCanaryState(backfilled, "gog", true, null, t0 + 19 * HOUR_MS);
-    expect(state).toMatchObject({ streak_runs: 1, streak_started_at: t0 + 19 * HOUR_MS, enabled_at: null });
+    expect(state).toMatchObject({
+      streak_runs: 1,
+      streak_started_at: t0 + 19 * HOUR_MS,
+      enabled_at: null,
+    });
     state = nextCanaryState(state, "gog", true, null, t0 + 20 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
   });
 
   it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
     const { env: queued } = capturingEnv();
-    // The gate is closed (no canary row): the guarded write aborts the whole transaction.
     await expect(
-      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true }),
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, {
+        requireOpenGate: true,
+      }),
     ).rejects.toThrow(/canary_gate_closed/);
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
     expect(await count("SELECT COUNT(*) AS n FROM price_check WHERE store = 'gog'")).toBe(0);
-    // Open: the same read commits.
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('gog', ?1, ?1, ?1, 6, 6, 6, ?1)",
-    ).bind(t0).run();
-    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true });
+    )
+      .bind(t0)
+      .run();
+    const outcome = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": gamePage1 }),
+      () => t0,
+      { requireOpenGate: true },
+    );
     expect(outcome).toMatchObject({ result: "written", changes: 100 });
   });
 
@@ -1102,17 +1784,34 @@ describe("ship gate, round 2 of #77", () => {
     const reads: string[] = [];
     const acked: string[] = [];
     const detail = {
-      kind: "price.detail", store: "gog", region: "us", entry: { key: "gog:us:detail:1", url: "https://api.gog.com/products/1" }, sweepAt: t0,
+      kind: "price.detail",
+      store: "gog",
+      region: "us",
+      entry: { key: "gog:us:detail:1", url: "https://api.gog.com/products/1" },
+      sweepAt: t0,
     };
     await handleQueue(
       {
         queue: "test",
-        messages: [{ id: "d", body: detail, attempts: 1, timestamp: new Date(), ack: () => acked.push("d"), retry: () => undefined }],
+        messages: [
+          {
+            id: "d",
+            body: detail,
+            attempts: 1,
+            timestamp: new Date(),
+            ack: () => acked.push("d"),
+            retry: () => undefined,
+          },
+        ],
         ackAll: () => undefined,
         retryAll: () => undefined,
       } as unknown as MessageBatch<unknown>,
       env,
-      { fetcher: async () => new Response(), now: () => t0, fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")) },
+      {
+        fetcher: async () => new Response(),
+        now: () => t0,
+        fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")),
+      },
     );
     expect(acked).toEqual(["d"]);
     expect(reads).toEqual([]);

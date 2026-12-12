@@ -63,21 +63,31 @@ export const winterSaleSources = {
   },
 } satisfies Record<string, PublisherSource>;
 
-const windowsLegacy: readonly OperatingSystem[] = ["7", "8", "8.1", "10"].map(
-  (version) => ({ family: "Windows", version, bits: 64 }),
-);
+const windowsLegacy: readonly OperatingSystem[] = ["7", "8", "8.1", "10"].map((version) => ({
+  family: "Windows",
+  version,
+  bits: 64,
+}));
 const windows10: readonly OperatingSystem[] = [{ family: "Windows", version: "10", bits: 64 }];
-const windows1809: readonly OperatingSystem[] = [{ family: "Windows", version: "10 1809", bits: 64 }];
-const windows1909: readonly OperatingSystem[] = [{ family: "Windows", version: "10", minimum_release: "1909" }];
+const windows1809: readonly OperatingSystem[] = [
+  { family: "Windows", version: "10 1809", bits: 64 },
+];
+const windows1909: readonly OperatingSystem[] = [
+  { family: "Windows", version: "10", minimum_release: "1909" },
+];
 const windows1909x64: readonly OperatingSystem[] = [{ ...windows1909[0], bits: 64 }];
-const windows1909Or11: readonly OperatingSystem[] = [...windows1909, { family: "Windows", version: "11" }];
+const windows1909Or11: readonly OperatingSystem[] = [
+  ...windows1909,
+  { family: "Windows", version: "11" },
+];
 
 type WinterSaleProfile = PublisherProfile<keyof typeof winterSaleSources>;
 
 export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProfile[]>> = {
-  "1237970": [ // Titanfall 2
+  "1237970": [
     {
-      source: "titanfall2", tier: "minimum",
+      source: "titanfall2",
+      tier: "minimum",
       os: windowsLegacy,
       cpu: [{ model: "Intel Core i3-6300T" }],
       gpu: [
@@ -88,7 +98,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 45, unit: "GB" },
     },
     {
-      source: "titanfall2", tier: "recommended",
+      source: "titanfall2",
+      tier: "recommended",
       os: windowsLegacy,
       cpu: [{ model: "Intel Core i5-6600" }],
       gpu: [
@@ -99,17 +110,23 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 45, unit: "GB" },
     },
   ],
-  "1446780": [ // Monster Hunter Rise, base game
+  "1446780": [
     {
-      source: "monsterHunterRise", tier: "minimum",
+      source: "monsterHunterRise",
+      tier: "minimum",
       os: windows10,
-      cpu: [{ model: "Intel Core i3-4130" }, { model: "Intel Core i5-3470" }, { model: "AMD FX-6100" }],
+      cpu: [
+        { model: "Intel Core i3-4130" },
+        { model: "Intel Core i5-3470" },
+        { model: "AMD FX-6100" },
+      ],
       gpu: [{ model: "NVIDIA GeForce GT 1030 (DDR4)" }, { model: "AMD Radeon RX 550" }],
       ram: { amount: 8, unit: "GB" },
       storage: { amount: 36, unit: "GB" },
     },
     {
-      source: "monsterHunterRise", tier: "recommended",
+      source: "monsterHunterRise",
+      tier: "recommended",
       os: windows10,
       cpu: [{ model: "Intel Core i5-4460" }, { model: "AMD FX-8300" }],
       gpu: [
@@ -120,11 +137,15 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 36, unit: "GB" },
     },
   ],
-  "1593500": [ // God of War
+  "1593500": [
     {
-      source: "godOfWar", tier: "minimum",
+      source: "godOfWar",
+      tier: "minimum",
       os: windows1809,
-      cpu: [{ model: "Intel Core i5-2500K", cores: 4, clock_ghz: 3.3 }, { model: "AMD Ryzen 3 1200", cores: 4, clock_ghz: 3.1 }],
+      cpu: [
+        { model: "Intel Core i5-2500K", cores: 4, clock_ghz: 3.3 },
+        { model: "AMD Ryzen 3 1200", cores: 4, clock_ghz: 3.1 },
+      ],
       gpu: [
         { model: "NVIDIA GeForce GTX 960", vram: { amount: 4, unit: "GB" } },
         { model: "AMD Radeon R9 290X", vram: { amount: 4, unit: "GB" } },
@@ -133,9 +154,13 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 70, unit: "GB", medium: "HDD" },
     },
     {
-      source: "godOfWar", tier: "recommended",
+      source: "godOfWar",
+      tier: "recommended",
       os: windows1809,
-      cpu: [{ model: "Intel Core i5-6600K", cores: 4, clock_ghz: 3.5 }, { model: "AMD Ryzen 5 2400G", cores: 4, clock_ghz: 3.6 }],
+      cpu: [
+        { model: "Intel Core i5-6600K", cores: 4, clock_ghz: 3.5 },
+        { model: "AMD Ryzen 5 2400G", cores: 4, clock_ghz: 3.6 },
+      ],
       gpu: [
         { model: "NVIDIA GeForce GTX 1060", vram: { amount: 6, unit: "GB" } },
         { model: "AMD Radeon RX 570", vram: { amount: 4, unit: "GB" } },
@@ -144,9 +169,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 70, unit: "GB", medium: "SSD" },
     },
   ],
-  "1888930": [ // The Last of Us Part I
+  "1888930": [
     {
-      source: "lastOfUsPart1", tier: "minimum",
+      source: "lastOfUsPart1",
+      tier: "minimum",
       os: windows1909x64,
       cpu: [{ model: "AMD Ryzen 5 1500X" }, { model: "Intel Core i7-4770K" }],
       gpu: [
@@ -159,7 +185,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
     {
-      source: "lastOfUsPart1", tier: "recommended",
+      source: "lastOfUsPart1",
+      tier: "recommended",
       os: windows1909x64,
       cpu: [{ model: "AMD Ryzen 5 3600X" }, { model: "Intel Core i7-8700" }],
       gpu: [
@@ -172,9 +199,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
   ],
-  "1895880": [ // Ratchet & Clank: Rift Apart
+  "1895880": [
     {
-      source: "ratchetRiftApart", tier: "minimum",
+      source: "ratchetRiftApart",
+      tier: "minimum",
       os: windows1909x64,
       cpu: [{ model: "Intel Core i3-8100" }, { model: "AMD Ryzen 3 3100" }],
       gpu: [{ model: "NVIDIA GeForce GTX 960" }, { model: "AMD Radeon RX 470" }],
@@ -182,7 +210,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
     {
-      source: "ratchetRiftApart", tier: "recommended",
+      source: "ratchetRiftApart",
+      tier: "recommended",
       os: windows1909x64,
       cpu: [{ model: "Intel Core i5-8400" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [{ model: "NVIDIA GeForce RTX 2060" }, { model: "AMD Radeon RX 5700" }],
@@ -190,9 +219,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "SSD" },
     },
   ],
-  "2215430": [ // Ghost of Tsushima Director's Cut
+  "2215430": [
     {
-      source: "ghostOfTsushima", tier: "minimum",
+      source: "ghostOfTsushima",
+      tier: "minimum",
       os: windows1909,
       cpu: [{ model: "Intel Core i3-7100" }, { model: "AMD Ryzen 3 1200" }],
       gpu: [
@@ -203,7 +233,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
     {
-      source: "ghostOfTsushima", tier: "recommended",
+      source: "ghostOfTsushima",
+      tier: "recommended",
       os: windows1909,
       cpu: [{ model: "Intel Core i5-8600" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [{ model: "NVIDIA GeForce RTX 2060" }, { model: "AMD Radeon RX 5600 XT" }],
@@ -211,9 +242,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "SSD" },
     },
   ],
-  "2322010": [ // God of War Ragnarök
+  "2322010": [
     {
-      source: "godOfWarRagnarok", tier: "minimum",
+      source: "godOfWarRagnarok",
+      tier: "minimum",
       os: windows10,
       cpu: [{ model: "Intel Core i5-4670K" }, { model: "AMD Ryzen 3 1200" }],
       gpu: [{ model: "NVIDIA GeForce GTX 1060" }, { model: "AMD Radeon RX 5500 XT" }],
@@ -221,7 +253,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 190, unit: "GB", medium: "SSD" },
     },
     {
-      source: "godOfWarRagnarok", tier: "recommended",
+      source: "godOfWarRagnarok",
+      tier: "recommended",
       os: windows10,
       cpu: [{ model: "Intel Core i5-8600" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [{ model: "NVIDIA GeForce RTX 2060 Super" }, { model: "AMD Radeon RX 5700" }],
@@ -229,9 +262,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 190, unit: "GB", medium: "SSD" },
     },
   ],
-  "2420110": [ // Horizon Forbidden West Complete Edition
+  "2420110": [
     {
-      source: "horizonForbiddenWest", tier: "minimum",
+      source: "horizonForbiddenWest",
+      tier: "minimum",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i3-8100" }, { model: "AMD Ryzen 3 1300X" }],
       gpu: [
@@ -242,7 +276,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
     {
-      source: "horizonForbiddenWest", tier: "recommended",
+      source: "horizonForbiddenWest",
+      tier: "recommended",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i5-8600" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [
@@ -253,9 +288,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
   ],
-  "2531310": [ // The Last of Us Part II Remastered
+  "2531310": [
     {
-      source: "lastOfUsPart2", tier: "minimum",
+      source: "lastOfUsPart2",
+      tier: "minimum",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i3-8100" }, { model: "AMD Ryzen 3 1300X" }],
       gpu: [
@@ -266,7 +302,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
     {
-      source: "lastOfUsPart2", tier: "recommended",
+      source: "lastOfUsPart2",
+      tier: "recommended",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i5-8600" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [
@@ -277,9 +314,10 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
   ],
-  "2651280": [ // Marvel's Spider-Man 2
+  "2651280": [
     {
-      source: "spiderMan2", tier: "minimum",
+      source: "spiderMan2",
+      tier: "minimum",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i3-8100" }, { model: "AMD Ryzen 3 3100" }],
       gpu: [
@@ -290,7 +328,8 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 140, unit: "GB", medium: "SSD" },
     },
     {
-      source: "spiderMan2", tier: "recommended",
+      source: "spiderMan2",
+      tier: "recommended",
       os: windows1909Or11,
       cpu: [{ model: "Intel Core i5-8400" }, { model: "AMD Ryzen 5 3600" }],
       gpu: [

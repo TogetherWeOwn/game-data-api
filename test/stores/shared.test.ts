@@ -12,13 +12,22 @@ describe("discountPercent", () => {
 
 describe("pricedOffer", () => {
   it("keeps yen whole and rejects amounts that are not exact", () => {
-    expect(pricedOffer("x", "JPY", 12280, { major: 4900, endsAt: 1 }, {})).toMatchObject({ initialMinor: 12280, finalMinor: 4900, saleEndsAt: 1 });
+    expect(pricedOffer("x", "JPY", 12280, { major: 4900, endsAt: 1 }, {})).toMatchObject({
+      initialMinor: 12280,
+      finalMinor: 4900,
+      saleEndsAt: 1,
+    });
     expect(pricedOffer("x", "JPY", 12280.5, null, {})).toBe("inexact_minor_units");
   });
 
   it("drops the end date when there is no discount and rejects a sale above the regular price", () => {
-    expect(pricedOffer("x", "USD", 9.99, { major: 9.99, endsAt: 5 }, {})).toMatchObject({ saleEndsAt: null, discountPercent: 0 });
-    expect(pricedOffer("x", "USD", 9.99, { major: 10.99, endsAt: null }, {})).toBe("inconsistent_discount");
+    expect(pricedOffer("x", "USD", 9.99, { major: 9.99, endsAt: 5 }, {})).toMatchObject({
+      saleEndsAt: null,
+      discountPercent: 0,
+    });
+    expect(pricedOffer("x", "USD", 9.99, { major: 10.99, endsAt: null }, {})).toBe(
+      "inconsistent_discount",
+    );
   });
 });
 
@@ -46,7 +55,6 @@ describe("classifyJson", () => {
     expect(at(200, "<html><title>Just a moment...</title>")).toBe("blocked");
     expect(at(403, "")).toBe("blocked");
     expect(at(302, "")).toBe("blocked");
-    // A missing listing or price API is a broken route, not an empty listing.
     expect(at(404, "")).toBe("broken");
     expect(at(400, "{}")).toBe("broken");
   });

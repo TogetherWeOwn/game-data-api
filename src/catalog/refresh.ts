@@ -1,7 +1,12 @@
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
 import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import type { CatalogSource, IgdbGame } from "./model";
-import { importIgdbGames, importStoreGames, publishXbox360Mappings, type CatalogCheckpoint } from "./repository";
+import {
+  importIgdbGames,
+  importStoreGames,
+  publishXbox360Mappings,
+  type CatalogCheckpoint,
+} from "./repository";
 import { CatalogSourceError, fetchStorePage, type StorePage } from "./stores";
 
 export const CATALOG_REFRESH = "catalog.refresh";
@@ -32,7 +37,9 @@ function dueSource(env: CatalogEnv, now: number): Promise<RefreshState | null> {
     SELECT * FROM catalog_refresh
     WHERE next_at <= ? AND (source <> 'igdb' OR ? = 1)
     ORDER BY next_at, source LIMIT 1
-  `).bind(now, Number(hasIgdbCredentials(env))).first<RefreshState>();
+  `)
+    .bind(now, Number(hasIgdbCredentials(env)))
+    .first<RefreshState>();
 }
 
 export async function scheduleCatalogRefresh(env: CatalogEnv, now = Date.now()): Promise<void> {
@@ -41,7 +48,10 @@ export async function scheduleCatalogRefresh(env: CatalogEnv, now = Date.now()):
 
 async function hashPage(page: StorePage | IgdbPage): Promise<string> {
   const rows = [...page.games].sort((a, b) => a.external_id.localeCompare(b.external_id, "en"));
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(rows)));
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(rows)),
+  );
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -51,28 +61,36 @@ function igdbPage(client: IgdbClient | null, cursor: number): Promise<IgdbPage> 
 }
 
 async function importPage(
-  db: D1Database, state: RefreshState, client: IgdbClient | null, owner: string,
+  db: D1Database,
+  state: RefreshState,
+  client: IgdbClient | null,
+  owner: string,
   fetcher: typeof fetch,
 ): Promise<number | null> {
   const observedAt = Date.now();
-  const imported = state.source === "igdb"
-    ? { source: state.source, page: await igdbPage(client, state.cursor) }
-    : { source: state.source, page: await fetchStorePage(state.source, state.cursor, fetcher) };
+  const imported =
+    state.source === "igdb"
+      ? { source: state.source, page: await igdbPage(client, state.cursor) }
+      : { source: state.source, page: await fetchStorePage(state.source, state.cursor, fetcher) };
   const page = imported.page;
   const completed = page.nextCursor === null;
   const now = Date.now();
   const nextAt = completed ? now + REFRESH_INTERVAL[state.source] : now;
-  const progress = db.prepare(`
+  const progress = db
+    .prepare(`
     UPDATE catalog_refresh SET cursor = ?, next_at = ?, failures = 0, last_error = NULL,
       completed_at = coalesce(?, completed_at),
       mapped_count = CASE WHEN ? = 1 THEN (
         SELECT count(*) FROM game_external_ids AS ids WHERE ids.provider = catalog_refresh.source
       ) ELSE mapped_count END
     WHERE source = ?
-  `).bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source);
+  `)
+    .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source);
   const hash = await hashPage(page);
-  const previous = await db.prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
-    .bind(state.source, state.cursor).first<string>("hash");
+  const previous = await db
+    .prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
+    .bind(state.source, state.cursor)
+    .first<string>("hash");
   const guard = guardCatalogLease(db, owner);
   if (previous === hash) {
     await db.batch([guard, progress]);
@@ -80,23 +98,30 @@ async function importPage(
     const checkpoint: CatalogCheckpoint = {
       guard,
       progress: [progress],
-      storeHash: (hasConflicts) => hasConflicts
-        ? db.prepare("DELETE FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
-          .bind(state.source, state.cursor)
-        : db.prepare(`
+      storeHash: (hasConflicts) =>
+        hasConflicts
+          ? db
+              .prepare("DELETE FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
+              .bind(state.source, state.cursor)
+          : db
+              .prepare(`
           INSERT INTO catalog_page_hashes (source, cursor, hash) VALUES (?, ?, ?)
           ON CONFLICT(source, cursor) DO UPDATE SET hash = excluded.hash
           WHERE catalog_page_hashes.hash IS NOT excluded.hash
-        `).bind(state.source, state.cursor, hash),
+        `)
+              .bind(state.source, state.cursor, hash),
     };
-    if (imported.source === "igdb") await importIgdbGames(db, imported.page.games, checkpoint, { observedAt });
+    if (imported.source === "igdb")
+      await importIgdbGames(db, imported.page.games, checkpoint, { observedAt });
     else await importStoreGames(db, imported.source, imported.page.games, checkpoint);
   }
   return page.nextCursor;
 }
 
-// Catalog writes and IGDB requests are serial across the shared Queue's consumers.
-export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch = fetch): Promise<void> {
+export async function runCatalogRefresh(
+  env: CatalogEnv,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
   const now = Date.now();
   const owner = await acquireCatalogLease(env.DB, now);
   if (!owner) return;
@@ -105,7 +130,6 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
   try {
     state = await dueSource(env, now);
     if (!state) return;
-    // At the start of a crawl, backfill reviewed store IDs from anchors already in this database.
     if (state.cursor === 0) await publishXbox360Mappings(env.DB, guardCatalogLease(env.DB, owner));
     if (state.source === "igdb") client = IgdbClient.fromEnv(env, fetcher);
     const pages = state.source === "igdb" ? 1 : 3;
@@ -117,12 +141,18 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
   } catch (error) {
     if (!state) throw error;
     const code = error instanceof CatalogSourceError ? error.code : "catalog_import_failed";
-    console.warn({ event: "catalog_refresh_failed", source: state.source, cursor: state.cursor, code });
+    console.warn({
+      event: "catalog_refresh_failed",
+      source: state.source,
+      cursor: state.cursor,
+      code,
+    });
     const retryAt = Date.now() + BACK_OFF[Math.min(state.failures, BACK_OFF.length - 1)];
     await env.DB.batch([
       guardCatalogLease(env.DB, owner),
-      env.DB.prepare("UPDATE catalog_refresh SET next_at = ?, failures = failures + 1, last_error = ? WHERE source = ?")
-        .bind(retryAt, code, state.source),
+      env.DB.prepare(
+        "UPDATE catalog_refresh SET next_at = ?, failures = failures + 1, last_error = ? WHERE source = ?",
+      ).bind(retryAt, code, state.source),
     ]);
   } finally {
     await client?.waitForNextRequest();
@@ -132,18 +162,28 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
 }
 
 export async function catalogHealth(env: CatalogEnv) {
-  const { results } = await env.DB.prepare("SELECT source, completed_at, mapped_count, last_error, cursor FROM catalog_refresh")
-    .all<Pick<RefreshState, "source" | "completed_at" | "mapped_count" | "last_error" | "cursor">>();
-  return Object.fromEntries(results.map((state) => [
-    state.source,
-    state.source === "igdb" && !hasIgdbCredentials(env)
-      ? { status: "disabled: no credentials" }
-      : {
-        ...(state.source === "igdb" ? { enabled: true } : {}),
-        status: state.last_error ? "degraded" : state.cursor ? "refreshing" : state.completed_at ? "ready" : "pending",
-        last_completed_at: state.completed_at === null ? null : new Date(state.completed_at).toISOString(),
-        mapped_count: state.mapped_count,
-        ...(state.last_error ? { error: state.last_error } : {}),
-      },
-  ]));
+  const { results } = await env.DB.prepare(
+    "SELECT source, completed_at, mapped_count, last_error, cursor FROM catalog_refresh",
+  ).all<Pick<RefreshState, "source" | "completed_at" | "mapped_count" | "last_error" | "cursor">>();
+  return Object.fromEntries(
+    results.map((state) => [
+      state.source,
+      state.source === "igdb" && !hasIgdbCredentials(env)
+        ? { status: "disabled: no credentials" }
+        : {
+            ...(state.source === "igdb" ? { enabled: true } : {}),
+            status: state.last_error
+              ? "degraded"
+              : state.cursor
+                ? "refreshing"
+                : state.completed_at
+                  ? "ready"
+                  : "pending",
+            last_completed_at:
+              state.completed_at === null ? null : new Date(state.completed_at).toISOString(),
+            mapped_count: state.mapped_count,
+            ...(state.last_error ? { error: state.last_error } : {}),
+          },
+    ]),
+  );
 }

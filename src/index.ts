@@ -11,7 +11,12 @@ import { recoverNewsWebhooks } from "./news-webhooks/outbox";
 import { escalateTakedowns } from "./news/takedowns";
 import { escalatePublisherTakedowns } from "./news/publisher-takedowns";
 import { scheduleGlobal } from "./global/schedule";
-import { D1_LOAD_WINDOW_MS, isHalfHourSample, observeSaleWindows, PACE_AFTER_ROWS } from "./prices/observed-sale";
+import {
+  D1_LOAD_WINDOW_MS,
+  isHalfHourSample,
+  observeSaleWindows,
+  PACE_AFTER_ROWS,
+} from "./prices/observed-sale";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { scheduleStagingPrices } from "./prices/staging";
@@ -28,69 +33,107 @@ export { AccountLimiter } from "./limiter";
 
 export const router = new Router(routes);
 
-/** The same environment with one database handle, so each job's D1 rows are counted on their own. */
 function withDb(env: WorkerEnv, db: D1Database): WorkerEnv {
-  return new Proxy(env, { get: (target, key) => (key === "DB" ? db : Reflect.get(target, key, target)) });
+  return new Proxy(env, {
+    get: (target, key) => (key === "DB" ? db : Reflect.get(target, key, target)),
+  });
 }
 
-/**
- * Every hourly job runs to completion even when another fails, so one failing job never cuts the
- * others' queue sends short; the failures are reported together once all have settled. Each job gets
- * its own counting handle over `env.DB`, so `cron_summary` carries the D1 rows every job read and wrote.
- */
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const started = performance.now();
   const sample = stagingPriceSample(env);
-  // Sampled before prices are scheduled, so a window that opens now sets this hour's canary cadence.
   const saleCounter = countD1Usage(env.DB);
   const saleWindows = observeSaleWindows(saleCounter.db, scheduledTime);
   const jobs = [
     ["sale_windows", () => saleWindows],
-    ["prices", async (env: WorkerEnv) => {
-      await saleWindows.catch(() => undefined);
-      return sample ? scheduleStagingPrices(env, sample, scheduledTime) : runScheduler(env, scheduledTime);
-    }],
+    [
+      "prices",
+      async (env: WorkerEnv) => {
+        await saleWindows.catch(() => undefined);
+        return sample
+          ? scheduleStagingPrices(env, sample, scheduledTime)
+          : runScheduler(env, scheduledTime);
+      },
+    ],
     ["price_freshness", (env: WorkerEnv) => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", (env: WorkerEnv) => schedulePriceAlerts(env, scheduledTime)],
-    ["news_takedowns", (env: WorkerEnv) => Promise.all([escalateTakedowns(env.DB, scheduledTime), escalatePublisherTakedowns(env.DB, scheduledTime)])],
-    ...(!sample ? [
-      ["catalog", (env: WorkerEnv) => scheduleCatalogRefresh(env, scheduledTime)],
-      ["subscriptions", (env: WorkerEnv) => scheduleSubscriptions(env, scheduledTime)],
-      ["global", (env: WorkerEnv) => scheduleGlobal(env, scheduledTime)],
-      ["igdb_dump", (env: WorkerEnv) => scheduleIgdbDump(env, scheduledTime)],
-    ] as const : []),
+    [
+      "news_takedowns",
+      async (env: WorkerEnv) => {
+        const escalations = [
+          escalateTakedowns(env.DB, scheduledTime),
+          escalatePublisherTakedowns(env.DB, scheduledTime),
+        ];
+        try {
+          await Promise.all(escalations);
+        } catch (error) {
+          await Promise.allSettled(escalations);
+          throw error;
+        }
+      },
+    ],
+    ...(!sample
+      ? ([
+          ["catalog", (env: WorkerEnv) => scheduleCatalogRefresh(env, scheduledTime)],
+          ["subscriptions", (env: WorkerEnv) => scheduleSubscriptions(env, scheduledTime)],
+          ["global", (env: WorkerEnv) => scheduleGlobal(env, scheduledTime)],
+          ["igdb_dump", (env: WorkerEnv) => scheduleIgdbDump(env, scheduledTime)],
+        ] as const)
+      : []),
     ["signup_prune", (env: WorkerEnv) => pruneSignupTokens(env.DB, scheduledTime)],
     ["signup_opening_tracking", (env: WorkerEnv) => markOpeningSignupTracking(env.DB, Date.now())],
-    ...(!sample ? [["map_decisions", (env: WorkerEnv) => scheduleMapDecisions(env)]] as const : []),
+    ...(!sample
+      ? ([["map_decisions", (env: WorkerEnv) => scheduleMapDecisions(env)]] as const)
+      : []),
     // The paged coverage scan reads ~1M rows; inside D1's ten-second load window of the store-wide reads
     // of sale_windows (or of their failure) it overloads D1. Both wait out sale_windows; the scan then
     // waits out the window too, unless sale_windows read too little to matter.
-    ["mapping_status", async (env: WorkerEnv) => {
-      const observed = await saleWindows.catch(() => undefined);
-      if (observed === undefined || observed.d1_rows_read >= PACE_AFTER_ROWS) await new Promise((resolve) => setTimeout(resolve, D1_LOAD_WINDOW_MS));
-      return snapshotMappingStatus(env, scheduledTime);
-    }],
+    [
+      "mapping_status",
+      async (env: WorkerEnv) => {
+        const observed = await saleWindows.catch(() => undefined);
+        if (observed === undefined || observed.d1_rows_read >= PACE_AFTER_ROWS)
+          await new Promise((resolve) => setTimeout(resolve, D1_LOAD_WINDOW_MS));
+        return snapshotMappingStatus(env, scheduledTime);
+      },
+    ],
     ["endpoint_status", (env: WorkerEnv) => refreshEndpointStatus(env, scheduledTime, routes)],
   ] as const;
-  const timings = await Promise.all(jobs.map(async ([name, run]) => {
-    const jobStarted = performance.now();
-    const counter = name === "sale_windows" ? saleCounter : countD1Usage(env.DB);
-    const jobEnv = withDb(env, counter.db);
-    let usage: Awaited<ReturnType<typeof snapshotMappingStatus | typeof snapshotPriceFreshness | typeof observeSaleWindows>> | undefined;
-    let outcome: "fulfilled" | "rejected" = "fulfilled";
-    let errorClass: CronErrorClass | undefined;
-    try {
-      if (name === "mapping_status") usage = await run(jobEnv);
-      else if (name === "price_freshness") usage = await run(jobEnv);
-      else if (name === "sale_windows") usage = await run();
-      else await run(jobEnv);
-    } catch (error) {
-      // Exception text can carry fragments of stored or upstream data: only its class is kept.
-      outcome = "rejected";
-      errorClass = cronErrorClass(error);
-    }
-    return { name, outcome, ...(errorClass && { error_class: errorClass }), wall_ms: performance.now() - jobStarted, ...usage, ...counter.usage() };
-  }));
+  const timings = await Promise.all(
+    jobs.map(async ([name, run]) => {
+      const jobStarted = performance.now();
+      const counter = name === "sale_windows" ? saleCounter : countD1Usage(env.DB);
+      const jobEnv = withDb(env, counter.db);
+      let usage:
+        | Awaited<
+            ReturnType<
+              | typeof snapshotMappingStatus
+              | typeof snapshotPriceFreshness
+              | typeof observeSaleWindows
+            >
+          >
+        | undefined;
+      let outcome: "fulfilled" | "rejected" = "fulfilled";
+      let errorClass: CronErrorClass | undefined;
+      try {
+        if (name === "mapping_status") usage = await run(jobEnv);
+        else if (name === "price_freshness") usage = await run(jobEnv);
+        else if (name === "sale_windows") usage = await run();
+        else await run(jobEnv);
+      } catch (error) {
+        outcome = "rejected";
+        errorClass = cronErrorClass(error);
+      }
+      return {
+        name,
+        outcome,
+        ...(errorClass && { error_class: errorClass }),
+        wall_ms: performance.now() - jobStarted,
+        ...usage,
+        ...counter.usage(),
+      };
+    }),
+  );
   console.log({
     event: "cron_summary",
     scheduled_time: scheduledTime,
@@ -113,15 +156,27 @@ export default {
         ["news", scheduleNews(env, controller.scheduledTime)],
         ["news_webhooks", recoverNewsWebhooks(env, controller.scheduledTime)],
         ...(isHalfHourSample(controller.scheduledTime)
-          ? [["sale_windows", observeSaleWindows(env.DB, controller.scheduledTime, { confirmOnly: true })]] as const : []),
+          ? ([
+              [
+                "sale_windows",
+                observeSaleWindows(env.DB, controller.scheduledTime, { confirmOnly: true }),
+              ],
+            ] as const)
+          : []),
       ] as const;
       const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
       const saleWindows = jobs.findIndex(([name]) => name === "sale_windows");
       const observed = outcomes[saleWindows];
       if (observed?.status === "fulfilled") {
-        console.log({ event: "sale_windows_confirm", scheduled_time: controller.scheduledTime, ...observed.value });
+        console.log({
+          event: "sale_windows_confirm",
+          scheduled_time: controller.scheduledTime,
+          ...observed.value,
+        });
       }
-      const failed = jobs.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
+      const failed = jobs
+        .filter((_, index) => outcomes[index].status === "rejected")
+        .map(([name]) => name);
       if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
     } else {
       await runScheduled(env, controller.scheduledTime);

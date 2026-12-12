@@ -3,8 +3,6 @@ import type { RecoveryKey } from "../signup";
 import type { SignupSource } from "../signup-source";
 import { CONTACT_EMAIL, html, page, type SafeHtml } from "./html";
 
-/** Signup, sign-in link and key pages. All carry `no-store`: they hold tokens or keys. */
-
 const plansWithCheckout = ["starter", "pro", "business"] as const;
 
 export function signupPage(options: {
@@ -18,10 +16,16 @@ export function signupPage(options: {
 }): Response {
   const plan = plansWithCheckout.find((id) => id === options.plan) ?? null;
   return page(
-    { title: "Get an API key · Game Data API", path: "/signup", status: options.status, cache: "no-store" },
+    {
+      title: "Get an API key · Game Data API",
+      path: "/signup",
+      status: options.status,
+      cache: "no-store",
+    },
     html`<h1>Get an API key</h1>
-    ${options.open
-      ? html`<p class="lead">Enter your email. We send a link that creates your free account and shows your key${plan ? html`; then you can start the ${PLANS[plan].name} plan from the dashboard` : ""}. Already have an account? The same link signs you in and issues a new key.</p>
+    ${
+      options.open
+        ? html`<p class="lead">Enter your email. We send a link that creates your free account and shows your key${plan ? html`; then you can start the ${PLANS[plan].name} plan from the dashboard` : ""}. Already have an account? The same link signs you in and issues a new key.</p>
     ${options.error ? html`<p class="notice" role="alert">${options.error}</p>` : ""}
     <form class="stack" method="post" action="/signup">
       <label for="email">Email</label>
@@ -32,7 +36,8 @@ export function signupPage(options: {
       <p class="muted">By continuing you agree to the <a href="/terms">API Terms</a> and <a href="/privacy">Privacy Notice</a>.</p>
       <button class="button" type="submit">Email me a link</button>
     </form>`
-      : html`<p class="notice" role="status">Self-serve signup is not open on this deployment yet. Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for a key.</p>`}`,
+        : html`<p class="notice" role="status">Self-serve signup is not open on this deployment yet. Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for a key.</p>`
+    }`,
   );
 }
 
@@ -40,24 +45,32 @@ export function linkSentPage(email: string, link: string | null, retryUrl: strin
   return page(
     { title: "Check your email · Game Data API", path: "/signup", cache: "no-store" },
     html`<h1>Check your email</h1>
-    ${link
-      ? html`<p>Your sign-in link for <strong>${email}</strong> is ready. Open it in this browser: it works only here, once, for 30 minutes.</p>`
-      : html`<p>If <strong>${email}</strong> can receive a sign-in link, it is on its way. Open it in this browser: it works only here, once, for 30 minutes.</p>
-    <p class="muted">No email after a few minutes? Check spam, then try again in an hour. Links are limited per address and per network, so a request can be refused without notice. If it still doesn't arrive, <a href="/contact">contact us</a>.</p>`}
+    ${
+      link
+        ? html`<p>Your sign-in link for <strong>${email}</strong> is ready. Open it in this browser: it works only here, once, for 30 minutes.</p>`
+        : html`<p>If <strong>${email}</strong> can receive a sign-in link, it is on its way. Open it in this browser: it works only here, once, for 30 minutes.</p>
+    <p class="muted">No email after a few minutes? Check spam, then try again in an hour. Links are limited per address and per network, so a request can be refused without notice. If it still doesn't arrive, <a href="/contact">contact us</a>.</p>`
+    }
     <p><a href="${retryUrl}">Ask for a new link</a></p>
-    ${link
-      ? html`<p class="notice" role="note"><strong>Test environment:</strong> email delivery is off here, so the link is shown instead.</p>
+    ${
+      link
+        ? html`<p class="notice" role="note"><strong>Test environment:</strong> email delivery is off here, so the link is shown instead.</p>
     <p><a class="button" href="${link}">Open the sign-in link</a></p>`
-      : ""}`,
+        : ""
+    }`,
   );
 }
 
-/** The token arrives in the URL fragment (never sent to the server); the script copies it into the form. */
 export function confirmPage(nonce: string, billing = false, signupQuery = ""): Response {
   const path = billing ? "/dashboard/billing" : "/signup";
   const query = billing ? "" : signupQuery;
   return page(
-    { title: billing ? "Confirm billing access · Game Data API" : "Confirm sign-in · Game Data API", path, cache: "no-store", script: "/assets/signup.js" },
+    {
+      title: billing ? "Confirm billing access · Game Data API" : "Confirm sign-in · Game Data API",
+      path,
+      cache: "no-store",
+      script: "/assets/signup.js",
+    },
     html`<h1>Confirm</h1>
     <p>${billing ? "Confirm to open a secure Stripe session for your subscription." : "Continue to create your account, or sign in, and see your API key."}</p>
     <form method="post" action="${path}/verify${query}" id="confirm-form">
@@ -70,9 +83,20 @@ export function confirmPage(nonce: string, billing = false, signupQuery = ""): R
   );
 }
 
-export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[], selectionChanged: boolean, signupQuery: string): Response {
+export function replaceKeyPage(
+  formId: string,
+  nonce: string,
+  keys: RecoveryKey[],
+  selectionChanged: boolean,
+  signupQuery: string,
+): Response {
   return page(
-    { title: "Replace an API key · Game Data API", path: "/signup", status: 409, cache: "no-store" },
+    {
+      title: "Replace an API key · Game Data API",
+      path: "/signup",
+      status: 409,
+      cache: "no-store",
+    },
     html`<h1>Replace an API key</h1>
     <p>Your account is at its active key limit. Choose a key to revoke and receive a replacement.</p>
     ${selectionChanged && html`<p role="alert">That key is no longer available to replace. Choose a key from the updated list.</p>`}
@@ -91,11 +115,23 @@ export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[
   );
 }
 
-export function billingRequestPage(nonce: string, available: boolean, error?: string, upgrade = false): Response {
+export function billingRequestPage(
+  nonce: string,
+  available: boolean,
+  error?: string,
+  upgrade = false,
+): Response {
   return page(
-    { title: "Manage billing · Game Data API", path: "/dashboard/billing", cache: "no-store", status: available ? error ? 400 : 200 : 503 },
+    {
+      title: "Manage billing · Game Data API",
+      path: "/dashboard/billing",
+      cache: "no-store",
+      status: available ? (error ? 400 : 200) : 503,
+    },
     html`<h1>${upgrade ? "Upgrade to Pro" : "Manage billing"}</h1>
-    ${available ? html`<p>Verify your account email to ${upgrade ? "review and confirm the Pro upgrade in Stripe" : "update your payment method or cancel your subscription in Stripe"}.</p>
+    ${
+      available
+        ? html`<p>Verify your account email to ${upgrade ? "review and confirm the Pro upgrade in Stripe" : "update your payment method or cancel your subscription in Stripe"}.</p>
     ${error ? html`<p class="notice" role="alert">${error}</p>` : ""}
     <form class="stack" method="post" action="/dashboard/billing">
       <label for="email">Account email</label>
@@ -103,7 +139,9 @@ export function billingRequestPage(nonce: string, available: boolean, error?: st
       <input type="hidden" name="nonce" value="${nonce}">
       ${upgrade ? html`<input type="hidden" name="upgrade" value="pro">` : ""}
       <button class="button" type="submit">Email me a billing link</button>
-    </form>` : html`<p>Online billing management is currently unavailable. <a href="/contact">Contact us</a> for help with your subscription.</p>`}`,
+    </form>`
+        : html`<p>Online billing management is currently unavailable. <a href="/contact">Contact us</a> for help with your subscription.</p>`
+    }`,
   );
 }
 
@@ -125,11 +163,23 @@ export function stripePortalPage(url: string, upgrade: boolean): Response {
   );
 }
 
-export function keyIssuedPage(options: { origin: string; secret: string; accountId: string; created: boolean; plan: string | null; replaced: boolean }): Response {
+export function keyIssuedPage(options: {
+  origin: string;
+  secret: string;
+  accountId: string;
+  created: boolean;
+  plan: string | null;
+  replaced: boolean;
+}): Response {
   const next = options.plan ? `/dashboard?plan=${options.plan}` : "/dashboard";
   const firstRequest = `${options.origin}/v1/prices/steam?region=us&limit=1`;
   return page(
-    { title: "Your API key · Game Data API", path: "/signup", cache: "no-store", script: "/assets/dashboard.js" },
+    {
+      title: "Your API key · Game Data API",
+      path: "/signup",
+      cache: "no-store",
+      script: "/assets/dashboard.js",
+    },
     html`<h1>${options.created ? "Your account is ready" : "You're signed in"}</h1>
     ${options.replaced && html`<p>Your selected key was revoked. Other keys keep their existing rotation deadlines.</p>`}
     <p>Account <code>${options.accountId}</code>. Copy your API key now: we store only its hash and cannot show it again.</p>
@@ -143,7 +193,14 @@ export function keyIssuedPage(options: { origin: string; secret: string; account
   );
 }
 
-export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}, path = "/signup", retryUrl = path): Response {
+export function messagePage(
+  title: string,
+  message: string,
+  status: number,
+  headers: Record<string, string> = {},
+  path = "/signup",
+  retryUrl = path,
+): Response {
   const response = page(
     { title: `${title} · Game Data API`, path, status, cache: "no-store" },
     html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="${retryUrl}">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
@@ -158,7 +215,12 @@ function planButtons(): SafeHtml {
 
 export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean): Response {
   return page(
-    { title: "Dashboard · Game Data API", path: "/dashboard", cache: "no-store", script: "/assets/dashboard.js" },
+    {
+      title: "Dashboard · Game Data API",
+      path: "/dashboard",
+      cache: "no-store",
+      script: "/assets/dashboard.js",
+    },
     html`<h1>Dashboard</h1>
     <section id="signin" aria-labelledby="signin-title">
       <h2 id="signin-title">Use your API key</h2>
@@ -193,19 +255,23 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
         <h2 id="usage-title">Data usage this month</h2>
         <p>Data requests count toward your account’s monthly quota and each key’s per-minute limit. You can still view your account, check usage, manage keys and start checkout at zero data quota. These actions share a separate limit of 120 requests per minute across all keys on your account.</p>
         <dl id="usage"></dl>
-        <p>To handle bursts of traffic, the API reserves blocks of requests called leases. A lease can include requests already served, and the API cannot tell until it settles. For example, a grant of 8 requests shows as 8 reserved and takes 8 out of available quota. When the lease settles with 5 unused, 3 move into requests used and 5 become available again. Requests used only grows within a month.</p>
+        <p>To handle bursts of traffic, the API reserves blocks of requests called leases. A lease can include requests already served, and the API cannot tell until it settles. For example, a grant of 8 requests shows as 8 reserved and takes 8 out of available quota. When the lease settles with 5 unused, 3 move into requests used and 5 become available again. A lease used up completely settles a few minutes after it expires, once your account makes another data request. Requests used only grows within a month.</p>
         <p class="muted">The figures above come from <a href="/docs#get-v1-usage"><code>GET /v1/usage</code></a>. Available quota is the monthly limit minus requests used minus lease reservations, with a minimum of zero.</p>
         <p id="limit-upgrade" class="notice" hidden><span id="limit-upgrade-message"></span> <a id="limit-upgrade-link" href="/pricing">Compare plans</a></p>
       </section>
       <section aria-labelledby="plan-title" id="upgrade">
         <h2 id="plan-title">Plan</h2>
-        ${checkoutOpen
-          ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()} <span id="checkout-switch"></span></p>`
-          : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
+        ${
+          checkoutOpen
+            ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()} <span id="checkout-switch"></span></p>`
+            : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`
+        }
         <p id="plan-upgrade" hidden><a id="plan-upgrade-link" class="button" href="/dashboard/billing?upgrade=pro">Review Pro upgrade</a></p>
-        <p id="plan-manage" hidden>${billingAvailable
-          ? html`<a class="button secondary" href="/dashboard/billing">Manage billing</a> Update your payment method or cancel at period end.`
-          : html`For help with your subscription, <a href="/contact">contact us</a>.`}</p>
+        <p id="plan-manage" hidden>${
+          billingAvailable
+            ? html`<a class="button secondary" href="/dashboard/billing">Manage billing</a> Update your payment method or cancel at period end.`
+            : html`For help with your subscription, <a href="/contact">contact us</a>.`
+        }</p>
         <p><a href="/pricing">Compare plans</a></p>
       </section>
       <section aria-labelledby="keys-title">

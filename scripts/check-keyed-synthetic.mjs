@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Keyed synthetic probe. Run every 5 minutes on the ops host under flock, with the same OpenMausBot
-// alert channel and per-environment state file as check-store-health.mjs.
-//
-// Each run makes at most three read-only requests, each with a 10 s timeout and no redirects:
-//   health   GET /v1/health                              no key, must be 200
-//   starter  GET /v1/prices/steam/1245620?region=us      Starter key, must be 200 with a JSON `prices` array
-//   free     the same path with the Free key, at most once per 15 minutes
-// A check pages once after two consecutive failed runs and sends one line when it recovers.
 import { execFile } from "node:child_process";
 import { chmod, readFile, rename, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -21,7 +13,6 @@ export const HEALTH_PATH = "/v1/health";
 const USER_AGENT = "game-data-api-keyed-synthetic/1";
 const KEY_ENV = { starter: "GDA_SMOKE_STARTER_KEY", free: "GDA_SMOKE_FREE_KEY" };
 
-/** What each stable failure code means, as it appears in the page text. */
 export const FAILURE_TEXT = {
   invalid_api_key: "the key was rejected",
   wrong_environment_key: "the key belongs to the other environment",
@@ -44,8 +35,17 @@ export const FAILURE_TEXT = {
   prices_missing: "HTTP 200 JSON without a `prices` array",
 };
 
-const KNOWN_CODES = { 401: ["invalid_api_key", "wrong_environment_key", "missing_api_key", "api_key_revoked", "api_key_expired"],
-  403: ["entitlement_required", "account_suspended"], 429: ["quota_exceeded", "rate_limited"] };
+const KNOWN_CODES = {
+  401: [
+    "invalid_api_key",
+    "wrong_environment_key",
+    "missing_api_key",
+    "api_key_revoked",
+    "api_key_expired",
+  ],
+  403: ["entitlement_required", "account_suspended"],
+  429: ["quota_exceeded", "rate_limited"],
+};
 
 const pass = (check, status) => ({ check, ok: true, code: null, status });
 const fail = (check, code, status) => ({ check, ok: false, code, status });
@@ -59,7 +59,6 @@ function errorCode(text) {
   }
 }
 
-/** Pure classification of one answer. `text` is the response body. */
 export function classify(check, status, text) {
   if (status === 200) {
     if (check === "health") return pass(check, status);
@@ -70,7 +69,9 @@ export function classify(check, status, text) {
     } catch {
       return fail(check, "malformed_json", status);
     }
-    return Array.isArray(body?.prices) ? pass(check, status) : fail(check, "prices_missing", status);
+    return Array.isArray(body?.prices)
+      ? pass(check, status)
+      : fail(check, "prices_missing", status);
   }
   if (status >= 300 && status < 400) return fail(check, "unexpected_redirect", status);
   if (status >= 500) return fail(check, "server_error", status);
@@ -82,7 +83,6 @@ export function classify(check, status, text) {
   return fail(check, `http_${status}`, status);
 }
 
-/** One request. Never throws and never returns a key or a response body. */
 export async function probe(check, origin, key, { fetchFn = fetch, timeoutMs = TIMEOUT_MS } = {}) {
   const headers = { Accept: "application/json", "User-Agent": USER_AGENT };
   if (key !== undefined) headers.Authorization = `Bearer ${key}`;
@@ -108,23 +108,29 @@ export function freshState() {
 }
 
 function validState(value) {
-  const entry = (row) => row && Number.isInteger(row.failures) && row.failures >= 0 && typeof row.paged === "boolean" &&
+  const entry = (row) =>
+    row &&
+    Number.isInteger(row.failures) &&
+    row.failures >= 0 &&
+    typeof row.paged === "boolean" &&
     (row.code === null || typeof row.code === "string");
-  return value?.version === 1 && value.checks && typeof value.checks === "object" &&
+  return (
+    value?.version === 1 &&
+    value.checks &&
+    typeof value.checks === "object" &&
     Object.values(value.checks).every(entry) &&
-    (value.freeRanAt === null || Number.isFinite(value.freeRanAt));
+    (value.freeRanAt === null || Number.isFinite(value.freeRanAt))
+  );
 }
 
-/** The free check runs at most once per 15 minutes; a clock that moved backwards makes it due again. */
 export function freeDue(state, now) {
-  return state.freeRanAt === null || floorMinute(now) - state.freeRanAt >= FREE_INTERVAL_MS || state.freeRanAt > now;
+  return (
+    state.freeRanAt === null ||
+    floorMinute(now) - state.freeRanAt >= FREE_INTERVAL_MS ||
+    state.freeRanAt > now
+  );
 }
 
-/**
- * Applies one run's results. Returns the next state and what to send. A page is owed once a check has
- * failed twice in a row and has not paged in this outage; a recovery is owed when a paged check passes.
- * `paged` only changes after delivery (see `settle`), so a failed send is retried on the next run.
- */
 export function advance(state, results, now) {
   const checks = { ...state.checks };
   const pages = [];
@@ -135,7 +141,6 @@ export function advance(state, results, now) {
       if (before.paged) recoveries.push(result.check);
       checks[result.check] = { failures: 0, paged: before.paged, code: null };
     } else {
-      // A paged check that passed since (failures 0) but whose recovery never went out starts a new outage.
       const paged = before.paged && before.failures > 0;
       const failures = Math.min(before.failures + 1, FAILURES_BEFORE_PAGE);
       checks[result.check] = { failures, paged, code: result.code };
@@ -150,7 +155,6 @@ export function advance(state, results, now) {
   };
 }
 
-/** Records a delivered page or recovery. */
 export function settle(state, { pages = [], recoveries = [] }) {
   const checks = { ...state.checks };
   for (const { check } of pages) checks[check] = { ...checks[check], paged: true };
@@ -159,8 +163,10 @@ export function settle(state, { pages = [], recoveries = [] }) {
 }
 
 export function pageText(host, pages) {
-  const lines = pages.map(({ check, code, status }) =>
-    `${check}: ${code}${status ? ` (HTTP ${status})` : ""}: ${FAILURE_TEXT[code] ?? "unrecognised failure"}`);
+  const lines = pages.map(
+    ({ check, code, status }) =>
+      `${check}: ${code}${status ? ` (HTTP ${status})` : ""}: ${FAILURE_TEXT[code] ?? "unrecognised failure"}`,
+  );
   return `${lines.join("\n")}\nThe check failed on two runs in a row. Health: https://${host}${HEALTH_PATH} Price read: GET ${PRICE_PATH}`;
 }
 
@@ -179,7 +185,6 @@ async function readState(path, log) {
   return freshState();
 }
 
-/** Atomic write with mode 0600. */
 async function writeState(path, state) {
   const temporary = `${path}.tmp`;
   await writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
@@ -189,9 +194,22 @@ async function writeState(path, state) {
 
 function openmausbotSender(env) {
   return async (title, text) => {
-    await exec(env.OMB_CLI_BIN ?? "openmausbot", [
-      "send", "--port", "8799", "Head of Engineering", "--task", "new", "--title", title, "--text", text,
-    ], { timeout: 30_000 });
+    await exec(
+      env.OMB_CLI_BIN ?? "openmausbot",
+      [
+        "send",
+        "--port",
+        "8799",
+        "Head of Engineering",
+        "--task",
+        "new",
+        "--title",
+        title,
+        "--text",
+        text,
+      ],
+      { timeout: 30_000 },
+    );
   };
 }
 
@@ -205,7 +223,8 @@ function parseArguments(argv, env) {
   let origin;
   try {
     const url = new URL(base);
-    const loopback = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    const loopback =
+      url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     if ((url.protocol !== "https:" && !loopback) || url.username || url.password) throw new Error();
     origin = url.origin;
   } catch {
@@ -214,19 +233,21 @@ function parseArguments(argv, env) {
   const keys = {};
   for (const [check, name] of Object.entries(KEY_ENV)) {
     const key = env[name];
-    if (!key || !/^[\x21-\x7e]+$/.test(key)) throw new Usage(`Set ${name} to the ${check} key for this environment.`);
+    if (!key || !/^[\x21-\x7e]+$/.test(key))
+      throw new Usage(`Set ${name} to the ${check} key for this environment.`);
     keys[check] = key;
   }
   return { origin, statePath, dryRun: mode === "--dry-run", keys };
 }
 
-/**
- * One run. `deps`: fetchFn, send (title, text), now, log, timeoutMs. Returns a report; it only throws on
- * usage errors and on a failed state write.
- */
 export async function main(argv, env, deps = {}) {
   const { origin, statePath, dryRun, keys } = parseArguments(argv, env);
-  const { fetchFn = fetch, now = Date.now(), log = (line) => console.error(line), timeoutMs = TIMEOUT_MS } = deps;
+  const {
+    fetchFn = fetch,
+    now = Date.now(),
+    log = (line) => console.error(line),
+    timeoutMs = TIMEOUT_MS,
+  } = deps;
   const send = deps.send ?? openmausbotSender(env);
   const host = new URL(origin).host;
   const state = await readState(statePath, log);
@@ -238,10 +259,24 @@ export async function main(argv, env, deps = {}) {
     probe("starter", origin, keys.starter, options),
     ...(runFree ? [probe("free", origin, keys.free, options)] : []),
   ]);
-  const checks = results.map(({ check, ok, code, status }) => ({ check, state: ok ? "pass" : "fail", code, status }));
+  const checks = results.map(({ check, ok, code, status }) => ({
+    check,
+    state: ok ? "pass" : "fail",
+    code,
+    status,
+  }));
   if (!runFree) checks.push({ check: "free", state: "skipped", code: null, status: null });
-  log(`keyed-synthetic ${host} ${checks.map((c) => `${c.check}=${c.state === "fail" ? `fail:${c.code}` : c.state}`).join(" ")}`);
-  if (dryRun) return { host, dryRun: true, checks, failed: checks.some((c) => c.state === "fail"), delivery: "skipped" };
+  log(
+    `keyed-synthetic ${host} ${checks.map((c) => `${c.check}=${c.state === "fail" ? `fail:${c.code}` : c.state}`).join(" ")}`,
+  );
+  if (dryRun)
+    return {
+      host,
+      dryRun: true,
+      checks,
+      failed: checks.some((c) => c.state === "fail"),
+      delivery: "skipped",
+    };
 
   const step = advance(state, results, now);
   let next = step.state;
@@ -257,7 +292,10 @@ export async function main(argv, env, deps = {}) {
   }
   if (step.recoveries.length > 0) {
     try {
-      await send(`Game Data API keyed reads recovered at ${host}`, recoveryText(host, step.recoveries));
+      await send(
+        `Game Data API keyed reads recovered at ${host}`,
+        recoveryText(host, step.recoveries),
+      );
       next = settle(next, { recoveries: step.recoveries });
     } catch {
       log("keyed-synthetic alert delivery failed");
@@ -272,10 +310,8 @@ if (import.meta.main) {
   try {
     const report = await main(process.argv.slice(2), process.env);
     if (report.dryRun) console.log(JSON.stringify(report, null, 2));
-    // A failed check or a failed alert shows in the cron log; the dry run always exits 0.
     process.exitCode = !report.dryRun && (report.failed || report.delivery === "failed") ? 1 : 0;
   } catch (error) {
-    // Delivery diagnostics can contain the ops client's response, and a key must never reach a log.
     console.error(error instanceof Usage ? error.message : "Keyed synthetic probe failed");
     process.exitCode = error instanceof Usage ? 2 : 1;
   }

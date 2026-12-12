@@ -5,21 +5,13 @@ import { addRefreshDay, fetchStoreBody, type Fetcher } from "./refresh";
 import { parseSteamSearchPage, STEAM_APPID, steamSearchUrl } from "./steam";
 import { FetchFailure, type PriceSeedMessage } from "./types";
 
-/** A seed that finds fewer products than this keeps the previous list. */
 const MIN_SEED_PRODUCTS = 1_000;
 const PAGE_SIZE = 100;
 const MAX_PAGES_PER_LISTING = 120;
-/**
- * Pages per queue invocation. At the 20 s fetch timeout plus pauses a step stays under 8 minutes,
- * inside the 15-minute queue wall-time limit; the next step is a new message.
- */
+/** At the 20 s fetch timeout plus pauses a step stays under 8 minutes, inside the 15-minute queue wall-time limit. */
 export const SEED_PAGES_PER_STEP = 20;
-/**
- * Pause between search pages: Steam's search answered 2 of 110 pages with HTTP 429 at a 2.5 s
- * pace from one address (measured 2026-12-02).
- */
+/** Steam's search answered 2 of 110 pages with HTTP 429 at a 2.5 s pace from one address (measured 2026-12-02). */
 export const SEED_PAGE_PAUSE_MS = 3_000;
-/** A run with no progress for this long is resumed by the scheduler (a lost continuation). */
 export const SEED_STALL_MS = HOUR_MS / 2;
 
 const LISTINGS = ["topsellers", "reviews"] as const;
@@ -42,7 +34,6 @@ export interface SeedState {
   updated_at: number;
 }
 
-/** Progress is stored per step input and never overwritten: a step reads only its own file. */
 const progressKey = (store: string, run: number, cursor: Cursor) =>
   `manifests/${store}/seed-progress/${run}/${cursor.listing}-${cursor.start}.json`;
 
@@ -73,7 +64,6 @@ function isCursor(value: unknown): value is Cursor {
   );
 }
 
-/** Validates a stored progress object; anything unexpected is treated as missing. */
 function readProgress(value: unknown, run: number): SeedProgress | null {
   const progress = value as SeedProgress;
   if (
@@ -86,8 +76,8 @@ function readProgress(value: unknown, run: number): SeedProgress | null {
     new Set(progress.productIds).size !== progress.productIds.length ||
     !Array.isArray(progress.sources) ||
     progress.sources.length > LISTINGS.length ||
-    new Set(progress.sources.map((source) => (source as { listing?: unknown } | null)?.listing)).size !==
-      progress.sources.length ||
+    new Set(progress.sources.map((source) => (source as { listing?: unknown } | null)?.listing))
+      .size !== progress.sources.length ||
     !progress.sources.every(
       (source) =>
         typeof source === "object" &&
@@ -112,15 +102,6 @@ export type SeedOutcome =
   | { result: "skipped"; reason: string }
   | { result: "failed"; signal: string };
 
-/**
- * Builds the ranked list of tracked Steam apps from Steam's own store search JSON: top sellers
- * first (about 9,000 apps), then games by review score until TRACKED_PRODUCTS is reached.
- *
- * Runs in steps of SEED_PAGES_PER_STEP pages. `seed_state` in D1 holds the one active run and its
- * cursor; each step claims it by version, so a step runs once even if delivered twice, and a
- * replayed or superseded message does nothing. Progress for each step input is its own R2
- * object. If a continuation message is lost, the scheduler resumes the stalled run.
- */
 export async function seedSteamTopList(
   env: WorkerEnv,
   message: PriceSeedMessage,
@@ -139,7 +120,6 @@ export async function seedSteamTopList(
     run = message.scheduledAt;
     cursor = { listing: "topsellers", start: 0 };
     version = 0;
-    // A new run starts only when no run is unfinished: an unfinished run is resumed, never replaced.
     const started = await db
       .prepare(
         `INSERT INTO seed_state (store, run, listing, start, version, done, updated_at)
@@ -171,7 +151,6 @@ export async function seedSteamTopList(
   }
 
   if (isBackingOff(await getStoreHealth(db, "steam"), now())) {
-    // The run stays where it is; the scheduler resumes it once it stalls and the store is back.
     return { result: "skipped", reason: "store_backing_off" };
   }
   const claim = await db
@@ -200,8 +179,12 @@ export async function seedSteamTopList(
       }
     }
     if (loaded === null) {
-      // Unreadable progress ends this run; the next daily lease starts a fresh one.
-      await db.prepare("UPDATE seed_state SET done = 1 WHERE store = 'steam' AND run = ?1 AND version = ?2").bind(run, claimed).run();
+      await db
+        .prepare(
+          "UPDATE seed_state SET done = 1 WHERE store = 'steam' AND run = ?1 AND version = ?2",
+        )
+        .bind(run, claimed)
+        .run();
       console.error({ event: "price_seed_progress_invalid", store: "steam", run, cursor });
       return { result: "failed", signal: "progress_invalid" };
     }
@@ -225,7 +208,9 @@ export async function seedSteamTopList(
       }
       storeCalls += 1;
       source.pages += 1;
-      const page = parseSteamSearchPage(await fetchStoreBody(fetcher, steamSearchUrl(listing, start)));
+      const page = parseSteamSearchPage(
+        await fetchStoreBody(fetcher, steamSearchUrl(listing, start)),
+      );
       for (const appid of page.appids) {
         if (!seen.has(appid) && progress.productIds.length < TRACKED_PRODUCTS) {
           seen.add(appid);
@@ -234,12 +219,19 @@ export async function seedSteamTopList(
         }
       }
       const listingDone =
-        page.appids.length === 0 || start + PAGE_SIZE >= page.totalCount || source.pages >= MAX_PAGES_PER_LISTING;
-      if (progress.productIds.length >= TRACKED_PRODUCTS || (listingDone && listing === LISTINGS[LISTINGS.length - 1])) {
+        page.appids.length === 0 ||
+        start + PAGE_SIZE >= page.totalCount ||
+        source.pages >= MAX_PAGES_PER_LISTING;
+      if (
+        progress.productIds.length >= TRACKED_PRODUCTS ||
+        (listingDone && listing === LISTINGS[LISTINGS.length - 1])
+      ) {
         finished = true;
         break;
       }
-      next = listingDone ? { listing: LISTINGS[LISTINGS.indexOf(listing) + 1], start: 0 } : { listing, start: start + PAGE_SIZE };
+      next = listingDone
+        ? { listing: LISTINGS[LISTINGS.indexOf(listing) + 1], start: 0 }
+        : { listing, start: start + PAGE_SIZE };
     }
   } catch (error) {
     const signal = error instanceof FetchFailure ? error.signal : "seed_parse_error";
@@ -247,14 +239,18 @@ export async function seedSteamTopList(
     if (error instanceof FetchFailure && error.blocked) {
       await recordBlock(db, "steam", `seed_${signal}`, now());
     }
-    // The cursor stays at this step with the claimed version; the scheduler resumes it.
-    console.warn({ event: "price_seed_failed", store: "steam", signal, storeCalls, found: progress.productIds.length });
+    console.warn({
+      event: "price_seed_failed",
+      store: "steam",
+      signal,
+      storeCalls,
+      found: progress.productIds.length,
+    });
     return { result: "failed", signal };
   }
   await addRefreshDay(db, utcDay(now()), "steam", "seed", counters(storeCalls, 0));
 
   if (!finished) {
-    // Progress first, then the cursor (only while this step still holds the claim), then the message.
     await env.DATA.put(progressKey("steam", run, next), JSON.stringify(progress), {
       httpMetadata: { contentType: "application/json" },
     });
@@ -269,7 +265,12 @@ export async function seedSteamTopList(
       return { result: "skipped", reason: "superseded" };
     }
     await env.REFRESH_QUEUE.send(
-      { kind: "price.seed", store: "steam", scheduledAt: message.scheduledAt, step: { run, ...next, version: claimed } },
+      {
+        kind: "price.seed",
+        store: "steam",
+        scheduledAt: message.scheduledAt,
+        step: { run, ...next, version: claimed },
+      },
       { contentType: "json" },
     );
     return { result: "continued", found: progress.productIds.length, next };
@@ -277,18 +278,24 @@ export async function seedSteamTopList(
 
   const markDone = () =>
     db
-      .prepare("UPDATE seed_state SET done = 1, updated_at = ?3 WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0")
+      .prepare(
+        "UPDATE seed_state SET done = 1, updated_at = ?3 WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0",
+      )
       .bind(run, claimed, now())
       .run();
   if (progress.productIds.length < MIN_SEED_PRODUCTS) {
     await markDone();
-    console.warn({ event: "price_seed_too_small", store: "steam", found: progress.productIds.length });
+    console.warn({
+      event: "price_seed_too_small",
+      store: "steam",
+      found: progress.productIds.length,
+    });
     return { result: "failed", signal: "too_small" };
   }
-  // Publish only while this step still holds the run; mark it done only after both writes
-  // succeed, so a failed write leaves the run unfinished and the scheduler resumes this step.
   const holder = await db
-    .prepare("SELECT 1 AS held FROM seed_state WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0")
+    .prepare(
+      "SELECT 1 AS held FROM seed_state WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0",
+    )
     .bind(run, claimed)
     .first<number>("held");
   if (holder === null) {
@@ -296,12 +303,15 @@ export async function seedSteamTopList(
   }
   const generatedAt = now();
   const previous = await env.DATA.get(manifestKey("steam"));
-  const previousManifest = previous === null ? null : await previous.json<Partial<ProductManifest>>();
+  const previousManifest =
+    previous === null ? null : await previous.json<Partial<ProductManifest>>();
   const manifest: ProductManifest = {
     store: "steam",
     generatedAt,
     firstGeneratedAt:
-      typeof previousManifest?.firstGeneratedAt === "number" ? previousManifest.firstGeneratedAt : generatedAt,
+      typeof previousManifest?.firstGeneratedAt === "number"
+        ? previousManifest.firstGeneratedAt
+        : generatedAt,
     productIds: progress.productIds,
     sources: progress.sources,
   };
@@ -309,16 +319,23 @@ export async function seedSteamTopList(
   await env.DATA.put(`manifests/steam/${utcDay(generatedAt)}.json`, body, {
     httpMetadata: { contentType: "application/json" },
   });
-  await env.DATA.put(manifestKey("steam"), body, { httpMetadata: { contentType: "application/json" } });
+  await env.DATA.put(manifestKey("steam"), body, {
+    httpMetadata: { contentType: "application/json" },
+  });
   await markDone();
-  console.log({ event: "price_seed_done", store: "steam", products: manifest.productIds.length, sources: manifest.sources });
+  console.log({
+    event: "price_seed_done",
+    store: "steam",
+    products: manifest.productIds.length,
+    sources: manifest.sources,
+  });
   return { result: "done", products: manifest.productIds.length };
 }
 
-/** Scheduler hook: a run with no progress for SEED_STALL_MS gets its current step re-sent. */
 export async function resumeStalledSeed(env: WorkerEnv, now: number): Promise<boolean> {
-  const state = await env.DB
-    .prepare("SELECT * FROM seed_state WHERE store = 'steam' AND done = 0 AND updated_at < ?1")
+  const state = await env.DB.prepare(
+    "SELECT * FROM seed_state WHERE store = 'steam' AND done = 0 AND updated_at < ?1",
+  )
     .bind(now - SEED_STALL_MS)
     .first<SeedState>();
   if (state === null) {
@@ -333,6 +350,12 @@ export async function resumeStalledSeed(env: WorkerEnv, now: number): Promise<bo
     },
     { contentType: "json" },
   );
-  console.warn({ event: "price_seed_resumed", store: "steam", run: state.run, listing: state.listing, start: state.start });
+  console.warn({
+    event: "price_seed_resumed",
+    store: "steam",
+    run: state.run,
+    listing: state.listing,
+    start: state.start,
+  });
   return true;
 }

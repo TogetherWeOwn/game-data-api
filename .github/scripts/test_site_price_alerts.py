@@ -31,7 +31,6 @@ def public_request(url, body=None, headers=None):
 
 
 def receiver_source(url):
-    # Compare the public download against trusted main before passing any code to Wrangler.
     path, source, schema = json.loads(subprocess.check_output([
         "node", "--input-type=module", "-e",
         "import * as example from './src/site/price-alert-example.ts'; "
@@ -75,8 +74,6 @@ def named(cf, path, field, name, id_field):
 
 
 def find_drop(cf, staging):
-    # Read only store price facts from our own staging observations. Choose one whose
-    # discounted price is still present in Steam's official, live price response.
     candidates = d1(cf, staging, """
         SELECT current.product_id, current.final_minor AS live_minor, previous.observed_at,
           previous.initial_minor, previous.final_minor, previous.discount_percent, previous.state_key
@@ -114,7 +111,7 @@ def heat_bucket(product_id):
     for char in product_id:
         value = ((value ^ ord(char)) * 0x01000193) & 0xFFFFFFFF
     base = value % 128
-    hour = (base + 4) % 24  # the first HOT hour after the app's own daily slot
+    hour = (base + 4) % 24
     return 128 + hour * 2 + (base // 24) % 2
 
 
@@ -146,15 +143,12 @@ def main(key, url):
     drop = find_drop(cf, staging)
     product = drop["product_id"]
 
-    # Copy the real prior observation into the isolated DB. The Worker itself reads
-    # and writes the new price through the usual Steam refresh job.
     d1(cf, database, """INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key, changed_at,
        source_route, fetch_step, api_sellable, source_ref, first_seen_at)
       VALUES ('steam', ?, 'us', 'priced', 'USD', ?, ?, ?, ?, ?, 'store_api', 'direct', 1, 'staging-observation', ?)""",
        product, drop["initial_minor"], drop["final_minor"], drop["discount_percent"], drop["state_key"],
        drop["observed_at"], drop["observed_at"])
-    # A game rule watches the app, as the HOT planner reads it: the rule is on the catalog game that owns the Steam id.
     game = str(uuid.uuid4())
     shard = heat_bucket(product)
     d1(cf, database, """INSERT INTO games (id, slug, display_name, search_name, display_source)
@@ -237,7 +231,6 @@ def main(key, url):
     first = checked()
     refresh()
     wait_for(lambda: checked() > first, "another successful Steam confirmation")
-    # Give any work from the second read time to traverse the separate delivery queue.
     time.sleep(10)
     receipts = d1(cf, inbox, "SELECT event_id, payload FROM price_drop_inbox")
     if len(receipts) != 1 or receipts[0]["event_id"] != event["id"] or json.loads(receipts[0]["payload"]) != event:

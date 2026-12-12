@@ -29,7 +29,8 @@ interface RefreshState {
   pending_slot: number | null;
 }
 
-const selectState = "SELECT service, slot, last_verified, complete, pending_at, pending_slot FROM subscription_refreshes WHERE region = ?";
+const selectState =
+  "SELECT service, slot, last_verified, complete, pending_at, pending_slot FROM subscription_refreshes WHERE region = ?";
 
 async function subscriptionState(db: D1Database) {
   const { results } = await db.prepare(selectState).bind(REGION).all<RefreshState>();
@@ -38,13 +39,24 @@ async function subscriptionState(db: D1Database) {
 
 export async function subscriptionHealth(db: D1Database) {
   const states = await subscriptionState(db);
-  return Object.fromEntries(SERVICES.map((service) => {
-    const state = states.get(service);
-    return [service, {
-      status: !state ? "pending" : state.pending_at !== null ? "pending_confirmation" : state.complete ? "ready" : "incomplete",
-      last_verified: state ? new Date(state.last_verified).toISOString() : null,
-    }];
-  }));
+  return Object.fromEntries(
+    SERVICES.map((service) => {
+      const state = states.get(service);
+      return [
+        service,
+        {
+          status: !state
+            ? "pending"
+            : state.pending_at !== null
+              ? "pending_confirmation"
+              : state.complete
+                ? "ready"
+                : "incomplete",
+          last_verified: state ? new Date(state.last_verified).toISOString() : null,
+        },
+      ];
+    }),
+  );
 }
 
 export async function scheduleSubscriptions(env: RefreshEnv, now: number): Promise<void> {
@@ -67,7 +79,8 @@ function distinctMemberships(rows: Membership[]): Membership[] {
     if (previous?.conceptId !== undefined && previous.conceptId !== row.conceptId) {
       throw new CatalogSourceError("subscription_conflicting_concept");
     }
-    if (!previous || (!previous.streamingSupported && row.streamingSupported)) distinct.set(key, row);
+    if (!previous || (!previous.streamingSupported && row.streamingSupported))
+      distinct.set(key, row);
   }
   return [...distinct.values()];
 }
@@ -88,10 +101,14 @@ async function publish(
     const key = `${plan}/${platform}`;
     counts[key] = (counts[key] ?? 0) + 1;
   }
-  const digest = await sha256Hex(JSON.stringify(rows.map(({ plan, platform, storeId }) => [plan, platform, storeId].join("/")).sort()));
-  // In addition to source-specific page validation, quarantine drops of more than half of any
-  // plan/platform until an independent later refresh confirms the same set of memberships.
-  const batch = [db.prepare(`
+  const digest = await sha256Hex(
+    JSON.stringify(
+      rows.map(({ plan, platform, storeId }) => [plan, platform, storeId].join("/")).sort(),
+    ),
+  );
+  const batch = [
+    db
+      .prepare(`
     INSERT INTO subscription_refreshes (service, region, slot, run_token, counts, last_verified, complete) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9)
     ON CONFLICT(service, region) DO UPDATE SET slot = excluded.slot, run_token = excluded.run_token, counts = excluded.counts,
       last_verified = excluded.last_verified, complete = excluded.complete, pending_digest = NULL, pending_at = NULL, pending_slot = NULL
@@ -101,14 +118,31 @@ async function publish(
         LEFT JOIN json_each(excluded.counts) AS incoming ON incoming.key = old.key
         WHERE old.value > 2 * coalesce(incoming.value, 0)
       ))
-  `).bind(service, REGION, slot, token, JSON.stringify(counts), now, digest, now - CONFIRM_AFTER, Number(complete)), db.prepare(`
+  `)
+      .bind(
+        service,
+        REGION,
+        slot,
+        token,
+        JSON.stringify(counts),
+        now,
+        digest,
+        now - CONFIRM_AFTER,
+        Number(complete),
+      ),
+    db
+      .prepare(`
     UPDATE subscription_refreshes SET pending_digest = ?4, pending_slot = ?3,
       pending_at = CASE WHEN pending_digest = ?4 THEN pending_at ELSE ?5 END
     WHERE service = ?1 AND region = ?2 AND slot < ?3 AND coalesce(pending_slot, 0) <= ?3
-  `).bind(service, REGION, slot, digest, now)];
+  `)
+      .bind(service, REGION, slot, digest, now),
+  ];
   const ownsSlot = `EXISTS (SELECT 1 FROM subscription_refreshes WHERE service = ?1 AND region = ?2 AND run_token = ?3)`;
   for (let offset = 0; offset < rows.length; offset += ROWS_PER_STATEMENT) {
-    batch.push(db.prepare(`
+    batch.push(
+      db
+        .prepare(`
       INSERT INTO subscription_memberships (service, region, provider, plan, platform, store_id, source_url,
         store_concept_id, streaming_supported, first_seen, last_verified, slot)
       SELECT ?1, ?2, ?4, value->>'plan', value->>'platform', value->>'storeId', value->>'sourceUrl',
@@ -117,41 +151,79 @@ async function publish(
       ON CONFLICT(service, region, platform, plan, store_id) DO UPDATE SET source_url = excluded.source_url,
         store_concept_id = excluded.store_concept_id, streaming_supported = excluded.streaming_supported,
         last_verified = excluded.last_verified, slot = excluded.slot
-      ${changesOnly ? `WHERE subscription_memberships.source_url IS NOT excluded.source_url
+      ${
+        changesOnly
+          ? `WHERE subscription_memberships.source_url IS NOT excluded.source_url
         OR subscription_memberships.store_concept_id IS NOT excluded.store_concept_id
-        OR subscription_memberships.streaming_supported IS NOT excluded.streaming_supported` : ""}
-    `).bind(service, REGION, token, PROVIDER[service], now, slot, JSON.stringify(rows.slice(offset, offset + ROWS_PER_STATEMENT))));
+        OR subscription_memberships.streaming_supported IS NOT excluded.streaming_supported`
+          : ""
+      }
+    `)
+        .bind(
+          service,
+          REGION,
+          token,
+          PROVIDER[service],
+          now,
+          slot,
+          JSON.stringify(rows.slice(offset, offset + ROWS_PER_STATEMENT)),
+        ),
+    );
   }
   if (complete) {
-    // EA Play supplies both complete PC plans, with at most two IDs per item and a cap per plan.
-    // Prune by the observed keys when unchanged rows keep their earlier slot.
-    batch.push(db.prepare(`
+    batch.push(
+      db
+        .prepare(`
       DELETE FROM subscription_memberships WHERE service = ?1 AND region = ?2 AND ${ownsSlot}
-        AND ${changesOnly ? `(platform, plan, store_id) NOT IN (
+        AND ${
+          changesOnly
+            ? `(platform, plan, store_id) NOT IN (
           SELECT value->>0, value->>1, value->>2 FROM json_each(?4)
-        )` : "slot < ?4"}
-    `).bind(service, REGION, token, changesOnly ? JSON.stringify(rows.map(({ platform, plan, storeId }) => [platform, plan, storeId])) : slot));
+        )`
+            : "slot < ?4"
+        }
+    `)
+        .bind(
+          service,
+          REGION,
+          token,
+          changesOnly
+            ? JSON.stringify(rows.map(({ platform, plan, storeId }) => [platform, plan, storeId]))
+            : slot,
+        ),
+    );
   } else {
-    // Keep the drop baseline aligned with all retained rows, including those absent from this read.
-    batch.push(db.prepare(`
+    batch.push(
+      db
+        .prepare(`
       UPDATE subscription_refreshes SET counts = (
         SELECT json_group_object(bucket, n) FROM (
           SELECT plan || '/' || platform AS bucket, count(*) AS n FROM subscription_memberships
           WHERE service = ?1 AND region = ?2 GROUP BY plan, platform
         )
       ) WHERE service = ?1 AND region = ?2 AND run_token = ?3
-    `).bind(service, REGION, token));
+    `)
+        .bind(service, REGION, token),
+    );
   }
   const results = await db.batch(batch);
   const [accepted, pending] = results;
   if (accepted.meta.changes > 0) {
-    const outcome = { service, result: complete ? "published" : "published_partial", observed: rows.length };
+    const outcome = {
+      service,
+      result: complete ? "published" : "published_partial",
+      observed: rows.length,
+    };
     if (service !== "ea-play" || !complete) return outcome;
     const removed = results[results.length - 1].meta.changes;
     const upserted = results.slice(2, -1).reduce((sum, { meta }) => sum + meta.changes, 0);
     return {
-      ...outcome, slot, last_verified: now, write_mode: changesOnly ? "changes_only" : "full",
-      removed, upserted,
+      ...outcome,
+      slot,
+      last_verified: now,
+      write_mode: changesOnly ? "changes_only" : "full",
+      removed,
+      upserted,
       d1_rows_read: results.reduce((sum, { meta }) => sum + meta.rows_read, stateRowsRead),
       d1_rows_written: results.reduce((sum, { meta }) => sum + meta.rows_written, 0),
     };
@@ -173,8 +245,14 @@ export async function refreshSubscriptions(
   if (!SERVICES.includes(service) || !Number.isSafeInteger(slot) || slot < 0 || slot > now()) {
     throw new CatalogSourceError("invalid_subscription_message");
   }
-  const { results: [state], meta } = await env.DB.prepare(`${selectState} AND service = ?`).bind(REGION, service).all<RefreshState>();
-  if (state && (state.slot >= slot || (state.pending_slot ?? -1) > slot)) return { service, result: "already_current" };
+  const {
+    results: [state],
+    meta,
+  } = await env.DB.prepare(`${selectState} AND service = ?`)
+    .bind(REGION, service)
+    .all<RefreshState>();
+  if (state && (state.slot >= slot || (state.pending_slot ?? -1) > slot))
+    return { service, result: "already_current" };
   if (awaitingConfirmation(state, now())) return { service, result: "pending_confirmation" };
   const { rows: observed, complete } = await collectMemberships(service, fetcher);
   const rows = distinctMemberships(observed);

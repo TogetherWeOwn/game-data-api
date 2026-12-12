@@ -1,8 +1,24 @@
 import type { WorkerEnv } from "../env";
 import { inspectBody, normalizeItem, textRights, titleKey, type Classify } from "./content";
 import { readFeed, type FeedRead } from "./fetch";
-import { apiUrl, combineRights, permalink, rssUrl, type FeedItem, type Fetch, type Rights } from "./steam";
-import { claim, DAY_MS, readMatches, save, type Alias, type ItemWrite, type Restriction } from "./storage";
+import {
+  apiUrl,
+  combineRights,
+  permalink,
+  rssUrl,
+  type FeedItem,
+  type Fetch,
+  type Rights,
+} from "./steam";
+import {
+  claim,
+  DAY_MS,
+  readMatches,
+  save,
+  type Alias,
+  type ItemWrite,
+  type Restriction,
+} from "./storage";
 
 type Host = "rss" | "api";
 const FULL_INTERVAL = 6 * 60 * 60_000;
@@ -19,8 +35,11 @@ export interface IngestDeps {
 const keyOf = (title: string, date: number) => JSON.stringify([titleKey(title), date]);
 
 function matchAliases(
-  app: number, rss: readonly FeedItem[], api: readonly FeedItem[],
-  existing: Awaited<ReturnType<typeof readMatches>>, removed: ReadonlySet<string>,
+  app: number,
+  rss: readonly FeedItem[],
+  api: readonly FeedItem[],
+  existing: Awaited<ReturnType<typeof readMatches>>,
+  removed: ReadonlySet<string>,
 ): { matches: Map<string, FeedItem>; removedAliases: Alias[] } {
   const identities = new Map<string, Set<string>>();
   const byId = new Set<string>();
@@ -30,10 +49,11 @@ function matchAliases(
     identities.set(key, ids);
     byId.add(event);
   };
-  for (const prior of existing.items) record(JSON.stringify([prior.title_key, prior.published_at]), prior.event_id);
+  for (const prior of existing.items)
+    record(JSON.stringify([prior.title_key, prior.published_at]), prior.event_id);
   for (const item of rss) record(keyOf(item.title, item.publishedAt), item.id);
   for (const event of existing.removed) byId.add(event);
-  const known = new Map(existing.aliases.map(alias => [alias.gid, alias.event]));
+  const known = new Map(existing.aliases.map((alias) => [alias.gid, alias.event]));
   const byKey = new Map<string, number>();
   const byGid = new Map<string, number>();
   for (const item of api) {
@@ -48,7 +68,6 @@ function matchAliases(
     if (byGid.get(item.id) !== 1) continue;
     const direct = permalink(item.url, app)?.id;
     const prior = known.get(item.id);
-    // An established alias cannot be reassigned by an edit or a duplicate title.
     if (prior && direct && prior !== direct) continue;
     if (direct && removed.has(direct)) {
       removedAliases.push({ gid: item.id, event: direct });
@@ -56,7 +75,8 @@ function matchAliases(
     }
     const key = keyOf(item.title, item.publishedAt);
     const possible = identities.get(key);
-    const unique = byKey.get(key) === 1 && possible?.size === 1 ? possible.values().next().value : undefined;
+    const unique =
+      byKey.get(key) === 1 && possible?.size === 1 ? possible.values().next().value : undefined;
     const event = prior ?? direct ?? unique;
     if (!event || (!prior && !byId.has(event)) || ambiguous.has(event)) continue;
     if (matches.has(event)) {
@@ -70,60 +90,92 @@ function matchAliases(
 }
 
 export async function hostReady(db: D1Database, host: Host, now: number): Promise<boolean> {
-  const row = await db.prepare("SELECT value FROM steam_news_controls WHERE key = ?").bind(host).first<number>("value");
+  const row = await db
+    .prepare("SELECT value FROM steam_news_controls WHERE key = ?")
+    .bind(host)
+    .first<number>("value");
   return row === null || row <= now;
 }
 
 async function reserveApiRead(db: D1Database, now: number): Promise<boolean> {
   const key = `api:${new Date(now).toISOString().slice(0, 10)}`;
-  return await db.prepare(`
+  return (
+    (await db
+      .prepare(`
     INSERT INTO steam_news_controls (key, value) VALUES (?1, 1)
     ON CONFLICT(key) DO UPDATE SET value = value + 1 WHERE value < 600
     RETURNING value
-  `).bind(key).first() !== null;
+  `)
+      .bind(key)
+      .first()) !== null
+  );
 }
 
-async function observeHost(db: D1Database, host: Host, read: FeedRead, now: number, jitter: number) {
-  if (read.status !== 429 && read.status !== 403 && !(read.status && read.status >= 500 && read.retryAfter > now)) return;
-  await db.prepare(`INSERT INTO steam_news_controls (key, value) VALUES (?1, ?2)
+async function observeHost(
+  db: D1Database,
+  host: Host,
+  read: FeedRead,
+  now: number,
+  jitter: number,
+) {
+  if (
+    read.status !== 429 &&
+    read.status !== 403 &&
+    !(read.status && read.status >= 500 && read.retryAfter > now)
+  )
+    return;
+  await db
+    .prepare(`INSERT INTO steam_news_controls (key, value) VALUES (?1, ?2)
     ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)`)
-    .bind(host, Math.max(read.retryAfter, now + 5 * MINUTE) + jitter).run();
+    .bind(host, Math.max(read.retryAfter, now + 5 * MINUTE) + jitter)
+    .run();
 }
 
-export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps: IngestDeps): Promise<string> {
+export async function pollSteam(
+  env: WorkerEnv,
+  app: number,
+  slot: number,
+  deps: IngestDeps,
+): Promise<string> {
   const db = env.DB;
   const startedAt = deps.now();
-  if (!await hostReady(db, "rss", startedAt)) return "paused";
-  const gameId = await db.prepare(`
+  if (!(await hostReady(db, "rss", startedAt))) return "paused";
+  const gameId = await db
+    .prepare(`
     SELECT coalesce(g.merged_into, g.id) AS id
     FROM game_external_ids e JOIN games g ON g.id = e.game_id
     WHERE e.provider = 'steam' AND e.external_id = ?
-  `).bind(String(app)).first<string>("id");
+  `)
+    .bind(String(app))
+    .first<string>("id");
   if (!gameId) return "unmapped";
   const source = await claim(db, app, slot, startedAt);
   if (!source) return "skipped";
 
   const apiDue = source.api_due_at <= startedAt;
-  // API enriches at most once a day per app. An unconditional RSS read in
-  // that slot gives new aliases the best chance to resolve and refreshes rights.
   const conditional = !apiDue && startedAt - source.full_at < FULL_INTERVAL ? source : undefined;
   const rss = await readFeed(deps.fetch, rssUrl(app), app, "rss", startedAt, conditional);
   const jitter = Math.floor(deps.jitter() * MINUTE);
   await observeHost(db, "rss", rss, startedAt, jitter);
-  const rssItems = (rss.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
+  const rssItems = (rss.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
   const knownRss = await readMatches(db, app, rssItems, [], []);
-  const knownEvents = new Set([...knownRss.items.map(row => row.event_id), ...knownRss.removed]);
+  const knownEvents = new Set([...knownRss.items.map((row) => row.event_id), ...knownRss.removed]);
   const recent = (item: FeedItem) => item.publishedAt > startedAt - 30 * MINUTE;
-  const needsVerification = rssItems.some(item => recent(item) && !item.official && !knownEvents.has(item.id));
-  const api = (apiDue || needsVerification) && rss.feed && await hostReady(db, "api", startedAt) &&
-      await reserveApiRead(db, startedAt)
-    ? await readFeed(deps.fetch, apiUrl(app), app, "api", startedAt) : null;
+  const needsVerification = rssItems.some(
+    (item) => recent(item) && !item.official && !knownEvents.has(item.id),
+  );
+  const api =
+    (apiDue || needsVerification) &&
+    rss.feed &&
+    (await hostReady(db, "api", startedAt)) &&
+    (await reserveApiRead(db, startedAt))
+      ? await readFeed(deps.fetch, apiUrl(app), app, "api", startedAt)
+      : null;
   if (api) await observeHost(db, "api", api, startedAt, jitter);
-  // A transient policy signal can recover after a complete read of both
-  // sources. An affirmative reservation stays recorded for operator review.
-  const priorRights = source.rights === "unresolved" && rss.feed && api?.feed ? "clear" : source.rights;
+  const priorRights =
+    source.rights === "unresolved" && rss.feed && api?.feed ? "clear" : source.rights;
   const rights = combineRights(priorRights, rss.rights, api?.rights ?? "clear");
-  const apiItems = (api?.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
+  const apiItems = (api?.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
   const links = new Map<string, FeedItem>();
   const direct = new Map<string, number>();
   for (const item of apiItems) {
@@ -133,18 +185,32 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     links.set(item.id, { ...item, ...link });
   }
   const canonicalApi = [...links.values()];
-  const existing = apiItems.length ? await readMatches(db, app, rssItems, apiItems, canonicalApi) : knownRss;
-  const current = new Map(existing.items.map(row => [row.event_id, row]));
+  const existing = apiItems.length
+    ? await readMatches(db, app, rssItems, apiItems, canonicalApi)
+    : knownRss;
+  const current = new Map(existing.items.map((row) => [row.event_id, row]));
   const removed = new Set(existing.removed);
-  const { matches: byEvent, removedAliases: aliases } = matchAliases(app, rssItems, apiItems, existing, removed);
+  const { matches: byEvent, removedAliases: aliases } = matchAliases(
+    app,
+    rssItems,
+    apiItems,
+    existing,
+    removed,
+  );
   const restrictions: Restriction[] = [];
   const apiRights = new Map<string, Rights>();
   for (const [event, item] of byEvent) {
     aliases.push({ gid: item.id, event });
     if (removed.has(event)) continue;
     const prior = current.get(event)?.rights;
-    const combined = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights, textRights(item.title));
-    const itemRights = combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
+    const combined = combineRights(
+      rights,
+      prior === "reserved" ? prior : "clear",
+      item.rights,
+      textRights(item.title),
+    );
+    const itemRights =
+      combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
     if (itemRights !== "clear") restrictions.push({ event, rights: itemRights });
     apiRights.set(event, itemRights);
   }
@@ -155,45 +221,84 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     if (removed.has(item.id)) continue;
     const apiItem = byEvent.get(item.id);
     const prior = current.get(item.id);
-    // A storefront permalink alone is insufficient. Neither the title nor
-    // the body of an unconfirmed candidate passes this boundary.
     if (!item.official && !apiItem && !prior) {
       unconfirmed++;
       verifyAgain ||= recent(item);
       continue;
     }
-    // Either copy can set unresolved rights. Recheck both before clearing them.
-    const previousRights = prior?.rights === "unresolved" && apiItem ? "clear" : prior?.rights ?? "clear";
+    const previousRights =
+      prior?.rights === "unresolved" && apiItem ? "clear" : (prior?.rights ?? "clear");
     const itemRights = combineRights(rights, previousRights, apiRights.get(item.id) ?? "clear");
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
-    const classify = prior || source.first_success !== null && item.publishedAt > source.first_success ? deps.classify : undefined;
-    const content = await normalizeItem(item, itemRights, apiPatch ? ["patchnotes"] : [], deps.digest, classify, prior);
+    const classify =
+      prior || (source.first_success !== null && item.publishedAt > source.first_success)
+        ? deps.classify
+        : undefined;
+    const content = await normalizeItem(
+      item,
+      itemRights,
+      apiPatch ? ["patchnotes"] : [],
+      deps.digest,
+      classify,
+      prior,
+    );
     items.push({ item, content, apiPatch });
   }
-  // A directly app-bound API item can fill gaps beyond the RSS history.
-  // Keep these as backfill and never overwrite a stored RSS projection.
-  const rssIds = new Set(rssItems.map(item => item.id));
-  const knownAliases = new Map(existing.aliases.map(alias => [alias.gid, alias.event]));
+  const rssIds = new Set(rssItems.map((item) => item.id));
+  const knownAliases = new Map(existing.aliases.map((alias) => [alias.gid, alias.event]));
   for (const original of apiItems) {
     const item = links.get(original.id);
-    if (!item || direct.get(item.id) !== 1 || current.has(item.id) || removed.has(item.id) || rssIds.has(item.id) ||
-        knownAliases.has(original.id) || apiItems.filter(row => row.id === original.id).length !== 1) continue;
+    if (
+      !item ||
+      direct.get(item.id) !== 1 ||
+      current.has(item.id) ||
+      removed.has(item.id) ||
+      rssIds.has(item.id) ||
+      knownAliases.has(original.id) ||
+      apiItems.filter((row) => row.id === original.id).length !== 1
+    )
+      continue;
     const apiPatch = original.tags.includes("patchnotes");
     const content = await normalizeItem(item, rights, original.tags, deps.digest);
     items.push({ item, content, apiPatch, backfill: true });
     aliases.push({ gid: original.id, event: item.id });
   }
   const successful = rss.feed !== null || rss.unchanged;
-  const status = rss.feed ? "ok" : rss.unchanged ? "unchanged" : rss.status === 200 ? "invalid" : "failed";
+  const status = rss.feed
+    ? "ok"
+    : rss.unchanged
+      ? "unchanged"
+      : rss.status === 200
+        ? "invalid"
+        : "failed";
   const now = deps.now();
   const apiDelay = api?.feed ? DAY_MS : 60 * MINUTE;
   await save(db, {
-    source, gameId, now, startedAt, status, successful, full: rss.feed !== null, rights, items, aliases, restrictions, unconfirmed, verifyAgain,
-    rssStatus: rss.status, apiStatus: api ? api.status ?? 0 : null,
+    source,
+    gameId,
+    now,
+    startedAt,
+    status,
+    successful,
+    full: rss.feed !== null,
+    rights,
+    items,
+    aliases,
+    restrictions,
+    unconfirmed,
+    verifyAgain,
+    rssStatus: rss.status,
+    apiStatus: api ? (api.status ?? 0) : null,
     rejected: (rss.feed?.rejected ?? 0) + (api?.feed?.rejected ?? 0),
-    retryAt: successful ? 0 : Math.max(rss.retryAfter, now + Math.min(60, 2 ** Math.min(source.failures, 6)) * MINUTE + jitter),
+    retryAt: successful
+      ? 0
+      : Math.max(
+          rss.retryAfter,
+          now + Math.min(60, 2 ** Math.min(source.failures, 6)) * MINUTE + jitter,
+        ),
     apiDueAt: api ? Math.max(api.retryAfter, now + apiDelay + jitter) : source.api_due_at,
-    etag: rss.etag, modified: rss.last_modified,
+    etag: rss.etag,
+    modified: rss.last_modified,
   });
   return status;
 }

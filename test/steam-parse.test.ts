@@ -53,9 +53,30 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
     expect(result.rejected).toEqual([]);
     expect(result.offers).toEqual([
       { productId: "730", status: "no_price" },
-      { productId: "1091500", status: "priced", currency: "USD", initialMinor: 5999, finalMinor: 1799, discountPercent: 70 },
-      { productId: "1675200", status: "priced", currency: "USD", initialMinor: 39900, finalMinor: 39900, discountPercent: 0 },
-      { productId: "620", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 },
+      {
+        productId: "1091500",
+        status: "priced",
+        currency: "USD",
+        initialMinor: 5999,
+        finalMinor: 1799,
+        discountPercent: 70,
+      },
+      {
+        productId: "1675200",
+        status: "priced",
+        currency: "USD",
+        initialMinor: 39900,
+        finalMinor: 39900,
+        discountPercent: 0,
+      },
+      {
+        productId: "620",
+        status: "priced",
+        currency: "USD",
+        initialMinor: 999,
+        finalMinor: 999,
+        discountPercent: 0,
+      },
       { productId: "99999999", status: "unavailable" },
     ]);
   });
@@ -63,7 +84,11 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
   it("reads JPY as whole yen, not Steam's x100 integers", () => {
     const result = steamAdapter.parseBatch(JSON.stringify(jp), ids, region("jp"));
     expect(result.rejected).toEqual([]);
-    expect(result.offers[1]).toMatchObject({ currency: "JPY", initialMinor: 8778, finalMinor: 2633 });
+    expect(result.offers[1]).toMatchObject({
+      currency: "JPY",
+      initialMinor: 8778,
+      finalMinor: 2633,
+    });
     expect(result.offers[3]).toMatchObject({ currency: "JPY", finalMinor: 1400 });
   });
 
@@ -75,8 +100,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects entries that disagree with the store's own display string or region", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final = 899;
-    tampered["1091500"].data.price_overview!.currency = "EUR";
+    tampered["620"].data.price_overview.final = 899;
+    tampered["1091500"].data.price_overview.currency = "EUR";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1091500", reason: "currency_mismatch" },
@@ -86,8 +111,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects a display string that disagrees with the amount", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final_formatted = "$9";
-    tampered["1675200"].data.price_overview!.final_formatted = "$399.01";
+    tampered["620"].data.price_overview.final_formatted = "$9";
+    tampered["1675200"].data.price_overview.final_formatted = "$399.01";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1675200", reason: "formatted_final_mismatch" },
@@ -97,7 +122,9 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects a 100% discount with a price and a null price_overview", () => {
     const tampered = structuredClone(us) as Record<string, { success: boolean; data?: unknown }>;
-    (tampered["1091500"].data as { price_overview: { discount_percent: number } }).price_overview.discount_percent = 100;
+    (
+      tampered["1091500"].data as { price_overview: { discount_percent: number } }
+    ).price_overview.discount_percent = 100;
     tampered["620"].data = { price_overview: null };
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
@@ -108,8 +135,8 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("accepts the observed 'Free' display but not an empty or signed one", () => {
     const tampered = structuredClone(us);
-    tampered["620"].data.price_overview!.final_formatted = "";
-    tampered["1675200"].data.price_overview!.final_formatted = "-$399.00";
+    tampered["620"].data.price_overview.final_formatted = "";
+    tampered["1675200"].data.price_overview.final_formatted = "-$399.00";
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([
       { productId: "1675200", reason: "formatted_final_mismatch" },
@@ -119,20 +146,31 @@ describe("steam appdetails parser (live responses captured 2026-12-02)", () => {
 
   it("rejects a 100% discount that leaves a price", () => {
     const tampered = structuredClone(us);
-    Object.assign(tampered["1091500"].data.price_overview!, { initial: 1000, final: 1, discount_percent: 100, initial_formatted: "$10.00", final_formatted: "$0.01" });
+    Object.assign(tampered["1091500"].data.price_overview, {
+      initial: 1000,
+      final: 1,
+      discount_percent: 100,
+      initial_formatted: "$10.00",
+      final_formatted: "$0.01",
+    });
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([{ productId: "1091500", reason: "inconsistent_discount" }]);
   });
 
   it("rejects a discount percentage that contradicts the amounts", () => {
     const tampered = structuredClone(us);
-    tampered["1091500"].data.price_overview!.discount_percent = 1;
+    tampered["1091500"].data.price_overview.discount_percent = 1;
     const result = steamAdapter.parseBatch(JSON.stringify(tampered), ids, region("us"));
     expect(result.rejected).toEqual([{ productId: "1091500", reason: "inconsistent_discount" }]);
   });
 
   it("accepts only the observed no-price shape", () => {
-    const odd = { "1": { success: true }, "2": { success: true, data: {} }, "3": { success: true, data: [1] }, "4": { success: true, data: [] } };
+    const odd = {
+      "1": { success: true },
+      "2": { success: true, data: {} },
+      "3": { success: true, data: [1] },
+      "4": { success: true, data: [] },
+    };
     const result = steamAdapter.parseBatch(JSON.stringify(odd), ["1", "2", "3", "4"], region("us"));
     expect(result.offers).toEqual([{ productId: "4", status: "no_price" }]);
     expect(result.rejected.map((entry) => entry.reason)).toEqual([
@@ -200,9 +238,7 @@ describe("steam canary", () => {
   }
 
   it("passes on the top sellers page and its HOT appids priced through storefront appdetails", async () => {
-    const { read, urls } = reader(listingBody(top100.ids), () =>
-      JSON.stringify(top100.regions.us),
-    );
+    const { read, urls } = reader(listingBody(top100.ids), () => JSON.stringify(top100.regions.us));
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
     expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 20 });
     const hot = new URL(urls[1]);
@@ -215,7 +251,10 @@ describe("steam canary", () => {
   it("fails a short listing and a HOT batch whose prices no longer parse", async () => {
     const appids = top100.ids.slice(0, 30);
     const { read } = reader(listingBody(appids), (url) =>
-      hotBody(url.searchParams.get("appids")!.split(","), () => ({ success: true, data: { price_overview: { currency: "EUR" } } })),
+      hotBody(url.searchParams.get("appids")!.split(","), () => ({
+        success: true,
+        data: { price_overview: { currency: "EUR" } },
+      })),
     );
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
     expect(result.failures).toEqual([
@@ -241,7 +280,9 @@ describe("steam canary", () => {
     const hot = top100.ids.slice(0, 20);
     const { read } = reader(listingBody(top100.ids), (url) =>
       hotBody(url.searchParams.get("appids")!.split(","), (appid) =>
-        appid === "1091500" ? (top100.regions.us as Record<string, unknown>)[appid] : { success: false },
+        appid === "1091500"
+          ? (top100.regions.us as Record<string, unknown>)[appid]
+          : { success: false },
       ),
     );
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
@@ -260,7 +301,10 @@ describe("steam canary", () => {
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
     expect(new URL(urls[1]).searchParams.get("appids")!.split(",")).toHaveLength(21);
     expect(result).toEqual({
-      failures: ["HOT appdetails priced no top seller besides the anchor", "anchor 1091500 not priced (no_price)"],
+      failures: [
+        "HOT appdetails priced no top seller besides the anchor",
+        "anchor 1091500 not priced (no_price)",
+      ],
       storeCalls: 2,
       productsChecked: 21,
     });
@@ -270,7 +314,9 @@ describe("steam canary", () => {
     const hot = top100.ids.filter((appid) => appid !== "1091500").slice(0, 20);
     const { read } = reader(listingBody([...hot, ...top100.ids.slice(40)]), (url) =>
       hotBody(url.searchParams.get("appids")!.split(","), (appid) =>
-        appid === "1091500" ? (top100.regions.us as Record<string, unknown>)[appid] : { success: true, data: [] },
+        appid === "1091500"
+          ? (top100.regions.us as Record<string, unknown>)[appid]
+          : { success: true, data: [] },
       ),
     );
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
@@ -280,15 +326,26 @@ describe("steam canary", () => {
 
 describe("keyed Steam Web API prices", () => {
   it("are recognised by host or key parameter; the public storefront is not keyed", () => {
-    expect(isKeyedSteamWebApi("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}")).toBe(true);
-    expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&key=abc")).toBe(true);
-    expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&cc=us")).toBe(false);
+    expect(
+      isKeyedSteamWebApi(
+        "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
+      ),
+    ).toBe(true);
+    expect(
+      isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&key=abc"),
+    ).toBe(true);
+    expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&cc=us")).toBe(
+      false,
+    );
     expect(isKeyedSteamWebApi("https://catalog.gog.com/v1/catalog?key=abc")).toBe(false);
     expect(isKeyedSteamWebApi("not a url")).toBe(false);
-    expect(isKeyedSteamWebApi("https://partner.steam-api.com/IInventoryService/x/v1/?key=k")).toBe(true);
+    expect(isKeyedSteamWebApi("https://partner.steam-api.com/IInventoryService/x/v1/?key=k")).toBe(
+      true,
+    );
     expect(isKeyedSteamWebApi("https://api.steampowered.com./ISteamApps/x/v1/")).toBe(true);
-    expect(isKeyedSteamWebApi("https://store.steampowered.com./api/appdetails?appids=1&KEY=k")).toBe(true);
-
+    expect(
+      isKeyedSteamWebApi("https://store.steampowered.com./api/appdetails?appids=1&KEY=k"),
+    ).toBe(true);
   });
 
   it("no registered adapter prices through the keyed Web API", () => {

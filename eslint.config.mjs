@@ -1,6 +1,54 @@
 import tseslint from "typescript-eslint";
 
+const upsertGuard = {
+  meta: {
+    messages: {
+      rewrite:
+        "Upsert rewrites the row on every conflict. Add WHERE <table>.<col> IS NOT excluded.<col> (write only on change) and, for observations, excluded.<observed_at> > <table>.<observed_at> (newest wins). If every conflict must overwrite, put `// eslint-disable-next-line local/upsert-guard -- <reason>` above it.",
+    },
+  },
+  create(context) {
+    const check = (node, sql) => {
+      const update = sql.search(/DO\s+UPDATE\s+SET/i);
+      if (update < 0 || !/ON\s+CONFLICT/i.test(sql)) return;
+      const set = sql.slice(update);
+      if (/\bWHERE\b/i.test(set) || /\b(\w+)\s*=\s*(?:\1\s*\+|max\s*\()/i.test(set)) return;
+      context.report({ node, messageId: "rewrite" });
+    };
+    return {
+      Literal: (node) => typeof node.value === "string" && check(node, node.value),
+      TemplateLiteral: (node) => check(node, context.sourceCode.getText(node)),
+    };
+  },
+};
+
 export default tseslint.config(
   { ignores: ["**/.wrangler/**", "**/dist/**", "packages/client/src/generated/**"] },
   tseslint.configs.recommended,
+  {
+    files: ["**/*.cjs"],
+    languageOptions: { sourceType: "commonjs" },
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  {
+    files: ["src/**/*.ts"],
+    plugins: { local: { rules: { "upsert-guard": upsertGuard } } },
+    rules: {
+      "local/upsert-guard": "error",
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: 'Property[key.name="redirect"][value.value="error"]',
+          message:
+            'Workers fetch throws on redirect: "error" (#29, #150, #182). Use redirect: "manual" and treat any 3xx as a failure.',
+        },
+        {
+          selector:
+            'ObjectExpression > Property > Identifier.value[name="fetch"], ObjectExpression > Property > LogicalExpression > Identifier.right[name="fetch"], PropertyDefinition > Identifier.value[name="fetch"]',
+          message:
+            "Workers fetch throws Illegal invocation when called as a method (#95). Store (input, init) => fetch(input, init) instead.",
+        },
+      ],
+    },
+  },
 );

@@ -41,7 +41,10 @@ export function accountView(row: AccountRow) {
     plan: row.plan,
     status: row.status,
     limits,
-    billing: { customerLinked: row.stripe_customer_id !== null, subscriptionActive: row.stripe_subscription_id !== null },
+    billing: {
+      customerLinked: row.stripe_customer_id !== null,
+      subscriptionActive: row.stripe_subscription_id !== null,
+    },
     createdAt: row.created_at,
   };
 }
@@ -69,7 +72,6 @@ export function issuedKeyView(key: IssuedKey, name: string | null, createdAt: st
     createdAt,
     expiresAt: null,
     revokedAt: null,
-    /** Returned exactly once. Only its SHA-256 is stored. */
     secret: key.plaintext,
   };
 }
@@ -110,7 +112,16 @@ export async function createAccount(
         `INSERT INTO accounts (id, name, email, plan, status, rpm_override, quota_override, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
       )
-      .bind(id, input.name, input.email, input.plan, input.rpmOverride, input.quotaOverride, now, now),
+      .bind(
+        id,
+        input.name,
+        input.email,
+        input.plan,
+        input.rpmOverride,
+        input.quotaOverride,
+        now,
+        now,
+      ),
     db
       .prepare(
         `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
@@ -132,32 +143,26 @@ export async function listKeys(db: D1Database, accountId: string): Promise<KeySu
   return result.results;
 }
 
-/**
- * SQL condition that is true only while the calling key may still act: active, not past a
- * rotation deadline, on an active account. Put in the same statement as a credential
- * change so a key revoked a moment ago cannot mint or rotate keys from a stale cache.
- * Binds: caller key id, now.
- */
 const CALLER_ACTIVE = `EXISTS (SELECT 1 FROM api_keys c JOIN accounts a ON a.id = c.account_id
   WHERE c.id = ? AND c.status = 'active' AND (c.expires_at IS NULL OR c.expires_at > ?) AND a.status = 'active')`;
 
-/**
- * Keys counted against the cap: usable keys that are not a rotated key in its grace period
- * (that one is replaced by its successor, which is counted). Binds: account id, now.
- */
 export const KEY_COUNTS_TOWARD_CAP = `status = 'active' AND rotated_to IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 export const CAPPED_KEYS = `(SELECT count(*) FROM api_keys WHERE account_id = ? AND ${KEY_COUNTS_TOWARD_CAP})`;
 
-/** Who is changing credentials: a customer key (checked in the write) or an operator. */
 export type Actor = { keyId: string } | "admin";
 
 function actorCondition(actor: Actor, now: string): { sql: string; binds: unknown[] } {
-  return actor === "admin" ? { sql: "1", binds: [] } : { sql: CALLER_ACTIVE, binds: [actor.keyId, now] };
+  return actor === "admin"
+    ? { sql: "1", binds: [] }
+    : { sql: CALLER_ACTIVE, binds: [actor.keyId, now] };
 }
 
 async function explainCallerFailure(db: D1Database, actor: Actor, now: string): Promise<void> {
   if (actor === "admin") return;
-  const ok = await db.prepare(`SELECT ${CALLER_ACTIVE} AS ok`).bind(actor.keyId, now).first<number>("ok");
+  const ok = await db
+    .prepare(`SELECT ${CALLER_ACTIVE} AS ok`)
+    .bind(actor.keyId, now)
+    .first<number>("ok");
   if (!ok) throw new HttpError(401, "api_key_revoked", "This API key is no longer active");
 }
 
@@ -171,25 +176,44 @@ export async function createKey(
   const createdAt = new Date().toISOString();
   const key = await issueKey(keyEnv);
   const caller = actorCondition(actor, createdAt);
-  // One statement: the cap and the caller check hold even for parallel requests.
   const result = await db
     .prepare(
       `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
        SELECT ?, ?, ?, ?, ?, 'active', ?
        WHERE ${CAPPED_KEYS} < ? AND ${caller.sql}`,
     )
-    .bind(key.id, accountId, name, key.hash, key.last4, createdAt, accountId, createdAt, MAX_ACTIVE_KEYS, ...caller.binds)
+    .bind(
+      key.id,
+      accountId,
+      name,
+      key.hash,
+      key.last4,
+      createdAt,
+      accountId,
+      createdAt,
+      MAX_ACTIVE_KEYS,
+      ...caller.binds,
+    )
     .run();
   if (result.meta.changes !== 1) {
     await explainCallerFailure(db, actor, createdAt);
-    throw new HttpError(409, "key_limit_reached", `An account can have at most ${MAX_ACTIVE_KEYS} active keys`);
+    throw new HttpError(
+      409,
+      "key_limit_reached",
+      `An account can have at most ${MAX_ACTIVE_KEYS} active keys`,
+    );
   }
   return { key, createdAt };
 }
 
-const KEY_SUMMARY = "SELECT id, name, last4, status, created_at, expires_at, revoked_at, rotated_to FROM api_keys";
+const KEY_SUMMARY =
+  "SELECT id, name, last4, status, created_at, expires_at, revoked_at, rotated_to FROM api_keys";
 
-async function ownedKey(db: D1Database, accountId: string, keyId: string): Promise<KeySummaryRow & { rotated_to: string | null }> {
+async function ownedKey(
+  db: D1Database,
+  accountId: string,
+  keyId: string,
+): Promise<KeySummaryRow & { rotated_to: string | null }> {
   const row = await db
     .prepare(`${KEY_SUMMARY} WHERE id = ? AND account_id = ?`)
     .bind(keyId, accountId)
@@ -198,11 +222,6 @@ async function ownedKey(db: D1Database, accountId: string, keyId: string): Promi
   return row;
 }
 
-/**
- * Revokes a key. If it is a rotation successor whose predecessor is still in grace, the
- * predecessor's grace ends in the same transaction, so revoking a lineage's current key
- * never leaves an uncounted older key working. Returns the predecessor ids that ended.
- */
 export async function revokeKey(
   db: D1Database,
   accountId: string,
@@ -226,14 +245,30 @@ export async function revokeKey(
          AND ${caller.sql}
        RETURNING id`,
     )
-    .bind(keyId, keyId, now, keyId, now, accountId, keyId, keyId, now, keyId, accountId, ...caller.binds)
+    .bind(
+      keyId,
+      keyId,
+      now,
+      keyId,
+      now,
+      accountId,
+      keyId,
+      keyId,
+      now,
+      keyId,
+      accountId,
+      ...caller.binds,
+    )
     .all<{ id: string }>();
   const changed = result.results.map((row) => row.id);
   if (!changed.includes(keyId)) {
     const row = await ownedKey(db, accountId, keyId);
-    if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
+    if (row.status !== "active")
+      throw new HttpError(409, "key_revoked", "This key is already revoked");
     await explainCallerFailure(db, actor, now);
-    throw new HttpError(409, "key_revoke_conflict", "The key could not be revoked. Try again.", { "Retry-After": "1" });
+    throw new HttpError(409, "key_revoke_conflict", "The key could not be revoked. Try again.", {
+      "Retry-After": "1",
+    });
   }
   return {
     key: await ownedKey(db, accountId, keyId),
@@ -241,17 +276,15 @@ export async function revokeKey(
   };
 }
 
-/** True when the key and its account can still act, read straight from D1 (no cache). */
 export async function keyIsActive(db: D1Database, keyId: string): Promise<boolean> {
-  return Boolean(await db.prepare(`SELECT ${CALLER_ACTIVE} AS ok`).bind(keyId, new Date().toISOString()).first<number>("ok"));
+  return Boolean(
+    await db
+      .prepare(`SELECT ${CALLER_ACTIVE} AS ok`)
+      .bind(keyId, new Date().toISOString())
+      .first<number>("ok"),
+  );
 }
 
-/**
- * Issues a replacement key. The old key keeps working until `graceSeconds` from now
- * (0 ends it at once). A key can be rotated once, and only after its own predecessor's
- * grace has ended, so an account has at most one key in grace per lineage. The insert and
- * the old key's update run in one D1 transaction, each guarded by the same conditions.
- */
 export async function rotateKey(
   db: D1Database,
   keyEnv: KeyEnv,
@@ -276,17 +309,28 @@ export async function rotateKey(
       )
       .bind(key.id, accountId, key.hash, key.last4, createdAt, ...eligibleBinds),
     db
-      .prepare(`UPDATE api_keys SET expires_at = ?, rotated_to = ? WHERE ${eligible} AND EXISTS (SELECT 1 FROM api_keys n WHERE n.id = ?)`)
+      .prepare(
+        `UPDATE api_keys SET expires_at = ?, rotated_to = ? WHERE ${eligible} AND EXISTS (SELECT 1 FROM api_keys n WHERE n.id = ?)`,
+      )
       .bind(oldExpiresAt, key.id, ...eligibleBinds, key.id),
   ]);
   if (insert.meta.changes !== 1) {
     const row = await ownedKey(db, accountId, keyId);
-    if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
+    if (row.status !== "active")
+      throw new HttpError(409, "key_revoked", "This key is already revoked");
     await explainCallerFailure(db, actor, createdAt);
     if (row.expires_at !== null || row.rotated_to !== null) {
-      throw new HttpError(409, "key_already_rotated", "This key was already rotated; rotate its replacement instead");
+      throw new HttpError(
+        409,
+        "key_already_rotated",
+        "This key was already rotated; rotate its replacement instead",
+      );
     }
-    throw new HttpError(409, "predecessor_in_grace", "This key's predecessor is still in its grace period; revoke it or wait");
+    throw new HttpError(
+      409,
+      "predecessor_in_grace",
+      "This key's predecessor is still in its grace period; revoke it or wait",
+    );
   }
   const name = (await ownedKey(db, accountId, key.id)).name;
   return { key, createdAt, oldExpiresAt, name };
@@ -311,10 +355,16 @@ export function parseAccountPatch(body: Record<string, unknown>): AccountPatch {
     }
     patch.status = body.status;
   }
-  for (const [field, target] of [["requestsPerMinute", "rpmOverride"], ["monthlyQuota", "quotaOverride"]] as const) {
+  for (const [field, target] of [
+    ["requestsPerMinute", "rpmOverride"],
+    ["monthlyQuota", "quotaOverride"],
+  ] as const) {
     const value = body[field];
     if (value === undefined) continue;
-    if (value !== null && (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 1_000_000_000)) {
+    if (
+      value !== null &&
+      (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > 1_000_000_000)
+    ) {
       throw new HttpError(400, "invalid_request", `${field} must be a positive integer or null`);
     }
     patch[target] = value as number | null;
@@ -322,27 +372,48 @@ export function parseAccountPatch(body: Record<string, unknown>): AccountPatch {
   return patch;
 }
 
-export async function updateAccount(db: D1Database, accountId: string, patch: AccountPatch): Promise<AccountRow> {
-  // A Stripe subscription is the only source of a billed account's plan: an admin edit
-  // would drift from what was paid for (and the webhook's past_due rule compares against
-  // the plan). Suspend the account or set overrides instead, or end the subscription.
+export async function updateAccount(
+  db: D1Database,
+  accountId: string,
+  patch: AccountPatch,
+): Promise<AccountRow> {
   const sets: string[] = [];
   const values: unknown[] = [];
-  if (patch.plan !== undefined) { sets.push("plan = ?"); values.push(patch.plan); }
-  if (patch.status !== undefined) { sets.push("status = ?"); values.push(patch.status); }
-  if (patch.rpmOverride !== undefined) { sets.push("rpm_override = ?"); values.push(patch.rpmOverride); }
-  if (patch.quotaOverride !== undefined) { sets.push("quota_override = ?"); values.push(patch.quotaOverride); }
+  if (patch.plan !== undefined) {
+    sets.push("plan = ?");
+    values.push(patch.plan);
+  }
+  if (patch.status !== undefined) {
+    sets.push("status = ?");
+    values.push(patch.status);
+  }
+  if (patch.rpmOverride !== undefined) {
+    sets.push("rpm_override = ?");
+    values.push(patch.rpmOverride);
+  }
+  if (patch.quotaOverride !== undefined) {
+    sets.push("quota_override = ?");
+    values.push(patch.quotaOverride);
+  }
   if (sets.length > 0) {
     sets.push("revision = revision + 1", "updated_at = ?");
     values.push(new Date().toISOString());
-    // The guard is in the write itself, so a subscription linked meanwhile still refuses it.
-    const guard = patch.plan !== undefined ? " AND (stripe_subscription_id IS NULL OR plan = ?)" : "";
+    const guard =
+      patch.plan !== undefined ? " AND (stripe_subscription_id IS NULL OR plan = ?)" : "";
     const result = await db
       .prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?${guard}`)
       .bind(...values, accountId, ...(patch.plan !== undefined ? [patch.plan] : []))
       .run();
-    if (result.meta.changes === 0 && patch.plan !== undefined && (await requireAccount(db, accountId)).stripe_subscription_id) {
-      throw new HttpError(409, "plan_managed_by_billing", "This account's plan follows its Stripe subscription");
+    if (
+      result.meta.changes === 0 &&
+      patch.plan !== undefined &&
+      (await requireAccount(db, accountId)).stripe_subscription_id
+    ) {
+      throw new HttpError(
+        409,
+        "plan_managed_by_billing",
+        "This account's plan follows its Stripe subscription",
+      );
     }
   }
   return requireAccount(db, accountId);

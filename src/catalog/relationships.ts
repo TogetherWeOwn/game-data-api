@@ -23,23 +23,33 @@ interface EdgeRow {
 }
 
 function relationshipView(row: EdgeRow) {
-  const { store, relation, subject_namespace, subject_id, subject_kind, object_id, object_kind, checked_on } = row;
+  const {
+    store,
+    relation,
+    subject_namespace,
+    subject_id,
+    subject_kind,
+    object_id,
+    object_kind,
+    checked_on,
+  } = row;
   return {
     store,
     relation,
     subject: { namespace: subject_namespace, id: subject_id, kind: subject_kind },
     object: { namespace: store === "steam" ? "app" : "product", id: object_id, kind: object_kind },
-    source_url: store === "steam"
-      ? `https://store.steampowered.com/${subject_namespace}/${subject_id}/`
-      : `https://www.xbox.com/en-US/games/store/_/${subject_id}`,
+    source_url:
+      store === "steam"
+        ? `https://store.steampowered.com/${subject_namespace}/${subject_id}/`
+        : `https://www.xbox.com/en-US/games/store/_/${subject_id}`,
     source_market: "US",
     checked_on,
   };
 }
 
-/** Resolve the game and its store-ID evidence in one snapshot, including catalog aliases. */
 export async function getProductRelationships(db: D1Reader, id: string) {
-  const { results } = await db.prepare(`
+  const { results } = await db
+    .prepare(`
     WITH RECURSIVE chain(id, hops) AS (
       SELECT ?, 0
       UNION ALL
@@ -75,11 +85,13 @@ export async function getProductRelationships(db: D1Reader, id: string) {
     )
     SELECT canonical.id AS game_id, edges.* FROM canonical LEFT JOIN edges ON true
     ORDER BY edges.store, edges.subject_namespace, edges.subject_id, edges.relation, edges.object_id
-  `).bind(id).all<{ game_id: string } & (EdgeRow | { store: null })>();
+  `)
+    .bind(id)
+    .all<{ game_id: string } & (EdgeRow | { store: null })>();
   const game = results[0];
   if (!game) return null;
   return {
     game_id: game.game_id,
-    relationships: results.flatMap((row) => row.store === null ? [] : [relationshipView(row)]),
+    relationships: results.flatMap((row) => (row.store === null ? [] : [relationshipView(row)])),
   };
 }

@@ -38,6 +38,11 @@ const mockFetch = `
       case "class_on_success": return Response.json({ success: true, result: { events: { count: 1, events: [
         summary(7, [["prices", "fulfilled", "d1_busy"]]),
       ] } } });
+      case "legacy-mapping": {
+        const event = summary(7, [["mapping_status", "fulfilled"]]);
+        Object.assign(event.source.jobs[0], { d1_rows_read: 42, r2_heads: 1, r2_puts: 1 });
+        return Response.json({ success: true, result: { events: { count: 1, events: [event] } } });
+      }
       case "rows": case "partial-rows": case "failed-mapping": {
         const partial = process.env.CRON_TIMINGS_TEST_CASE === "partial-rows";
         const at = Date.parse("2026-12-01T00:07:00Z");
@@ -56,11 +61,15 @@ const mockFetch = `
 const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
 
 function run(mode) {
-  return spawnSync(process.execPath, ["--import", preload, script, "game-data-api-staging", "2026-12-01"], {
-    encoding: "utf8",
-    timeout: 10_000,
-    env: { ...env, CRON_TIMINGS_TEST_CASE: mode },
-  });
+  return spawnSync(
+    process.execPath,
+    ["--import", preload, script, "game-data-api-staging", "2026-12-01"],
+    {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...env, CRON_TIMINGS_TEST_CASE: mode },
+    },
+  );
 }
 
 for (const [mode, diagnostic] of [
@@ -141,4 +150,12 @@ test("cron timings marks a day without per-job rows as not reporting them", () =
   const report = JSON.parse(run("success").stdout);
   assert.equal(report.d1_rows_reported_by_every_job, false);
   assert.equal(report.heaviest_observed_job_by_d1_rows_read_p95, null);
+});
+
+test("keeps historical mapping reads without inventing write counts", () => {
+  const report = JSON.parse(run("legacy-mapping").stdout);
+  assert.equal(report.mapping_status_usage.d1_rows_read, 42);
+  assert.equal(report.jobs[0].d1_rows_read.p95, 42);
+  assert.equal(report.jobs[0].d1_rows_written.samples, 0);
+  assert.equal(report.d1_rows_reported_by_every_job, false);
 });

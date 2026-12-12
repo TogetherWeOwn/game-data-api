@@ -4,7 +4,12 @@ import { smokeOpeningCohort } from "../scripts/smoke-winter-sale";
 import { handleQueue } from "../src/queue";
 import { bucketOf, HOUR_MS, manifestKey } from "../src/prices/engine";
 import { recordBlock } from "../src/prices/health";
-import { STEAM_OPENING_BUCKET, STEAM_OPENING_DEADLINE, STEAM_OPENING_SLOT, steamOpeningRetryDelay } from "../src/prices/heat";
+import {
+  STEAM_OPENING_BUCKET,
+  STEAM_OPENING_DEADLINE,
+  STEAM_OPENING_SLOT,
+  steamOpeningRetryDelay,
+} from "../src/prices/heat";
 import { refreshBucket, type Fetcher } from "../src/prices/refresh";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -14,33 +19,51 @@ import { call, createAccount, migrate } from "./helpers";
 const slot = Date.parse("2026-12-17T18:07:00.000Z");
 const appIds = ["1245620", "620"];
 
-function message(region: string, productIds = appIds, bucket = STEAM_OPENING_BUCKET, scheduledAt = slot): PriceRefreshMessage {
+function message(
+  region: string,
+  productIds = appIds,
+  bucket = STEAM_OPENING_BUCKET,
+  scheduledAt = slot,
+): PriceRefreshMessage {
   return { kind: "price.refresh", store: "steam", region, bucket, productIds, scheduledAt };
 }
 
 beforeAll(migrate);
-// Restores console spies even when an assertion fails before the test reaches its cleanup.
 afterEach(() => vi.restoreAllMocks());
 
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`steam-sale-opening:${slot}`),
     env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'"),
-    env.DB.prepare("INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)")
-      .bind(slot - HOUR_MS),
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)",
+    ).bind(slot - HOUR_MS),
   ]);
-  const normalApp = Array.from({ length: 128 }, (_, index) => String(10_000 + index)).find((id) => bucketOf(id) % 24 === 18)!;
-  await env.DATA.put(manifestKey("steam"), JSON.stringify({
-    store: "steam", generatedAt: slot - 2 * HOUR_MS, firstGeneratedAt: slot - 2 * HOUR_MS,
-    productIds: [...appIds, normalApp], sources: [],
-  }));
+  const normalApp = Array.from({ length: 128 }, (_, index) => String(10_000 + index)).find(
+    (id) => bucketOf(id) % 24 === 18,
+  )!;
+  await env.DATA.put(
+    manifestKey("steam"),
+    JSON.stringify({
+      store: "steam",
+      generatedAt: slot - 2 * HOUR_MS,
+      firstGeneratedAt: slot - 2 * HOUR_MS,
+      productIds: [...appIds, normalApp],
+      sources: [],
+    }),
+  );
 });
 
 function captureQueue(failOpening = false) {
   const sent: PriceRefreshMessage[] = [];
   const sendBatch = async (batch: { body: PriceRefreshMessage }[]) => {
-    if (failOpening && batch.some(({ body }) => body.bucket === STEAM_OPENING_BUCKET)) throw new Error("fixture queue failure");
-    sent.push(...batch.map(({ body }) => body).filter(({ kind, store }) => kind === "price.refresh" && store === "steam"));
+    if (failOpening && batch.some(({ body }) => body.bucket === STEAM_OPENING_BUCKET))
+      throw new Error("fixture queue failure");
+    sent.push(
+      ...batch
+        .map(({ body }) => body)
+        .filter(({ kind, store }) => kind === "price.refresh" && store === "steam"),
+    );
   };
   return { scheduledEnv: { ...env, REFRESH_QUEUE: { sendBatch } as unknown as Queue }, sent };
 }
@@ -57,12 +80,13 @@ it("adds just four tracked app-market checks at 18:07 UTC even when the cron is 
   expect(opening()).toEqual([message("us"), message("gb")]);
   const normal = sent.filter(({ bucket }) => bucket !== STEAM_OPENING_BUCKET);
   expect(normal).toContainEqual(expect.objectContaining({ region: "us", scheduledAt: slot }));
-  expect(normal.flatMap(({ productIds }) => productIds)).not.toEqual(expect.arrayContaining(appIds));
+  expect(normal.flatMap(({ productIds }) => productIds)).not.toEqual(
+    expect.arrayContaining(appIds),
+  );
 });
 
 it("queues through a back-off for the consumer to wait out, honors a closed canary, releases a failed queue lease, and uses tracked IDs only", async () => {
   const { scheduledEnv, sent } = captureQueue();
-  // A normal Steam job blocked one millisecond before the slot: normal sweeps pause, the opening still queues.
   await recordBlock(env.DB, "steam", "fixture back-off", slot - 1);
   await runScheduler(scheduledEnv, slot);
   expect(sent).toEqual([message("us"), message("gb")]);
@@ -81,28 +105,57 @@ it("queues through a back-off for the consumer to wait out, honors a closed cana
   await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'steam'").run();
   await runScheduler(scheduledEnv, slot);
   expect(sent).toEqual([]);
-  await env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'steam'").bind(slot - 1).run();
-  await expect(runScheduler(captureQueue(true).scheduledEnv, slot)).rejects.toThrow("price scheduling failed for: steam");
-  await env.DATA.put(manifestKey("steam"), JSON.stringify({
-    store: "steam", generatedAt: slot - 2 * HOUR_MS, productIds: ["620"], sources: [],
-  }));
+  await env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'steam'")
+    .bind(slot - 1)
+    .run();
+  await expect(runScheduler(captureQueue(true).scheduledEnv, slot)).rejects.toThrow(
+    "price scheduling failed for: steam",
+  );
+  await env.DATA.put(
+    manifestKey("steam"),
+    JSON.stringify({
+      store: "steam",
+      generatedAt: slot - 2 * HOUR_MS,
+      productIds: ["620"],
+      sources: [],
+    }),
+  );
   await runScheduler(scheduledEnv, slot);
   expect(sent).toEqual([message("us", ["620"]), message("gb", ["620"])]);
 });
 
 function steamBody(region: string, ids: string[], discount = 0) {
   const us = region === "us";
-  return Object.fromEntries(ids.map((id) => [id, { success: true, data: { price_overview: {
-    currency: us ? "USD" : "GBP", initial: 1000, final: 1000 - 10 * discount, discount_percent: discount,
-    final_formatted: `${us ? "$" : "£"}${10 - discount / 10}.00`,
-  } } }]));
+  return Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        success: true,
+        data: {
+          price_overview: {
+            currency: us ? "USD" : "GBP",
+            initial: 1000,
+            final: 1000 - 10 * discount,
+            discount_percent: discount,
+            final_formatted: `${us ? "$" : "£"}${10 - discount / 10}.00`,
+          },
+        },
+      },
+    ]),
+  );
 }
 
 async function consume(body: PriceRefreshMessage, fetcher: Fetcher, at = slot) {
   const ack = vi.fn();
   const retry = vi.fn();
-  await handleQueue({ queue: "refresh", messages: [{ body, ack, retry, attempts: 1 }] } as unknown as MessageBatch<unknown>,
-    env, { fetcher, now: () => at });
+  await handleQueue(
+    {
+      queue: "refresh",
+      messages: [{ body, ack, retry, attempts: 1 }],
+    } as unknown as MessageBatch<unknown>,
+    env,
+    { fetcher, now: () => at },
+  );
   return { ack, retry };
 }
 
@@ -110,8 +163,13 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
   const before = slot - 8 * 60_000;
   for (const region of ["us", "gb"]) {
     for (const id of appIds) {
-      await refreshBucket(env, steamAdapter, message(region, [id], bucketOf(id), before),
-        async () => Response.json(steamBody(region, [id])), () => before);
+      await refreshBucket(
+        env,
+        steamAdapter,
+        message(region, [id], bucketOf(id), before),
+        async () => Response.json(steamBody(region, [id])),
+        () => before,
+      );
     }
   }
   const { key } = await createAccount({ plan: "free" });
@@ -119,16 +177,24 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(slot - 1);
-    expect((await smoke()).map(({ outcome }) => outcome)).toEqual(Array(4).fill("outside_opening_slot"));
+    expect((await smoke()).map(({ outcome }) => outcome)).toEqual(
+      Array(4).fill("outside_opening_slot"),
+    );
 
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const [elden, portal] = appIds;
-    const normal = refreshBucket(env, steamAdapter, message("us", [elden], bucketOf(elden), slot - HOUR_MS), async () => {
-      started.resolve();
-      await resume.promise;
-      return Response.json(steamBody("us", [elden], 50));
-    }, () => slot - 1);
+    const normal = refreshBucket(
+      env,
+      steamAdapter,
+      message("us", [elden], bucketOf(elden), slot - HOUR_MS),
+      async () => {
+        started.resolve();
+        await resume.promise;
+        return Response.json(steamBody("us", [elden], 50));
+      },
+      () => slot - 1,
+    );
     await started.promise;
     try {
       vi.setSystemTime(slot);
@@ -142,14 +208,16 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       });
       expect(ack).toHaveBeenCalledOnce();
       expect(retry).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith({ event: "steam_sale_opening_partial", region: "us",
-        rejected: [{ productId: portal, reason: "missing" }] });
+      expect(warn).toHaveBeenCalledWith({
+        event: "steam_sale_opening_partial",
+        region: "us",
+        rejected: [{ productId: portal, reason: "missing" }],
+      });
     } finally {
       resume.resolve();
       expect((await normal).changes).toBe(0);
     }
 
-    // A 503 records the standard 15-minute block; the opening job retries once just after it ends.
     const failure = await consume(message("gb"), async () => new Response(null, { status: 503 }));
     expect(failure.ack).not.toHaveBeenCalled();
     expect(failure.retry).toHaveBeenCalledOnce();
@@ -158,22 +226,48 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
     expect(delaySeconds).toBeLessThanOrEqual(15 * 60 + 30);
     const retriedAt = slot + delaySeconds * 1000;
     vi.setSystemTime(retriedAt);
-    const success = await consume(message("gb"), async () => Response.json(steamBody("gb", appIds, 50)), retriedAt);
+    const success = await consume(
+      message("gb"),
+      async () => Response.json(steamBody("gb", appIds, 50)),
+      retriedAt,
+    );
     expect(success.ack).toHaveBeenCalledOnce();
     expect(success.retry).not.toHaveBeenCalled();
 
     const evidence = await smoke();
     expect(evidence).toMatchObject([
-      { ok: true, productId: elden, market: "us", currency: "USD", checkedAt: new Date(slot).toISOString(), finalMinor: 1000,
-        source: `https://store.steampowered.com/app/${elden}/?cc=us` },
-      { ok: false, productId: portal, market: "us", outcome: "outside_opening_slot", checkedAt: new Date(before).toISOString() },
-      ...appIds.map((id) => ({ ok: true, productId: id, market: "gb", currency: "GBP", finalMinor: 500,
-        checkedAt: new Date(retriedAt).toISOString(), source: `https://store.steampowered.com/app/${id}/?cc=gb` })),
+      {
+        ok: true,
+        productId: elden,
+        market: "us",
+        currency: "USD",
+        checkedAt: new Date(slot).toISOString(),
+        finalMinor: 1000,
+        source: `https://store.steampowered.com/app/${elden}/?cc=us`,
+      },
+      {
+        ok: false,
+        productId: portal,
+        market: "us",
+        outcome: "outside_opening_slot",
+        checkedAt: new Date(before).toISOString(),
+      },
+      ...appIds.map((id) => ({
+        ok: true,
+        productId: id,
+        market: "gb",
+        currency: "GBP",
+        finalMinor: 500,
+        checkedAt: new Date(retriedAt).toISOString(),
+        source: `https://store.steampowered.com/app/${id}/?cc=gb`,
+      })),
     ]);
     expect(evidence.every(({ requestId }) => requestId)).toBe(true);
     const snapshots = await env.DB.prepare(
       "SELECT region, COUNT(*) AS changes FROM game_price_snapshot WHERE store = 'steam' AND observed_at >= ? GROUP BY region",
-    ).bind(before + 1).all();
+    )
+      .bind(before + 1)
+      .all();
     expect(snapshots.results).toEqual([{ region: "gb", changes: 2 }]);
   } finally {
     vi.useRealTimers();
@@ -189,15 +283,18 @@ it("keeps consumer guards on for opening jobs and leaves a completely failed Ste
   await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'steam'").run();
   await consume(message("us"), fetcher);
   expect(fetcher).not.toHaveBeenCalled();
-  await env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'steam'").bind(slot - 1).run();
+  await env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'steam'")
+    .bind(slot - 1)
+    .run();
   await consume(message("us"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
-  const signal = await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'steam'").first("last_signal");
+  const signal = await env.DB.prepare(
+    "SELECT last_signal FROM store_health WHERE store = 'steam'",
+  ).first("last_signal");
   expect(signal).toBe("parse_rate_0_of_2");
   const backedOff = await consume(message("gb"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
   expect(backedOff.retry).toHaveBeenCalledOnce();
-  // A second block pushes the back-off past the 18:30 deadline: the recorded block stands and the job acks.
   await recordBlock(env.DB, "steam", "fixture second block", slot);
   const late = await consume(message("gb"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
@@ -217,8 +314,9 @@ it("still blocks an opening read with no priced app, even when one entry parses 
   const fetcher = vi.fn<Fetcher>(async () => Response.json({ [appIds[0]]: { success: false } }));
   const { ack } = await consume(message("us"), fetcher);
   expect(fetcher).toHaveBeenCalledOnce();
-  const health = await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'steam'").first();
+  const health = await env.DB.prepare(
+    "SELECT state, last_signal FROM store_health WHERE store = 'steam'",
+  ).first();
   expect(health).toEqual({ state: "blocked", last_signal: "parse_rate_1_of_2" });
-  // The 15-minute back-off ends by 18:22, so the job retries rather than acking.
   expect(ack).not.toHaveBeenCalled();
 });

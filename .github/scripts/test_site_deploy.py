@@ -82,7 +82,6 @@ def provision(cf, key):
     resources = {}
     inventory = {path: cf.get_all(path) for path in dict.fromkeys(path for _, path, _, _ in RESOURCES)}
     print(f"Cloudflare account queues before provisioning {site}: {len(inventory['queues'])}")
-    # Create D1 first so partial sites have an age for cleanup.
     for role, path, field, id_field in RESOURCES:
         name = f"{site}-{role}"
         existing = existing_resource(inventory[path], field, name)

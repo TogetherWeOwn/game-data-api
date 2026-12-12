@@ -92,15 +92,15 @@ The candidate projection holds each Worker's measured traffic mix constant,
 estimates spans and distinct traces from 10% to 100% head sampling, and retains
 10% of the eligible routine completion logs.
 
-| Metric | Staging measured | Staging projected | Production measured | Production projected |
-| --- | ---: | ---: | ---: | ---: |
-| Invocation log events/day | 63,310 | 63,310 | 12,044 | 12,044 |
-| Application log events/day | 72,818 | 63,814 | 69,578 | 60,538 |
-| Trace spans/day | 64,555 | 645,550 | 42,061 | 420,610 |
-| Approximate distinct traces/day | 6,128 | 61,280 | 1,277 | 12,770 |
-| Estimated ingestion GB/30 days | 9.92 | 47.56 | 5.31 | 33.51 |
-| Estimated storage GB-month | 2.31 | 11.10 | 1.24 | 7.82 |
-| Estimated monthly charge at marginal rates | $2.71 | $13.00 | $1.45 | $9.16 |
+| Metric                                     | Staging measured | Staging projected | Production measured | Production projected |
+| ------------------------------------------ | ---------------: | ----------------: | ------------------: | -------------------: |
+| Invocation log events/day                  |           63,310 |            63,310 |              12,044 |               12,044 |
+| Application log events/day                 |           72,818 |            63,814 |              69,578 |               60,538 |
+| Trace spans/day                            |           64,555 |           645,550 |              42,061 |              420,610 |
+| Approximate distinct traces/day            |            6,128 |            61,280 |               1,277 |               12,770 |
+| Estimated ingestion GB/30 days             |             9.92 |             47.56 |                5.31 |                33.51 |
+| Estimated storage GB-month                 |             2.31 |             11.10 |                1.24 |                 7.82 |
+| Estimated monthly charge at marginal rates |            $2.71 |            $13.00 |               $1.45 |                $9.16 |
 
 These two Workers share one account allowance. Together they project **81.07 GB
 of ingestion and 18.92 GB-month of storage** per 30 days, up from 15.23 GB and
@@ -123,16 +123,16 @@ Measured now: 2026-12-05 09:00 to 21:45 UTC (12.75 h, builds `8d130f05` through
 `f0349d99`), scaled linearly to 24 h. The window is not diurnally complete, so treat the
 figures as provisional.
 
-| Metric | Measured 12.75 h | Per day | Doc production projection |
-| --- | ---: | ---: | ---: |
-| Invocation log events | 5,697 | 10,724 | 12,044 |
-| Application log events | 9,019 | 16,977 | 60,538 |
-| Trace spans | 250,237 | 471,034 | 420,610 |
-| Approximate distinct traces | 5,343 | 10,057 | 12,770 |
-| Estimated ingestion | 0.568 GB | 1.069 GB | |
-| Estimated ingestion GB/30 days | | 32.06 | 33.51 |
-| Estimated storage GB-month | | 7.48 | 7.82 |
-| Estimated monthly charge at marginal rates | | $8.76 | $9.16 |
+| Metric                                     | Measured 12.75 h |  Per day | Doc production projection |
+| ------------------------------------------ | ---------------: | -------: | ------------------------: |
+| Invocation log events                      |            5,697 |   10,724 |                    12,044 |
+| Application log events                     |            9,019 |   16,977 |                    60,538 |
+| Trace spans                                |          250,237 |  471,034 |                   420,610 |
+| Approximate distinct traces                |            5,343 |   10,057 |                    12,770 |
+| Estimated ingestion                        |         0.568 GB | 1.069 GB |                           |
+| Estimated ingestion GB/30 days             |                  |    32.06 |                     33.51 |
+| Estimated storage GB-month                 |                  |     7.48 |                      7.82 |
+| Estimated monthly charge at marginal rates |                  |    $8.76 |                     $9.16 |
 
 The estimate sits inside the $1.45–$13.00 range and 4% under the projection. Spans are 96%
 of the bytes. Application logs are 3.6 times below the projection because the 10% sampling
@@ -156,11 +156,11 @@ production minute so far (2026-12-04 15:18 UTC). The 2,200/minute headroom run i
 times. Sustaining those rates for all 24 hours is a ceiling, not a forecast. It adds the
 measured background volume of 1.07 GB/day.
 
-| Four-day sale window | HTTP requests | Retained GB | Charge at marginal rates |
-| --- | ---: | ---: | ---: |
-| 110/min sustained (observed peak) | 0.63 M | 22.0 | $6.02 |
-| 1,100/min sustained (planning rate) | 6.34 M | 181.8 | $49.69 |
-| 2,200/min sustained (headroom run) | 12.67 M | 359.3 | $98.21 |
+| Four-day sale window                | HTTP requests | Retained GB | Charge at marginal rates |
+| ----------------------------------- | ------------: | ----------: | -----------------------: |
+| 110/min sustained (observed peak)   |        0.63 M |        22.0 |                    $6.02 |
+| 1,100/min sustained (planning rate) |        6.34 M |       181.8 |                   $49.69 |
+| 2,200/min sustained (headroom run)  |       12.67 M |       359.3 |                   $98.21 |
 
 The ceilings are 1–2% of the $5,000/month cost story. The planning ceiling exceeds the
 $13.00 range. The sampling decision waits for the complete window. A head rate below 100%
@@ -178,14 +178,14 @@ candidate Worker code (`7ec742f`). Both builds passed the normal test-site smoke
 Cloudflare settings readback confirmed query-string redaction, and the synthetic
 query marker was absent from returned logs and spans.
 
-| Retained during replay | Before | With 100% trace head sampling |
-| --- | ---: | ---: |
-| Invocation log events | 51 | 51 |
-| Application log events | 120 | 33 |
-| Routine price completion logs | 96 | 9 |
-| Trace spans | 87 | 531 |
-| Distinct trace IDs | 7 | 51 |
-| Forced 503s with a log and trace | 2/24 | 24/24 |
+| Retained during replay           | Before | With 100% trace head sampling |
+| -------------------------------- | -----: | ----------------------------: |
+| Invocation log events            |     51 |                            51 |
+| Application log events           |    120 |                            33 |
+| Routine price completion logs    |     96 |                             9 |
+| Trace spans                      |     87 |                           531 |
+| Distinct trace IDs               |      7 |                            51 |
+| Forced 503s with a log and trace |   2/24 |                         24/24 |
 
 The candidate had an invocation log and trace for all 48 HTTP requests. Starting
 with the customer-visible error ID `a64de322aa0398e8`, the support command found

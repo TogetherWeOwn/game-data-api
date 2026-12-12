@@ -1,6 +1,13 @@
 import { isIgdbImageId } from "../images/model";
 import { igdbGameUrl } from "./attribution";
-import { appStoreIdFromUrl, externalKey, normalizeExternalId, normalizeNumericExternalId, type IgdbGame, type Provider } from "./model";
+import {
+  appStoreIdFromUrl,
+  externalKey,
+  normalizeExternalId,
+  normalizeNumericExternalId,
+  type IgdbGame,
+  type Provider,
+} from "./model";
 import { CatalogSourceError, displayName, object, sourceJson } from "./stores";
 
 const TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token";
@@ -8,18 +15,17 @@ const IGDB_API = "https://api.igdb.com/v4";
 const HELIX_API = "https://api.twitch.tv/helix";
 const GAME_PAGE_SIZE = 100;
 const EXTERNAL_PAGE_SIZE = 500;
-// One request per second per deployed environment leaves room on the shared Twitch app for TWO web.
 const REQUEST_INTERVAL_MS = 1_010;
-/** Popularity and Helix pages are small; anything larger is rejected before parsing. */
 const SMALL_RESPONSE_BYTES = 1024 * 1024;
-/** A token response is a few hundred bytes. */
 const TOKEN_RESPONSE_BYTES = 16 * 1024;
 // Nintendo's 7001 title IDs exclude DLC (7005) and bundles (7007).
 const ESHOP_TITLE_ID = /^7001\d{10}$/;
 
-// Exact US paths and IGDB identities verified in docs/evidence/eshop-slug-references.md.
 const ESHOP_US_SLUGS = new Map([
-  ["/us/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
+  [
+    "/us/store/products/disney-dreamlight-valley-switch",
+    { igdbId: "198506", id: "70010000033556" },
+  ],
   ["/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
   ["/us/store/products/hollow-knight-switch", { igdbId: "14593", id: "70010000003208" }],
   ["/us/store/products/stardew-valley-switch", { igdbId: "17000", id: "70010000001801" }],
@@ -43,11 +49,15 @@ interface Token {
   expiresAt: number;
 }
 
-// This isolate-local cache holds only the token string and its expiration.
 let tokenCache: Token | undefined;
 
 const LEGACY_STORES = new Map<number, Provider>([
-  [1, "steam"], [5, "gog"], [11, "xbox"], [26, "epic"], [31, "xbox"], [36, "psn"],
+  [1, "steam"],
+  [5, "gog"],
+  [11, "xbox"],
+  [26, "epic"],
+  [31, "xbox"],
+  [36, "psn"],
 ]);
 
 function idNumber(value: unknown): number {
@@ -62,7 +72,9 @@ function eshopIdFromUrl(url: URL): string | undefined {
     return /^\/[a-z]{2}\/[a-z]{2}\/titles\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
   }
   if (url.origin === "https://www.nintendo.com" || url.origin === "https://nintendo.com") {
-    return /^\/(?:(?:[a-z]{2}|[a-z]{2}-[a-z]{2})\/)?store\/products\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
+    return /^\/(?:(?:[a-z]{2}|[a-z]{2}-[a-z]{2})\/)?store\/products\/(7\d{13})\/?$/i.exec(
+      url.pathname,
+    )?.[1];
   }
 }
 
@@ -71,7 +83,10 @@ function eshopExternalId(igdbId: string, uid: unknown, value: unknown): string |
   const explicitUid = id && /^7\d{13}$/.test(id) ? id : null;
   const parsed = typeof value === "string" ? URL.parse(value) : null;
   const url = parsed && !parsed.username && !parsed.password ? parsed : null;
-  const slug = url?.origin === "https://www.nintendo.com" ? ESHOP_US_SLUGS.get(url.pathname.replace(/\/$/, "")) : undefined;
+  const slug =
+    url?.origin === "https://www.nintendo.com"
+      ? ESHOP_US_SLUGS.get(url.pathname.replace(/\/$/, ""))
+      : undefined;
   if (slug && slug.igdbId !== igdbId) return null;
   const urlId = slug?.id ?? (url ? eshopIdFromUrl(url) : undefined);
   if (explicitUid && urlId && explicitUid !== urlId) return null;
@@ -98,18 +113,25 @@ function sourceProvider(row: Record<string, unknown>): Provider | "appstore" | u
   try {
     const url = new URL(row.url);
     if (url.protocol !== "https:") return;
-    if (url.hostname === "store.nintendo.com" || url.hostname === "ec.nintendo.com" || url.hostname === "eshop.nintendo.net" ||
-        (/^(www\.)?nintendo\.(com|co\.uk|co\.jp)$/.test(url.hostname) && /\/(store\/products|games\/detail)\//.test(url.pathname))) {
+    if (
+      url.hostname === "store.nintendo.com" ||
+      url.hostname === "ec.nintendo.com" ||
+      url.hostname === "eshop.nintendo.net" ||
+      (/^(www\.)?nintendo\.(com|co\.uk|co\.jp)$/.test(url.hostname) &&
+        /\/(store\/products|games\/detail)\//.test(url.pathname))
+    ) {
       return "eshop";
     }
-  } catch {
-    // An unrecognized source or malformed URL does not establish a mapping.
-  }
+  } catch {}
 }
 
 function names(values: unknown): string[] {
   return Array.isArray(values)
-    ? [...new Set(values.map((value) => displayName(object(value).name)).filter((name) => name !== null))].sort()
+    ? [
+        ...new Set(
+          values.map((value) => displayName(object(value).name)).filter((name) => name !== null),
+        ),
+      ].sort()
     : [];
 }
 
@@ -121,19 +143,29 @@ export function readIgdbGame(raw: unknown): IgdbGame {
   const gameUrl = igdbGameUrl(row.url);
   const cover = object(row.cover).image_id;
   const screenshots = Array.isArray(row.screenshots) ? row.screenshots : [];
-  const websiteUrls = (Array.isArray(row.websites) ? row.websites : []).map((website) => object(website).url);
+  const websiteUrls = (Array.isArray(row.websites) ? row.websites : []).map(
+    (website) => object(website).url,
+  );
   const appStoreIds = websiteUrls.map(appStoreIdFromUrl).filter((id) => id !== null);
-  const eshopIds = [...new Set(websiteUrls.map((url) => eshopExternalId(external_id, null, url)).filter((id) => id !== null))];
+  const eshopIds = [
+    ...new Set(
+      websiteUrls.map((url) => eshopExternalId(external_id, null, url)).filter((id) => id !== null),
+    ),
+  ];
   return {
     external_id,
     name,
     metadata: {
-      first_release_date: typeof row.first_release_date === "number" && Number.isSafeInteger(row.first_release_date)
-        ? row.first_release_date : null,
+      first_release_date:
+        typeof row.first_release_date === "number" && Number.isSafeInteger(row.first_release_date)
+          ? row.first_release_date
+          : null,
       genres: names(row.genres),
       platforms: names(row.platforms),
       cover_image_id: isIgdbImageId(cover) ? cover : null,
-      screenshot_image_ids: [...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId))],
+      screenshot_image_ids: [
+        ...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId)),
+      ],
       ...(gameUrl ? { igdb_game_url: gameUrl } : {}),
     },
     external_ids: eshopIds.map((external_id) => ({ provider: "eshop", external_id })),
@@ -160,29 +192,52 @@ export class IgdbClient {
     if (tokenCache?.clientId === this.clientId && tokenCache.expiresAt > Date.now()) {
       return tokenCache;
     }
-    const body = object(await sourceJson(this.fetcher, TWITCH_TOKEN, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: this.clientId, client_secret: this.clientSecret, grant_type: "client_credentials",
-      }),
-    }, TOKEN_RESPONSE_BYTES));
-    if (typeof body.access_token !== "string" || !/^[\w.+/=-]{1,2048}$/.test(body.access_token) ||
-        typeof body.expires_in !== "number" || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0 ||
-        typeof body.token_type !== "string" || body.token_type.toLowerCase() !== "bearer") {
+    const body = object(
+      await sourceJson(
+        this.fetcher,
+        TWITCH_TOKEN,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: this.clientId,
+            client_secret: this.clientSecret,
+            grant_type: "client_credentials",
+          }),
+        },
+        TOKEN_RESPONSE_BYTES,
+      ),
+    );
+    if (
+      typeof body.access_token !== "string" ||
+      !/^[\w.+/=-]{1,2048}$/.test(body.access_token) ||
+      typeof body.expires_in !== "number" ||
+      !Number.isSafeInteger(body.expires_in) ||
+      body.expires_in <= 0 ||
+      typeof body.token_type !== "string" ||
+      body.token_type.toLowerCase() !== "bearer"
+    ) {
       throw new CatalogSourceError("invalid_igdb_token");
     }
-    tokenCache = { clientId: this.clientId, value: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
+    tokenCache = {
+      clientId: this.clientId,
+      value: body.access_token,
+      expiresAt: Date.now() + body.expires_in * 1000,
+    };
     return tokenCache;
   }
 
-  // The D1 refresh lease keeps IGDB pages serial across queue invocations.
   async waitForNextRequest(): Promise<void> {
     const delay = this.nextRequestAt - Date.now();
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
 
-  private async request(url: string, body?: string, maxBytes?: number, retryAuth = true): Promise<unknown> {
+  private async request(
+    url: string,
+    body?: string,
+    maxBytes?: number,
+    retryAuth = true,
+  ): Promise<unknown> {
     const token = await this.token().catch((error: unknown) => {
       if (error instanceof CatalogSourceError && /^upstream_http_40[13]$/.test(error.code)) {
         throw new CatalogSourceError("igdb_token_rejected");
@@ -192,41 +247,57 @@ export class IgdbClient {
     await this.waitForNextRequest();
     this.nextRequestAt = Date.now() + REQUEST_INTERVAL_MS;
     try {
-      return await sourceJson(this.fetcher, url, {
-        method: body === undefined ? "GET" : "POST",
-        headers: {
-          "Client-ID": this.clientId,
-          Authorization: `Bearer ${token.value}`,
-          Accept: "application/json",
-          ...(body === undefined ? {} : { "Content-Type": "text/plain" }),
+      return await sourceJson(
+        this.fetcher,
+        url,
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            "Client-ID": this.clientId,
+            Authorization: `Bearer ${token.value}`,
+            Accept: "application/json",
+            ...(body === undefined ? {} : { "Content-Type": "text/plain" }),
+          },
+          body,
         },
-        body,
-      }, maxBytes);
+        maxBytes,
+      );
     } catch (error) {
-      if (!retryAuth || !(error instanceof CatalogSourceError) || error.code !== "upstream_http_401") throw error;
+      if (
+        !retryAuth ||
+        !(error instanceof CatalogSourceError) ||
+        error.code !== "upstream_http_401"
+      )
+        throw error;
       if (tokenCache === token) tokenCache = undefined;
       return this.request(url, body, maxBytes, false);
     }
   }
 
   private async query(
-    endpoint: "games" | "external_games" | "popularity_primitives", query: string, maxBytes?: number,
+    endpoint: "games" | "external_games" | "popularity_primitives",
+    query: string,
+    maxBytes?: number,
   ): Promise<unknown[]> {
     const result = await this.request(`${IGDB_API}/${endpoint}`, query, maxBytes);
     if (!Array.isArray(result)) throw new CatalogSourceError("invalid_igdb_page");
     return result;
   }
 
-  /** A Twitch Helix GET with the same app token. Helix has its own rate limit, separate from IGDB's. */
   async helix(path: "games/top" | "streams", params: Record<string, string>): Promise<unknown> {
-    return this.request(`${HELIX_API}/${path}?${new URLSearchParams(params)}`, undefined, SMALL_RESPONSE_BYTES);
+    return this.request(
+      `${HELIX_API}/${path}?${new URLSearchParams(params)}`,
+      undefined,
+      SMALL_RESPONSE_BYTES,
+    );
   }
 
-  /** The top `limit` IGDB popularity primitives of one type, highest value first. */
   async popularity(type: number, limit: number): Promise<{ igdb_id: number; value: number }[]> {
-    const rows = await this.query("popularity_primitives",
+    const rows = await this.query(
+      "popularity_primitives",
       `fields game_id,value,popularity_type; where popularity_type = ${type}; sort value desc; limit ${limit};`,
-      SMALL_RESPONSE_BYTES);
+      SMALL_RESPONSE_BYTES,
+    );
     if (rows.length > limit) throw new CatalogSourceError("invalid_igdb_popularity");
     const entries = new Map<number, number>();
     for (const raw of rows) {
@@ -246,21 +317,37 @@ export class IgdbClient {
   }
 
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {
-    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new CatalogSourceError("invalid_igdb_cursor");
-    const rows = await this.query("games",
-      `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id,url,websites.url; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
+    if (!Number.isSafeInteger(cursor) || cursor < 0)
+      throw new CatalogSourceError("invalid_igdb_cursor");
+    const rows = await this.query(
+      "games",
+      `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id,url,websites.url; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`,
+    );
     const games = rows.map(readIgdbGame);
-    assertPageOrder(games.map((game) => Number(game.external_id)), cursor, GAME_PAGE_SIZE);
+    assertPageOrder(
+      games.map((game) => Number(game.external_id)),
+      cursor,
+      GAME_PAGE_SIZE,
+    );
     if (games.length === 0) return { games, nextCursor: null };
 
-    const byId = new Map(games.map((game) => [game.external_id, new Map(game.external_ids.map((id) => [externalKey(id), id]))]));
-    const appStoreByGame = new Map(games.map((game) => [game.external_id, new Set(game.app_store_ids ?? [])]));
+    const byId = new Map(
+      games.map((game) => [
+        game.external_id,
+        new Map(game.external_ids.map((id) => [externalKey(id), id])),
+      ]),
+    );
+    const appStoreByGame = new Map(
+      games.map((game) => [game.external_id, new Set(game.app_store_ids ?? [])]),
+    );
     const targets = games.map((game) => game.external_id).join(",");
     let externalCursor = 0;
     for (let page = 0; page < 8; page++) {
-      const externalRows = await this.query("external_games",
+      const externalRows = await this.query(
+        "external_games",
         "fields id,game,uid,category,external_game_source.name,url; " +
-        `where game = (${targets}) & id > ${externalCursor}; sort id asc; limit ${EXTERNAL_PAGE_SIZE};`);
+          `where game = (${targets}) & id > ${externalCursor}; sort id asc; limit ${EXTERNAL_PAGE_SIZE};`,
+      );
       const ids = externalRows.map((raw) => idNumber(object(raw).id));
       assertPageOrder(ids, externalCursor, EXTERNAL_PAGE_SIZE);
       for (const raw of externalRows) {
@@ -273,7 +360,10 @@ export class IgdbClient {
           const appId = appStoreIdFromUrl(row.url) ?? normalizeNumericExternalId(row.uid);
           if (appId) appStoreByGame.get(gameId)?.add(appId);
         } else if (provider) {
-          const external_id = provider === "eshop" ? eshopExternalId(gameId, row.uid, row.url) : normalizeExternalId(provider, row.uid);
+          const external_id =
+            provider === "eshop"
+              ? eshopExternalId(gameId, row.uid, row.url)
+              : normalizeExternalId(provider, row.uid);
           if (!external_id) continue;
           const mapping = { provider, external_id };
           mappings.set(externalKey(mapping), mapping);
@@ -282,11 +372,16 @@ export class IgdbClient {
       if (externalRows.length < EXTERNAL_PAGE_SIZE) {
         for (const game of games) {
           const mappings = byId.get(game.external_id)?.values() ?? [];
-          game.external_ids = [...mappings].sort((a, b) => externalKey(a).localeCompare(externalKey(b), "en"));
+          game.external_ids = [...mappings].sort((a, b) =>
+            externalKey(a).localeCompare(externalKey(b), "en"),
+          );
           const appStoreIds = appStoreByGame.get(game.external_id);
           if (appStoreIds?.size) game.app_store_ids = [...appStoreIds].sort();
         }
-        return { games, nextCursor: games.length === GAME_PAGE_SIZE ? Number(games.at(-1)?.external_id) : null };
+        return {
+          games,
+          nextCursor: games.length === GAME_PAGE_SIZE ? Number(games.at(-1)?.external_id) : null,
+        };
       }
       externalCursor = ids[ids.length - 1];
     }

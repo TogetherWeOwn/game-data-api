@@ -55,7 +55,7 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: staging
@@ -124,30 +124,16 @@ jobs:
                   echo "::error::PR #$PR must have that exact head in this repository and target main"
                   exit 1
                 }
-            artifact=''
-            # Label runs and older builds use Test site build. A new CI run can
-            # publish its finished bundle while verification is still running.
-            for workflow in test-site-build.yml ci.yml; do
-              runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
-                -f event=pull_request -f head_sha="$REQUESTED_SHA" \
-                -f exclude_pull_requests=true -F per_page=20)"
-              while IFS= read -r run_id; do
-                artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" |
-                  jq -r --arg name "test-site-pr$PR" '
-                    [.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] |
-                    first | .id // empty')"
-                if [[ -n "$artifact" ]]; then break 2; fi
-              done < <(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" --arg workflow "$workflow" '
-                .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
-                and .head_sha == $sha and ($workflow == "ci.yml" or .conclusion == "success")) | .id' <<< "$runs")
-            done
+            artifact="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+              -f name="test-site-pr$PR-$REQUESTED_SHA" -F per_page=20 |
+              jq -r '[.artifacts[] | select((.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
             [[ "$artifact" =~ ^[0-9]+$ ]] || {
-              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Test site build or CI's test-site-build job."
+              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Deploy preview."
               exit 1
             }
             echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
             echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
-            echo "Using test-site build $run_id, artifact $artifact, for PR #$PR at $REQUESTED_SHA"
+            echo "Using test-site artifact $artifact for PR #$PR at $REQUESTED_SHA"
           else
             [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]] || {
               echo '::error::A row without a PR uses the workflow main SHA'
@@ -246,15 +232,13 @@ jobs:
 
   delete:
     if: github.ref == 'refs/heads/main' && (inputs.operation == 'delete' || inputs.operation == 'sweep')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
       name: staging
       deployment: false
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      GITHUB_TOKEN: ${{ github.token }}
       SITE_KEY: ${{ inputs.key }}
       OPERATION: ${{ inputs.operation }}
     steps:
@@ -262,6 +246,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Delete and verify Cloudflare resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           [[ "$SITE_KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
           args=(--project game-data-api --apply --only "ts-game-data-api-$SITE_KEY")

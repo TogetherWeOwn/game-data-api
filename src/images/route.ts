@@ -20,11 +20,14 @@ async function getImage(c: BaseContext): Promise<Response> {
   }
 
   const path = igdbImagePath(size, imageId);
-  if (!await verifySignedImageUrl(c.env.IGDB_IMAGE_SIGNING_KEY, path, c.url.searchParams)) {
-    throw new HttpError(403, "invalid_image_signature", "A valid, unexpired image signature is required");
+  if (!(await verifySignedImageUrl(c.env.IGDB_IMAGE_SIGNING_KEY, path, c.url.searchParams))) {
+    throw new HttpError(
+      403,
+      "invalid_image_signature",
+      "A valid, unexpired image signature is required",
+    );
   }
 
-  // Authenticate each request before using the shared, path-only edge entry.
   const key = new Request(new URL(path, c.url));
   const cache = await caches.open("igdb-images");
   const hit = await cache.match(key);
@@ -32,7 +35,10 @@ async function getImage(c: BaseContext): Promise<Response> {
 
   const ip = c.request.headers.get("CF-Connecting-IP") ?? "unknown";
   const { success } = await c.env.IMAGE_LIMITER.limit({ key: ip });
-  if (!success) throw new HttpError(429, "image_rate_limited", "Too many uncached image requests", { "Retry-After": "10" });
+  if (!success)
+    throw new HttpError(429, "image_rate_limited", "Too many uncached image requests", {
+      "Retry-After": "10",
+    });
 
   const objectKey = imageObjectKey(size, imageId);
   const object = await c.env.DATA.get(objectKey);
@@ -40,18 +46,27 @@ async function getImage(c: BaseContext): Promise<Response> {
   if (object) {
     response = imageResponse(object.body, "R2");
   } else {
-    const registered = await c.env.DB.prepare("SELECT image_id FROM catalog_image_ids WHERE image_id = ?")
-      .bind(imageId).first<string>("image_id");
+    const registered = await c.env.DB.prepare(
+      "SELECT image_id FROM catalog_image_ids WHERE image_id = ?",
+    )
+      .bind(imageId)
+      .first<string>("image_id");
     if (!registered) throw imageNotFound();
     response = await c.env.IMAGE_MIRROR.getByName(objectKey).fill(size, imageId);
   }
   if (response.status === 404) throw imageNotFound();
-  if (!response.ok) throw new HttpError(502, "image_unavailable", "IGDB image temporarily unavailable");
+  if (!response.ok)
+    throw new HttpError(502, "image_unavailable", "IGDB image temporarily unavailable");
 
-  // Finish the cache write so the next request in this colo can immediately hit.
-  await cache.put(key, response.clone()).catch(() => console.warn({ code: "image_cache_put_failed" }));
+  await cache
+    .put(key, response.clone())
+    .catch(() => console.warn({ code: "image_cache_put_failed" }));
   return forClient(response);
 }
 
-// An image URL carries the credential, so the browser needs no account key.
-export const imageRoute: Route = { method: "GET", pattern: "/v1/img/:size/:image_id", auth: "public", handler: getImage };
+export const imageRoute: Route = {
+  method: "GET",
+  pattern: "/v1/img/:size/:image_id",
+  auth: "public",
+  handler: getImage,
+};

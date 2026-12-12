@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# Manual (workflow_dispatch) only: subscribe this environment's Stripe webhook endpoint to
-# every event the Worker handles (scripts/stripe-webhook-events.txt). Idempotent: it adds
-# missing events to the ones already enabled and changes nothing else (never the URL, the
-# signing secret or other endpoints); with nothing missing it makes no write. Prints only
-# the endpoint id and event names.
-#
-# Usage: scripts/stripe-endpoint-sync.sh <base-url>   (needs STRIPE_SECRET_KEY)
 set -euo pipefail
-set +x # never trace: requests carry the Stripe key
+set +x
 
 base="${1:?Usage: scripts/stripe-endpoint-sync.sh <base-url>}"
 base="${base%/}"
@@ -49,7 +42,6 @@ if ((${#missing[@]} == 0)); then
 fi
 echo "Adding: ${missing[*]}"
 
-# Re-read right before the write, so the update keeps whatever is enabled now.
 current="$(stripe "$api/webhook_endpoints/$endpoint_id")"
 form=()
 while IFS= read -r event; do

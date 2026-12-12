@@ -23,8 +23,9 @@ async function seed(sqlPath, keysPath) {
       VALUES ('${key.id}', '${account}', '${key.hash}', '${key.last4}', 'active', datetime('now'), datetime('now', '+2 hours'));
     `);
   }
-  // This SQL is added only to the disposable test-site bundle.
-  await writeFile(sqlPath, `
+  await writeFile(
+    sqlPath,
+    `
     ${accounts.join("\n")}
     INSERT INTO games (id, slug, display_name, search_name, display_source)
     VALUES ('${game}', 'global-fixture', 'Global fixture', 'global fixture', 'steam');
@@ -46,7 +47,9 @@ async function seed(sqlPath, keysPath) {
       (${hour}, 3, 'game:igdb-only-fixture', NULL, NULL, 25, NULL, NULL, NULL, NULL);
     INSERT INTO global_blend_meta (at, at_24h, at_7d)
     VALUES (${hour}, ${hour} - ${day}, ${hour} - ${7 * day});
-  `, { flag: "wx" });
+  `,
+    { flag: "wx" },
+  );
   await writeFile(keysPath, JSON.stringify(keys), { flag: "wx", mode: 0o600 });
 }
 
@@ -55,8 +58,12 @@ async function verify(origin, sha, keysPath) {
   const keys = JSON.parse(await readFile(keysPath, "utf8"));
   async function get(path, key, status = 200) {
     const response = await fetch(origin + path, {
-      headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), "User-Agent": "game-data-api-test-site-smoke/1.0" },
-      redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: {
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+        "User-Agent": "game-data-api-test-site-smoke/1.0",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
     });
     assert.equal(response.status, status, path);
     return response.json();
@@ -71,33 +78,66 @@ async function verify(origin, sha, keysPath) {
   await get("/v1/ranks?view=display", keys.starter, 403);
   const free = await get("/v1/ranks", keys.free);
   const paid = await get("/v1/ranks", keys.starter);
-  assert.deepEqual(paid.data.map(({ rank, steam_appid }) => [rank, steam_appid]), [[1, firstApp], [2, secondApp]]);
+  assert.deepEqual(
+    paid.data.map(({ rank, steam_appid }) => [rank, steam_appid]),
+    [
+      [1, firstApp],
+      [2, secondApp],
+    ],
+  );
   const [first, second] = paid.data;
   assert.deepEqual([first.rank_change_1d, first.rank_change_7d], [1, 0]);
-  assert.deepEqual([second.rank_change_1d, second.rank_change_7d, second.trend], [null, null, null]);
+  assert.deepEqual(
+    [second.rank_change_1d, second.rank_change_7d, second.trend],
+    [null, null, null],
+  );
   const { sampled_at } = first.steam_trend;
   assert.ok(Math.abs(Date.now() - Date.parse(sampled_at)) < day);
-  assert.deepEqual(first.steam_trend, { sampled_at, direction: "rising", sample_count_24h: 2, observed_days_7d: 3 });
-  assert.deepEqual(second.steam_trend, { sampled_at, direction: null, sample_count_24h: 1, observed_days_7d: 1 });
-  assert.deepEqual(free.data, paid.data.map(({ steam_trend, ...rank }) => {
-    assert.ok(steam_trend);
-    return rank;
-  }));
+  assert.deepEqual(first.steam_trend, {
+    sampled_at,
+    direction: "rising",
+    sample_count_24h: 2,
+    observed_days_7d: 3,
+  });
+  assert.deepEqual(second.steam_trend, {
+    sampled_at,
+    direction: null,
+    sample_count_24h: 1,
+    observed_days_7d: 1,
+  });
+  assert.deepEqual(
+    free.data,
+    paid.data.map(({ steam_trend, ...rank }) => {
+      assert.ok(steam_trend);
+      return rank;
+    }),
+  );
   const gameRank = await get(`/v1/games/${game}/rank`, keys.starter);
   assert.deepEqual(gameRank.data.ranking.steam_trend, first.steam_trend);
   assert.deepEqual(gameRank.data.global.steam_trend, first.steam_trend);
   const top = await get("/v1/charts/global-top", keys.starter);
-  assert.deepEqual(top.data.entries.map((entry) => entry.steam_trend), [first.steam_trend, second.steam_trend, null]);
+  assert.deepEqual(
+    top.data.entries.map((entry) => entry.steam_trend),
+    [first.steam_trend, second.steam_trend, null],
+  );
   for (const window of ["24h", "7d"]) {
     const trend = await get(`/v1/charts/global-trending?window=${window}`, keys.starter);
-    assert.deepEqual(trend.data.entries.map((entry) => entry.steam_trend), [first.steam_trend, second.steam_trend]);
-    assert.deepEqual(trend.data.entries.map((entry) => entry[`rank_change_${window}`]), window === "24h" ? [1, -1] : [0, null]);
+    assert.deepEqual(
+      trend.data.entries.map((entry) => entry.steam_trend),
+      [first.steam_trend, second.steam_trend],
+    );
+    assert.deepEqual(
+      trend.data.entries.map((entry) => entry[`rank_change_${window}`]),
+      window === "24h" ? [1, -1] : [0, null],
+    );
     derivedOnly(trend.data);
   }
   for (const response of [free, paid, gameRank, top]) derivedOnly(response.data);
   const spec = await get("/v1/openapi.json");
   assert.match(JSON.stringify(spec.paths["/v1/ranks"]), /sample_count_24h/);
-  console.log(`Global trends passed on ${origin} at ${sha}: ties, gaps, both movement windows, coverage, freshness and plan gates.`);
+  console.log(
+    `Global trends passed on ${origin} at ${sha}: ties, gaps, both movement windows, coverage, freshness and plan gates.`,
+  );
 }
 
 const [action, ...args] = process.argv.slice(2);

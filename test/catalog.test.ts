@@ -1,12 +1,19 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { IgdbClient } from "../src/catalog/igdb";
 import type { IgdbGame } from "../src/catalog/model";
 import { catalogHealth, runCatalogRefresh, scheduleCatalogRefresh } from "../src/catalog/refresh";
 import { fetchStorePage } from "../src/catalog/stores";
-import { getGame, importIgdbGames, importStoreGames, readGameMetadata, resolveExternalGameId, searchGames } from "../src/catalog/repository";
+import {
+  getGame,
+  importIgdbGames,
+  importStoreGames,
+  readGameMetadata,
+  resolveExternalGameId,
+  searchGames,
+} from "../src/catalog/repository";
 import { applyOffers } from "../src/prices/refresh";
 import { eshopAdapter } from "../src/stores/eshop/adapter";
 import { parseAlgoliaResults, parsePriceApi, parseSolrPage } from "../src/stores/eshop/parse";
@@ -29,8 +36,11 @@ const gameFixture: IgdbGame = {
   external_id: "1942",
   name: "The Witcher 3: Wild Hunt",
   metadata: {
-    first_release_date: null, genres: ["Adventure", "Role-playing (RPG)"], platforms: [],
-    cover_image_id: "co1wyy", screenshot_image_ids: ["mnljdjtrh44x4snmierh", "em1y2ugcwy2myuhvb9db"],
+    first_release_date: null,
+    genres: ["Adventure", "Role-playing (RPG)"],
+    platforms: [],
+    cover_image_id: "co1wyy",
+    screenshot_image_ids: ["mnljdjtrh44x4snmierh", "em1y2ugcwy2myuhvb9db"],
   },
   external_ids: [
     { provider: "epic", external_id: "fixture-epic-offer" },
@@ -43,6 +53,8 @@ const gameFixture: IgdbGame = {
 };
 
 describe("IGDB client", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("uses client credentials, caches its bearer token and paces bulk game and external ID reads", async () => {
     const calls: number[] = [];
     let tokenRequests = 0;
@@ -55,7 +67,9 @@ describe("IGDB client", () => {
         tokenRequests++;
         expect(url.search).toBe("");
         expect(Object.fromEntries(new URLSearchParams(String(init?.body)))).toEqual({
-          client_id: "fixture-client-a", client_secret: "test-secret", grant_type: "client_credentials",
+          client_id: "fixture-client-a",
+          client_secret: "test-secret",
+          grant_type: "client_credentials",
         });
         return Response.json(tokenFixture);
       }
@@ -92,10 +106,14 @@ describe("IGDB client", () => {
       const query = String(init?.body);
       queries.push(query);
       if (url.pathname === "/v4/games") {
-        return Response.json(Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `Game ${i + 1}` })));
+        return Response.json(
+          Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `Game ${i + 1}` })),
+        );
       }
       if (query.includes("id > 0")) {
-        return Response.json(Array.from({ length: 500 }, (_, i) => ({ ...externalRow, id: i + 1 })));
+        return Response.json(
+          Array.from({ length: 500 }, (_, i) => ({ ...externalRow, id: i + 1 })),
+        );
       }
       return Response.json([
         { ...externalRow, id: 501 },
@@ -104,7 +122,11 @@ describe("IGDB client", () => {
       ]);
     };
 
-    const { games, nextCursor } = await new IgdbClient("fixture-pagination-client", "test-secret", fetcher).page(0);
+    const { games, nextCursor } = await new IgdbClient(
+      "fixture-pagination-client",
+      "test-secret",
+      fetcher,
+    ).page(0);
     expect(nextCursor).toBe(100);
     expect(queries[2]).toContain("id > 500");
     expect(games.at(-1)?.external_ids).toEqual([
@@ -140,8 +162,12 @@ describe("IGDB client", () => {
     const slug = "https://www.nintendo.com/store/products/disney-dreamlight-valley-switch/";
     const fakeHost = `https://www.nintendo.com.example/us/store/products/${gbTitle}/`;
     const gameRows = [
-      { id: 501, name: "Disney Dreamlight Valley", url: "https://www.igdb.com/games/disney-dreamlight-valley",
-        websites: [{ url: gbUrl }, { url: slug }, { url: fakeHost }] },
+      {
+        id: 501,
+        name: "Disney Dreamlight Valley",
+        url: "https://www.igdb.com/games/disney-dreamlight-valley",
+        websites: [{ url: gbUrl }, { url: slug }, { url: fakeHost }],
+      },
       { id: 502, name: "Granblue Fantasy: Relink - Endless Ragnarok (Standard Edition)" },
       { id: 503, name: "Ambiguous references" },
     ];
@@ -150,20 +176,38 @@ describe("IGDB client", () => {
       { id: 2, game: 502, url: usUrl },
       { id: 3, game: 502, uid: Number(usTitle), url: usUrl, ...source },
       { id: 4, game: 503, uid: "70010000000691", url: gbUrl, ...source },
-      { id: 5, game: 503, uid: "70010000000691", url: "https://ec.nintendo.com/GB/en/titles/70050000000583", ...source },
+      {
+        id: 5,
+        game: 503,
+        uid: "70010000000691",
+        url: "https://ec.nintendo.com/GB/en/titles/70050000000583",
+        ...source,
+      },
       { id: 6, game: 503, url: "https://ec.nintendo.com/GB/en/titles/70050000000583", ...source },
       { id: 7, game: 503, uid: "70070000027899", ...source },
       { id: 8, game: 503, uid: "disney-dreamlight-valley-switch", url: slug },
       { id: 9, game: 503, url: fakeHost, ...source },
-      { id: 10, game: 503, url: `https://www.nintendo.com/us/store/products/bundle-${gbTitle}/?nsuid=${gbTitle}`, ...source },
-      { id: 11, game: 503, url: "https://www.nintendo.com/en-gb/Games/Nintendo-Switch-download-software/RIVE-Ultimate-Edition-1025152.html", ...source },
+      {
+        id: 10,
+        game: 503,
+        url: `https://www.nintendo.com/us/store/products/bundle-${gbTitle}/?nsuid=${gbTitle}`,
+        ...source,
+      },
+      {
+        id: 11,
+        game: 503,
+        url: "https://www.nintendo.com/en-gb/Games/Nintendo-Switch-download-software/RIVE-Ultimate-Edition-1025152.html",
+        ...source,
+      },
     ];
     const fetcher: typeof fetch = async (input) => {
       const { hostname, pathname } = new URL(String(input));
       if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
       return Response.json(pathname === "/v4/games" ? gameRows : externalRows);
     };
-    const { games } = await new IgdbClient("fixture-nintendo-client", "test-secret", fetcher).page(500);
+    const { games } = await new IgdbClient("fixture-nintendo-client", "test-secret", fetcher).page(
+      500,
+    );
     expect(games.map(({ external_ids }) => external_ids)).toEqual([
       [{ provider: "eshop", external_id: gbTitle }],
       [{ provider: "eshop", external_id: usTitle }],
@@ -171,39 +215,70 @@ describe("IGDB client", () => {
     ]);
 
     const now = Date.parse("2026-12-05T00:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now + 3_600_000);
     const usBody = JSON.stringify({ results: [usIndex] });
     const gbBody = JSON.stringify(gbPrices);
-    const gbOffer = parsePriceApi(gbBody, gb, now, [gbTitle]).offers.find(({ productId }) => productId === gbTitle);
+    const gbOffer = parsePriceApi(gbBody, gb, now, [gbTitle]).offers.find(
+      ({ productId }) => productId === gbTitle,
+    );
     expect(gbOffer).toMatchObject({ status: "priced", currency: "GBP", finalMinor: 2009 });
-    expect(parseSolrPage(JSON.stringify(gbIndex), gb).offers.find(({ productId }) => productId === gbTitle))
-      .toMatchObject({ status: "priced", currency: "GBP" });
+    expect(
+      parseSolrPage(JSON.stringify(gbIndex), gb).offers.find(
+        ({ productId }) => productId === gbTitle,
+      ),
+    ).toMatchObject({ status: "priced", currency: "GBP" });
     await importIgdbGames(env.DB, games);
     await importIgdbGames(env.DB, games);
     for (const [region, body, offer, url] of [
       [gb, gbBody, gbOffer, gbUrl],
-      [us, usBody, parseAlgoliaResults(usBody, us, now).offers.find(({ productId }) => productId === usTitle), usUrl],
+      [
+        us,
+        usBody,
+        parseAlgoliaResults(usBody, us, now).offers.find(({ productId }) => productId === usTitle),
+        usUrl,
+      ],
     ] as const) {
-      if (!offer || offer.status !== "priced") throw new Error(`Fixture is missing a ${region.code} price`);
+      if (!offer || offer.status !== "priced")
+        throw new Error(`Fixture is missing a ${region.code} price`);
       await applyOffers(env, eshopAdapter, {
-        region: region.code, checkKey: "eshop-catalog-test", fetchedAt: now, bodyHash: "fixture",
-        offers: [offer], unconfirmedIds: [], rawResponses: [{ url, body }],
+        region: region.code,
+        checkKey: "eshop-catalog-test",
+        fetchedAt: now,
+        bodyHash: "fixture",
+        offers: [offer],
+        unconfirmedIds: [],
+        rawResponses: [{ url, body }],
       });
     }
 
     const { key } = await createAccount({ plan: "free" });
-    for (const [productId, region, url] of [[gbTitle, "gb", gbUrl], [usTitle, "us", usUrl]]) {
+    for (const [productId, region, url] of [
+      [gbTitle, "gb", gbUrl],
+      [usTitle, "us", usUrl],
+    ]) {
       const lookup = await call(`/v1/games/external/eshop/${productId}`, { key });
       expect(lookup.status).toBe(200);
-      const { data } = await lookup.json<{ data: { id: string; external_ids: { eshop: string[] } } }>();
+      const { data } = await lookup.json<{
+        data: { id: string; external_ids: { eshop: string[] } };
+      }>();
       expect(data.external_ids.eshop).toEqual([productId]);
       const prices = await call(`/v1/games/${data.id}/prices?region=${region}`, { key });
       expect(prices.status).toBe(200);
-      expect(await prices.json()).toMatchObject({ data: {
-        attribution: { source: "IGDB" },
-        offers: [{ store: "eshop", productId, region, storeUrl: url, status: "priced" }],
-      } });
+      expect(await prices.json()).toMatchObject({
+        data: {
+          attribution: { source: "IGDB" },
+          offers: [{ store: "eshop", productId, region, storeUrl: url, status: "priced" }],
+        },
+      });
     }
-    for (const id of ["2232608", "70010000000691", "70050000000583", "70070000027899", "disney-dreamlight-valley-switch"]) {
+    for (const id of [
+      "2232608",
+      "70010000000691",
+      "70050000000583",
+      "70070000027899",
+      "disney-dreamlight-valley-switch",
+    ]) {
       expect((await call(`/v1/games/external/eshop/${id}`, { key })).status).toBe(404);
     }
   });
@@ -213,14 +288,27 @@ describe("IGDB client", () => {
     const nintendo = "https://www.nintendo.com";
     const gameRows = [
       { id: 14593, name: hollowKnight.title },
-      { id: 17000, name: stardew.title, websites: [{ url: `${nintendo}/games/detail/${stardew.urlKey}/` }] },
+      {
+        id: 17000,
+        name: stardew.title,
+        websites: [{ url: `${nintendo}/games/detail/${stardew.urlKey}/` }],
+      },
       { id: 26226, name: celeste.title },
-      { id: 198506, name: disney.title, websites: [{ url: `${nintendo}/store/products/${disney.urlKey}/` }] },
+      {
+        id: 198506,
+        name: disney.title,
+        websites: [{ url: `${nintendo}/store/products/${disney.urlKey}/` }],
+      },
       { id: 365702, name: hollowKnight.title, websites: [{ url: nintendo + hollowKnight.url }] },
     ];
     const externalRows = [
       { id: 1, game: 14593, uid: hollowKnight.urlKey, url: nintendo + hollowKnight.url },
-      { id: 2, game: 26226, uid: celeste.urlKey, url: `${nintendo}/games/detail/${celeste.urlKey}/` },
+      {
+        id: 2,
+        game: 26226,
+        uid: celeste.urlKey,
+        url: `${nintendo}/games/detail/${celeste.urlKey}/`,
+      },
       { id: 3, game: 198506, uid: "70010000033557", url: nintendo + disney.url },
       { id: 4, game: 365702, uid: hollowKnight.nsuid, url: nintendo + hollowKnight.url },
       { id: 5, game: 14593, uid: "70010000003207", url: nintendo + hollowKnight.url },
@@ -230,7 +318,9 @@ describe("IGDB client", () => {
       if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
       return Response.json(pathname === "/v4/games" ? gameRows : externalRows);
     };
-    const { games } = await new IgdbClient("fixture-nintendo-slugs", "test-secret", fetcher).page(0);
+    const { games } = await new IgdbClient("fixture-nintendo-slugs", "test-secret", fetcher).page(
+      0,
+    );
     const products = [hollowKnight.nsuid, stardew.nsuid, celeste.nsuid, disney.nsuid];
     expect(games.map(({ external_ids }) => external_ids)).toEqual([
       ...products.map((external_id) => [{ provider: "eshop", external_id }]),
@@ -241,27 +331,49 @@ describe("IGDB client", () => {
     await importIgdbGames(env.DB, games);
     const [us] = ESHOP_REGIONS;
     const now = Date.parse("2026-12-05T06:26:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now + 3_600_000);
     const body = JSON.stringify({ results: [usSlugIndex] });
     const { offers } = parseAlgoliaResults(body, us, now);
     expect(offers).toHaveLength(4);
     await applyOffers(env, eshopAdapter, {
-      region: us.code, checkKey: "eshop-slug-test", fetchedAt: now, bodyHash: "fixture",
-      offers, unconfirmedIds: [], rawResponses: [{ url: nintendo, body }],
+      region: us.code,
+      checkKey: "eshop-slug-test",
+      fetchedAt: now,
+      bodyHash: "fixture",
+      offers,
+      unconfirmedIds: [],
+      rawResponses: [{ url: nintendo, body }],
     });
 
     const { key } = await createAccount({ plan: "free" });
     for (const [index, productId] of products.entries()) {
       const lookup = await call(`/v1/games/external/eshop/${productId}`, { key });
       expect(lookup.status).toBe(200);
-      const { data } = await lookup.json<{ data: { id: string; external_ids: { igdb: string[]; eshop: string[] } } }>();
-      expect(data.external_ids).toMatchObject({ igdb: [games[index].external_id], eshop: [productId] });
+      const { data } = await lookup.json<{
+        data: { id: string; external_ids: { igdb: string[]; eshop: string[] } };
+      }>();
+      expect(data.external_ids).toMatchObject({
+        igdb: [games[index].external_id],
+        eshop: [productId],
+      });
       const prices = await call(`/v1/games/${data.id}/prices?region=us`, { key });
       expect(prices.status).toBe(200);
-      expect(await prices.json()).toMatchObject({ data: {
-        attribution: { source: "IGDB" },
-        offers: [{ store: "eshop", productId, region: "us", price: { currency: "USD" }, status: "priced",
-          storeUrl: eshopAdapter.productUrl(productId, "us") }],
-      } });
+      expect(await prices.json()).toMatchObject({
+        data: {
+          attribution: { source: "IGDB" },
+          offers: [
+            {
+              store: "eshop",
+              productId,
+              region: "us",
+              price: { currency: "USD" },
+              status: "priced",
+              storeUrl: eshopAdapter.productUrl(productId, "us"),
+            },
+          ],
+        },
+      });
     }
     expect((await call("/v1/games/external/eshop/70010000003207", { key })).status).toBe(404);
   });
@@ -282,28 +394,49 @@ describe("IGDB client", () => {
       const { hostname, pathname } = new URL(String(input));
       if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
       if (pathname === "/v4/games") {
-        return Response.json([{ id: 14593, name: "Hollow Knight", websites: paths.map((url) => ({ url })) }]);
+        return Response.json([
+          { id: 14593, name: "Hollow Knight", websites: paths.map((url) => ({ url })) },
+        ]);
       }
-      return Response.json([{
-        id: 1, game: 14593, uid: "hollow-knight-switch", external_game_source: { name: "Nintendo eShop" },
-      }]);
+      return Response.json([
+        {
+          id: 1,
+          game: 14593,
+          uid: "hollow-knight-switch",
+          external_game_source: { name: "Nintendo eShop" },
+        },
+      ]);
     };
-    const { games } = await new IgdbClient("fixture-rejected-nintendo-slugs", "test-secret", fetcher).page(0);
+    const { games } = await new IgdbClient(
+      "fixture-rejected-nintendo-slugs",
+      "test-secret",
+      fetcher,
+    ).page(0);
     expect(games[0].external_ids).toEqual([]);
   });
 });
 
 describe("official store data", () => {
   it("extracts numeric Steam app IDs and decodes storefront title entities", async () => {
-    const fetcher: typeof fetch = async () => Response.json({
-      items: [
-        { logo: "https://cdn.fastly.steamstatic.com/store_item_assets/steam/apps/12345/header.jpg", name: "À &amp; B: &#x1F680;" },
-        { logo: "https://cdn.fastly.steamstatic.com/steam/apps/12346/header.jpg", name: null },
-        { logo: "https://cdn.fastly.steamstatic.com/steam/subs/12347/header.jpg", name: "Bundle" },
-      ],
-    });
+    const fetcher: typeof fetch = async () =>
+      Response.json({
+        items: [
+          {
+            logo: "https://cdn.fastly.steamstatic.com/store_item_assets/steam/apps/12345/header.jpg",
+            name: "À &amp; B: &#x1F680;",
+          },
+          { logo: "https://cdn.fastly.steamstatic.com/steam/apps/12346/header.jpg", name: null },
+          {
+            logo: "https://cdn.fastly.steamstatic.com/steam/subs/12347/header.jpg",
+            name: "Bundle",
+          },
+        ],
+      });
     expect(await fetchStorePage("steam", 100, fetcher)).toEqual({
-      games: [{ external_id: "12345", name: "À & B: 🚀" }, { external_id: "12346", name: "Steam App 12346" }],
+      games: [
+        { external_id: "12345", name: "À & B: 🚀" },
+        { external_id: "12346", name: "Steam App 12346" },
+      ],
       nextCursor: 200,
     });
   });
@@ -315,11 +448,33 @@ describe("official store data", () => {
   });
 
   it.each([
-    { title: "empty first page", fetcher: async () => Response.json({ items: [] }), error: "invalid_steam_index" },
-    { title: "missing IDs", fetcher: async () => Response.json({ items: [{ name: "No ID" }] }), error: "invalid_store_page" },
-    { title: "wrong response format", fetcher: async () => new Response("<html/>"), error: "invalid_upstream_json" },
-    { title: "transport failure", fetcher: async () => { throw new Error("unreachable"); }, error: "upstream_unreachable" },
-    { title: "redirect", fetcher: async () => new Response(null, { status: 302 }), error: "upstream_http_302" },
+    {
+      title: "empty first page",
+      fetcher: async () => Response.json({ items: [] }),
+      error: "invalid_steam_index",
+    },
+    {
+      title: "missing IDs",
+      fetcher: async () => Response.json({ items: [{ name: "No ID" }] }),
+      error: "invalid_store_page",
+    },
+    {
+      title: "wrong response format",
+      fetcher: async () => new Response("<html/>"),
+      error: "invalid_upstream_json",
+    },
+    {
+      title: "transport failure",
+      fetcher: async () => {
+        throw new Error("unreachable");
+      },
+      error: "upstream_unreachable",
+    },
+    {
+      title: "redirect",
+      fetcher: async () => new Response(null, { status: 302 }),
+      error: "upstream_http_302",
+    },
   ])("rejects $title without applying a Steam page", async ({ fetcher, error }) => {
     await expect(fetchStorePage("steam", 0, fetcher)).rejects.toThrow(error);
   });
@@ -334,11 +489,22 @@ describe("catalog persistence", () => {
       external_ids: [],
     };
     await importIgdbGames(env.DB, [original], {}, { observedAt: 1 });
-    await importIgdbGames(env.DB, [{
-      ...original, metadata: { platforms: ["PC"], genres: ["Adventure"], first_release_date: null },
-    }], {}, { observedAt: 2 });
-    expect(await env.DB.prepare("SELECT igdb_metadata_at FROM games WHERE display_name = ?")
-      .bind(original.name).first("igdb_metadata_at")).toBe(1);
+    await importIgdbGames(
+      env.DB,
+      [
+        {
+          ...original,
+          metadata: { platforms: ["PC"], genres: ["Adventure"], first_release_date: null },
+        },
+      ],
+      {},
+      { observedAt: 2 },
+    );
+    expect(
+      await env.DB.prepare("SELECT igdb_metadata_at FROM games WHERE display_name = ?")
+        .bind(original.name)
+        .first("igdb_metadata_at"),
+    ).toBe(1);
   });
 
   it("preserves stable IDs and slug history when a store renames a game", async () => {
@@ -368,8 +534,9 @@ describe("catalog persistence", () => {
     ]);
     const steamId = await resolveExternalGameId(env.DB, "steam", 292030);
     const gogId = await resolveExternalGameId(env.DB, "gog", "1207664663");
-    expect(await resolveExternalGameId(env.DB, "steam", 302000))
-      .not.toBe(await resolveExternalGameId(env.DB, "gog", 302001));
+    expect(await resolveExternalGameId(env.DB, "steam", 302000)).not.toBe(
+      await resolveExternalGameId(env.DB, "gog", 302001),
+    );
 
     await importIgdbGames(env.DB, [gameFixture]);
     const id = await resolveExternalGameId(env.DB, "igdb", 1942);
@@ -381,10 +548,20 @@ describe("catalog persistence", () => {
 
     await importStoreGames(env.DB, "steam", [{ external_id: "292030", name: "New Witcher Steam" }]);
     expect(await resolveExternalGameId(env.DB, "steam", 292030)).toBe(id);
-    await importIgdbGames(env.DB, [{ ...gameFixture, external_ids: gameFixture.external_ids.filter(({ provider }) => provider !== "steam" && provider !== "eshop") }]);
+    await importIgdbGames(env.DB, [
+      {
+        ...gameFixture,
+        external_ids: gameFixture.external_ids.filter(
+          ({ provider }) => provider !== "steam" && provider !== "eshop",
+        ),
+      },
+    ]);
     expect(await resolveExternalGameId(env.DB, "steam", 292030)).toBe(steamId);
     expect(await resolveExternalGameId(env.DB, "eshop", "70010000000000")).toBeNull();
-    expect(await getGame(env.DB, { slug: "witcher-steam" })).toMatchObject({ id: steamId, slug: "new-witcher-steam" });
+    expect(await getGame(env.DB, { slug: "witcher-steam" })).toMatchObject({
+      id: steamId,
+      slug: "new-witcher-steam",
+    });
     expect(await resolveExternalGameId(env.DB, "igdb", 1942)).toBe(id);
   });
 
@@ -420,7 +597,14 @@ describe("catalog refresh", () => {
       expect(url.hostname).toBe("store.steampowered.com");
       expect(url.searchParams.get("json")).toBe("1");
       if (url.searchParams.get("start") !== "0") return Response.json({ items: [] });
-      return Response.json({ items: [{ name: "A &amp; B", logo: "https://cdn.fastly.steamstatic.com/steam/apps/396420/header.jpg" }] });
+      return Response.json({
+        items: [
+          {
+            name: "A &amp; B",
+            logo: "https://cdn.fastly.steamstatic.com/steam/apps/396420/header.jpg",
+          },
+        ],
+      });
     };
 
     await scheduleCatalogRefresh(bindings);
@@ -428,7 +612,9 @@ describe("catalog refresh", () => {
     await runCatalogRefresh(bindings, fetcher);
     await runCatalogRefresh(bindings, fetcher);
     expect(await catalogHealth(bindings)).toMatchObject({
-      steam: { status: "ready", mapped_count: expect.any(Number) }, gog: { status: "ready", mapped_count: expect.any(Number) }, igdb: { status: "disabled: no credentials" },
+      steam: { status: "ready", mapped_count: expect.any(Number) },
+      gog: { status: "ready", mapped_count: expect.any(Number) },
+      igdb: { status: "disabled: no credentials" },
     });
     const steam = await getGame(env.DB, { provider: "steam", external_id: "396420" });
     expect(steam).toMatchObject({ display_name: "A & B" });
@@ -456,11 +642,19 @@ describe("catalog refresh", () => {
     const bindings = { DB: env.DB, REFRESH_QUEUE: { send: vi.fn() } as unknown as Queue };
     const now = Date.now();
     await runCatalogRefresh(bindings, fetcher);
-    expect(await env.DB.prepare("SELECT cursor, next_at, failures FROM catalog_refresh WHERE source='steam'").first())
-      .toMatchObject({ cursor: 200, failures: 1, next_at: expect.any(Number) });
-    expect(await env.DB.prepare("SELECT next_at FROM catalog_refresh WHERE source='steam'").first<number>("next_at"))
-      .toBeGreaterThanOrEqual(now + 900_000);
-    expect(await catalogHealth(bindings)).toMatchObject({ steam: { status: "degraded", error: "upstream_http_429" } });
+    expect(
+      await env.DB.prepare(
+        "SELECT cursor, next_at, failures FROM catalog_refresh WHERE source='steam'",
+      ).first(),
+    ).toMatchObject({ cursor: 200, failures: 1, next_at: expect.any(Number) });
+    expect(
+      await env.DB.prepare(
+        "SELECT next_at FROM catalog_refresh WHERE source='steam'",
+      ).first<number>("next_at"),
+    ).toBeGreaterThanOrEqual(now + 900_000);
+    expect(await catalogHealth(bindings)).toMatchObject({
+      steam: { status: "degraded", error: "upstream_http_429" },
+    });
   });
 });
 
@@ -479,16 +673,23 @@ it("imports the IGDB fixture through a credential-enabled queue refresh", async 
   const fetcher: typeof fetch = async (input) => {
     const url = new URL(String(input));
     if (url.hostname === "id.twitch.tv") return Response.json(tokenFixture);
-    if (url.pathname === "/v4/games") return Response.json([
-      { ...gamesFixture[0], url: gameUrl },
-      { id: 1943, name: "Fixture with an invalid URL", url: "https://www.igdb.com.example/games/invalid" },
-    ]);
+    if (url.pathname === "/v4/games")
+      return Response.json([
+        { ...gamesFixture[0], url: gameUrl },
+        {
+          id: 1943,
+          name: "Fixture with an invalid URL",
+          url: "https://www.igdb.com.example/games/invalid",
+        },
+      ]);
     if (url.pathname === "/v4/external_games") return Response.json(externalGamesRecording);
     throw new Error("Unexpected catalog source");
   };
 
   await runCatalogRefresh(bindings, fetcher);
-  expect(await catalogHealth(bindings)).toMatchObject({ igdb: { enabled: true, status: "ready", mapped_count: expect.any(Number) } });
+  expect(await catalogHealth(bindings)).toMatchObject({
+    igdb: { enabled: true, status: "ready", mapped_count: expect.any(Number) },
+  });
   const linked = await getGame(env.DB, { provider: "steam", external_id: "292030" });
   expect(linked).toMatchObject({ display_name: gameFixture.name, display_source: "igdb" });
   expect(readGameMetadata(linked!)).toHaveProperty("igdb_game_url", gameUrl);
@@ -515,17 +716,19 @@ it("backs off a credential-enabled IGDB import after HTTP 429", async () => {
     IGDB_CLIENT_ID: "fixture-backoff-client",
     IGDB_CLIENT_SECRET: "fixture-backoff-secret",
   };
-  const fetcher: typeof fetch = async (input) => String(input).includes("id.twitch.tv")
-    ? Response.json(tokenFixture)
-    : new Response(null, { status: 429 });
+  const fetcher: typeof fetch = async (input) =>
+    String(input).includes("id.twitch.tv")
+      ? Response.json(tokenFixture)
+      : new Response(null, { status: 429 });
   const now = Date.now();
 
   await runCatalogRefresh(bindings, fetcher);
   expect(await catalogHealth(bindings)).toMatchObject({
     igdb: { enabled: true, status: "degraded", error: "upstream_http_429" },
   });
-  const retry = await env.DB.prepare("SELECT cursor, next_at, failures FROM catalog_refresh WHERE source='igdb'")
-    .first<{ cursor: number; next_at: number; failures: number }>();
+  const retry = await env.DB.prepare(
+    "SELECT cursor, next_at, failures FROM catalog_refresh WHERE source='igdb'",
+  ).first<{ cursor: number; next_at: number; failures: number }>();
   expect(retry).toMatchObject({ cursor: 0, failures: 1 });
   expect(retry?.next_at).toBeGreaterThanOrEqual(now + 900_000);
 });
@@ -535,19 +738,29 @@ it("enqueues and dispatches a catalog refresh through the shared Worker handlers
   const send = vi.fn(async () => {});
   const queue = { send, sendBatch: vi.fn(async () => {}) } as unknown as Queue;
   const bindings = { ...env, REFRESH_QUEUE: queue };
-  const controller = { cron: "7 * * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController;
+  const controller = {
+    cron: "7 * * * *",
+    scheduledTime: Date.now(),
+    noRetry() {},
+  } as ScheduledController;
   await worker.scheduled(controller, bindings);
   expect(send).toHaveBeenCalledWith({ kind: "catalog.refresh" });
 
-  // Exercise dispatch without a live source request or a fresh refresh lease.
   await env.DB.batch([
     env.DB.prepare("UPDATE catalog_refresh SET next_at = 9999999999999"),
     env.DB.prepare("UPDATE catalog_refresh_lock SET owner = 'expired-lease', expires_at = 1"),
   ]);
   const ack = vi.fn();
-  const message = { id: "catalog-message", body: { kind: "catalog.refresh" }, attempts: 1, ack, retry: vi.fn() };
+  const message = {
+    id: "catalog-message",
+    body: { kind: "catalog.refresh" },
+    attempts: 1,
+    ack,
+    retry: vi.fn(),
+  };
   await worker.queue({ messages: [message] } as unknown as MessageBatch<unknown>, bindings);
   expect(ack).toHaveBeenCalledOnce();
-  expect(await env.DB.prepare("SELECT owner, expires_at FROM catalog_refresh_lock").first())
-    .toEqual({ owner: null, expires_at: 0 });
+  expect(
+    await env.DB.prepare("SELECT owner, expires_at FROM catalog_refresh_lock").first(),
+  ).toEqual({ owner: null, expires_at: 0 });
 });

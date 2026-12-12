@@ -1,17 +1,37 @@
 import { HttpError } from "../http";
 import type { NewsKind } from "./content";
-import { newsFamilyCtes, projectPublisherNews, projectSteamNews, PUBLISHER_REMOVED_STEAM, type NewsItem, type NewsRow } from "./projection";
-import { PUBLISHER_RELEASE_WINDOW_MS, PUBLISHER_SOURCES, publisherPostUrl, publisherSourceIds, type PublisherSourceId } from "./publisher-sources";
+import {
+  newsFamilyCtes,
+  projectPublisherNews,
+  projectSteamNews,
+  PUBLISHER_REMOVED_STEAM,
+  type NewsItem,
+  type NewsRow,
+} from "./projection";
+import {
+  PUBLISHER_RELEASE_WINDOW_MS,
+  PUBLISHER_SOURCES,
+  publisherPostUrl,
+  publisherSourceIds,
+  type PublisherSourceId,
+} from "./publisher-sources";
 import { STOREFRONT, validApp } from "./steam";
 import { SLOT_MS } from "./storage";
 
-export const NEWS_KINDS = ["patch", "hotfix", "event", "news"] as const satisfies readonly NewsKind[];
+export const NEWS_KINDS = [
+  "patch",
+  "hotfix",
+  "event",
+  "news",
+] as const satisfies readonly NewsKind[];
 export const NEWS_DEFAULT_LIMIT = 20;
 export const NEWS_MAX_LIMIT = 100;
 export const NEWS_FRESH_MS = 3 * SLOT_MS;
 export const PUBLISHER_NEWS_FRESH_MS = 3 * 60 * 60_000;
 export const NEWS_CURSOR_MAX = 1_500;
-const publisherPins = JSON.stringify(publisherSourceIds.map(source => ({ source, ...PUBLISHER_SOURCES[source].game })));
+const publisherPins = JSON.stringify(
+  publisherSourceIds.map((source) => ({ source, ...PUBLISHER_SOURCES[source].game })),
+);
 
 type Position = [publishedAt: number, event: string, appid: number];
 type Coverage = "untracked" | "pending" | "stale" | "fresh";
@@ -48,21 +68,29 @@ function decode(cursor: string, id: string, kind: NewsKind | null): Position {
       const value: unknown = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")));
       if (Array.isArray(value) && value.length === 5) {
         const [game, filter, publishedAt, event, appid] = value as unknown[];
-        if (game === id && filter === kind && typeof publishedAt === "number" &&
-            Number.isSafeInteger(publishedAt) && publishedAt >= -1 &&
-            typeof event === "string" && typeof appid === "number" && (
-              validApp(appid) && /^[1-9]\d{0,24}$/.test(event) ||
-              appid === 0 && publisherSourceIds.some(source => publisherPostUrl(source, event) === event)
-            ) &&
-            encode([id, kind, publishedAt, event, appid]) === cursor) {
+        if (
+          game === id &&
+          filter === kind &&
+          typeof publishedAt === "number" &&
+          Number.isSafeInteger(publishedAt) &&
+          publishedAt >= -1 &&
+          typeof event === "string" &&
+          typeof appid === "number" &&
+          ((validApp(appid) && /^[1-9]\d{0,24}$/.test(event)) ||
+            (appid === 0 &&
+              publisherSourceIds.some((source) => publisherPostUrl(source, event) === event))) &&
+          encode([id, kind, publishedAt, event, appid]) === cursor
+        ) {
           return [publishedAt, event, appid];
         }
       }
-    } catch {
-      // Invalid base64 or JSON is handled like any other invalid cursor.
-    }
+    } catch {}
   }
-  throw new HttpError(400, "invalid_news_cursor", "cursor must be a next cursor for this game and kind");
+  throw new HttpError(
+    400,
+    "invalid_news_cursor",
+    "cursor must be a next cursor for this game and kind",
+  );
 }
 
 function coverage(row: QueryRow): Coverage {
@@ -132,12 +160,15 @@ const removedPublishers = (paged: boolean) => `
   ORDER BY removed.source_url DESC LIMIT ?2
 `;
 
-export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: PageContext, now: number) {
-  // Use the requested ID to scope the cursor so an alias can continue after a catalog merge.
+export async function readGameNews(
+  db: D1Database,
+  { id, kind, limit, cursor }: PageContext,
+  now: number,
+) {
   const [stamp, event, appid] = cursor === null ? [null, null, null] : decode(cursor, id, kind);
-  // The current Steam app mapping owns the history even when an older post kept its original game ID.
-  // One primary statement gives history, removal state and coverage the same database snapshot.
-  const { results } = await db.withSession("first-primary").prepare(`
+  const { results } = await db
+    .withSession("first-primary")
+    .prepare(`
     WITH RECURSIVE ${newsFamilyCtes("?1")}, apps(appid) AS MATERIALIZED (
       SELECT CAST(ids.external_id AS INTEGER)
       FROM members JOIN game_external_ids ids ON ids.game_id = members.id
@@ -158,8 +189,12 @@ export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: 
         max(last_success) AS last_success FROM source_health
     ), current_items AS (${currentItems(kind !== null, cursor !== null)}),
        publisher_items AS (${publisherItems(kind !== null, cursor !== null)})
-    ${kind === null ? `, removed_items AS (${removedItems(cursor !== null)}),
-      removed_publishers AS (${removedPublishers(cursor !== null)})` : ""}
+    ${
+      kind === null
+        ? `, removed_items AS (${removedItems(cursor !== null)}),
+      removed_publishers AS (${removedPublishers(cursor !== null)})`
+        : ""
+    }
     , page AS (
       SELECT * FROM current_items
       UNION ALL SELECT * FROM publisher_items
@@ -169,14 +204,19 @@ export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: 
     SELECT canonical.id AS game_id, health.*, page.*
     FROM canonical CROSS JOIN health LEFT JOIN page ON TRUE
     ORDER BY page_at DESC, event_id DESC, appid DESC
-  `).bind(id, limit + 1, kind, stamp, event, appid, STOREFRONT, publisherPins, now).all<QueryRow & Partial<PageRow>>();
+  `)
+    .bind(id, limit + 1, kind, stamp, event, appid, STOREFRONT, publisherPins, now)
+    .all<QueryRow & Partial<PageRow>>();
   const first = results[0];
   if (!first) return null;
 
   const data: NewsItem[] = [];
   const page = results.filter((row): row is QueryRow & PageRow => row.appid !== null);
   for (const row of page.slice(0, limit)) {
-    const item = row.publisher === null ? projectSteamNews(row.appid, row.event_id, row) : projectPublisherNews(row.publisher, row);
+    const item =
+      row.publisher === null
+        ? projectSteamNews(row.appid, row.event_id, row)
+        : projectPublisherNews(row.publisher, row);
     if (item) data.push(item);
   }
   const last = page[limit - 1];

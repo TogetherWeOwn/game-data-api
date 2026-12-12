@@ -1,6 +1,7 @@
-import type { WorkerEnv } from "../env";
+import type { D1Reader, WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS } from "../prices/engine";
 import { acquireLease } from "../prices/lease";
+import { OPENING_WINDOW_MS } from "../prices/opening";
 import { mappingRows, priceRows, rankRows } from "./data";
 
 export const EXPORT_KINDS = ["prices", "ranks", "mappings"] as const;
@@ -18,37 +19,79 @@ export function isExportKind(value: unknown): value is ExportKind {
   return EXPORT_KINDS.some((kind) => value === kind);
 }
 
-export const snapshotKey = (kind: ExportKind, id: string) => `${EXPORTS}/files/${kind}/${id}.ndjson`;
+export const snapshotKey = (kind: ExportKind, id: string) =>
+  `${EXPORTS}/files/${kind}/${id}.ndjson`;
 const latestKey = (kind: ExportKind) => `${EXPORTS}/latest/${kind}`;
 
-export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: number) {
+const REFRESH_AGE = 20 * HOUR_MS;
+export const SALE_START_WINDOW_MS = 30 * 60_000;
+export const SALE_START_REFRESH_AGE = 10 * 60_000;
+export const SALE_OPENING_REFRESH_AGE = HOUR_MS;
+export const SALE_RAMP_END_MS = 48 * HOUR_MS;
+export const SALE_RAMP_REFRESH_AGE = 4 * HOUR_MS;
+
+export async function openSteamSaleStart(db: D1Reader, now: number): Promise<number | null> {
+  const event = await db
+    .prepare(`SELECT starts_at FROM price_sale_event
+    WHERE store = 'steam' AND source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL
+      AND starts_at <= ?1 AND ?1 < ends_at ORDER BY starts_at DESC LIMIT 1`)
+    .bind(now)
+    .first<{ starts_at: number }>();
+  return event?.starts_at ?? null;
+}
+
+export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: number, db: D1Reader) {
   const latest = await bucket.head(latestKey(kind));
   const meta = latest?.customMetadata;
   if (!meta || !SNAPSHOT_ID.test(meta.id)) return null;
   const asOf = Number(meta.asOf);
-  // Ranks are rebuilt on demand each hour. Reuse an up-to-three-hour-old source
-  // snapshot if the sampling job hasn't produced a newer one yet.
   const maxAge = kind === "ranks" ? 3 * HOUR_MS : DAY_MS;
   if (now - asOf >= maxAge) return null;
-  const refresh = kind === "ranks" ? now - latest.uploaded.getTime() >= HOUR_MS : now - asOf >= 20 * HOUR_MS;
+  let refreshAge = REFRESH_AGE;
+  if (kind === "prices") {
+    const opened = await openSteamSaleStart(db, now);
+    if (opened !== null) {
+      if (asOf < opened) return null;
+      const since = now - opened;
+      refreshAge =
+        since < SALE_START_WINDOW_MS
+          ? SALE_START_REFRESH_AGE
+          : since < OPENING_WINDOW_MS
+            ? SALE_OPENING_REFRESH_AGE
+            : since < SALE_RAMP_END_MS
+              ? SALE_RAMP_REFRESH_AGE
+              : REFRESH_AGE;
+    }
+  }
+  const refresh =
+    kind === "ranks" ? now - latest.uploaded.getTime() >= HOUR_MS : now - asOf >= refreshAge;
   return { id: meta.id, asOf, rows: Number(meta.rows), bytes: Number(meta.bytes), refresh };
 }
 
 export async function enqueueExport(env: WorkerEnv, kind: ExportKind, now: number) {
   const lease = `bulk.export.enqueue:${kind}`;
-  const active = await env.DB.prepare("SELECT 1 FROM job_lease WHERE name IN (?1, ?2) AND leased_until > ?3 LIMIT 1")
-    .bind(lease, `bulk.export.build:${kind}`, now).first();
+  const active = await env.DB.prepare(
+    "SELECT 1 FROM job_lease WHERE name IN (?1, ?2) AND leased_until > ?3 LIMIT 1",
+  )
+    .bind(lease, `bulk.export.build:${kind}`, now)
+    .first();
   if (active || !(await acquireLease(env.DB, lease, now, ENQUEUE_LEASE))) return;
   try {
     await env.REFRESH_QUEUE.send({ kind: EXPORT_JOB, dataset: kind });
   } catch (error) {
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2").bind(lease, now + ENQUEUE_LEASE).run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
+      .bind(lease, now + ENQUEUE_LEASE)
+      .run();
     throw error;
   }
 }
 
-/** Buffer only one fixed-size part. The final key becomes readable only after a complete upload. */
-async function writeRows(bucket: R2Bucket, key: string, rows: AsyncIterable<object> | Iterable<object>) {
+/** The final key becomes readable only after a complete upload. */
+async function writeRows(
+  bucket: R2Bucket,
+  key: string,
+  rows: AsyncIterable<object> | Iterable<object>,
+) {
   const encoder = new TextEncoder();
   const buffer = new Uint8Array(PART_BYTES);
   const httpMetadata = { contentType: NDJSON };
@@ -94,7 +137,7 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
   const lease = `bulk.export.build:${kind}`;
   if (!(await acquireLease(env.DB, lease, now, BUILD_LEASE))) return { result: "already_building" };
   try {
-    const latest = await latestExport(env.DATA, kind, now);
+    const latest = await latestExport(env.DATA, kind, now, env.DB);
     if (latest && !latest.refresh) return { result: "already_ready" };
     const rank = kind === "ranks" ? await rankRows(env.DB, now) : null;
     if (kind === "ranks" && !rank) return { result: "no_new_ranks" };
@@ -103,19 +146,34 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
       return { result: "no_new_ranks" };
     }
     const usage = { d1_rows_read: 0 };
-    const rows = rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now, usage) : mappingRows(env.DB));
+    const rows =
+      rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now, usage) : mappingRows(env.DB));
     const id = crypto.randomUUID();
     const counts = await writeRows(env.DATA, snapshotKey(kind, id), rows);
     await publishLatest(env.DATA, kind, { id, asOf: rank?.asOf ?? now, ...counts });
     return { result: "published", dataset: kind, ...counts, ...(kind === "prices" ? usage : {}) };
   } finally {
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2").bind(lease, now + BUILD_LEASE).run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
+      .bind(lease, now + BUILD_LEASE)
+      .run();
   }
 }
 
-async function publishLatest(bucket: R2Bucket, kind: ExportKind, { id, asOf, rows, bytes }: {
-  id: string; asOf: number; rows: number; bytes: number;
-}) {
+async function publishLatest(
+  bucket: R2Bucket,
+  kind: ExportKind,
+  {
+    id,
+    asOf,
+    rows,
+    bytes,
+  }: {
+    id: string;
+    asOf: number;
+    rows: number;
+    bytes: number;
+  },
+) {
   await bucket.put(latestKey(kind), "", {
     customMetadata: { id, asOf: String(asOf), rows: String(rows), bytes: String(bytes) },
   });

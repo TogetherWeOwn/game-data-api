@@ -1,58 +1,128 @@
-# Engineering Guidelines — Game Data API
+# Game Data API
 
-## Production facts
+Game Data API is a standalone Cloudflare Worker sold as a keyed API by TWO Gaming LLC: official-store prices and history, an IGDB-backed catalog with cross-store mappings, and Global ranks and trends. The Worker is `src/`, its D1 schema is `migrations/`, and the TypeScript SDK in `packages/client/` is generated from the OpenAPI contract. Every merge to `main` deploys production automatically ([10_deployments.md](docs/operations/10_deployments.md)); a labeled PR gets its own preview site, and nightly and stable releases only tag what is live.
 
-> Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
+## What makes Game Data API special?
 
-- **Hosting/runtime:** one TypeScript Cloudflare Worker per environment (local, staging, production). [`wrangler.jsonc:4`] `"main": "src/index.ts"` [`wrangler.jsonc:56`] `"name": "game-data-api-staging"` [`wrangler.jsonc:110`] `"name": "game-data-api-production"`
-- **Database:** Cloudflare D1 is the only SQL backend; each environment has its own database. CI enables read replication after verifying the Worker deploy, with a `disabled` override per GitHub environment. Key lookups use the primary. Keyed catalog, price, offer, rank and subscription data routes under `/v1` use a new D1 session per request. Paid news reads the primary so a completed takedown takes effect on the next read. [`src/news/read.ts`] `db.withSession("first-primary")` [`wrangler.jsonc:69`] `"database_name": "game-data-api-staging"` [`wrangler.jsonc:116`] `"database_name": "game-data-api-production"` [`.github/workflows/ci.yml:288`] `D1_READ_REPLICATION:-auto` [`src/auth.ts:182`] `db.withSession("first-primary")` [`wrangler.jsonc`] !`hyperdrive`
-- **Bindings:** R2 bucket DATA (raw-response cache, history, exports, IGDB image mirror, and versioned SDK files), Queue REFRESH_QUEUE (producer and consumer on the same Worker; price refresh, seed, archive, catalog refresh, Global sampling, catalog mapping decisions and subscription refresh jobs), Queue STEAM_NEWS_QUEUE (isolated Steam announcement batches, off by default), Queue PRICE_ALERT_QUEUE (signed price-drop and news webhook deliveries and retries, with a separate consumed dead-letter queue), Analytics Engine METERING (per-key usage), Workers AI AI (the catalog mapping decision model, Clef, on review-list leftovers: at most 40 calls per hourly run, only while undecided rows exist. Optional Steam news classification uses at most eight calls per UTC day and is off by default). [`wrangler.jsonc:121`] `"bucket_name": "game-data-api-production-data"` [`wrangler.jsonc:125`] `"queue": "game-data-api-production-refresh"` [`wrangler.jsonc:126`] `"queue": "game-data-api-production-alerts"` [`wrangler.jsonc:137`] `"dataset": "game_data_api_production_metering"` [`wrangler.jsonc:157`] `"ai": { "binding": "AI" }`
-- **Refresh queue consumers:** staging and production run up to two concurrent consumers with up to 40 messages per batch. Each consumer starts PSN detail reads sequentially and keeps up to six PSN detail jobs in progress while persisting results. [`wrangler.jsonc:83`] `"max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2` [`wrangler.jsonc:130`] `"max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2` [`src/queue.ts:209`] `const MAX_PENDING_PSN_DETAILS = 6;`
-- **Outbound fetches:** Workers restrict global fetch to public destinations. Price-alert and news webhook receivers also prove ownership before delivery. [`wrangler.jsonc:6`] `"compatibility_flags": ["global_fetch_strictly_public"]`
-- **Rate limits and quotas:** one SQLite-backed Durable Object (AccountLimiter) per account holds the per-key minute window and the monthly quota. Workers spend leased units from memory without writing to D1 for quota accounting. The Free and Starter quota nudge records thresholds in D1 in the background. [`wrangler.jsonc:141`] `"name": "LIMITER", "class_name": "AccountLimiter"` [`wrangler.jsonc:146`] `"new_sqlite_classes": ["AccountLimiter"]` [`src/routes.ts:424`] `trackQuotaUpgrade(base, principal, period, nudge)`
-- **Auth lookup gate:** D1 lookups of uncached key ids are rate limited per client IP by a Workers rate-limit binding (50 per 10 s). A request denied for a missing entitlement first reloads a cached key row at least one second old from the D1 primary (concurrent reloads share one read), so a plan change settled in another isolate applies at once. [`wrangler.jsonc:150`] `"name": "AUTH_LIMITER", "namespace_id": "4103"` [`src/auth.ts`] `ENTITLEMENT_RELOAD_MIN_AGE_MS = 1_000`
-- **IGDB images:** image requests require an unexpired signature before the edge cache lookup. Edge cache misses are rate limited per client IP (200 per 10 s in each Cloudflare location). A Durable Object per image rendition serializes fills of the R2 mirror for catalog images. [`src/images/route.ts:23`] `verifySignedImageUrl(c.env.IGDB_IMAGE_SIGNING_KEY` [`wrangler.jsonc:142`] `"name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror"` [`wrangler.jsonc:151`] `"name": "IMAGE_LIMITER", "namespace_id": "4113"` [`migrations/0006_catalog_image_ids.sql:1`] `CREATE TABLE catalog_image_ids`
-- **Sale calendar:** Starter and higher can read Steamworks seasonal dates from the same D1 event rows used by the store-wide canary and sale lows. A daily home-line read relays confirmed upcoming dates through signed ingest. The deploy can close the calendar and its ingest with `SALE_CALENDAR=off`. [`migrations/0032_sale_calendar.sql:5`] `CREATE TABLE price_sale_event_next` [`scripts/ci-deploy.sh:194`] `--var "SALE_CALENDAR:${SALE_CALENDAR:-on}"` [`scripts/collect-steam-sale-calendar.mjs`] `"--caller", "game-data-api:steam-sale-calendar"`
-- **API keys:** production accepts only `gda_live_` keys; local and staging accept only `gda_test_` keys. [`wrangler.jsonc:112`] `"KEY_ENV": "live"`
-- **Self-serve signup and billing:** visitors get a single-use 30-min link that only the requesting browser can spend (stored as SHA-256 in D1 `signup_tokens`; the token rides in the URL fragment, so it never reaches Workers logs), capped at 5 POSTs a minute per IP, 3 links an hour per email and 500 a day; production emails it through Cloudflare Email Service from no-reply@togetherweown.com, staging shows it on the page (test keys only, refused in code on live, and such links only create new accounts). One Stripe mode per environment: staging test-only, production live-only, so live billing is switched on by setting the live key, webhook secret and all three `STRIPE_PRICE_*` secrets together in the `production` GitHub environment (CI fails a partial set). Checkout stays closed (503) after each deploy until a Stripe event verifies under the deployed webhook secret; CI checks the endpoint and its events, then opens and expires a Checkout session so Stripe sends one (`scripts/ci-stripe-proof.sh`), and the job fails if none verifies. Every deploy sets `BILLING` (`on` only when `STRIPE_SECRET_KEY` is set), so removing the Stripe secrets and redeploying closes new Checkout even though Wrangler keeps the old secrets (webhooks keep settling open sessions and existing subscriptions); CI then checks health reports billing off. [`scripts/ci-deploy.sh:194`] `--var "BILLING:$billing"` [`wrangler.jsonc:152`] `"name": "SIGNUP_LIMITER", "namespace_id": "4123"` [`wrangler.jsonc:155`] `"name": "SIGNUP_EMAIL"` [`migrations/0018_signup.sql:4`] `CREATE TABLE signup_tokens` [`src/billing.ts:52`] `if (!match || match[1] !== (config.mode ?? "test")) return null;`
-- **Health:** /v1/health checks D1 and reports the deployed commit, catalog refresh state, IGDB dump probe status, and per store the route canary with its ship gate (6 consecutive passing runs) and streak, block back-off, and the hourly snapshot of last price check, success and 24-hour price freshness (times and states only). The operator price status adds UTC-day refresh success and signed collector home-line counts. Health reports the most recent accepted US subscription refresh and whether a large catalog drop is awaiting confirmation. Health also reports Stripe mode, deploy attempt and whether this deploy's webhook probe has verified. [`src/api.ts:668`] `"/v1/health"` [`src/api.ts:153`] `commit: c.env.BUILD_COMMIT,` [`src/index.ts:37`] `["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)]`
-- **Observability:** Native invocation logs and traces are captured at 100% in every environment. The Worker logs 10% of clean, unchanged first-attempt price refresh completions. It logs where D1 served at most 1 in 100 keyed replica reads, with no extra query. Logs and traces redact URL query strings. Staging and production deploy with a hostname-specific Cloudflare Web Analytics token from the corresponding GitHub environment. [`wrangler.jsonc:11`] `"redact_query_string": true` [`wrangler.jsonc:12`] `"invocation_logs": true, "head_sampling_rate": 1` [`wrangler.jsonc:13`] `"traces": { "enabled": true, "head_sampling_rate": 1 }` [`src/queue.ts:210`] `const UNCHANGED_PRICE_LOG_RATE = 0.1;` [`src/d1-serve.ts:4`] `export const D1_SERVE_SAMPLE_RATE = 0.01;` [`.github/workflows/ci.yml:214`] `CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}`
-- **Deploy path:** CI scans Git history before verification. It classifies PR changes from their merge result, runs selected tests for narrow test-only changes, runs full Worker coverage for source changes, and runs full verification on pushes to main. After verification and the secret scan pass, CI checks that the push still matches main before it queues staging, and checks again immediately before deployment. Staging applies D1 migrations, deploys that SHA, and checks live health and the gateway smoke. A run that successfully stages the current SHA clears superseded, unstarted production jobs before requesting approval in the `production` GitHub environment (required reviewer, main only). Each environment serializes its deploy jobs. Approve production only after the release thread records the release gate (WORKING-MODEL §2 step 8 a–e) for that SHA. Production rechecks main after approval. After a successful Worker publish, a retry resumes verification of the deployed version. Apply updated production flags or credentials after a publish by merging a new main commit and releasing it through the same gate. It applies production migrations, deploys and runs the same health and smoke checks. Both environments verify the three-day lifecycle rule for `exports/v1/files/` on the existing DATA bucket before retiring the hourly export pruner. Both publish the same verified SDK artifact to their R2 bucket before the Worker links it from the docs. Worker secrets come only from the GitHub environment (`scripts/ci-deploy.sh`); never `wrangler secret put` by hand. [`.github/workflows/ci.yml:6`] `branches: [main]` [`.github/workflows/ci.yml:328`] `name: production` [`scripts/ci-deploy.sh:175`] `node scripts/ci-r2-export-retention.mjs "$data_bucket"` [`scripts/ci-deploy.sh:178`] `wrangler r2 object put "$data_bucket/sdk/$sdk_revision/$file"` [`scripts/ci-deploy.sh:192`] `wrangler d1 migrations apply DB --env "$env_name" --remote` [`scripts/ci-deploy.sh:194`] `wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA"`
-- **Environments:** staging (https://game-data-api-staging.5150.workers.dev) and production (https://game-data-api-production.5150.workers.dev) are on workers.dev; local keeps workers.dev off and preview URLs are off everywhere. [`wrangler.jsonc:57`] `"workers_dev": true` [`wrangler.jsonc:111`] `"workers_dev": true` [`wrangler.jsonc:7`] `"workers_dev": false` [`wrangler.jsonc:8`] `"preview_urls": false`
-- **Costs:** the hourly cron (minute 7) queues due price, catalog and subscription refresh jobs and two half-hour Global sampling slots (the second delayed 30 min in the queue). Each hourly cron samples the discounted share of every canary store's default region with one D1 read per store (a covering-index count of that region's priced rows); minute 35 of the five-minute cron repeats it only for stores with a pending rise or an open observed sale window, which runs that store's canary hourly. A separate five-minute cron admits up to 25 mapped Steam apps when the news canary is enabled and recovers pending news webhook deliveries when enabled. News uses storefront RSS for polling and limits Steam Web API enrichment to 600 calls per UTC day. Global sampling is capped at 90,000 Steam Web API calls a day (Valve allows 100,000), and `GET /v1/ranks/status` reports its calls and D1 rows written per day; spend comes from requests, D1 rows, R2 operations, queue messages and limiter Durable Object calls (one per lease refill, not per request). The price-alert outbox writes one row only for an observed decrease matching a verified rule. The quota upgrade funnel keeps one row per account, plan, UTC month and threshold. An isolate cache avoids repeated writes for the same threshold. D1 current prices and snapshots are written on changes. Daily confirmation coverage is archived to R2 by successful refresh unit. `GET /v1/prices/status` reports store calls and estimated D1 rows written per day. Game Pass refreshes every six hours and the other subscription storefronts daily. Xbox can make up to three traversals per platform to recover skipped products. Full-write subscription refreshes write one row per observed store ID, plan and platform. The protected EA Play pilot defaults off and can limit complete refreshes to membership changes while advancing service verification. Only complete refreshes remove membership rows. [`scripts/ci-deploy.sh:194`] `--var "EA_SUBSCRIPTION_WRITE_PILOT:${EA_SUBSCRIPTION_WRITE_PILOT:-off}"` [`src/prices/observed-sale.ts`] `export const HALF_HOUR_SAMPLE_MINUTE = 35;` [`wrangler.jsonc:16`] `"triggers": { "crons": ["7 * * * *", "*/5 * * * *"] },` [`migrations/0051_sale_window_region_count.sql:10`] `CREATE INDEX price_current_region_discount ON price_current(store, region, discount_percent)` [`migrations/0039_quota_upgrade_funnel.sql:14`] `PRIMARY KEY (account_id, period, plan, threshold)` [`src/quota-upgrade.ts:32`] `if (cache.has(id)) return`
+- Standalone: only Game Data API resources, no shared databases, backdoor endpoints or cross-project bindings.
+- Cost floor first: D1 rows, R2 operations, queue messages and third-party API calls are budgeted; changes keep them flat or justify the increase.
+- Correct billing and keys over new features.
 
-- **Battle.net activation:** the protected deploy sets `BATTLENET_INGEST` off by default. The signed ingest route and dedicated production collector pin require opt-in. Production Battle.net tickets require a dedicated Worker secret so the other stores can keep their existing ingest configuration. [`scripts/ci-deploy.sh:93`] `battlenet_ingest=off` [`scripts/ci-deploy.sh:97`] `INGEST_TICKET_SECRET_BATTLENET:?` [`src/api.ts:154`] `battlenetIngestEnabled: battleNetIngestEnabled(c.env)`
-- **Per-store home-line ingest:** the protected deploy sets `INGEST_STORES` off by default. Production accepts signed collector ingest only from listed stores that have their own collector key and dedicated ticket secret. It never signs tickets with the shared secret, and ticket keys are bound to the key environment. Battle.net and eShop keep their own switches. CI fails a listed store that lacks either credential. Health lists the open stores in `ingestStores`. A closed gate answers 403 `ingest_disabled`, so probes never count as 5xx; an opened store missing credentials answers 503. [`scripts/ci-deploy.sh:106`] `ingest_stores=off` [`scripts/ci-deploy.sh:194`] `--var "INGEST_STORES:$ingest_stores"` [`scripts/ci-deploy.sh:126`] `production ingest requires $secret_var` [`src/env.ts:171`] `const gated = store === "battlenet" || env.KEY_ENV !== "test";` [`src/api.ts:155`] `ingestStores: enabledIngestStores(c.env),`
-- **GOG US HOT pilot:** the protected deploy accepts a single non-sale UTC date through `GOG_US_HOT_PILOT_DAY` and defaults to `off`. The pilot requires six same-build hourly GOG canary passes before replacing the noon US game sweep. [`.github/workflows/ci.yml:244`] `GOG_US_HOT_PILOT_DAY: ${{ vars.GOG_US_HOT_PILOT_DAY }}` [`scripts/ci-deploy.sh:194`] `--var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}"`
-- **Shared staging collection:** the staging profile samples Steam and Xbox prices in two regions twice a day. Every signed home-line collector gets only its canary, so canary gates keep evaluating while sweeps stay off the home line. Bulk catalog, subscription, Global and price collection pause on shared staging. [`src/ingest.ts`] `handleDue(env, adapter, ticketSecret, now, sample !== undefined)` [`wrangler.jsonc:60`] `"STAGING_PRICE_SAMPLE": {`
-- **Paid news activation:** the protected deploy sets `NEWS_PAID_READ` off by default. `GET /v1/games/{id}/news` requires a Starter, Pro or Business key once enabled. [`scripts/ci-deploy.sh:194`] `--var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}"` [`src/news/routes.ts`] `entitlement: "news_read"`
-- **Publisher feeds:** the protected deploy sets `PUBLISHER_NEWS` off by default. In canary mode, the existing news queue checks each mapped publisher feed at most once per hour after filling any missing Steam release digests. [`scripts/ci-deploy.sh:194`] `--var "PUBLISHER_NEWS:${PUBLISHER_NEWS:-off}"` [`src/news/queue.ts`] `slot % HOUR_MS === 0`
+## A note from Ricky
 
-- **News webhooks:** Pro and Business keys can register receivers when paid news and webhook delivery are enabled. The deploy defaults to off. Steam publications and delivery queues store identifiers, and every attempt reads the current rights and key state from D1 before signing. News and price-drop deliveries share the same queue capacity. [`scripts/ci-deploy.sh:194`] `--var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}"` [`src/env.ts:134`] `newsPaidReadEnabled(env) && env.NEWS_WEBHOOKS === "on"`
+I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
-- **Nintendo eShop exact-price activation:** The protected deploy defaults `ESHOP_PRICE_INGEST` to `off`. With both dedicated credentials and the flag enabled, full GB and DE sweeps can each reserve one signed home-line batch of at most 50 NSUIDs. [`scripts/ci-deploy.sh:136`] `eshop_price_ingest=off`
+Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
 
-## What this project is
-A standalone, sellable Game Data API run by TWO Gaming LLC: official-store prices and price history, an IGDB-backed game catalog with cross-store ID mappings, and Global popularity, rank and trend scores. Every client uses an API key on an account with a plan. TWO web (`two-web-next`) is an ordinary customer with its own internal account and key.
+The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-## Standalone rule
-- Use only Game Data API resources, including separate staging and production Workers, D1 databases, R2 buckets, Queues and Analytics Engine datasets. Shared databases, private or backdoor endpoints, and cross-project code imports and bindings are prohibited.
-- Community (TWO member) counts never enter this project.
-- Never commit secrets, API keys, proxy addresses with credentials, or tokens. Keep deploy credentials in the corresponding CI environment.
+Run typecheck, lint and focused tests locally before pushing. Prove cloud behaviour on a PR test site within its row budget, and rehearse anything at scale on local D1.
 
-## Runtime (cost floor first)
-- TypeScript on Cloudflare Workers; D1 (catalog, offers, prices, accounts), R2 (raw-response cache, history archives, bulk exports), Queues (refresh jobs), Analytics Engine (per-key metering). Separate staging and production environments.
-- Collectors that need a residential browser run on the ops server through the shared `page-read` tool (caller `game-data-api:<job>`) and post normalised offers to a signed ingest endpoint. Collectors never write to D1 directly.
+## Terminology
 
-## Data sources (owner rules, 2026-12-02)
-1. Official public APIs, store JSON / search indexes, sitemaps and accepted affiliate feeds first.
-2. Scrape only where no deterministic source exists, and only with Camoufox through the owner's home line via `page-read` (caller `game-data-api:<job>`). Paid scraping services, paid proxies, archives and cached copies are prohibited, including Wayback, archive.today, search caches and Common Crawl.
-3. Banned: CheapShark, IsThereAnyDeal, keyshops, scraping gg.deals. Never sign in to a store.
-- Resale limits per field: `/home/ubuntu/t3-handoff/progress/game-data-api.legal.md`. Design: `/home/ubuntu/t3-handoff/progress/game-data-api.pipeline.md`.
+Say **customers** for people and companies who hold API keys, **operators** for whoever runs deploys and collectors, and **maintainers** for contributors to this repo.
 
-## Engineering discipline
-- Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Run typecheck, lint and focused unit tests locally before pushing. Deploy staging through CI after the merged commit passes verification, including the D1 migration check. Run production changes through the release gate in §2 step 8.
-- Cloud D1 is never a load-test bench. Each disposable cloud database has a 5,000-row write budget over its lifetime, including migrations, fixture writes, index writes, triggers and smoke requests. Use tiny synthetic fixtures and bounded jobs for cloud proofs. Keep scheduled collection and bulk queue replays off test sites.
-- Run scale, timing, restore, migration, index-build and 10x rehearsals on local D1 with `wrangler --local`, Miniflare or the Vitest Workers pool. Use `scripts/benchmark-deals-history.mjs` as a local example. Reuse an existing local fixture where practical.
-- Install Gitleaks 8.30.1 and run `npm ci` to install the local tools and Git hooks, including in agent worktrees. Fix failures from the required pre-push check before retrying. Never bypass it with `--no-verify` or a hook override. GitHub CI and Boat scan full history with the policy from the base commit.
+- Domain terms (keys, plans, home line, collectors, canaries, Global, test sites): [00_glossary.md](docs/internals/00_glossary.md).
+
+## The ways to hurt yourself
+
+1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
+1. **Using cloud D1 as a test bench.** Each disposable cloud database has a 5,000-row write budget over its lifetime, counting migrations, fixture writes, index writes, triggers and smoke requests. Use tiny synthetic fixtures and bounded jobs for cloud proofs, and keep scheduled collection and bulk queue replays off test sites. Run scale, timing, restore, migration, index-build and 10x rehearsals on local D1 (`wrangler --local`, Miniflare or the Vitest Workers pool); `scripts/benchmark-deals-history.mjs` is the model.
+1. **Setting Worker secrets by hand.** Worker secrets come only from the GitHub environment through `scripts/ci-deploy.sh`. Never `wrangler secret put`: the next deploy would not carry the value.
+1. **`wrangler delete` on production.** It deletes the Durable Object namespaces and resets every account's monthly usage. Use the reversible workers.dev switch-off in [10_deployments.md](docs/operations/10_deployments.md) instead.
+1. **Rolling back across a migration.** A Worker rollback never undoes D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Use the Rollback workflow ([fast-rollback.md](docs/fast-rollback.md)), which refuses unsafe targets, or fix forward.
+1. **Breaking a data-source rule.** Banned sources (CheapShark, IsThereAnyDeal, keyshops, gg.deals scraping), archives, paid proxies and store sign-ins are never allowed. See [01_architecture.md](docs/internals/01_architecture.md#data-sources-owner-rules-2026-12-02).
+
+## Rules a check enforces
+
+Trust these checks. Each error names the fix. When a correction repeats, add a check and a row here, not a sentence.
+
+| Rule                                                                      | Enforced by                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| A migration is expand-only, or marked `-- contract:`                      | `scripts/check-migration-safety.mjs` (CI `Migration safety`) |
+| A new migration inserts no `schema_version` row                           | `scripts/check-migration-safety.mjs`                         |
+| Migrations apply on local D1 under the 100,000-row budget                 | `make test` (`scripts/ci-d1-row-budget.mjs`)                 |
+| A rollback never crosses a destructive migration or Durable Object change | `scripts/rollback-safety.mjs` (Rollback workflow)            |
+| Documented routes match served routes, and examples match their schemas   | `test/gateway.test.ts`, `scripts/build-client.mjs`           |
+| The MCP registry lists the tools `src/mcp/tools.ts` serves                | `test/mcp-registry.test.ts`                                  |
+| Worker `fetch` never uses `redirect: "error"` or a bare `fetch` reference | `eslint.config.mjs`                                          |
+| An upsert writes only on change, newest wins, or says why it overwrites   | `eslint.config.mjs` (`local/upsert-guard`)                   |
+| PR evidence is never committed                                            | CI `Reject repository-owned PR assets`                       |
+
+## Hit every surface
+
+The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling API work done, walk this list and say which entries applied:
+
+- **OpenAPI and SDK.** A route change updates `src/openapi.ts` and its examples, and `npm run build:client` still passes.
+- **Docs site and MCP.** Check `src/site/` and `src/mcp/` for the same route.
+- **Migrations.** A schema change adds a migration that applies cleanly and stays under the row budget.
+- **Deploy switches.** A new switch is passed in `scripts/ci-deploy.sh` and listed in health if customers can see it.
+- **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
+
+## Dev servers and test data
+
+See [00_development.md](docs/operations/00_development.md) for setup, local D1, and test keys. Agent-specific rules:
+
+- **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
+- Test sites are for bounded proofs only; delete them when the proof is recorded.
+- **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
+
+## Verifying
+
+- Before you push, run `make fmt lint typecheck` and the Vitest files that cover what you touched. **Do not run repo-wide or full-matrix checks** unless asked—CI owns the full suite.
+- Iterate with `npx --no-install vitest run <path>` and `make typecheck`.
+- Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix).
+- Give user-visible API changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Report the requests, responses and health output you checked.
+
+## Pull requests
+
+- Never make a PR unless the developer explicitly asks you to do so.
+- Conventional commit titles, plain language: `fix(prices): short plain description`.
+- Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
+- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
+- When babysitting: watch the PR with your forge tooling and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
+
+## Documentation
+
+Most code changes do not need an internal documentation change. Agents can read the code.
+
+- `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
+- Do not document every feature, enumerate fields, methods, constants, timeouts, or migration numbers, narrate control flow, maintain file catalogs, or append PR summaries. Anything that can drift will drift; types, tests, and code already record the implementation. The glossary defines shared vocabulary; it is not a feature index.
+- When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
+- `docs/user/` helps users accomplish tasks in the shipped product's voice, without implementation details or contributor tooling. Focus on what a feature does, how to start, and anything unintuitive—not descriptions of buttons, layouts, or UI tweaks.
+- `docs/operations/` holds maintainer setup, release, and debugging runbooks. Keep end-user server instructions in `docs/user/`.
+
+## Plans and work artifacts
+
+- Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
+- Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
+
+## Where code lives
+
+- `src/`: the Worker. `index.ts` wires fetch, cron and queue handlers; `routes.ts` and `api.ts` hold the HTTP surface; `auth.ts`, `keys.ts`, `limiter.ts` and `plans.ts` hold accounts and quotas; `prices/`, `catalog/`, `global/`, `news/`, `subscriptions/`, `exports/`, `images/` and `stores/` hold each data area; `mcp/` is the MCP server; `site/` is the public site and docs.
+- `migrations/`: D1 migrations, applied in order by CI on every deploy. Check the row budget with `node scripts/ci-d1-row-budget.mjs migrations --max 100000`.
+- `packages/client/`: the TypeScript SDK generated from `GET /v1/openapi.json` (`npm run build:client`). Read its [README](packages/client/README.md).
+- `scripts/`: deploy (`ci-deploy.sh`, `ci-verify.sh`, `ci-rollback.mjs`, `rollback-safety.mjs`), SDK packing, home-line collectors and read-only ops readers. The `*.node.mjs` files are their tests.
+- `test/`: Vitest tests that run inside the Workers pool against migrated local D1.
+- `.github/scripts/`: test-site build, deploy and sweep helpers, with Python unit tests in `.github/scripts/tests/`.
+- `docs/`: product and operator docs; start with [docs/README.md](docs/README.md).
+
+### Internal docs by area
+
+Read the matching doc before changing code in that area; code review enforces them.
+
+| Area                 | Read first                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
+| Architecture         | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md) |
+| Stores and prices    | [stores.md](docs/stores.md), [availability.md](docs/availability.md)                                     |
+| Costs                | [cost-performance.md](docs/cost-performance.md)                                                          |
+| Deploys and rollback | [10_deployments.md](docs/operations/10_deployments.md), [fast-rollback.md](docs/fast-rollback.md)        |
+| Testing              | [15_testing.md](docs/internals/15_testing.md)                                                            |
+
+## Taste
+
+- Complexity belongs in deterministic jobs with budgets, not in per-request paths.
+- Inferred types over annotations where the language allows it. Escape hatches around the type system are the enemy.
+- Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
+- If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.

@@ -1,4 +1,3 @@
-/** Cloudflare's edge correlation ID, or a fresh ID outside Cloudflare. */
 export function requestIdFor(request: Request): string {
   const ray = request.headers.get("CF-Ray");
   return ray && /^[0-9a-f]{16}(?:-[a-z]{3})?$/i.test(ray) ? ray : crypto.randomUUID();
@@ -19,7 +18,6 @@ export function errorResponse(
   help?: string,
 ): Response {
   if (status >= 500) {
-    // Only the code and reference go to logs: never request bodies, keys or tokens.
     console.error({ code, requestId: referenceId });
   }
   return json({ error: { code, message, referenceId, ...(help ? { help } : {}) } }, status, {
@@ -41,12 +39,9 @@ export class HttpError extends Error {
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 
-/**
- * Reads at most `maxBytes` of the body, counting bytes as they stream in and cancelling
- * the read as soon as the cap is passed, so an oversized body is never buffered.
- */
 export async function readBoundedText(request: Request, maxBytes: number): Promise<string> {
-  const tooLarge = () => new HttpError(413, "body_too_large", `Request bodies are limited to ${maxBytes} bytes`);
+  const tooLarge = () =>
+    new HttpError(413, "body_too_large", `Request bodies are limited to ${maxBytes} bytes`);
   const declared = Number(request.headers.get("Content-Length") ?? "0");
   if (declared > maxBytes) throw tooLarge();
   if (!request.body) return "";
@@ -72,8 +67,10 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
   return new TextDecoder().decode(bytes);
 }
 
-/** Reads a small JSON object body. Anything else is a 400 or 413. */
-export async function readJsonObject(request: Request, maxBytes = MAX_JSON_BODY_BYTES): Promise<Record<string, unknown>> {
+export async function readJsonObject(
+  request: Request,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   const text = await readBoundedText(request, maxBytes);
   if (text.trim() === "") return {};
   let parsed: unknown;
@@ -96,7 +93,11 @@ export function optionalString(
   const value = body[field];
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string" || value.length === 0 || value.length > maxLength) {
-    throw new HttpError(400, "invalid_request", `${field} must be a string of 1-${maxLength} characters`);
+    throw new HttpError(
+      400,
+      "invalid_request",
+      `${field} must be a string of 1-${maxLength} characters`,
+    );
   }
   return value;
 }

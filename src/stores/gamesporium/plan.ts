@@ -3,7 +3,6 @@ import type { PlanEntry, Region } from "../../prices/types";
 export const GAMESPORIUM_ORIGIN = "https://gamesporium.com";
 /** Shopify's own cap for `/products.json`. */
 export const GAMESPORIUM_PAGE_SIZE = 250;
-/** ~3,700 products on 2026-12-03 is 15 pages; this stops a runaway page chain. */
 export const GAMESPORIUM_MAX_PAGES = 60;
 
 /**
@@ -23,14 +22,18 @@ export function gamesporiumProductUrl(productId: string): string {
   return `${GAMESPORIUM_ORIGIN}/products/${encodeURIComponent(productId)}`;
 }
 
-/** One page of the whole shop, Shopify's public storefront JSON. */
 export function gamesporiumPageEntry(region: Region, page = 1): PlanEntry {
-  return { key: `gamesporium:${region.code}:page:${page}`, url: `${GAMESPORIUM_ORIGIN}/products.json?limit=${GAMESPORIUM_PAGE_SIZE}&page=${page}` };
+  return {
+    key: `gamesporium:${region.code}:page:${page}`,
+    url: `${GAMESPORIUM_ORIGIN}/products.json?limit=${GAMESPORIUM_PAGE_SIZE}&page=${page}`,
+  };
 }
 
-/** One product's storefront JSON (prices in cents): the canary's second rendering. */
 export function gamesporiumProductEntry(region: Region, productId: string): PlanEntry {
-  return { key: `gamesporium:${region.code}:product:${productId}`, url: `${GAMESPORIUM_ORIGIN}/products/${encodeURIComponent(productId)}.js` };
+  return {
+    key: `gamesporium:${region.code}:product:${productId}`,
+    url: `${GAMESPORIUM_ORIGIN}/products/${encodeURIComponent(productId)}.js`,
+  };
 }
 
 export function gamesporiumPageOf(key: string): { region: string; page: number } {

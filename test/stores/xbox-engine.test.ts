@@ -12,7 +12,6 @@ import { xboxAdapter } from "../../src/stores/xbox/adapter";
 import { emeraldBrowseEntry, xboxMarket } from "../../src/stores/xbox/plan";
 
 const US = xboxMarket({ code: "us" });
-// Before the fixtures' sale ends (2026-12-03 09:59:59Z).
 const T = Date.UTC(2026, 11, 2, 20);
 
 beforeAll(async () => {
@@ -37,7 +36,9 @@ describe("Xbox on the engine", () => {
       env.DB.prepare(
         "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?1, 'xbox-fixture', 'Xbox Fixture', 'xbox fixture', 'igdb')",
       ).bind(gameId),
-      env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('xbox', ?1, ?2)").bind(productId, gameId),
+      env.DB.prepare(
+        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('xbox', ?1, ?2)",
+      ).bind(productId, gameId),
     ]);
 
     const apply = (offers: readonly Offer[], checkKey: string, fetchedAt: number) =>
@@ -50,7 +51,11 @@ describe("Xbox on the engine", () => {
         fetchedAt,
         unconfirmedIds: [],
       });
-    const hot = xboxAdapter.parseHotListing(JSON.stringify(saleUs), US, emeraldBrowseEntry("sale", US));
+    const hot = xboxAdapter.parseHotListing(
+      JSON.stringify(saleUs),
+      US,
+      emeraldBrowseEntry("sale", US),
+    );
     const batch = xboxAdapter.parseBatch(JSON.stringify(catalogUs), [productId], US);
     const [discount] = batch.offers;
     if (discount?.status !== "priced") throw new Error("Missing priced Xbox batch fixture");
@@ -59,8 +64,12 @@ describe("Xbox on the engine", () => {
     expect((await apply(hot.offers, hotKey, T)).changes).toBe(1);
     expect((await apply(hot.offers, hotKey, T + HOUR_MS)).changes).toBe(0);
     expect((await apply(batch.offers, batchKey, T + 2 * HOUR_MS)).changes).toBe(0);
-    const storedEnd = () => env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'xbox' AND product_id = ?")
-      .bind(productId).first("sale_ends_at");
+    const storedEnd = () =>
+      env.DB.prepare(
+        "SELECT sale_ends_at FROM price_current WHERE store = 'xbox' AND product_id = ?",
+      )
+        .bind(productId)
+        .first("sale_ends_at");
     expect(await storedEnd()).toBe(end);
 
     const gamePrices = (offer: object, lowest: object | null) => ({
@@ -70,31 +79,55 @@ describe("Xbox on the engine", () => {
     const productPath = `/v1/prices/xbox/${productId}?region=us`;
     const routes = [
       { path: productPath, expected: (offer: object) => ({ prices: [offer] }) },
-      { path: `/v1/prices/xbox?ids=${productId}&region=us`, expected: (offer: object) => ({ items: [{ productId, prices: [offer] }] }) },
-      { path: "/v1/prices/xbox?region=us", expected: (offer: object) => ({ items: [{ productId, ...offer }] }) },
-      { path: `/v1/games/${gameId}/prices?region=us`, expected: (offer: object, lowest: object | null) => ({ data: gamePrices(offer, lowest) }) },
-      { path: "/v1/games/prices", init: { method: "POST", body: JSON.stringify({ ids: [gameId], region: "us" }) },
-        expected: (offer: object, lowest: object | null) => ({ items: [{ id: gameId, prices: gamePrices(offer, lowest) }] }) },
-    ];
-    // A separate DB wrapper bypasses the isolate cache but can read the same edge entry.
-    const otherIsolate = { ...env, DB: new Proxy(env.DB, {
-      get(target, property) {
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+      {
+        path: `/v1/prices/xbox?ids=${productId}&region=us`,
+        expected: (offer: object) => ({ items: [{ productId, prices: [offer] }] }),
       },
-    }) };
+      {
+        path: "/v1/prices/xbox?region=us",
+        expected: (offer: object) => ({ items: [{ productId, ...offer }] }),
+      },
+      {
+        path: `/v1/games/${gameId}/prices?region=us`,
+        expected: (offer: object, lowest: object | null) => ({ data: gamePrices(offer, lowest) }),
+      },
+      {
+        path: "/v1/games/prices",
+        init: { method: "POST", body: JSON.stringify({ ids: [gameId], region: "us" }) },
+        expected: (offer: object, lowest: object | null) => ({
+          items: [{ id: gameId, prices: gamePrices(offer, lowest) }],
+        }),
+      },
+    ];
+    const otherIsolate = {
+      ...env,
+      DB: new Proxy(env.DB, {
+        get(target, property) {
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }),
+    };
     const origin = `https://${crypto.randomUUID()}.test`;
     const read = async (target: typeof env, path: string, init?: RequestInit) => {
       const ctx = createExecutionContext();
       const waitUntil = ctx.waitUntil.bind(ctx);
       let background: Promise<unknown> | undefined;
-      ctx.waitUntil = (work) => { background = work; waitUntil(work); };
-      const response = await router.handle(new Request(origin + path, {
-        ...init,
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      }), target, ctx);
+      ctx.waitUntil = (work) => {
+        background = work;
+        waitUntil(work);
+      };
+      const response = await router.handle(
+        new Request(origin + path, {
+          ...init,
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        }),
+        target,
+        ctx,
+      );
       expect(response.status).toBe(200);
-      if (response.headers.get("X-Read-Cache") === "miss" && Date.now() <= end - 1_000) await background;
+      if (response.headers.get("X-Read-Cache") === "miss" && Date.now() <= end - 1_000)
+        await background;
       return response;
     };
     const expectReads = async (target: typeof env, cache: string, finalMinor: number | null) => {
@@ -120,10 +153,16 @@ describe("Xbox on the engine", () => {
       expect((await apply(batch.offers, batchKey, end)).changes).toBe(0);
       expect(await storedEnd()).toBe(end);
       await expectReads(env, "miss", null);
-      expect(await (await read(env, `/v1/prices/xbox/${productId}/history?region=us`)).json())
-        .toMatchObject({ changes: [{ status: "priced", price: { finalMinor: 3499 } }] });
+      expect(
+        await (await read(env, `/v1/prices/xbox/${productId}/history?region=us`)).json(),
+      ).toMatchObject({ changes: [{ status: "priced", price: { finalMinor: 3499 } }] });
 
-      const regular = { ...discount, finalMinor: discount.initialMinor, discountPercent: 0, saleEndsAt: null };
+      const regular = {
+        ...discount,
+        finalMinor: discount.initialMinor,
+        discountPercent: 0,
+        saleEndsAt: null,
+      };
       clock.mockReturnValue(end + 1);
       expect((await apply([regular], batchKey, end + 1)).changes).toBe(1);
       expect(await storedEnd()).toBeNull();

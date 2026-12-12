@@ -1,6 +1,5 @@
 import { ADAPTERS } from "../prices/engine";
 
-/** Display names per price adapter key (docs/stores.md); a test keeps it in step with ADAPTERS. */
 export const STORE_NAMES: Readonly<Record<string, string>> = {
   steam: "Steam",
   gog: "GOG",
@@ -40,7 +39,6 @@ export const STORE_NAMES: Readonly<Record<string, string>> = {
 
 export const storeName = (store: string): string => STORE_NAMES[store] ?? store;
 
-/** Every region code some adapter prices, for validating `region` on cross-store routes. */
 export const ALL_REGIONS: ReadonlySet<string> = new Set(
   Object.values(ADAPTERS).flatMap((adapter) => adapter.regions.map((region) => region.code)),
 );

@@ -1,8 +1,3 @@
-// Local-only Worker entry for scripts/replay-home-line-ledger.mjs. It runs the real Worker with its
-// D1, R2, queue and metering bindings wrapped in counters, so a replayed collector run reports
-// what it would cost in production. Never deployed: wrangler.jsonc points at src/index.ts.
-// Durable Object calls are not metered: signed ingest authenticates with the collector key, so it
-// never calls the per-account limiter or the image mirror.
 import worker from "../src/index";
 import { archiveDay } from "../src/prices/archive";
 import { adapterFor } from "../src/prices/engine";
@@ -80,7 +75,7 @@ function database(real: D1Database | D1DatabaseSession): D1Database {
       return (real as D1Database).exec(query);
     },
     withSession: (constraint?: string) => {
-      const session = (real as D1Database).withSession(constraint as D1SessionConstraint);
+      const session = (real as D1Database).withSession(constraint);
       return Object.assign(database(session), { getBookmark: () => session.getBookmark() });
     },
     dump: () => (real as D1Database).dump(),
@@ -105,7 +100,8 @@ function metered<T extends object>(real: T): T {
         bump(meter.r2.ops, name);
         const result = value.apply(target, args) as unknown;
         if (name === "resumeMultipartUpload") return metered(result as R2MultipartUpload);
-        if (name === "createMultipartUpload") return (result as Promise<R2MultipartUpload>).then(metered);
+        if (name === "createMultipartUpload")
+          return (result as Promise<R2MultipartUpload>).then(metered);
         return result;
       };
     },
@@ -144,9 +140,14 @@ function wrap(env: WorkerEnv): WorkerEnv {
       REFRESH_QUEUE: queue("refresh", env.REFRESH_QUEUE)!,
       PRICE_ALERT_QUEUE: queue("alerts", env.PRICE_ALERT_QUEUE),
       STEAM_NEWS_QUEUE: queue("news", env.STEAM_NEWS_QUEUE),
-      METERING: { writeDataPoint: () => void (meter.metering += 1) } as unknown as AnalyticsEngineDataset,
-      AI: { run: async () => { meter.ai += 1; throw new Error("Workers AI is off in the replay"); } } as unknown as Ai,
-    } as WorkerEnv;
+      METERING: { writeDataPoint: () => void (meter.metering += 1) },
+      AI: {
+        run: async () => {
+          meter.ai += 1;
+          throw new Error("Workers AI is off in the replay");
+        },
+      } as unknown as Ai,
+    };
     wrappedEnvs.set(env, wrapped);
   }
   return wrapped;
@@ -166,12 +167,17 @@ async function control(url: URL, env: WorkerEnv): Promise<Response> {
       fetchStep: adapter.fetchStep,
       regions: adapter.regions.map((region) => region.code),
       sweepEveryMs: adapter.mode === "listing" ? adapter.sweepEveryMs : null,
-      hotSweepEveryMs: adapter.hotListingPlan !== undefined ? (adapter.hotSweepEveryMs ?? null) : null,
+      hotSweepEveryMs:
+        adapter.hotListingPlan !== undefined ? (adapter.hotSweepEveryMs ?? null) : null,
       canary: adapter.canary !== undefined,
     });
   }
   if (url.pathname === "/__replay/archive") {
-    const totals = await archiveDay(wrap(env), url.searchParams.get("store") ?? "", url.searchParams.get("day") ?? "");
+    const totals = await archiveDay(
+      wrap(env),
+      url.searchParams.get("store") ?? "",
+      url.searchParams.get("day") ?? "",
+    );
     return Response.json(totals);
   }
   return new Response("not found", { status: 404 });
@@ -185,7 +191,13 @@ export default {
     if (url.pathname.startsWith("/v1/ingest/")) {
       bump(meter.ingest, String(response.status));
       if (response.status >= 400) {
-        const code = await response.clone().json().then((body) => (body as { error?: { code?: string } })?.error?.code, () => undefined);
+        const code = await response
+          .clone()
+          .json()
+          .then(
+            (body) => (body as { error?: { code?: string } })?.error?.code,
+            () => undefined,
+          );
         bump(meter.rejections, `${response.status} ${code ?? "?"}`);
       }
     }

@@ -1,7 +1,5 @@
 import { FAVICON_ICO_BASE64, SHARE_IMAGE_PNG_BASE64 } from "./share-assets.generated";
 
-/** Static assets for the public pages, served from this Worker (no CDN, nothing third-party). */
-
 export const SHARE_IMAGE_PATH = "/assets/share.png";
 export const FAVICON_SVG_PATH = "/favicon.svg";
 export const FAVICON_ICO_PATH = "/favicon.ico";
@@ -86,12 +84,10 @@ input:user-invalid { border-color: #d33; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 `;
 
-/** The brand mark of scripts/share-art.ts: a stepped price line on a rounded square. */
 export const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3a4fd8"/><path d="M6 22H12V15H19V19H26V9" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="square"/></svg>
 `;
 
 const bytes = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-/** A static image or icon: built once from scripts/share-art.ts, so it changes only with a deploy. */
 export const SHARE_IMAGE = bytes(SHARE_IMAGE_PNG_BASE64);
 export const FAVICON_ICO = bytes(FAVICON_ICO_BASE64);
 export const IMAGE_CACHE_SECONDS = 86_400;

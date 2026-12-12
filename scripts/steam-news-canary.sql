@@ -1,5 +1,3 @@
--- Run against the local canary D1 with wrangler d1 execute DB --local --file.
--- Initial imports are recorded as natural=0.
 SELECT 'coverage' AS metric, appid, count(*) AS attempted_slots,
        sum(status IN ('ok', 'unchanged')) AS successful_slots,
        min(slot) AS first_attempted_slot, max(slot) AS last_attempted_slot

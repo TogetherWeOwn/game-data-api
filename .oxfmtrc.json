@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "embeddedLanguageFormatting": "off",
+  "ignorePatterns": [
+    "dist",
+    ".wrangler",
+    "node_modules",
+    "package-lock.json",
+    "CHANGELOG.md",
+    "packages/client/src/generated/**",
+    ".github/workflows/pr-vouch.yml",
+    ".github/workflows/pr-limits.yml",
+    ".github/workflows/issue-vouch.yml",
+    ".github/scripts/pr-limits.cjs",
+    ".macroscope/ignore.md"
+  ]
+}

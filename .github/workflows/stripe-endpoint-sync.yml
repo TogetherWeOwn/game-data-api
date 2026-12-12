@@ -1,7 +1,3 @@
-# Manual: subscribe one environment's Stripe webhook endpoint to every event the Worker
-# handles (scripts/stripe-webhook-events.txt), using that environment's STRIPE_SECRET_KEY.
-# Adds missing events only; never creates endpoints or touches signing secrets. The
-# production environment's protection rules (required reviewer, main only) apply.
 name: Stripe webhook endpoint sync
 
 on:
@@ -22,7 +18,7 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: ${{ inputs.environment }}
     steps:

@@ -1,6 +1,19 @@
 import * as cheerio from "cheerio";
 
-const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const months = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 function calendarDate(text: string): string | null {
   const parsed = /^([A-Za-z]+) (\d{1,2}), (20\d{2})$/.exec(text);
@@ -11,10 +24,11 @@ function calendarDate(text: string): string | null {
   return `${year}-${String(index + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
 
-/** Read Steamworks' seasonal headings only. An unrecognized or empty section supplies no facts. */
 export function readSteamSalePage(html: string) {
   const $ = cheerio.load(html);
-  const section = $("#docMainContentArea .documentation_bbcode > h2.bb_section").filter((_, node) => $(node).text().trim() === "Seasonal Sales");
+  const section = $("#docMainContentArea .documentation_bbcode > h2.bb_section").filter(
+    (_, node) => $(node).text().trim() === "Seasonal Sales",
+  );
   if (section.length !== 1) return null;
   const events = [];
   for (const node of section.nextUntil("h2.bb_section", "h2.bb_subsection")) {

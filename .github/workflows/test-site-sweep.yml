@@ -1,12 +1,5 @@
 name: test-site-sweep
 
-# Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
-# deleted automatically. Deletes every `ts-game-data-api-<key>` Worker with its D1, R2,
-# queues, KV and Hyperdrive once its PR is merged/closed, it is idle 24 h, or it
-# is 72 h old. Deterministic, no AI. Canonical copy:
-# t3-handoff/tools/test-site-sweep/. Deletion takes the same per-site lock
-# as deployment, so the hourly inventory can never race a site update.
-
 on:
   schedule:
     - cron: "17 * * * *"
@@ -28,7 +21,7 @@ concurrency:
 jobs:
   sweep:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: write
@@ -38,9 +31,7 @@ jobs:
       name: staging
       deployment: false
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -50,25 +41,12 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests
       - name: Live self-test
         if: inputs.selftest
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_selftest.py --project game-data-api
       - name: Sweep
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_sweep.py --project game-data-api --dispatch
-
-  codemode-expiry:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency:
-      group: ts-gda-codemode
-      cancel-in-progress: false
-    environment:
-      name: staging
-      deployment: false
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - run: python3 -B .github/scripts/codemode_site.py expire

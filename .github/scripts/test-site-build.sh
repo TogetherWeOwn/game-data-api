@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run in the unprivileged job. The deploy job only receives the bundle and SQL.
 set -euo pipefail
 
 output="${1:?bundle output path required}"

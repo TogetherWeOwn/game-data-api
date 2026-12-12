@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# CI only: check that a deployed Worker serves this commit, then smoke-test its gateway.
-#
-# Usage: scripts/ci-verify.sh <base URL without trailing slash>
 set -euo pipefail
 
-base_url="${1:?Usage: scripts/ci-verify.sh <base URL>}"
+mode=full
+if [[ "${1:-}" == health ]]; then mode=health; shift; fi
+base_url="${1:?Usage: scripts/ci-verify.sh [health] <base URL>}"
 base_url="${base_url%/}"
 : "${GITHUB_SHA:?GITHUB_SHA is not set}"
-version="$(node -p "require('./package.json').version")"
+if [[ "$mode" == health ]]; then
+  version="${EXPECTED_VERSION:?EXPECTED_VERSION is required with health}"
+else
+  version="$(node -p "require('./package.json').version")"
+fi
 body="$(mktemp "${RUNNER_TEMP:-/tmp}/game-data-api-verify.XXXXXX.json")"
 headers="$body.headers"
 trap 'rm -f -- "$body" "$headers"' EXIT
@@ -58,6 +61,10 @@ if [[ "$healthy" != true ]]; then
   exit 1
 fi
 require_request_id /v1/health
+if [[ "$mode" == health ]]; then
+  echo "Health check passed: $base_url serves $GITHUB_SHA"
+  exit 0
+fi
 
 status="$(get /v1/openapi.json)"
 if [[ "$status" != 200 ]] || ! jq -e '.openapi == "3.1.0" and (.paths | has("/v1/usage"))' "$body" > /dev/null; then
@@ -84,7 +91,6 @@ for agent in "my-game-app/1.0" "python-requests/2.32.3" "node" "curl/8.5.0"; do
     echo "::error::User-Agent $agent got HTTP $status from $base_url/v1/health"; exit 1
   fi
 done
-# Informational only: workers.dev refuses the default urllib User-Agent, which the docs explain.
 status="$(curl --silent --max-time 10 --user-agent "Python-urllib/3.12" --output /dev/null --write-out '%{http_code}' -- "$base_url/v1/health")" || status=000
 echo "User-Agent Python-urllib/3.12 (default urllib, informational): HTTP $status"
 status="$(get /v1/account)"

@@ -1,16 +1,28 @@
-import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type Region,
+} from "../../prices/types";
 
-/** ISO 4217 exponents for every currency a GOG region can return. */
 const EXPONENT: Readonly<Record<string, number>> = {
-  USD: 2, GBP: 2, EUR: 2, BRL: 2, CAD: 2, AUD: 2, PLN: 2, RUB: 2, CNY: 2, JPY: 0,
+  USD: 2,
+  GBP: 2,
+  EUR: 2,
+  BRL: 2,
+  CAD: 2,
+  AUD: 2,
+  PLN: 2,
+  RUB: 2,
+  CNY: 2,
+  JPY: 0,
 };
 
-/** GOG product slugs: lower-case words joined by underscores (no dots, slashes or encoding). */
 export const GOG_SLUG = /^[a-z0-9][a-z0-9_-]{0,119}$/;
 
 /** GOG accepts `limit` up to ~140; anything longer is not a catalog page. */
 const GOG_MAX_PAGE_PRODUCTS = 150;
-/** No game costs a million major units; a larger amount is a parse error, not a price. */
 const MAX_MINOR = 100_000_000;
 
 interface GogMoney {
@@ -40,20 +52,15 @@ interface GogCatalogPage {
 }
 
 export interface GogListingResult extends ParseResult {
-  /** `productCount` for the query: drives follow-up paging and the completeness check. */
   total: number;
   pages: number;
 }
 
 /**
- * Converts a GOG decimal amount ("2.49", "1300", "0.00") into ISO minor units.
  * GOG prints whole-unit currencies (RUB, CNY) without decimals, so the string's own scale is used.
- * Returns null if the value has more decimals than the currency allows, so a malformed price
- * is rejected instead of rounded.
  */
 export function decimalToMinor(amount: string, currency: string): number | null {
   const exponent = Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null;
-  // Bounded first: no price needs more than 20 characters, and the regexes stay linear.
   if (typeof amount !== "string" || amount.length > 20) return null;
   const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
   if (exponent === null || !match) return null;
@@ -63,10 +70,6 @@ export function decimalToMinor(amount: string, currency: string): number | null 
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
-/**
- * A GOG display price ("$2.49", "2,25 €", "84 ₽", "1 300 ₽") in ISO minor units: a final `.` or
- * `,` followed by one or two digits is the decimal mark, anything else groups thousands.
- */
 export function displayToMinor(text: string, currency: string): number | null {
   if (typeof text !== "string" || text.length > 32) return null;
   const number = text.replace(/[^\d.,]/g, "");
@@ -76,7 +79,11 @@ export function displayToMinor(text: string, currency: string): number | null {
   return decimalToMinor(match[2] === undefined ? whole : `${whole}.${match[2]}`, currency);
 }
 
-const KIND: Readonly<Record<string, OfferMeta["kind"]>> = { game: "game", dlc: "dlc", pack: "bundle" };
+const KIND: Readonly<Record<string, OfferMeta["kind"]>> = {
+  game: "game",
+  dlc: "dlc",
+  pack: "bundle",
+};
 
 function metaOf(p: GogProduct): OfferMeta {
   const meta: OfferMeta = {};
@@ -93,7 +100,9 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
     // Listed but not purchasable yet. Any other product without a price (GOG answers an
     // unsupported currency with `price: null` everywhere) is rejected, so a page of them fails
     // the parse-rate check instead of overwriting real prices with "no price".
-    return p.productState === "coming-soon" ? { productId: p.id, status: "no_price", meta } : { reject: "price_missing" };
+    return p.productState === "coming-soon"
+      ? { productId: p.id, status: "no_price", meta }
+      : { reject: "price_missing" };
   }
   const final = p.price.finalMoney;
   const base = p.price.baseMoney;
@@ -107,15 +116,14 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
     return { reject: "bad_amount" };
   }
   if (finalMinor > initialMinor) return { reject: "final_above_base" };
-  // Both display strings must say the same amount as the numeric fields, in minor units: this
-  // catches a numeric field off by a factor (2.49 vs 249) that a digits-only check would pass.
   if (
     (p.price.final !== undefined && displayToMinor(p.price.final, final.currency) !== finalMinor) ||
     (p.price.base !== undefined && displayToMinor(p.price.base, base.currency) !== initialMinor)
   ) {
     return { reject: "display_mismatch" };
   }
-  const discountPercent = initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  const discountPercent =
+    initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
   return {
     productId: p.id,
     status: "priced",
@@ -129,7 +137,6 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
   };
 }
 
-/** Parses one page of catalog.gog.com/v1/catalog for one region. */
 export function parseGogCatalogPage(body: string, region: Region): GogListingResult {
   let page: GogCatalogPage;
   try {
@@ -151,11 +158,15 @@ export function parseGogCatalogPage(body: string, region: Region): GogListingRes
   if (page.products.length > GOG_MAX_PAGE_PRODUCTS) {
     throw new FetchFailure("gog catalog: more products than one page holds", false);
   }
-  const result: GogListingResult = { offers: [], rejected: [], total: page.productCount, pages: page.pages };
+  const result: GogListingResult = {
+    offers: [],
+    rejected: [],
+    total: page.productCount,
+    pages: page.pages,
+  };
   const seen = new Set<string>();
   for (const product of page.products) {
     if (typeof product?.id !== "string" || !/^\d{1,15}$/.test(product.id)) {
-      // Counted, so a page of malformed entries fails the parse-rate check instead of passing empty.
       result.rejected.push({ productId: "?", reason: "malformed_id" });
       continue;
     }
@@ -183,7 +194,11 @@ export function parseGogPromoEnd(html: string): number | null {
     return null;
   }
   const date = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/.exec(value.date ?? "");
-  const zone = /^[+-]\d{2}:\d{2}$/.test(value.timezone ?? "") ? value.timezone : value.timezone === "UTC" ? "Z" : null;
+  const zone = /^[+-]\d{2}:\d{2}$/.test(value.timezone ?? "")
+    ? value.timezone
+    : value.timezone === "UTC"
+      ? "Z"
+      : null;
   if (!date || !zone) return null;
   const ms = Date.parse(`${date[1]}T${date[2]}${zone}`);
   return Number.isNaN(ms) ? null : ms;
@@ -200,9 +215,10 @@ interface GogPricesResponse {
   };
 }
 
-/** api.gog.com/products/prices: `{productId: {initialMinor, finalMinor}}` in the region's currency (canary cross-check). */
 export function parseGogPrices(
-  body: string, region: Region, { requireExactQuotes = false } = {},
+  body: string,
+  region: Region,
+  { requireExactQuotes = false } = {},
 ): Map<string, { initialMinor: number; finalMinor: number }> {
   const out = new Map<string, { initialMinor: number; finalMinor: number }>();
   let data: GogPricesResponse;
@@ -229,8 +245,15 @@ export function parseGogPrices(
     const initialMinor = minor(matches[0]?.basePrice);
     const finalMinor = minor(matches[0]?.finalPrice);
     const key = String(id);
-    if (requireExactQuotes && (out.has(key) || matches.length !== 1 || initialMinor === null || finalMinor === null ||
-      initialMinor > MAX_MINOR || finalMinor > initialMinor)) {
+    if (
+      requireExactQuotes &&
+      (out.has(key) ||
+        matches.length !== 1 ||
+        initialMinor === null ||
+        finalMinor === null ||
+        initialMinor > MAX_MINOR ||
+        finalMinor > initialMinor)
+    ) {
       throw new FetchFailure("gog prices: expected one valid regional quote per product", false);
     }
     if (initialMinor !== null && finalMinor !== null) out.set(key, { initialMinor, finalMinor });

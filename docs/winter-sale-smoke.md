@@ -12,12 +12,12 @@ node --env-file=/path/to/private/smoke-keys.env scripts/smoke-winter-sale.ts pro
 
 Each run makes eight GETs, four per market, for Steam Elden Ring (`1245620`). Each request has a ten-second timeout. The command accepts `staging` with staging credentials and runs the same checks against the shared staging Worker.
 
-| Check | Expected in US and GB |
-|---|---|
-| Free current price | `200` with a priced amount in USD or GBP, a check time and a Steam product link for that market |
-| Free lows | `403 entitlement_required` with Starter guidance and the upgrade help link |
-| Starter historical lows | `200` with attributed all-recorded and rolling 90-day lows in the local currency |
-| Starter explicit `steam-winter-2026` | `404 sale_event_not_found` before opening |
+| Check                                | Expected in US and GB                                                                           |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Free current price                   | `200` with a priced amount in USD or GBP, a check time and a Steam product link for that market |
+| Free lows                            | `403 entitlement_required` with Starter guidance and the upgrade help link                      |
+| Starter historical lows              | `200` with attributed all-recorded and rolling 90-day lows in the local currency                |
+| Starter explicit `steam-winter-2026` | `404 sale_event_not_found` before opening                                                       |
 
 The pre-opening `404` is the documented response for both future and unknown event IDs. The opening run confirms that the event can be read once it starts.
 
@@ -31,12 +31,12 @@ The first three checks have the same expectations. The explicit event should ret
 
 For escalation, keep the market, check, UTC run time, HTTP status, API error code and request ID from the JSON report.
 
-| Result | Where to investigate |
-|---|---|
-| `404 sale_event_not_found` at opening | Check the event ID, Steamworks start time and deployed event state |
-| `404 not_tracked`, an unusable price or missing historical lows | Check the Steam product and market coverage and freshness |
-| `401` or an unexpected `403 entitlement_required` | Check the smoke credential's environment, account status and plan |
-| `request_failed` | Check Worker reachability. A transport failure may have no request ID |
+| Result                                                          | Where to investigate                                                  |
+| --------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `404 sale_event_not_found` at opening                           | Check the event ID, Steamworks start time and deployed event state    |
+| `404 not_tracked`, an unusable price or missing historical lows | Check the Steam product and market coverage and freshness             |
+| `401` or an unexpected `403 entitlement_required`               | Check the smoke credential's environment, account status and plan     |
+| `request_failed`                                                | Check Worker reachability. A transport failure may have no request ID |
 
 Exit `0` means all checks met the selected mode's expectations. Exit `1` means at least one check failed. Exit `2` means invocation, key or mode validation failed before any GETs.
 
@@ -52,12 +52,12 @@ node --env-file=/path/to/private/smoke-keys.env scripts/smoke-winter-sale.ts pro
 
 Only `GDA_SMOKE_FREE_KEY` is required, and the mode runs against production only, because staging never queues the opening read. The report has four checks (two apps × US/GB). A check passes with `priced` only when the current price was checked between 18:07 and 18:30 UTC through the direct Steam store API, in the market's currency. Each result includes `checkedAt`, `source` (the Steam store URL) and the request ID.
 
-| Result | Meaning |
-|---|---|
-| `outside_opening_slot` | The last check predates 18:07 UTC. Look for the `steam_sale_opening_dispatch` and `queue_*` logs |
-| `steam_reported_no_price` / `steam_reported_unavailable` | Steam answered for that app and market without a price. This is a recorded source result |
-| `outside_opening_slot` for one app while the other app in the same market passed | Look for `steam_sale_opening_partial` in the logs. It lists the app Steam's response rejected and the reason |
-| `stale_current_price`, `unexpected_price_source` | Check the Steam entry in `/v1/health` for a block and its `blocked_until`, and the `store_blocked` log for the signal |
+| Result                                                                           | Meaning                                                                                                               |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `outside_opening_slot`                                                           | The last check predates 18:07 UTC. Look for the `steam_sale_opening_dispatch` and `queue_*` logs                      |
+| `steam_reported_no_price` / `steam_reported_unavailable`                         | Steam answered for that app and market without a price. This is a recorded source result                              |
+| `outside_opening_slot` for one app while the other app in the same market passed | Look for `steam_sale_opening_partial` in the logs. It lists the app Steam's response rejected and the reason          |
+| `stale_current_price`, `unexpected_price_source`                                 | Check the Steam entry in `/v1/health` for a block and its `blocked_until`, and the `store_blocked` log for the signal |
 
 At 18:30 UTC, record each check as confirmed (`priced`) or as a source failure, using the health block state, the `store_blocked` signal or the Steam response outcome.
 

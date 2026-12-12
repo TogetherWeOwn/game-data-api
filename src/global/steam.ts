@@ -1,8 +1,3 @@
-/**
- * Steam Web API reads for Global popularity. All are official, keyless-capable endpoints; when the
- * STEAM_WEB_API_KEY secret is set it is sent so Valve counts calls against our key's daily limit.
- */
-
 export type Fetch = (url: string, headers?: Record<string, string>) => Promise<Response>;
 
 const API = "https://api.steampowered.com";
@@ -17,14 +12,12 @@ export const steamFetch: Fetch = (url, headers = {}) =>
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
-/** players: a count; none: Steam keeps no player stats for the app; failed / blocked: no data. */
 export type PlayerRead =
   | { kind: "players"; players: number }
   | { kind: "none" }
   | { kind: "failed" }
   | { kind: "blocked" };
 
-/** The key goes in Steam's header, never the URL, so traces and logs of request URLs never hold it. */
 function keyHeaders(key: string | undefined): Record<string, string> {
   return key ? { "x-webapi-key": key } : {};
 }
@@ -48,7 +41,11 @@ function isBlock(status: number): boolean {
   return status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400);
 }
 
-export async function readPlayers(fetcher: Fetch, appid: number, key?: string): Promise<PlayerRead> {
+export async function readPlayers(
+  fetcher: Fetch,
+  appid: number,
+  key?: string,
+): Promise<PlayerRead> {
   const url = new URL(`${API}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/`);
   url.searchParams.set("appid", String(appid));
   let response: Response;
@@ -61,13 +58,20 @@ export async function readPlayers(fetcher: Fetch, appid: number, key?: string): 
     await response.body?.cancel().catch(() => undefined);
     return { kind: "blocked" };
   }
-  const body = (await readJson(response)) as { response?: { player_count?: unknown; result?: unknown } } | undefined;
+  const body = (await readJson(response)) as
+    | { response?: { player_count?: unknown; result?: unknown } }
+    | undefined;
   const result = body?.response;
   // Steam answers 404 with result 42 for apps it keeps no player stats for.
   if (response.status === 404 && result?.result === 42) return { kind: "none" };
   if (!response.ok || result?.result !== 1) return { kind: "failed" };
   const players = result.player_count;
-  if (typeof players !== "number" || !Number.isSafeInteger(players) || players < 0 || players > 100_000_000) {
+  if (
+    typeof players !== "number" ||
+    !Number.isSafeInteger(players) ||
+    players < 0 ||
+    players > 100_000_000
+  ) {
     return { kind: "failed" };
   }
   return { kind: "players", players };
@@ -87,7 +91,6 @@ export interface ChartEntry {
 }
 
 export interface ChartPage {
-  /** UTC day the chart covers, from Steam's own rollup or week start. */
   period: string;
   entries: ChartEntry[];
 }
@@ -95,16 +98,21 @@ export interface ChartPage {
 function chartUrl(chart: Chart): string {
   if (chart === "steam-most-played") return `${API}/ISteamChartsService/GetMostPlayedGames/v1/`;
   const url = new URL(`${API}/IStoreTopSellersService/GetWeeklyTopSellers/v1/`);
-  url.searchParams.set("input_json", JSON.stringify({
-    country_code: "US", context: { language: "english", country_code: "US" }, page_start: 0, page_count: 100,
-  }));
+  url.searchParams.set(
+    "input_json",
+    JSON.stringify({
+      country_code: "US",
+      context: { language: "english", country_code: "US" },
+      page_start: 0,
+      page_count: 100,
+    }),
+  );
   return url.toString();
 }
 
 const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
-/** Parses either chart. Only ranks and app IDs are kept: never counts, names or art. */
 export function parseChart(chart: Chart, body: unknown): ChartPage | null {
   const response = (body as { response?: Record<string, unknown> } | null)?.response;
   const at = chart === "steam-most-played" ? response?.rollup_date : response?.start_date;
@@ -115,7 +123,11 @@ export function parseChart(chart: Chart, body: unknown): ChartPage | null {
     const row = raw as Record<string, unknown> | null;
     if (!row || !positive(row.rank) || !positive(row.appid) || seen.has(row.rank)) continue;
     seen.add(row.rank);
-    entries.push({ rank: row.rank, appid: row.appid, last_week_rank: positive(row.last_week_rank) ? row.last_week_rank : null });
+    entries.push({
+      rank: row.rank,
+      appid: row.appid,
+      last_week_rank: positive(row.last_week_rank) ? row.last_week_rank : null,
+    });
   }
   if (entries.length === 0) return null;
   return { period: new Date(at * 1000).toISOString().slice(0, 10), entries };

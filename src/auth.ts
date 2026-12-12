@@ -8,7 +8,6 @@ export interface KeyRecord {
   accountId: string;
   keyHash: string;
   keyStatus: "active" | "revoked";
-  /** Epoch ms after which a rotated key stops working, or null. */
   expiresAt: number | null;
   plan: PlanId;
   accountStatus: AccountStatus;
@@ -27,19 +26,12 @@ export interface Principal {
   entitlements: ReadonlySet<Entitlement>;
   limits: Limits;
   accountStatus: AccountStatus;
-  /** Account revision from D1, passed to the limiter so the newest limits win. */
   revision: number;
-  /** When this (rotated) key stops working, or null. */
   keyExpiresAt: number | null;
   activationPending: boolean;
 }
 
-/** How long an isolate trusts a key row read from D1. Revocation also goes through the limiter. */
 export const KEY_CACHE_TTL_MS = 30_000;
-/**
- * A cached key row younger than this is not reloaded when a request is denied for a missing
- * entitlement, which caps those primary reads at one per key per second in each isolate.
- */
 export const ENTITLEMENT_RELOAD_MIN_AGE_MS = 1_000;
 const MAX_CACHED_KEYS = 10_000;
 
@@ -69,7 +61,11 @@ export const KEY_LOOKUP_SQL = `SELECT k.id, k.account_id, k.key_hash, k.status, 
   (a.funnel_day IS NOT NULL AND a.funnel_activated = 0) AS activation_pending
 FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?`;
 
-export function limitsFromRow(row: { plan: string; rpm_override: number | null; quota_override: number | null }): Limits {
+export function limitsFromRow(row: {
+  plan: string;
+  rpm_override: number | null;
+  quota_override: number | null;
+}): Limits {
   const base = limitsFor(isPlanId(row.plan) ? row.plan : "free");
   return {
     requestsPerMinute: row.rpm_override ?? base.requestsPerMinute,
@@ -92,7 +88,6 @@ export function keyRecordFromRow(row: KeyRow): KeyRecord {
   };
 }
 
-/** Reads the presented key from `Authorization: Bearer` or `X-API-Key`. Query strings are never read. */
 export function presentedKey(request: Request): string | null {
   const authorization = request.headers.get("Authorization");
   if (authorization) {
@@ -116,27 +111,17 @@ export class KeyResolver {
     this.cache.delete(keyId);
   }
 
-  /**
-   * Reloads a cached key row from D1 so a plan change that another isolate settled shows up
-   * before this one denies a request for a missing entitlement. Returns whether the row is
-   * newly loaded, so the caller can authenticate again; false when the cached row is younger
-   * than ENTITLEMENT_RELOAD_MIN_AGE_MS or the gate or the load failed (the denial then stands).
-   * If another lookup or forget() replaced the entry during the load, that newer state is kept
-   * and the result is true so the caller authenticates against it.
-   * @param beforeLoad rate limits the primary read, like the one in authenticate().
-   * Concurrent callers for one key share a single load.
-   */
   refresh(keyId: string, beforeLoad?: () => Promise<void>): Promise<boolean> {
     const pending = this.reloading.get(keyId);
     if (pending) return pending;
     const cached = this.cache.get(keyId);
-    if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS) return Promise.resolve(false);
+    if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS)
+      return Promise.resolve(false);
     const reload = (async () => {
       try {
         await beforeLoad?.();
         const startedAt = this.clock();
         const record = await this.load(keyId);
-        // A forget() or lookup() that ran during the load wins: this row may be older than theirs.
         if (this.cache.get(keyId) !== cached) return true;
         this.store(keyId, record, startedAt);
         return true;
@@ -148,14 +133,19 @@ export class KeyResolver {
     return reload;
   }
 
-  /**
-   * @param beforeLoad runs before a key id that is not cached is looked up in D1, so callers
-   *   can rate limit lookups that unauthenticated traffic can force.
-   */
-  async authenticate(request: Request, keyEnv: KeyEnv, beforeLoad?: () => Promise<void>): Promise<Principal> {
+  async authenticate(
+    request: Request,
+    keyEnv: KeyEnv,
+    beforeLoad?: () => Promise<void>,
+  ): Promise<Principal> {
     const candidate = presentedKey(request);
     if (candidate === null) {
-      throw new HttpError(401, "missing_api_key", "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "missing_api_key",
+        "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup",
+        WWW_AUTHENTICATE,
+      );
     }
     const parsed = parseKey(candidate);
     if (!parsed.ok) {
@@ -171,17 +161,26 @@ export class KeyResolver {
     }
 
     const record = await this.lookup(parsed.id, beforeLoad);
-    // Hash even when the row is missing so timing does not reveal which key ids exist.
     const presentedHash = await sha256Hex(parsed.plaintext);
     const matches = timingSafeEqualText(presentedHash, record?.keyHash ?? "0".repeat(64));
     if (!record || !matches) {
       throw new HttpError(401, "invalid_api_key", INVALID_KEY_MESSAGE, WWW_AUTHENTICATE);
     }
     if (record.keyStatus === "revoked") {
-      throw new HttpError(401, "api_key_revoked", "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "api_key_revoked",
+        "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.",
+        WWW_AUTHENTICATE,
+      );
     }
     if (record.expiresAt !== null && this.clock() >= record.expiresAt) {
-      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "api_key_expired",
+        "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.",
+        WWW_AUTHENTICATE,
+      );
     }
     if (record.accountStatus !== "active") {
       throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");
@@ -220,8 +219,11 @@ export class KeyResolver {
 
 export function d1KeyLoader(db: D1Database): (keyId: string) => Promise<KeyRecord | null> {
   return async (keyId) => {
-    // Load the latest key and account state whenever the isolate cache misses.
-    const row = await db.withSession("first-primary").prepare(KEY_LOOKUP_SQL).bind(keyId).first<KeyRow>();
+    const row = await db
+      .withSession("first-primary")
+      .prepare(KEY_LOOKUP_SQL)
+      .bind(keyId)
+      .first<KeyRow>();
     return row ? keyRecordFromRow(row) : null;
   };
 }

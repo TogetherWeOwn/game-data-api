@@ -19,7 +19,6 @@ EDITION = "12345678-1000-4000-8000-000000000002"
 UNREQUESTED = "12345678-1000-4000-8000-000000000003"
 INGEST = "/v1/ingest/age-ratings"
 ATTRIBUTION = "Ratings sourced from the public ESRB/PEGI/USK sites; not affiliated."
-# Synthetic fixture values only. These calls never contact the rating boards.
 FACTS = {
     "ESRB": {"rating": "Mature 17+", "descriptors": ["Blood and Gore"],
              "source_url": "https://www.esrb.org/ratings/36949/cyberpunk-2077/"},
@@ -109,7 +108,6 @@ def main(key, url):
     read = api("POST", path(BASE), token=paid)["data"]
     require({row["status"] for row in read["coverage"]} == {"pending"}, "A supported request must enqueue each board")
 
-    # Move only the synthetic release forward, then cross it without waiting on the wall clock.
     query("UPDATE board_rating_jobs SET release_at = ? WHERE game_id = ?", int(time.time() * 1000) + DAY_MS, BASE)
     for board, facts in FACTS.items():
         job = due(board)

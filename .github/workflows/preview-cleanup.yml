@@ -1,0 +1,45 @@
+name: Clean up preview
+
+# This runs under pull_request_target, so the workflow and scripts come from the default branch and
+# no PR code runs here.
+on:
+  pull_request_target:
+    types: [unlabeled, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup_pr:
+    name: Delete preview
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (
+        (github.event.action == 'unlabeled' && github.event.label.name == 'test-site') ||
+        (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'test-site'))
+      )
+    # Job-level so that events which skip this job never take the group's pending slot.
+    concurrency:
+      group: deploy-ts-pr${{ github.event.pull_request.number }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      SITE_KEY: pr${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Delete and verify Cloudflare resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
