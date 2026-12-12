@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { parseExemptions } = require("./pr-limits.cjs");
 
 const dir = join(__dirname, "..", "workflows");
 const workflows = readdirSync(dir)
@@ -92,6 +93,10 @@ for (const { file, text } of workflows) {
     });
   }
 }
+
+test("PR limits can load the contribution triage exemptions", () => {
+  parseExemptions(readFileSync(join(__dirname, "..", "TRIAGE_EXEMPTIONS.td"), "utf8"));
+});
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {

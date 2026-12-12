@@ -1,6 +1,6 @@
 # Game Data API
 
-Game Data API is a standalone Cloudflare Worker sold as a keyed API by TWO Gaming LLC: official-store prices and history, an IGDB-backed catalog with cross-store mappings, and Global ranks and trends. The Worker is `src/`, its D1 schema is `migrations/`, and the TypeScript SDK in `packages/client/` is generated from the OpenAPI contract. Every merge to `main` deploys production automatically ([10_deployments.md](docs/operations/10_deployments.md)); a labeled PR gets its own preview site, and nightly and stable releases only tag what is live.
+Game Data API is a standalone Cloudflare Worker sold as a keyed API by TWO Gaming LLC: official-store prices and history, an IGDB-backed catalog with cross-store mappings, and Global ranks and trends. Every merge to `main` deploys production automatically ([10_deployments.md](docs/operations/10_deployments.md)); a labeled PR gets its own preview site, and nightly and stable releases only tag what is live.
 
 ## What makes Game Data API special?
 
@@ -15,8 +15,6 @@ I like ambitious ideas, simple systems, and software that feels obvious. Do not 
 Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
-
-Run typecheck, lint and focused tests locally before pushing. Prove cloud behaviour on a PR test site within its row budget, and rehearse anything at scale on local D1.
 
 ## Terminology
 
@@ -55,9 +53,9 @@ Trust these checks. Each error names the fix. When a correction repeats, add a c
 
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling API work done, walk this list and say which entries applied:
 
-- **OpenAPI and SDK.** A route change updates `src/openapi.ts` and its examples, and `npm run build:client` still passes.
+- **OpenAPI and SDK.** For route changes, read the [SDK guide](packages/client/README.md) and update `src/openapi.ts` and its examples.
 - **Docs site and MCP.** Check `src/site/` and `src/mcp/` for the same route.
-- **Migrations.** A schema change adds a migration that applies cleanly and stays under the row budget.
+- **Migrations.** For schema changes, add a migration in `migrations/`. Check it locally with `node scripts/ci-d1-row-budget.mjs migrations --max 100000`.
 - **Deploy switches.** A new switch is passed in `scripts/ci-deploy.sh` and listed in health if customers can see it.
 - **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
 
@@ -66,7 +64,7 @@ The most common defect in this repo is a change that works on the path you teste
 See [00_development.md](docs/operations/00_development.md) for setup, local D1, and test keys. Agent-specific rules:
 
 - **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
-- Test sites are for bounded proofs only; delete them when the proof is recorded.
+- Prove cloud behaviour on a PR test site within its row budget. Delete the site once you record the proof.
 - **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
 
 ## Verifying
@@ -100,19 +98,9 @@ Most code changes do not need an internal documentation change. Agents can read 
 - Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
 - Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
 
-## Where code lives
+## Internal docs by area
 
-- `src/`: the Worker. `index.ts` wires fetch, cron and queue handlers; `routes.ts` and `api.ts` hold the HTTP surface; `auth.ts`, `keys.ts`, `limiter.ts` and `plans.ts` hold accounts and quotas; `prices/`, `catalog/`, `global/`, `news/`, `subscriptions/`, `exports/`, `images/` and `stores/` hold each data area; `mcp/` is the MCP server; `site/` is the public site and docs.
-- `migrations/`: D1 migrations, applied in order by CI on every deploy. Check the row budget with `node scripts/ci-d1-row-budget.mjs migrations --max 100000`.
-- `packages/client/`: the TypeScript SDK generated from `GET /v1/openapi.json` (`npm run build:client`). Read its [README](packages/client/README.md).
-- `scripts/`: deploy (`ci-deploy.sh`, `ci-verify.sh`, `ci-rollback.mjs`, `rollback-safety.mjs`), SDK packing, home-line collectors and read-only ops readers. The `*.node.mjs` files are their tests.
-- `test/`: Vitest tests that run inside the Workers pool against migrated local D1.
-- `.github/scripts/`: test-site build, deploy and sweep helpers, with Python unit tests in `.github/scripts/tests/`.
-- `docs/`: product and operator docs; start with [docs/README.md](docs/README.md).
-
-### Internal docs by area
-
-Read the matching doc before changing code in that area; code review enforces them.
+Start with the [docs index](docs/README.md). Read the matching doc before changing code in that area; code review enforces them.
 
 | Area                 | Read first                                                                                               |
 | -------------------- | -------------------------------------------------------------------------------------------------------- |

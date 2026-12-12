@@ -14,9 +14,7 @@ npm run dev
 
 Tests authenticate as admin with the literal token `test-admin-token` (see `vitest.config.ts`). Local and staging accept only `gda_test_` keys.
 
-## The commands CI runs
-
-CI runs the `Makefile` targets `fmt`, `lint`, `typecheck`, `build` and `test`. Run one Vitest file with `npx --no-install vitest run <path>`.
+Run one Vitest file with `npx --no-install vitest run <path>`.
 
 ## Local rehearsals
 

@@ -39,8 +39,6 @@ Keep these without a finding:
 - **Migrations**: a new migration keeps the local migration and `scripts/ci-d1-row-budget.mjs` checks passing.
 - **Costs**: a change to a scheduled job or collector keeps its call or row budget test.
 
-Leave `All clear` when nothing above applies.
-
 Post each finding as a brief inline comment on the new test with one concrete fix. Ask only for fewer or smaller tests or for a stronger assertion, never for more coverage.
 
 When there are no findings, make the entire final response exactly `All clear` on one line with nothing else.
