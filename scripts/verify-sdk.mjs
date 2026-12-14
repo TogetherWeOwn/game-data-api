@@ -21,28 +21,31 @@ assert.ok(filename, "Expected checksums for the versioned tarball and OpenAPI sn
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const releasePath = `/sdk/${sha256(manifest)}`;
 
-async function download(path) {
-  const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(15_000) });
+async function download(path, headers = {}) {
+  const response = await fetch(new URL(path, origin), {
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
   assert.equal(response.status, 200, path);
   return Buffer.from(await response.arrayBuffer());
 }
 
 if (origin) {
-  // A new Worker version reaches every edge instance a little after the deploy returns, so wait
-  // for /docs to link this release before calling it missing.
+  // A new Worker version reaches every edge instance a little after the deploy returns, and /docs
+  // allows 5 minutes of caching, so ask past caches and wait out that window before failing.
   const files = [filename, "openapi.json", "SHA256SUMS"];
   let docs = "";
-  for (let attempt = 1; attempt <= 24; attempt++) {
-    docs = (await download("/docs")).toString();
+  for (let attempt = 1; attempt <= 60; attempt++) {
+    docs = (await download("/docs", { "Cache-Control": "no-cache" })).toString();
     if (files.every((file) => docs.includes(`href="${releasePath}/${file}"`))) break;
-    if (attempt < 24) await sleep(5_000);
+    if (attempt < 60) await sleep(5_000);
   }
   const linked =
     [...new Set(docs.match(/\/sdk\/[0-9a-f]{64}(?=\/)/g))].join(", ") || "no SDK release";
   for (const file of files) {
     assert.ok(
       docs.includes(`href="${releasePath}/${file}"`),
-      `Missing release link for ${file} after 2 minutes; /docs links ${linked}`,
+      `Missing release link for ${file} after 5 minutes; /docs links ${linked}`,
     );
   }
   assert.ok(docs.includes('href="#typescript-deals"'), "Missing SDK deals example link");
