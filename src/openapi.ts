@@ -1760,6 +1760,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                     "observedAt",
                     "status",
                     "price",
+                    "saleEndsAt",
                     "provenance",
                     ...Object.keys(priceAgeProperties),
                   ],
@@ -1767,6 +1768,11 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                     observedAt: dateTime,
                     status: priceStatus,
                     price: ref("Money"),
+                    saleEndsAt: {
+                      ...nullableDateTime,
+                      description:
+                        "When the store said this discount ends, or null when it gave no end. The observed price is not current after this time.",
+                    },
                     provenance: ref("Provenance"),
                     ...priceAgeProperties,
                   },

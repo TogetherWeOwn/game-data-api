@@ -964,7 +964,16 @@ const examples: Record<string, Example> = {
     response: {
       ...product,
       region,
-      changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }],
+      changes: [
+        {
+          observedAt: at,
+          ...priceAge,
+          status: current.status,
+          price,
+          saleEndsAt: null,
+          provenance,
+        },
+      ],
       next: Date.parse(at),
     },
     additionalResponses: {
@@ -972,7 +981,16 @@ const examples: Record<string, Example> = {
       unavailable: {
         ...product,
         region,
-        changes: [{ observedAt: at, ...priceAge, status: "unavailable", price: null, provenance }],
+        changes: [
+          {
+            observedAt: at,
+            ...priceAge,
+            status: "unavailable",
+            price: null,
+            saleEndsAt: null,
+            provenance,
+          },
+        ],
         next: null,
       },
     },
