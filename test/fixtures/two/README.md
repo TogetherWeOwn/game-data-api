@@ -4,7 +4,7 @@
 
 ## Selecting an offer
 
-A selection is `gameId` + `store` + `productId` + `region`. The `edition` and `platform` in the file belong to that `productId`. The API response does not carry them.
+A selection is `gameId` + `store` + `productId` + `region`. The `edition` and `platform` in the file belong to that `productId`. The API carries them on the offer only when the game's catalog entry supplies them (`display_metadata.offer_identity`, matched by store, product and region); `test/two-examples.test.ts` seeds them that way. Without that, the offer has no `edition` or `platform`, so never guess them.
 
 - Find the offer in `GET /v1/games/{gameId}/prices?region=us` by `store` and `productId`.
 - Never select by name. Cases A–D and case E are both called "Drift Vale".

@@ -5,6 +5,7 @@ import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
 import { BATCH_IDS_MAX, currentPricesRead, type ProductPrice } from "../prices/read";
+import { isRecord } from "../stores/shared";
 import { storeName } from "./stores";
 
 export interface Listing {
@@ -99,11 +100,52 @@ export function offersFor(
   return offers.get(listingKey(store, productId)) ?? [];
 }
 
-export function offerView(store: string, productId: string, price: ProductPrice) {
+/** The edition and platform a game's catalog entry supplies for one of its offers; null is unknown. */
+export interface OfferIdentity {
+  edition: string | null;
+  platform: string | null;
+}
+
+const identityKey = (store: string, productId: string, region: string) =>
+  `${store}\u0000${productId}\u0000${region}`;
+
+const isLabel = (value: unknown): value is string | null =>
+  value === null || (typeof value === "string" && value !== "");
+
+/** Reads `display_metadata.offer_identity`. Malformed or conflicting entries leave the offer unlabelled. */
+function parseIdentities(json: string | null): Map<string, OfferIdentity | null> {
+  const identities = new Map<string, OfferIdentity | null>();
+  const entries: unknown = json === null ? null : JSON.parse(json);
+  if (!Array.isArray(entries)) return identities;
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    const { store, productId, region, edition, platform } = entry;
+    if (typeof store !== "string" || typeof productId !== "string" || typeof region !== "string")
+      continue;
+    if (!isLabel(edition) || !isLabel(platform)) continue;
+    const key = identityKey(store, productId, region);
+    const previous = identities.get(key);
+    identities.set(
+      key,
+      previous === undefined || (previous?.edition === edition && previous.platform === platform)
+        ? { edition, platform }
+        : null,
+    );
+  }
+  return identities;
+}
+
+export function offerView(
+  store: string,
+  productId: string,
+  price: ProductPrice,
+  identity?: OfferIdentity,
+) {
   return {
     store,
     storeName: storeName(store),
     productId,
+    ...identity,
     storeUrl: price.provenance.storeUrl,
     ...price,
   };
@@ -184,12 +226,14 @@ export interface ResolvedGame {
   igdb: boolean;
   igdbGameUrl: string | null;
   listings: Listing[];
+  identities: Map<string, OfferIdentity | null>;
 }
 
 interface MappingRow {
   requested: string | null;
   id: string;
   igdb_game_url: string | null;
+  offer_identity: string | null;
   provider: string | null;
   external_id: string | null;
 }
@@ -202,25 +246,27 @@ export async function resolveGames(
 ): Promise<Map<string, ResolvedGame>> {
   const { results } = await db
     .prepare(
-      `WITH RECURSIVE chain(requested, id, merged_into, igdb_game_url, hops) AS (
-       SELECT g.id, g.id, g.merged_into,
-         CASE WHEN g.merged_into IS NULL THEN g.display_metadata ->> '$.igdb_game_url' END, 0
+      `WITH RECURSIVE chain(requested, id, merged_into, metadata, hops) AS (
+       SELECT g.id, g.id, g.merged_into, CASE WHEN g.merged_into IS NULL THEN g.display_metadata END, 0
        FROM json_each(?1) AS ids CROSS JOIN games AS g ON g.id = ids.value
        UNION ALL
        SELECT chain.requested, g.id, g.merged_into,
-         CASE WHEN g.merged_into IS NULL THEN g.display_metadata ->> '$.igdb_game_url' END, chain.hops + 1
+         CASE WHEN g.merged_into IS NULL THEN g.display_metadata END, chain.hops + 1
        FROM chain JOIN games AS g ON g.id = chain.merged_into WHERE chain.hops < ${MAX_MERGE_HOPS}),
      req AS MATERIALIZED (
-       SELECT requested, id, igdb_game_url FROM chain WHERE merged_into IS NULL),
+       SELECT requested, id, metadata ->> '$.igdb_game_url' AS igdb_game_url,
+         metadata -> '$.offer_identity' AS offer_identity
+       FROM chain WHERE merged_into IS NULL),
      terminal AS MATERIALIZED (SELECT DISTINCT id FROM req),
      members(id, member, hops) AS (
        SELECT id, id, 0 FROM terminal
        UNION ALL
        SELECT members.id, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
        WHERE members.hops < ${MAX_MERGE_HOPS})
-     SELECT id, requested, igdb_game_url, NULL AS provider, NULL AS external_id FROM req
+     SELECT id, requested, igdb_game_url, offer_identity, NULL AS provider, NULL AS external_id
+     FROM req
      UNION ALL
-     SELECT id, NULL, NULL, provider, external_id FROM (
+     SELECT id, NULL, NULL, NULL, provider, external_id FROM (
        SELECT members.id AS id, x.provider, x.external_id
        FROM members CROSS JOIN game_external_ids AS x ON x.game_id = members.member
        ORDER BY members.id, x.provider, x.external_id
@@ -234,7 +280,13 @@ export async function resolveGames(
     if (row.requested !== null) {
       resolvedIds.set(row.requested, row.id);
       if (!byId.has(row.id))
-        byId.set(row.id, { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] });
+        byId.set(row.id, {
+          id: row.id,
+          igdb: false,
+          igdbGameUrl: row.igdb_game_url,
+          listings: [],
+          identities: parseIdentities(row.offer_identity),
+        });
       continue;
     }
     const game = byId.get(row.id)!;
@@ -297,8 +349,10 @@ const statusRank = (status: string) => (status === "priced" ? 0 : 1);
 export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[]>) {
   const list: Offer[] = [];
   for (const { store, productId } of game.listings) {
-    for (const price of offersFor(offers, store, productId))
-      list.push(offerView(store, productId, price));
+    for (const price of offersFor(offers, store, productId)) {
+      const identity = game.identities.get(identityKey(store, productId, price.region));
+      list.push(offerView(store, productId, price, identity ?? undefined));
+    }
   }
   list.sort((a, b) =>
     a.region !== b.region

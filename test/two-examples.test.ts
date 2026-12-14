@@ -10,6 +10,8 @@ interface Offer {
   status: string;
   price: { currency: string; finalMinor: number } | null;
   checkedAt: string | null;
+  edition?: string | null;
+  platform?: string | null;
 }
 
 type Expected = (typeof examples.match)[number]["expected"];
@@ -314,5 +316,75 @@ describe("US Steam alert example", () => {
     );
     expect({ status: lookup.status, error: lookup.body.error.code }).toEqual(expected.catalog);
     expect({ status: price.status, error: price.body.error.code }).toEqual(expected.price);
+  });
+});
+
+describe("supplied offer identity", () => {
+  const selections = [...examples.match, examples.alert];
+  const labels = (offer: Offer) => ({ edition: offer.edition, platform: offer.platform });
+  const readAll = () =>
+    Promise.all(
+      selections.map(async (selection) => {
+        const { body } = await gamePrices(selection.gameId, selection.region, examples.observedAt);
+        return selected(body.data.offers, selection);
+      }),
+    );
+  const catalog = () =>
+    Promise.all(
+      examples.games.map(
+        async (game) => (await read(`/v1/games/${game.id}?view=display`, examples.observedAt)).body,
+      ),
+    );
+
+  it("labels each selection by its own game, store, product and region only", async () => {
+    for (const offer of await readAll()) {
+      expect(offer).not.toHaveProperty("edition");
+      expect(offer).not.toHaveProperty("platform");
+    }
+    const catalogBefore = await catalog();
+
+    const [drift, , kestrel] = examples.games;
+    const caseA = examples.match.find((s) => s.case === "A")!;
+    const caseB = examples.match.find((s) => s.case === "B")!;
+    const supplied = Map.groupBy(
+      selections.map(({ gameId, store, productId, region, edition, platform }) => ({
+        gameId,
+        entry: { store, productId, region, edition, platform },
+      })),
+      ({ gameId }) => gameId,
+    );
+    // Decoys: case A's product under another game, and case B's product in another region.
+    supplied.get(kestrel.id)!.push({
+      gameId: kestrel.id,
+      entry: { ...caseA, edition: "deluxe", platform: "console" },
+    });
+    supplied.get(drift.id)!.push({
+      gameId: drift.id,
+      entry: { ...caseB, region: "gb", edition: "standard", platform: "console" },
+    });
+    await env.DB.batch(
+      [...supplied].map(([gameId, entries]) =>
+        env.DB.prepare(
+          "UPDATE games SET display_metadata = json_set(display_metadata, '$.offer_identity', json(?2)) WHERE id = ?1",
+        ).bind(
+          gameId,
+          JSON.stringify(
+            entries.map(({ entry }) => ({
+              store: entry.store,
+              productId: entry.productId,
+              region: entry.region,
+              edition: entry.edition,
+              platform: entry.platform,
+            })),
+          ),
+        ),
+      ),
+    );
+
+    const offers = await readAll();
+    expect(offers.map(labels)).toEqual(
+      selections.map(({ edition, platform }) => ({ edition, platform })),
+    );
+    expect(await catalog()).toEqual(catalogBefore);
   });
 });

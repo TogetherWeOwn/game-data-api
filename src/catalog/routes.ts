@@ -67,6 +67,7 @@ async function gameView(
 ) {
   const storedMetadata = readGameMetadata(game);
   const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
+  if ("offer_identity" in metadata) delete metadata.offer_identity;
   const mapping = gameMapping(game, internal, igdb_game_url);
   if (!display) return mapping;
 
