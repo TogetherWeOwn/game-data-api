@@ -568,6 +568,7 @@ async function getProductHistory(
           checked_ago_seconds: checkedAgoSeconds(row.observed_at, now),
           status: row.status,
           price: money(row),
+          saleEndsAt: iso(row.sale_ends_at),
           provenance: provenance(adapter, row, observedAt),
         };
       }),
