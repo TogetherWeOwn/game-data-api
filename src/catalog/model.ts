@@ -113,6 +113,8 @@ export interface IgdbGame {
     cover_image_id?: string | null;
     screenshot_image_ids?: string[];
     igdb_game_url?: string;
+    /** Not IGDB's: edition and platform per offer, served only on that game's price route. */
+    offer_identity?: unknown;
   };
   external_ids: ExternalId[];
   app_store_ids?: string[];
