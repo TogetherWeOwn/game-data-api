@@ -1,6 +1,6 @@
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
@@ -1140,6 +1140,12 @@ describe("hot path", () => {
   });
 
   it("meters response time, not the lease return that keeps the invocation open for 10 s", async () => {
+    // A lease ends at its rate window's minute boundary, so start early in a window to get the full lease.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 15, 12, 0, 10));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
     const probe = instrumentedEnv();
     const deferred: Promise<unknown>[] = [];
@@ -1371,28 +1377,35 @@ describe("usage readout", () => {
       await call("/v1/keys", { key: account.key, method: "POST" })
     ).json()) as { key: { secret: string } };
     const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
     await runInDurableObject(stub, (instance: AccountLimiter) => {
-      const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
       instance.clock = () => fixed;
     });
-    for (let i = 0; i < 119; i++)
-      await stub.usage(
-        account.keyId,
-        { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 },
-        { revoked: false, expiresAt: null },
-      );
-    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
-    for (const [path, method] of [
-      ["/v1/account", "GET"],
-      ["/v1/keys", "POST"],
-      ["/v1/billing/checkout", "POST"],
-    ]) {
-      const response = await call(path, { key: second.secret, method });
-      expect(response.status).toBe(429);
-      expect(response.headers.get("Retry-After")).toBe("50");
-      expect(await errorCode(response)).toBe("rate_limited");
+    // Lease expiry comes from the limiter's clock, so the Worker must read the same instant.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixed);
+    try {
+      for (let i = 0; i < 119; i++)
+        await stub.usage(
+          account.keyId,
+          { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 },
+          { revoked: false, expiresAt: null },
+        );
+      expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+      for (const [path, method] of [
+        ["/v1/account", "GET"],
+        ["/v1/keys", "POST"],
+        ["/v1/billing/checkout", "POST"],
+      ]) {
+        const response = await call(path, { key: second.secret, method });
+        expect(response.status).toBe(429);
+        expect(response.headers.get("Retry-After")).toBe("50");
+        expect(await errorCode(response)).toBe("rate_limited");
+      }
+      expect((await call(DATA_PATH, { key: second.secret })).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
     }
-    expect((await call(DATA_PATH, { key: second.secret })).status).toBe(200);
   });
 });
 
