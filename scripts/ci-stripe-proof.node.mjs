@@ -23,6 +23,7 @@ const url = new URL(args.find((a) => /^https?:/.test(a)));
 const data = new URLSearchParams();
 args.forEach((a, i) => args[i - 1] === "--data-urlencode" && data.append(...a.split(/=(.*)/s)));
 const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : args.includes("-G") || !data.size ? "GET" : "POST";
+// health answers carry their status after a newline when asked with -w, as curl's -w '\\n%{http_code}'
 // slow answers: slowHealth [from second, seconds], slowStripe seconds per call, slowFirstCreate seconds;
 // an answer slower than --max-time is a timeout at --max-time, as curl's exit 28
 const health = url.origin === "${BASE}";
@@ -45,7 +46,8 @@ const save = () => fs.writeFileSync(file, JSON.stringify(w));
 const reply = (status, body) => {
   w.log.push({ t, sent, method, path: url.pathname, status });
   save();
-  process.stdout.write(JSON.stringify(body));
+  process.stdout.write(typeof body === "string" ? body : JSON.stringify(body));
+  if (args.includes("-w")) process.stdout.write("\\n" + status);
   process.exit(status >= 400 && args.includes("--fail-with-body") ? 22 : 0);
 };
 const shown = (s) => ({ id: s.id, status: s.status, currency: w.fail?.currency ?? "usd",
@@ -59,6 +61,13 @@ if (health) {
     w.log.push({ t, sent, method, path: url.pathname, status: 0 });
     save();
     process.exit(7);
+  }
+  // errors: [from, to, status, body]; a code string becomes the Worker's error body, as src/http.ts writes it
+  const error = (w.errors ?? []).find(([from, to]) => t >= from && t < to);
+  if (error) {
+    const [, , status, body] = error;
+    reply(status, typeof body === "string" && !body.startsWith("<")
+      ? { error: { code: body, message: "synthetic", referenceId: "req_test" } } : body);
   }
   const live = w.driftAt !== undefined && t >= w.driftAt ? { commit: "d".repeat(40), deploy: "other.1" } : w.worker;
   const webhook = w.verified || w.sessions.some(delivered) ? "verified" : "unverified";
@@ -293,4 +302,60 @@ test("slow Stripe calls still expire every session and open none in the last min
     String(r.starts),
   );
   assert.ok(r.window <= 300, String(r.window));
+});
+
+test("a health error neither stops nor credits the proof, and only a fresh unverified answer retries", () => {
+  // the Worker's busy answer, as src/routes.ts sends it for a D1 busy error
+  const busy = [8, 12, 503, "temporarily_unavailable"];
+  const delayed = prove({ errors: [busy], deliveries: [19] });
+  assert.equal(delayed.code, 0, delayed.out);
+  assert.deepEqual(delayed.opened, [0]);
+  const lost = prove({ errors: [busy], deliveries: ["lost", 4] });
+  assert.equal(lost.code, 0, lost.out);
+  assert.deepEqual(lost.opened, [0, 30]);
+  // errors from the retry time on hold the next session until health answers unverified again
+  const held = prove({ errors: [[28, 47, 503, "database_unavailable"]], deliveries: ["lost", 4] });
+  assert.equal(held.code, 0, held.out);
+  assert.equal(held.opened.length, 2);
+  assert.ok(held.opened[1] >= 47, String(held.opened));
+  // before the first session too
+  const early = prove({ errors: [[0, 20, 503, "schema_unavailable"]], deliveries: [3] });
+  assert.equal(early.code, 0, early.out);
+  assert.deepEqual(early.opened, [20]);
+  // drift after an error still stops at once
+  const drift = prove({ errors: [busy], driftAt: 15 });
+  assert.equal(drift.code, 1);
+  assert.equal(drift.seconds, 15);
+  assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+});
+
+test("persistent health errors fail inside the deadline, naming the answer, without crediting it", () => {
+  const verifiedBody = {
+    commit: COMMIT,
+    billing: { mode: "live", deploy: "900.1", webhook: "verified" },
+  };
+  for (const [status, body, named] of [
+    [503, "temporarily_unavailable", "HTTP 503 temporarily_unavailable"],
+    [500, "internal_error", "HTTP 500 internal_error"],
+    [502, "<html>Bad gateway</html>", "HTTP 502"],
+    [200, { commit: COMMIT }, "HTTP 200 without billing"],
+    [503, verifiedBody, "HTTP 503"],
+  ]) {
+    // the event arrives, but no health answer reports it
+    const r = prove({ errors: [[5, 1000, status, body]], deliveries: [3] });
+    assert.equal(r.code, 1, r.out);
+    assert.deepEqual(r.opened, [0]);
+    assert.ok(r.window <= 300, String(r.window));
+    assert.ok(
+      r.out.includes(
+        `the last /v1/health answer before the deadline reported billing 'unknown (${named})'`,
+      ),
+      r.out,
+    );
+  }
+  const before = prove({ errors: [[0, 1000, 503, "temporarily_unavailable"]] });
+  assert.equal(before.code, 1);
+  assert.equal(before.creates, 0);
+  assert.ok(before.seconds <= 65, String(before.seconds));
+  assert.match(before.out, /reports billing 'unknown \(HTTP 503 temporarily_unavailable\)'/);
 });

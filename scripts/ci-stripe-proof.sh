@@ -6,20 +6,29 @@ base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
 deploy_id="${PROOF_DEPLOY_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}}"
 
-# $1: the most seconds the health request may take (15 by default)
+# Prints this deploy's webhook state from /v1/health: verified, unverified or off. A health answer
+# for another commit or deploy is stale; an error answer, or one without billing, is unknown; no
+# answer is unreachable. $1: the most seconds the request may take (15 by default)
 billing_state() {
-  curl -q -sS --max-time "${1:-15}" "$base/v1/health" 2>/dev/null |
-    jq -r --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
-      if ($commit != "" and .commit != $commit) or (.billing.mode != "off" and .billing.deploy != $deploy) then "stale"
-      else (.billing.webhook // .billing.mode // "missing") end' 2>/dev/null ||
+  local answer status
+  answer="$(curl -q -sS --max-time "${1:-15}" -w '\n%{http_code}' "$base/v1/health" 2>/dev/null)" || {
     echo unreachable
+    return
+  }
+  status="${answer##*$'\n'}"
+  jq -rs --arg status "$status" --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
+    .[0] as $h
+    | if $status != "200" or ($h.billing.mode | type) != "string" then "unknown (HTTP \($status)\(($h.error.code? // null) as $code | if $code then " \($code)" elif $status == "200" then " without billing" else "" end))"
+      elif ($commit != "" and $h.commit != $commit) or ($h.billing.mode != "off" and $h.billing.deploy != $deploy) then "stale"
+      else $h.billing.webhook // $h.billing.mode end' <<<"${answer%$'\n'*}" 2>/dev/null ||
+    echo "unknown (HTTP $status)"
 }
 
 if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
   for _ in $(seq 1 12); do
     state="$(billing_state)"
     [[ "$state" == off ]] && { echo "Stripe is off in this environment, and the deployed Worker reports billing off."; exit 0; }
-    [[ "$state" == stale || "$state" == unreachable ]] || break
+    [[ "$state" == stale || "$state" == unreachable || "$state" == unknown* ]] || break
     sleep 5
   done
   echo "::error::STRIPE_SECRET_KEY is not set here, but the deployed Worker reports billing \"$state\"."
@@ -66,7 +75,7 @@ now() { date +%s; }
 deadline=$(($(now) + 60))
 while :; do
   state="$(billing_state)"
-  [[ ("$state" == unreachable || "$state" == stale) && $(now) -lt $deadline ]] || break
+  [[ ("$state" == unreachable || "$state" == stale || "$state" == unknown*) && $(now) -lt $deadline ]] || break
   sleep 5
 done
 if [[ "$state" == verified ]]; then
@@ -152,7 +161,8 @@ while :; do
         next=$(($(now) + wait))
       fi
       ;;
-    unreachable) ;;
+    # neither credits the proof nor opens a session: only a fresh unverified answer does
+    unreachable | unknown*) ;;
     *)
       echo "::error::/v1/health reports billing '$state' while waiting for the webhook; expected unverified or verified"
       exit 1
