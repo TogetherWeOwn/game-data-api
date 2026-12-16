@@ -70,8 +70,10 @@ function bytesDiffer(dir) {
 // ---- The candidate half. The candidate's install, build and tests run only in a pinned container: no host token,
 // environment variable or mount but a scratch copy of its tracked files, and no network except for npm's install.
 // The host reads its checkout and never writes it, and takes back only the container's output and plain files.
+// The Docker Official Image by its index digest, from Docker's own copy on Amazon ECR Public: Docker Hub throttles
+// anonymous pulls from shared runner addresses. Docker checks every pulled byte against the digest.
 const IMAGE =
-  "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
+  "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
 const NPM_CACHE = process.env.SANDBOX_NPM_CACHE; // local: install offline from this npm cache, mounted read-only
 const DOCKER = ["run", "--rm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
 const ENV = ["HOME=/tmp", "CI=true", "NO_COLOR=1"]; // CI=true makes vitest colour piped output
