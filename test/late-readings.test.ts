@@ -303,6 +303,49 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
     });
   });
 
+  it("keeps a moved change when another late reading commits before the move", async () => {
+    next += 1;
+    const product =
+      store === "steam" ? String(9_100_000 + next) : `9NLATE${String(next).padStart(6, "0")}`;
+    const base = day + next * 24 * HOUR_MS;
+    await read(store, product, { reader: "bucket", at: base, final: FULL });
+    await read(store, product, { reader: "bucket", at: base + 3 * HOUR_MS, final: SALE });
+    // HOT's 1h reading moves the 3h change back to 1h. Another reader's 2h reading commits after the move
+    // was planned and before it is written, as a second Worker would.
+    let batches = 0;
+    let interleaved = false;
+    const racing = new Proxy(env.DB, {
+      get(target, property) {
+        const value: unknown = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return async (statements: D1PreparedStatement[]) => {
+          batches += 1;
+          if (batches === 3) {
+            interleaved = true;
+            await read(store, product, { reader: "side", at: base + 2 * HOUR_MS, final: FULL - 1 });
+          }
+          return target.batch(statements);
+        };
+      },
+    }) as D1Database;
+    await read(store, product, { reader: "hot", at: base + HOUR_MS, final: SALE }, { db: racing });
+    expect(interleaved).toBe(true);
+    const response = await call(`/v1/prices/${store}/${product}?region=us`, {
+      key,
+      origin: `https://${crypto.randomUUID()}.test`,
+    });
+    const { prices } = await response.json<{ prices: { changedAt: string }[] }>();
+    const out = await outputs(store, product, base);
+    // Every reading keeps its own time, and the 3h change is still the one in effect.
+    expect(out.history).toEqual([
+      { at: 0, final: FULL },
+      { at: HOUR_MS, final: SALE },
+      { at: 2 * HOUR_MS, final: FULL - 1 },
+      { at: 3 * HOUR_MS, final: SALE },
+    ]);
+    expect(Date.parse(prices[0].changedAt) - base).toBe(3 * HOUR_MS);
+  });
+
   describe("a late reading whose duration cannot be proven", () => {
     const hot: Reading = { reader: "hot", at: HOUR_MS, final: SALE, saleEndsAt: 10 * HOUR_MS };
 
@@ -1085,7 +1128,9 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
       "a %s low the code before 0052 kept",
       (kind) => {
         // 0052's trigger and its update of the rows already stored.
-        const { queries } = env.TEST_MIGRATIONS.find(({ name }) => name.startsWith("0052"))!;
+        const { queries } = env.TEST_MIGRATIONS.find(({ name }) =>
+          name.includes("late_price_readings"),
+        )!;
         const trigger = queries.find((query) =>
           query.includes("CREATE TRIGGER price_current_public_dates"),
         )!;
@@ -1180,7 +1225,9 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
     describe.each(["restricted", "affiliate"] as const)(
       "a public run the code before 0052 restarted after a %s reading",
       (kind) => {
-        const { queries } = env.TEST_MIGRATIONS.find(({ name }) => name.startsWith("0052"))!;
+        const { queries } = env.TEST_MIGRATIONS.find(({ name }) =>
+          name.includes("late_price_readings"),
+        )!;
         const trigger = queries.find((query) =>
           query.includes("CREATE TRIGGER price_current_public_dates"),
         )!;

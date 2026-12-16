@@ -28,7 +28,7 @@ interface Drop {
 
 async function fanOut(db: D1Database, now: number): Promise<boolean> {
   const drop = await db
-    .prepare("SELECT * FROM price_alert_drops ORDER BY observed_at, id LIMIT 1")
+    .prepare("SELECT * FROM price_alert_drops WHERE held = 0 ORDER BY observed_at, id LIMIT 1")
     .first<Drop>();
   if (!drop) return false;
   const adapter = adapterFor(drop.store);

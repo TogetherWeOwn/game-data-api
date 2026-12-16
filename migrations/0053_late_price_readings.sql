@@ -83,6 +83,18 @@ BEGIN
   WHERE store = NEW.store AND region = NEW.region AND product_id = NEW.product_id;
 END;
 
+-- A public row whose snapshots are all private has no public date or low: everything it holds came from private
+-- readings. It becomes private, like a row a private reading stored, so it stays unshown until a public reading
+-- replaces it. Its stored dates and low are kept, unshown.
+UPDATE price_current SET api_sellable = 0
+WHERE price_current.api_sellable = 1 AND price_current.source_route != 'affiliate_feed'
+  AND (price_current.store, price_current.product_id, price_current.region) IN (
+    SELECT h.store, h.product_id, h.region FROM game_price_snapshot h
+    WHERE NOT (h.api_sellable = 1 AND h.source_route != 'affiliate_feed'))
+  AND NOT EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = price_current.store
+    AND g.region = price_current.region AND g.product_id = price_current.product_id
+    AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed');
+
 UPDATE price_current SET
   first_seen_at = (SELECT MIN(g.observed_at) FROM game_price_snapshot g WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'),
   (low_currency, low_minor, low_since) = (SELECT s.currency, s.final_minor, (
@@ -101,6 +113,6 @@ UPDATE price_current SET
         FROM game_price_snapshot g WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced'
         ORDER BY g.observed_at DESC LIMIT 1) AS n) AS s)
 WHERE price_current.api_sellable = 1 AND price_current.source_route != 'affiliate_feed'
-  AND EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = price_current.store
-    AND h.region = price_current.region AND h.product_id = price_current.product_id
-    AND NOT (h.api_sellable = 1 AND h.source_route != 'affiliate_feed'));
+  AND (price_current.store, price_current.product_id, price_current.region) IN (
+    SELECT h.store, h.product_id, h.region FROM game_price_snapshot h
+    WHERE NOT (h.api_sellable = 1 AND h.source_route != 'affiliate_feed'));

@@ -1,6 +1,7 @@
 import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
+import { captureStatements } from "./capture";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
@@ -736,7 +737,9 @@ const LATE_GUARD_SQL = `SELECT json('late_price_race') WHERE NOT EXISTS (
   LEFT JOIN price_current c ON c.store = ?1 AND c.region = ?2 AND c.product_id = ?3 AND ${isPublic("c")}
   WHERE c.changed_at IS expected.at AND c.state_key IS expected.state_key
 ) OR (SELECT MAX(observed_at) FROM game_price_snapshot g
-  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at <= ?6 AND ${isPublic("g")}) IS NOT ?7`;
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at <= ?6 AND ${isPublic("g")}) IS NOT ?7
+OR (SELECT MIN(observed_at) FROM game_price_snapshot g
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at > ?6 AND ${isPublic("g")}) IS NOT ?8`;
 
 const SNAPSHOT_ROW_SQL = `INSERT INTO game_price_snapshot (store, region, product_id, observed_at, status,
   currency, initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step,
@@ -932,7 +935,7 @@ export async function applyOffers(
     const key = [adapter.store, input.region, row.product_id] as const;
     const guard = db
       .prepare(LATE_GUARD_SQL)
-      .bind(...key, row.current_at, row.current_key, input.fetchedAt, row.prior_at);
+      .bind(...key, row.current_at, row.current_key, input.fetchedAt, row.prior_at, row.next_at);
     if (reading.kind === "skip") return [guard];
     const observed = [
       ...key,
@@ -1075,6 +1078,7 @@ export async function applyOffers(
     const alertIndex = groups.length > 0 && publicReader ? statements.length : -1;
     if (alertIndex !== -1)
       statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
+    if (statements.length > 0) statements.push(...captureStatements(db, adapter, input));
     const offset = gated ? 1 : 0;
     if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
     const shift = (index: number) => (index === -1 ? -1 : index + offset);
