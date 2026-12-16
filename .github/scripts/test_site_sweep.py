@@ -27,7 +27,7 @@ GITHUB_REPOSITORY. Dry run unless --apply or --dispatch.
 """
 import argparse, datetime as dt, json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
 
-CF = "https://api.cloudflare.com/client/v4"
+CF = os.environ.get("TEST_SITE_CLOUDFLARE_API", "https://api.cloudflare.com/client/v4")
 SITE_KEY = re.compile(r"[a-z0-9]{1,38}", re.ASCII)
 RETRY_DELAYS = (0, 1, 2, 4, 8, 16)
 

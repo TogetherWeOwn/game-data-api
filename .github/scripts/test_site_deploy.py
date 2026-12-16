@@ -113,6 +113,7 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
                  for binding in staging["queues"]["producers"]]
     price_alert_proof = os.environ.get("PRICE_ALERT_PROOF") == "true"
     news_webhook_proof = os.environ.get("NEWS_WEBHOOK_PROOF") == "true"
+    alert_shadow = price_alert_proof and os.environ.get("ALERT_SHADOW") == "true"
     consumers = []
     for binding in staging["queues"]["consumers"]:
         role = binding["queue"].removeprefix("game-data-api-staging-")
@@ -146,6 +147,7 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
             "KEY_ENV": "test",
             "BILLING": "off",
             **({"TEST_SITE_PRICE_ALERT_PROOF": "on"} if price_alert_proof else {}),
+            **({"TEST_SITE_ALERT_SHADOW": "on"} if alert_shadow else {}),
             "NEWS_PAID_READ": "on" if paid_news or news_webhook_proof else "off",
             **({"NEWS_WEBHOOKS": "on"} if news_webhook_proof else {}),
             "SIGNUP_DELIVERY": "response",

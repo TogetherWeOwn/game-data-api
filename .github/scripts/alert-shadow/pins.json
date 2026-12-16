@@ -1,0 +1,114 @@
+{
+  "note": "The proposed build: c7c5d9aa plus the pinned patches. bundle is every byte the site runs: test-site-build.sh output and the test-site wrapper.",
+  "commit": "c936e943e7eddf36d685ba8fcfc2192575ec146b",
+  "tree": "02fa543b82c90a455d856f7df1faa00a7955ff4d",
+  "source": "c7c5d9aa1d5b4169227623437e18ac5240ad9d6d",
+  "base": "ce0534bc8ed8d1b4104adb0e609df32f765fe4af",
+  "patches": [
+    {
+      "name": "race-fix.patch",
+      "sha256": "2caa2d74cd4fb2853b5e9a6963d68f03220391a724fabd2959bfb7a760b1cd2d"
+    },
+    {
+      "name": "capture-head.patch",
+      "sha256": "d6ade86954be25343365fcb5eb59d91959ceaa35ce17a88fdc7ba9333a0a9eaa"
+    },
+    {
+      "name": "stale-fix.patch",
+      "sha256": "b86bae9c55a88579df724f1f8f0cba0a51744a5d715c2a3e7843df7ba4da657d"
+    },
+    {
+      "name": "private-only.patch",
+      "sha256": "e906be257e858568174f48f8d918d4cbbdd8e1a37eb92e495327d1328df3343f"
+    },
+    {
+      "name": "alert-hold.patch",
+      "sha256": "dd578c2643697453c76a92a5ff3d9931c7430fad63c57f8b74fcc1f68e441e85"
+    },
+    {
+      "name": "listing-capture.patch",
+      "sha256": "5995061d1fdd002ff96c425293661b674d0c595695b8d6b0817a7d3f8394073e"
+    },
+    {
+      "name": "ledger-guard.patch",
+      "sha256": "19e988c19573567accc73bdafb484f9e3b195e0b9888a51d379c2d0b55625cb5"
+    },
+    {
+      "name": "alert-hold-row.patch",
+      "sha256": "3b731a37ee6eff21f6da67a590b40d83d915d544e1d1aa3effb33f8a680d50a4"
+    },
+    {
+      "name": "alert-release.patch",
+      "sha256": "b8a66d64e3137d4a171b7143841917895179c7691b0c66b00e2d6d27dfcae048"
+    },
+    {
+      "name": "verify-not-hold.patch",
+      "sha256": "e8b5a84805d8b085e29e84525ad10b294178bd013e1e77530bb9ccfc8d66d80d"
+    }
+  ],
+  "frozen": {
+    "0052_price_input_capture.sql": "fc54f6a8dc58597cf3f897fa40a372606d688fb7e0894a1a0e682c071cab2ff9",
+    "0053_late_price_readings.sql": "8b3f4c197579567944595f7bd971215563e90a4e46d925b3c82d6611bd22f1c8",
+    "0054_price_alert_hold.sql": "701ff386e465f9fa64f2356550db16f91e8504d78eb3598a42b5075ed60ef2da",
+    "0055_price_alert_release.sql": "d4a603efed7734b9d80283f5d2ccfaa4e40f088cbe801c2d13b11f2695f7edc0"
+  },
+  "bundle": {
+    "migrations/0001_schema_version.sql": "314379806389ee28654abbe7f3578a81dd0970fc646aa09998e4fc637fc42ed4",
+    "migrations/0002_accounts.sql": "af8d814f4dea5346f60d55bb30cf31af9f7e158658391f15bb7d5593e7617506",
+    "migrations/0003_prices.sql": "4fe514c4fd9860d72da9542a69a5a081f663a4304bfc3a3c8671d8ceb79a3c8e",
+    "migrations/0004_catalog.sql": "e826231b8c3d9917275a68ca860634ef7710df4b16d3304121046aced5f7b9fd",
+    "migrations/0005_store_canary.sql": "71ca216da11a8bf9dadf3b7da41b6991e999060bddbf439099077dc3722b40c9",
+    "migrations/0006_catalog_image_ids.sql": "5a1dc0b18925caa8efd1083ac4dc758a72a8d8edf46decb1982605ca577decbd",
+    "migrations/0007_global.sql": "cb86bd9d1247f4dc74eb9ca8d409fb6043ba3117cac58a0ae44e8031ec6a8521",
+    "migrations/0008_games_search_name_index.sql": "52f835237d960d2a88ae81b8762b978efe2d5a81b89eef1548796a6d0f5fa0a1",
+    "migrations/0009_igdb_dump.sql": "edcc910c3e824abe6786e28ae9acf78e3659dee9d13d0c4b54795e171caaa3b1",
+    "migrations/0010_store_links.sql": "6f10ac11ba1507a669e4546cb09dcbfa0b039be97e74e59c4a739bafba8cf359",
+    "migrations/0011_member_prices.sql": "b7a9b4edcbd725795dca01b55b9b12e6f030aa2f98128242096590bc26efd6dc",
+    "migrations/0012_listing_signal.sql": "56f5385f0b38d69a7425adc8750459f15b00a36ff59cb9cab049dcca311ebfaf",
+    "migrations/0013_reseller_links.sql": "c68d45edda39041faf7833498928b84ef5a8586152ef9ffb45221c4e4a8f8d10",
+    "migrations/0014_open_providers.sql": "b1aa79aee17f4bcb359fe981cf3d608de3fc6ee719f906dbee56026b30f02ff8",
+    "migrations/0015_ingest_followups.sql": "dea71cc7da4da5df1e543812f8035f4946ec35b24e59ae339b6fd2e0cf70b28e",
+    "migrations/0016_canary_streak_runs.sql": "e4166db8eaa6f1a47335e0d00de04d74798d9c4bc2ada2b21ae7fb18ef1e1bec",
+    "migrations/0017_deal_indexes.sql": "af0e91b27307bbb8d79ef753d3aaea2c5b50ce51b5cedfe1a7abcff4c9be7b60",
+    "migrations/0018_signup.sql": "082c9cad9d8372eaa4612d277d1908b465da178c2532bfb3c76ece5b7e197157",
+    "migrations/0019_signup_ip_cap.sql": "bae3458a182faf1c4e71f01aed35ee8c18ae4491ec637090300db22281d9cb36",
+    "migrations/0020_global_blend.sql": "89e62ecb7930a8e46a0f3740fff6062913438e782e46b2ef52db5f26cca984ce",
+    "migrations/0021_global_blend_changes.sql": "9bc00007a2ce6c21494cb3fa106fdbda5851c6f13212b6dc85189ab2dac13401",
+    "migrations/0022_catalog_map_review.sql": "94938b7816e4c404a9cc9deedb28964a8784b0bde4fd9b1867617c8c735a0b8f",
+    "migrations/0023_global_rising_indexes.sql": "13067b927897ef3d6185b65d4c39bfabed02ae70958db47f6a80f6cc89e60a28",
+    "migrations/0024_catalog_map_decisions.sql": "b0649c08e7e715164a586e0e1899c0df6351f19aeec39cd5e02ae9a3bf1576ee",
+    "migrations/0025_signup_funnel.sql": "056c81cb21a87f0210b71f963cdec68ac542626d268902a8fdf963658819d8b8",
+    "migrations/0026_price_history.sql": "1ccda87dafb395e7e070efec0b515efebb7e9624e1aca5247a33d77700036933",
+    "migrations/0027_price_history_candidates.sql": "c2339a4094f37dd0ca25935bd1a53b4becdfa427029c064b4a89fc4ca7c6b910",
+    "migrations/0028_price_history_minimums.sql": "391596568d980a5fe3c0a458f3a28c69a024f1e57f65b03bed565d36ff7fafbb",
+    "migrations/0029_price_alerts.sql": "5ef97b87c2328b97fb31d976473662f2f8ae902b9417b84efd4a466b9cc28cff",
+    "migrations/0030_checkout_attempts.sql": "94d096a59dc502a44074c8486258c545945800bc98d3388eabd8dc06b332fcb3",
+    "migrations/0031_global_popularity_freshness.sql": "1592a1b5116ada4e8101f45bd148b2238270fac63a95d3db60cff267e7a40547",
+    "migrations/0032_sale_calendar.sql": "446a0d52d0388d6e12f72402c4848d372257a47d6a3015373688ed7dfd7470a0",
+    "migrations/0033_subscription_memberships.sql": "4d93037b064bea234f07e28e24a5b77aaf54a9a330995b14628f8a558b5209b0",
+    "migrations/0034_steam_news.sql": "22246ef1f822a09f45dea0a47a05f38097eea3babb789d271872d6a7bda9f9ba",
+    "migrations/0035_product_relationships.sql": "4f7e5abe6a7992b5146147b68816ae5fa82e9d745f4f1616c1e25b75ee5b1178",
+    "migrations/0036_news_webhook_subscriptions.sql": "66105f9e5badd4f45ec1d80beb0fec9edf5467b2780928d56bcc686874652e9c",
+    "migrations/0038_release_availability.sql": "57b5c7832fbd833ce193e2aefb3076f90def481e5212100847572d266102c37d",
+    "migrations/0039_quota_upgrade_funnel.sql": "76d249dbed22f2ad4b72a53b662c4883cd2bd7063aa10568b0070de421497d62",
+    "migrations/0040_d1_write_accounting.sql": "6ee3588381c98ddc227547145583738ab27194e91733fd2336450a999e7555f5",
+    "migrations/0041_steam_export_regular_price_drops.sql": "5d6857577bdeb0899611b676d9d0cd1433b4c9b9638cfe9fdbc4e5d9c23968ed",
+    "migrations/0042_news_takedowns.sql": "3bd84404b0e4c4306e72a72f90d5eff986b3ae89c0b837e7fe2e8a8c7172c1ba",
+    "migrations/0043_board_age_ratings.sql": "938cf7d871fd9fb8b29a6f259790bdb0088e78fc5e36afe04f1a72786f0be78f",
+    "migrations/0044_sale_signup_cohort.sql": "b9f936ea27bb530691c898227f8170e10e31e9ea7fa223a965a05cf5527fe0b4",
+    "migrations/0045_news_webhook_delivery.sql": "071d40e8cba261caf877e2b6ff966f95f10ca736b679be5998faa3929ef59ce7",
+    "migrations/0046_publisher_news.sql": "378b64e487e54027fff4060bb7b13aea31b180c2a725cddc27f5557ee643bdc6",
+    "migrations/0047_sale_opening_signups.sql": "7ca883364faee8065e7a408d799e40268061718e67cab88ac3942fba06e1b13f",
+    "migrations/0048_observed_sale_windows.sql": "1ca9f3cebc68ea905456f6ff3900802ff7394af1b71767f407a31af217a7d665",
+    "migrations/0049_price_not_modified_reads.sql": "f3e9cb0731b2a123b8cd40bf47ffa3211a54f0bdb08b1a1d14191c0452dd06e5",
+    "migrations/0050_listing_signup_source.sql": "649f3faece1c21ac56d5d55aa8537ec6f78d0a8fc788b71eee5e6357ccf7962b",
+    "migrations/0051_sale_window_region_count.sql": "bd1f918fbb1854cb810c1e06eeb6b98008e848d21e497477393e87b63234bf99",
+    "migrations/0052_price_input_capture.sql": "fc54f6a8dc58597cf3f897fa40a372606d688fb7e0894a1a0e682c071cab2ff9",
+    "migrations/0053_late_price_readings.sql": "8b3f4c197579567944595f7bd971215563e90a4e46d925b3c82d6611bd22f1c8",
+    "migrations/0054_price_alert_hold.sql": "701ff386e465f9fa64f2356550db16f91e8504d78eb3598a42b5075ed60ef2da",
+    "migrations/0055_price_alert_release.sql": "d4a603efed7734b9d80283f5d2ccfaa4e40f088cbe801c2d13b11f2695f7edc0",
+    "migrations/9000_product_relationships_fixture.sql": "52b7281fa84fbbf9726650c8936a1512c67ca4cae0fcdadf8522ebab1fd94d2b",
+    "worker/index.js": "d7fbac2fe049419f464e7f8c2f6082935172004e340a03b103f683de627bed71",
+    "worker/test-site-worker.mjs": "6fe68ccbc4cc6023de571fed080ccdde27d9de7df58be2abc07230cbfaec66f7"
+  }
+}
