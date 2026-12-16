@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+// ci-stripe-proof.sh against a fake Worker and a fake Stripe, on a fake clock. Each proof session's
+// checkout.session.expired is either delivered to this deploy's Worker some seconds after the session
+// expires, or "lost": delivered to a Worker of another deploy, which answers 200 without recording it.
+const script = fileURLToPath(new URL("./ci-stripe-proof.sh", import.meta.url));
+const BASE = "https://gda.example.test";
+const COMMIT = "c".repeat(40);
+const START = 1_800_000_000;
+
+const fakeCurl = `#!/usr/bin/env node
+const fs = require("node:fs");
+const file = process.env.FAKE_WORLD;
+const w = JSON.parse(fs.readFileSync(file, "utf8"));
+const t = w.clock - ${START};
+const args = process.argv.slice(2);
+const url = new URL(args.find((a) => /^https?:/.test(a)));
+const data = new URLSearchParams();
+args.forEach((a, i) => args[i - 1] === "--data-urlencode" && data.append(...a.split(/=(.*)/s)));
+const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : args.includes("-G") || !data.size ? "GET" : "POST";
+const at = (n) => (w.fail?.[n] && w.fail[n].attempt === w.sessions.length ? w.fail[n] : null);
+const save = () => fs.writeFileSync(file, JSON.stringify(w));
+const reply = (status, body) => {
+  w.log.push({ t, method, path: url.pathname, status });
+  save();
+  process.stdout.write(JSON.stringify(body));
+  process.exit(status >= 400 && args.includes("--fail-with-body") ? 22 : 0);
+};
+const shown = (s) => ({ id: s.id, status: s.status, currency: w.fail?.currency ?? "usd",
+  adaptive_pricing: { enabled: false }, custom_text: { submit: { message: s.message } },
+  line_items: { data: [{ description: "Game Data API", price: { currency: "usd" } }] } });
+const delivered = (s, i) => s.expiredAt !== null && s.deploy === w.worker.deploy &&
+  [w.deliveries[i] ?? "lost"].flat().some((d) => d !== "lost" && s.expiredAt + d <= t);
+if (url.origin === "${BASE}") {
+  if (url.pathname !== "/v1/health") reply(404, {});
+  if (w.unreachable && t >= w.unreachable[0] && t < w.unreachable[1]) {
+    w.log.push({ t, method, path: url.pathname, status: 0 });
+    save();
+    process.exit(7);
+  }
+  const live = w.driftAt !== undefined && t >= w.driftAt ? { commit: "d".repeat(40), deploy: "other.1" } : w.worker;
+  const webhook = w.verified || w.sessions.some(delivered) ? "verified" : "unverified";
+  reply(200, { commit: live.commit, billing: w.billingOffAt <= t ? { mode: "off" } : { mode: "live", deploy: live.deploy, webhook } });
+}
+const path = url.pathname.replace(/^\\/v1/, "");
+if (path === "/webhook_endpoints")
+  reply(200, { has_more: false, data: [{ id: "we_test", url: "${BASE}/v1/billing/webhook", status: "enabled", enabled_events: ["*"] }] });
+if (path === "/checkout/sessions" && method === "POST") {
+  if (at("create")) reply(at("create").status, { error: { message: "synthetic failure" } });
+  const s = { id: "cs_test_" + (w.sessions.length + 1), status: "open", created: t, expiredAt: null,
+    deploy: data.get("metadata[deploy]"), purpose: data.get("metadata[purpose]"), message: data.get("custom_text[submit][message]") };
+  w.sessions.push(s);
+  reply(200, shown(s));
+}
+const s = w.sessions.find((x) => path.startsWith("/checkout/sessions/" + x.id));
+if (s && path.endsWith("/expire")) {
+  if (at("expire")) reply(at("expire").status, { error: { message: "synthetic failure" } });
+  Object.assign(s, { status: "expired", expiredAt: t });
+  reply(200, shown(s));
+}
+if (s) reply(200, shown(s));
+reply(404, { error: { message: "no such route" } });
+`;
+
+function prove(world, env = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "stripe-proof-"));
+  try {
+    const file = join(dir, "world.json");
+    const full = {
+      clock: START,
+      worker: { commit: COMMIT, deploy: "900.1" },
+      deliveries: [],
+      sessions: [],
+      log: [],
+      ...world,
+    };
+    writeFileSync(file, JSON.stringify(full));
+    const bin = (name, body) => {
+      writeFileSync(join(dir, name), body);
+      chmodSync(join(dir, name), 0o755);
+    };
+    bin("curl", fakeCurl);
+    bin(
+      "sleep",
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const w = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, "utf8"));
+w.clock += Number(process.argv[2]);
+fs.writeFileSync(process.env.FAKE_WORLD, JSON.stringify(w));
+`,
+    );
+    bin(
+      "date",
+      `#!/usr/bin/env node
+if (process.argv[2] !== "+%s") process.exit(2);
+console.log(JSON.parse(require("node:fs").readFileSync(process.env.FAKE_WORLD, "utf8")).clock);
+`,
+    );
+    const result = spawnSync("bash", [script, BASE], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        FAKE_WORLD: file,
+        GITHUB_SHA: COMMIT,
+        GITHUB_RUN_ID: "900",
+        GITHUB_RUN_ATTEMPT: "1",
+        STRIPE_SECRET_KEY: "sk_test_synthetic",
+        STRIPE_PRICE_STARTER: "price_synthetic",
+        ...env,
+      },
+    });
+    const end = JSON.parse(readFileSync(file, "utf8"));
+    return {
+      code: result.status,
+      out: result.stdout + result.stderr,
+      // when each proof session opened, in seconds from the start
+      opened: end.sessions.map((s) => s.created),
+      sessions: end.sessions,
+      creates: end.log.filter((r) => r.method === "POST" && r.path === "/v1/checkout/sessions")
+        .length,
+      seconds: end.clock - START,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a lost first event no longer fails the deploy: a fresh session after 30 s proves it", () => {
+  const r = prove({ deliveries: ["lost", 4] });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.opened, [0, 30]);
+  assert.match(r.out, /Stripe webhook verified after 2 proof Checkout sessions/);
+  assert.ok(r.sessions.every((s) => s.deploy === "900.1" && s.purpose === "deploy_webhook_proof"));
+});
+
+test("an already verified deployment opens no session", () => {
+  const r = prove({ verified: true });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.creates, 0);
+  assert.match(r.out, /already verified/);
+});
+
+test("an event that arrives at once ends the proof after one session", () => {
+  const r = prove({ deliveries: [3] });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.opened, [0]);
+});
+
+test("a late or repeated event for any session of this deploy verifies it without more sessions", () => {
+  const late = prove({ deliveries: [70] });
+  assert.equal(late.code, 0, late.out);
+  assert.deepEqual(late.opened, [0, 30]);
+  const twice = prove({ deliveries: [[8, 9]] });
+  assert.equal(twice.code, 0, twice.out);
+  assert.deepEqual(twice.opened, [0]);
+});
+
+test("with no delivery it opens at most four sessions and fails at five minutes without naming a cause", () => {
+  const r = prove({});
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.opened, [0, 30, 90, 210]);
+  assert.ok(r.seconds >= 300 && r.seconds < 310, String(r.seconds));
+  assert.match(
+    r.out,
+    /No Stripe event verified deploy 900\.1 within 5 minutes after 4 proof Checkout sessions/,
+  );
+  assert.doesNotMatch(r.out, /probably/);
+});
+
+test("it proves only the intended deployment and stops when another one serves", () => {
+  const wrong = prove({ worker: { commit: COMMIT, deploy: "899.1" } });
+  assert.equal(wrong.code, 1);
+  assert.equal(wrong.creates, 0);
+  assert.match(wrong.out, /reports billing 'stale'/);
+  const drift = prove({ driftAt: 20 });
+  assert.equal(drift.code, 1);
+  assert.deepEqual(drift.opened, [0]);
+  assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+  const off = prove({ billingOffAt: 20 });
+  assert.equal(off.code, 1);
+  assert.deepEqual(off.opened, [0]);
+  assert.match(off.out, /reports billing 'off'/);
+});
+
+test("an unreachable health check opens no session until it answers, nor one in the last minute", () => {
+  const r = prove({ unreachable: [25, 100], deliveries: ["lost", 4] });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.opened, [0, 100]);
+  const late = prove({ unreachable: [25, 250] });
+  assert.equal(late.code, 1);
+  assert.deepEqual(late.opened, [0]);
+});
+
+test("a session Stripe did not confirm stops the proof without another attempt", () => {
+  const create = prove({ fail: { create: { attempt: 0, status: 500 } } });
+  assert.equal(create.code, 1);
+  assert.equal(create.creates, 1);
+  assert.match(create.out, /Stripe did not confirm a proof Checkout session \(attempt 1\)/);
+  const secondCreate = prove({ fail: { create: { attempt: 1, status: 500 } } });
+  assert.equal(secondCreate.code, 1);
+  assert.equal(secondCreate.creates, 2);
+  const expire = prove({ fail: { expire: { attempt: 1, status: 500 } } });
+  assert.equal(expire.code, 1);
+  assert.equal(expire.creates, 1);
+  assert.match(expire.out, /did not confirm Checkout session cs_test_1 expired/);
+  const notExpired = prove({ fail: { expire: { attempt: 1, status: 200 } } });
+  assert.equal(notExpired.code, 1);
+  assert.equal(notExpired.creates, 1);
+  assert.match(notExpired.out, /did not confirm Checkout session cs_test_1 expired/);
+  const currency = prove({ fail: { currency: "eur" } });
+  assert.equal(currency.code, 1);
+  assert.equal(currency.creates, 1);
+  assert.match(currency.out, /does not show the Starter plan text/);
+});
+
+test("rollback proves the target's own deploy ID the same way", () => {
+  const target = "a".repeat(40);
+  const r = prove(
+    { worker: { commit: target, deploy: "800.2" }, deliveries: ["lost", 4] },
+    { GITHUB_SHA: target, PROOF_DEPLOY_ID: "800.2", GITHUB_RUN_ID: "901" },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.sessions.every((s) => s.deploy === "800.2"));
+  const verified = prove(
+    { worker: { commit: target, deploy: target }, verified: true },
+    { GITHUB_SHA: target, PROOF_DEPLOY_ID: target },
+  );
+  assert.equal(verified.code, 0, verified.out);
+  assert.equal(verified.creates, 0);
+});

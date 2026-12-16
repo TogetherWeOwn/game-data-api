@@ -60,10 +60,12 @@ if ! grep -qx '\*' <<<"$enabled"; then
   fi
 fi
 
-deadline=$((SECONDS + 60))
+now() { date +%s; }
+
+deadline=$(($(now) + 60))
 while :; do
   state="$(billing_state)"
-  [[ ("$state" == unreachable || "$state" == stale) && $SECONDS -lt $deadline ]] || break
+  [[ ("$state" == unreachable || "$state" == stale) && $(now) -lt $deadline ]] || break
   sleep 5
 done
 if [[ "$state" == verified ]]; then
@@ -75,38 +77,77 @@ if [[ "$state" != unverified ]]; then
   exit 1
 fi
 
-session="$(stripe "$api/checkout/sessions" \
-  --data-urlencode mode=subscription \
-  --data-urlencode "line_items[0][price]=$STRIPE_PRICE_STARTER" \
-  --data-urlencode "line_items[0][quantity]=1" \
-  --data-urlencode "adaptive_pricing[enabled]=false" \
-  --data-urlencode "custom_text[submit][message]=Game Data API Starter plan: 250,000 requests a month, billed monthly in the price shown." \
-  --data-urlencode "success_url=$base/pricing" \
-  --data-urlencode "cancel_url=$base/pricing" \
-  --data-urlencode "metadata[purpose]=deploy_webhook_proof" \
-  --data-urlencode "metadata[deploy]=$deploy_id")"
-session_id="$(jq -r .id <<<"$session")"
-stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
-echo "Opened and expired Checkout session $session_id (never payable)."
-shown="$(stripe -G "$api/checkout/sessions/$session_id" --data-urlencode "expand[]=line_items")"
-echo "Checkout line item: \"$(jq -r '.line_items.data[0].description // "?"' <<<"$shown")\" in $(jq -r '.currency // "?"' <<<"$shown") ($(jq -r '.line_items.data[0].price.currency // "?"' <<<"$shown") price); adaptive pricing enabled: $(jq -r '.adaptive_pricing.enabled | tostring' <<<"$shown"); plan text: $(jq -r '.custom_text.submit.message // "none"' <<<"$shown" | cut -c1-60)"
-if [[ "$(jq -r '.currency' <<<"$shown")" != "$(jq -r '.line_items.data[0].price.currency' <<<"$shown")" ]] || [[ "$(jq -r '.adaptive_pricing.enabled | tostring' <<<"$shown")" != false ]] \
-  || ! jq -e '.custom_text.submit.message | test("Starter plan: 250,000 requests")' <<<"$shown" > /dev/null; then
-  echo "::error::Checkout session $session_id does not show the Starter plan text, has adaptive pricing on, or bills in a currency other than the Price's"
-  exit 1
-fi
-echo "Waiting for Stripe's webhook."
+# Opens a never-payable Checkout session for this deploy and expires it, so Stripe sends a
+# signed checkout.session.expired that only this deploy's Worker records as proof. A session
+# Stripe does not confirm stops the proof: another attempt could leave two open.
+open_proof() {
+  local session session_id expired shown reason
+  if ! session="$(stripe "$api/checkout/sessions" \
+    --data-urlencode mode=subscription \
+    --data-urlencode "line_items[0][price]=$STRIPE_PRICE_STARTER" \
+    --data-urlencode "line_items[0][quantity]=1" \
+    --data-urlencode "adaptive_pricing[enabled]=false" \
+    --data-urlencode "custom_text[submit][message]=Game Data API Starter plan: 250,000 requests a month, billed monthly in the price shown." \
+    --data-urlencode "success_url=$base/pricing" \
+    --data-urlencode "cancel_url=$base/pricing" \
+    --data-urlencode "metadata[purpose]=deploy_webhook_proof" \
+    --data-urlencode "metadata[deploy]=$deploy_id")" ||
+    ! session_id="$(jq -er '.id | select(startswith("cs_"))' <<<"$session" 2>/dev/null)"; then
+    reason="$(jq -r '.error.message // empty' <<<"${session:-}" 2>/dev/null || :)"
+    echo "::error::Stripe did not confirm a proof Checkout session (attempt $1): ${reason:-no answer}. Stopped without another attempt; check the Dashboard for an open session with metadata deploy $deploy_id."
+    exit 1
+  fi
+  if ! expired="$(stripe -X POST "$api/checkout/sessions/$session_id/expire")" ||
+    [[ "$(jq -r .status <<<"$expired" 2>/dev/null)" != expired ]]; then
+    echo "::error::Stripe did not confirm Checkout session $session_id expired. Expire it in the Dashboard if it is still open."
+    exit 1
+  fi
+  echo "Opened and expired Checkout session $session_id (attempt $1, never payable)."
+  shown="$(stripe -G "$api/checkout/sessions/$session_id" --data-urlencode "expand[]=line_items")"
+  echo "Checkout line item: \"$(jq -r '.line_items.data[0].description // "?"' <<<"$shown")\" in $(jq -r '.currency // "?"' <<<"$shown") ($(jq -r '.line_items.data[0].price.currency // "?"' <<<"$shown") price); adaptive pricing enabled: $(jq -r '.adaptive_pricing.enabled | tostring' <<<"$shown"); plan text: $(jq -r '.custom_text.submit.message // "none"' <<<"$shown" | cut -c1-60)"
+  if [[ "$(jq -r '.currency' <<<"$shown")" != "$(jq -r '.line_items.data[0].price.currency' <<<"$shown")" ]] || [[ "$(jq -r '.adaptive_pricing.enabled | tostring' <<<"$shown")" != false ]] \
+    || ! jq -e '.custom_text.submit.message | test("Starter plan: 250,000 requests")' <<<"$shown" > /dev/null; then
+    echo "::error::Checkout session $session_id does not show the Starter plan text, has adaptive pricing on, or bills in a currency other than the Price's"
+    exit 1
+  fi
+}
 
-# Five minutes: if the Worker couldn't confirm the probe yet it answers 503 and Stripe
-# redelivers the event.
-deadline=$((SECONDS + 300))
-while ((SECONDS < deadline)); do
+# Five minutes in all. A Worker of another deploy can receive the event and answer 200 without
+# recording it, and Stripe does not resend an answered event, so while health still reports this
+# deploy unverified a fresh session opens after 30, 60 and 120 more seconds: at most four.
+deadline=$(($(now) + 300))
+attempt=1
+wait=30
+open_proof "$attempt"
+next=$(($(now) + wait))
+echo "Waiting for Stripe's webhook."
+while (($(now) < deadline)); do
   sleep 5
   state="$(billing_state)"
-  if [[ "$state" == verified ]]; then
-    echo "Stripe webhook verified: the Worker's secret signs endpoint $endpoint_id's events. Checkout is open."
-    exit 0
-  fi
+  case "$state" in
+    verified)
+      echo "Stripe webhook verified after $attempt proof Checkout session$( ((attempt > 1)) && echo s): the Worker's secret signs endpoint $endpoint_id's events. Checkout is open."
+      exit 0
+      ;;
+    stale)
+      echo "::error::$base no longer serves commit ${GITHUB_SHA:-?} with deploy $deploy_id, so this proof stopped. Checkout stays closed (503) until a deployment is proved."
+      exit 1
+      ;;
+    unverified)
+      if (($(now) >= next && $(now) + 60 <= deadline)); then
+        attempt=$((attempt + 1))
+        wait=$((wait * 2))
+        echo "No event has verified deploy $deploy_id yet; opening a fresh proof session."
+        open_proof "$attempt"
+        next=$(($(now) + wait))
+      fi
+      ;;
+    unreachable) ;;
+    *)
+      echo "::error::/v1/health reports billing '$state' while waiting for the webhook; expected unverified or verified"
+      exit 1
+      ;;
+  esac
 done
-echo "::error::No Stripe event verified within 5 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). If the Worker secret changes, deploy a new main commit through protected CI."
+echo "::error::No Stripe event verified deploy $deploy_id within 5 minutes after $attempt proof Checkout session$( ((attempt > 1)) && echo s); /v1/health last reported billing '$state'. Checkout stays closed (503). Endpoint $endpoint_id's event deliveries in Stripe show each event's response, and webhook_proof_rejected in the Worker logs marks a proof event a Worker did not record. If the Worker secret changes, deploy a new main commit through protected CI."
 exit 1
