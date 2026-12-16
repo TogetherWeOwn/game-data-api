@@ -552,24 +552,25 @@ async function getProductHistory(
        WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at >= ?4 AND g.observed_at < ?5
          AND ${isPublic}
        ORDER BY ${order}`;
-  const [result, pointRows] = await Promise.all([
-    db
-      .prepare(
-        `${publicRows(
-          "game_price_snapshot g INDEXED BY game_price_snapshot_public_history",
-          "g.api_sellable = 1 AND g.source_route != 'affiliate_feed'",
-          "g.observed_at DESC",
-        )} LIMIT ?6`,
-      )
-      .bind(adapter.store, productId, region, earliest, before, limit + 1)
-      .all<SnapshotRow>(),
-    db
-      .prepare(
-        publicRows("price_point g", POINT_PUBLIC, "g.observed_at DESC, g.check_key, g.state_key"),
-      )
-      .bind(adapter.store, productId, region, earliest, before)
-      .all<PointRow>(),
-  ]);
+  const result = await db
+    .prepare(
+      `${publicRows(
+        "game_price_snapshot g INDEXED BY game_price_snapshot_public_history",
+        "g.api_sellable = 1 AND g.source_route != 'affiliate_feed'",
+        "g.observed_at DESC",
+      )} LIMIT ?6`,
+    )
+    .bind(adapter.store, productId, region, earliest, before, limit + 1)
+    .all<SnapshotRow>();
+  const page = result.results.slice(0, limit);
+  const next = result.results.length > limit ? page[limit - 1].observed_at : null;
+  // Each page carries the points inside the period its changes cover, so pages never repeat one.
+  const pointRows = await db
+    .prepare(
+      publicRows("price_point g", POINT_PUBLIC, "g.observed_at DESC, g.check_key, g.state_key"),
+    )
+    .bind(adapter.store, productId, region, next ?? earliest, before)
+    .all<PointRow>();
   if (
     result.results.length === 0 &&
     pointRows.results.length === 0 &&
@@ -582,9 +583,11 @@ async function getProductHistory(
       `No ${adapter.store} prices are tracked for ${productId} in ${region}`,
     );
   }
-  const page = result.results.slice(0, limit);
-  const oldest = result.results.at(-1)?.observed_at;
-  const next = result.results.length > limit ? page[limit - 1].observed_at : null;
+  // The response changes when its oldest snapshot (the lookahead row included) or point leaves the window.
+  const oldest = Math.min(
+    result.results.at(-1)?.observed_at ?? Infinity,
+    pointRows.results.at(-1)?.observed_at ?? Infinity,
+  );
   const observation = (row: SnapshotRow | PointRow) => ({
     observedAt: iso(row.observed_at),
     status: row.status,
@@ -606,28 +609,25 @@ async function getProductHistory(
           provenance: provenance(adapter, row, observedAt),
         };
       }),
-      // Each page carries the points inside the period its changes cover, so pages never repeat one.
-      points: pointRows.results
-        .filter((row) => next === null || row.observed_at >= next)
-        .map((row) => {
-          const point = observation(row);
-          return {
-            ...point,
-            conflict: row.conflict === 1,
-            provenance: {
-              store: adapter.store,
-              storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
-              route: row.source_route,
-              fetchStep: row.fetch_step,
-              fetchedAt: point.observedAt,
-              apiSellable: row.api_sellable === null ? null : row.api_sellable === 1,
-              sourceRef: row.source_ref,
-            },
-          };
-        }),
+      points: pointRows.results.map((row) => {
+        const point = observation(row);
+        return {
+          ...point,
+          conflict: row.conflict === 1,
+          provenance: {
+            store: adapter.store,
+            storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
+            route: row.source_route,
+            fetchStep: row.fetch_step,
+            fetchedAt: point.observedAt,
+            apiSellable: row.api_sellable === null ? null : row.api_sellable === 1,
+            sourceRef: row.source_ref,
+          },
+        };
+      }),
       next,
     },
-    expiresAt: days === null || oldest === undefined ? undefined : oldest + days * DAY_MS + 1,
+    expiresAt: days === null || oldest === Infinity ? undefined : oldest + days * DAY_MS + 1,
   };
 }
 
