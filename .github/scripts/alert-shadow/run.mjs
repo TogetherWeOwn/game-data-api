@@ -554,22 +554,31 @@ if (HOSTED) {
   });
 }
 const UA = { "User-Agent": "game-data-api-test-site-smoke/1.0" };
+// A limiter_unavailable 503 comes from request admission, before the route runs, so the request wrote nothing. The API
+// asks callers to wait Retry-After and retry, and a Durable Object call can fail transiently (after a redeploy, say):
+// it is retried twice. Any other answer, or a third limiter_unavailable, is the answer.
 async function api(method, path, token, body) {
-  const response = await site.fetch(path, {
-    method,
-    headers: {
-      ...UA,
-      ...(token && { Authorization: `Bearer ${token}` }),
-      ...(body && { "Content-Type": "application/json" }),
-    },
-    body: body && JSON.stringify(body),
-  });
-  const text = await response.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {}
-  return { status: response.status, json, text };
+  for (let attempt = 1; ; attempt++) {
+    const response = await site.fetch(path, {
+      method,
+      headers: {
+        ...UA,
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(body && { "Content-Type": "application/json" }),
+      },
+      body: body && JSON.stringify(body),
+    });
+    const text = await response.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    if (response.status !== 503 || json?.error?.code !== "limiter_unavailable" || attempt === 3)
+      return { status: response.status, json, text };
+    say("LIMITER_RETRY", { method, path, attempt, referenceId: json.error.referenceId });
+    const wait = Math.min(Number(response.headers.get("Retry-After")) || 1, 5);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
 }
 async function shadow(path, body) {
   const r = await api(body === undefined ? "GET" : "POST", `/__shadow/${path}`, ADMIN, body);
