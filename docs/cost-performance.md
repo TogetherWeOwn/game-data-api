@@ -490,9 +490,18 @@ shipped both replacements before this pass. Production on `ff2ba99` showed no le
 current-price statements read 694,716 and 165,837 rows respectively. Production had
 yet to ship the Steam heat schedule and its overlapping confirmation keys.
 
-The snapshot statement now rejects a replay before expanding the offers. For checks
-that overlap, it uses one set of check-key probes per group to decide whether it needs
-to inspect confirmations per product. The confirmation upsert reuses the new map when
+The snapshot statement now rejects a replay before expanding the offers. When a group
+has a changed offer, it collects once the other checks that read after it: the named keys
+of a batch read, or every non-bucket key of the store and region for a listing read, so a
+changed Xbox HOT page reads about one row per check key of its market. It inspects
+confirmations per product only when such a check exists. An unchanged group reads no more
+than before. A late reading aborts the batch, and `applyOffers` reads its neighbours and
+records it in time order, or as a `price_point` row when it cannot be ordered (plus one for
+another reader's unchanged confirmation of the same instant it conflicts with): two more
+round trips, only for that reading. A reading recorded in time order dates the all-time low again from the
+offer's public snapshots, since it can sit on either side of a currency change: about 3.5 rows read per
+snapshot (measured locally, 8,759 for 2,500), with no extra write. Each `price_check` update also keeps the map and source it replaces, and the time of the read before that, in `previous_read`, so a confirmation survives one more read of its check. That adds no row write and about doubles the check row (measured locally: 2.3 KB to 4.8 KB for a 100-app Steam bucket, 0.7 KB to 1.7 KB for a 25-product Xbox page). The history route reads the product's points in the
+plan window beside its changes; points exist only for such readings. The confirmation upsert reuses the new map when
 all entries validated and counts retained confirmations in the merge when some entries
 were rejected. The batched current-price statement keeps its primary-key probes. Two
 alternative input shapes saved reads there but increased hosted SQL time.

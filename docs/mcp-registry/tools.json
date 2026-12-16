@@ -18,10 +18,7 @@
             "description": "Two-letter lowercase store region, for example us or gb."
           }
         },
-        "required": [
-          "game_id",
-          "region"
-        ],
+        "required": ["game_id", "region"],
         "additionalProperties": false
       },
       "annotations": {
@@ -31,7 +28,7 @@
     },
     {
       "name": "price_history",
-      "description": "Get sellable observed price changes for one store product and region, newest first. Pass next as before to continue.",
+      "description": "Get sellable observed price changes for one store product and region, newest first, plus points: readings that hold only at their own time. Pass next as before to continue.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -97,11 +94,7 @@
             "maximum": 9007199254740991
           }
         },
-        "required": [
-          "store",
-          "product_id",
-          "region"
-        ],
+        "required": ["store", "product_id", "region"],
         "additionalProperties": false
       },
       "annotations": {
@@ -150,10 +143,7 @@
           },
           "window": {
             "type": "string",
-            "enum": [
-              "24h",
-              "7d"
-            ]
+            "enum": ["24h", "7d"]
           }
         },
         "additionalProperties": false
@@ -215,10 +205,7 @@
             "maxLength": 255
           }
         },
-        "required": [
-          "provider",
-          "product_id"
-        ],
+        "required": ["provider", "product_id"],
         "additionalProperties": false
       },
       "annotations": {
@@ -294,11 +281,7 @@
           },
           "sort": {
             "type": "string",
-            "enum": [
-              "discount",
-              "price",
-              "recent"
-            ],
+            "enum": ["discount", "price", "recent"],
             "description": "Price order requires currency."
           },
           "limit": {

@@ -3,7 +3,7 @@ import { RANK_FRESH_MS } from "../global/sampler";
 import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../public-api";
 import { BUCKETS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
 import { STEAM_REGIONS } from "./steam";
-import type { PriceRefreshMessage } from "./types";
+import type { PriceRefreshMessage, StoreAdapter } from "./types";
 
 export const STEAM_DAILY_HOURS = 24;
 export const HOT_HOURS = 4;
@@ -65,6 +65,13 @@ export function steamCheckKeys(productId: string): string[] {
     bucketCheckKey(openingWarmBucket(productId)),
   );
   return keys;
+}
+
+/** The batch check keys whose reads can confirm a product. */
+export function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
+  return adapter.store === "steam"
+    ? steamCheckKeys(productId)
+    : [bucketCheckKey(bucketOf(productId))];
 }
 
 export const OPENING_WARM_FIRST_SLOT = 1;

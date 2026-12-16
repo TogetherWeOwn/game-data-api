@@ -215,7 +215,8 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       });
     } finally {
       resume.resolve();
-      expect((await normal).changes).toBe(0);
+      // Recorded at its read time and followed by the opening read, which stays current.
+      expect((await normal).changes).toBe(2);
     }
 
     const failure = await consume(message("gb"), async () => new Response(null, { status: 503 }));
@@ -268,7 +269,10 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
     )
       .bind(before + 1)
       .all();
-    expect(snapshots.results).toEqual([{ region: "gb", changes: 2 }]);
+    expect(snapshots.results).toEqual([
+      { region: "gb", changes: 2 },
+      { region: "us", changes: 2 },
+    ]);
   } finally {
     vi.useRealTimers();
   }
