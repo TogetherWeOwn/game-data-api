@@ -1,6 +1,6 @@
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
@@ -1140,6 +1140,12 @@ describe("hot path", () => {
   });
 
   it("meters response time, not the lease return that keeps the invocation open for 10 s", async () => {
+    // A lease ends at its rate window's minute boundary, so start early in a window to get the full lease.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 15, 12, 0, 10));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
     const probe = instrumentedEnv();
     const deferred: Promise<unknown>[] = [];
