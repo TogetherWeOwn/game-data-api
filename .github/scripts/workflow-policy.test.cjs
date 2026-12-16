@@ -107,6 +107,20 @@ test("test-site.yml runs the pinned alert shadow candidate only in bare jobs, ne
     );
     assert.doesNotMatch(job, /secrets\./, `${name} runs the candidate next to a secret`);
     assert.doesNotMatch(job, /^ {4}environment:/m, `${name} runs the candidate in an environment`);
+    // after its checkout, the candidate runs only through run.mjs, which runs it in a container (cache poisoning)
+    const after = steps(job).slice(
+      steps(job).findIndex((step) => /path: candidate/.test(step)) + 1,
+    );
+    for (const step of after.filter((step) => /^ *run: /m.test(step)))
+      assert.match(
+        step,
+        new RegExp(
+          `^ {8}run: node \\.github/scripts/alert-shadow/run\\.mjs ${name.slice(7)} [^\\n]*\\n$`,
+          "m",
+        ),
+        `${name} runs the candidate outside run.mjs ${name.slice(7)}`,
+      );
+    assert.doesNotMatch(after.join(""), /working-directory:/);
   }
   assert.doesNotMatch(build, /github\.token/);
   assert.match(header(build), /^ {4}permissions:\n {6}contents: read\n(?! {6}\S)/m);
@@ -126,6 +140,16 @@ test("test-site.yml runs the pinned alert shadow candidate only in bare jobs, ne
     header(verify),
     /!cancelled\(\)/,
     "a deploy job failed on late counts would drop the verifier",
+  );
+  assert.doesNotMatch(
+    header(verify),
+    /needs\.deploy\.result/,
+    "a deploy job failed on late counts would drop the verifier",
+  );
+  // a delete or sweep waits for a proof on the key it targets, whatever its shadow switch says
+  assert.match(
+    text,
+    /^ {2}group: deploy-ts-\$\{\{ inputs\.operation == 'deploy' && inputs\.verify_alert_shadow && format\('\{0\}r\{1\}', inputs\.key, github\.run_id\) \|\| inputs\.key \}\}$/m,
   );
   // the deploy job holds the staging environment: it takes the bundle from shadow-build and never touches the candidate
   assert.match(header(deploy), /^ {4}needs: shadow-build\n/m);

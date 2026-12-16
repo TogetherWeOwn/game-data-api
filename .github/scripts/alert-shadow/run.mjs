@@ -3,6 +3,7 @@
 //   run.mjs local <run dir>               the site half offline: checks, the site in workerd, the proof, rollback,
 //                                         cleanup; it writes <run dir>/verifier-input.json
 //   run.mjs hosted precheck|proof|finish  the site half in the Test site deploy job, around its deploy and delete steps
+//   run.mjs build <candidate tree> <bundle dir>       the candidate's own build, in a container, no site or secret
 //   run.mjs verify <input> <candidate tree> <out dir>  the candidate half: three verifier passes, no site or secret
 //   run.mjs totals <ledger>               write charges per run and for the key, from the ledger
 //   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
@@ -11,27 +12,34 @@
 // run's whole plan must fit the cap (writes.mjs). The cap limits the plan: hosted D1 counts arrive late, so nothing
 // stops a run at runtime that writes more than it planned. Exit codes: 0 passed, 3 refused before setup, 4 safe stop,
 // 1 a check failed, 5 the total was over the run's holds, unknown or contradictory, 2 an invalid observation.
-// The site half never runs candidate code: the verifier runs the candidate's tests and dependencies, so only `verify`
-// runs it. Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
+// The site half never runs candidate code. Only `build` and `verify` run it, and only in a pinned container.
+// Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
 import { createHash, createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
   appendFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath } from "node:url";
 import { append, charged, entries, runs } from "./writes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CF_API = process.env.TEST_SITE_CLOUDFLARE_API ?? "https://api.cloudflare.com/client/v4";
+const CF_CANONICAL = "https://api.cloudflare.com/client/v4";
+const CF_API = process.env.TEST_SITE_CLOUDFLARE_API ?? CF_CANONICAL;
+// a simulated Cloudflare API gets a fixed test token, as test_site_sweep.py's client does: a real one goes only to Cloudflare
+const CF_TOKEN =
+  CF_API === CF_CANONICAL ? process.env.CLOUDFLARE_API_TOKEN : "test-only-not-a-cloudflare-token";
 const CHECKOUT = resolve(HERE, "../../..");
 const [MODE, ARG, ...REST] = process.argv.slice(2);
 const pins = JSON.parse(readFileSync(process.env.PINS ?? `${HERE}/pins.json`, "utf8"));
@@ -59,48 +67,139 @@ function bytesDiffer(dir) {
     );
 }
 
-// ---- The candidate half: one verifier pass per process in the pinned candidate tree, with ledger.ts, on the
-// readings the site half exported. Nothing here reaches the site, a secret or the ledger.
-function verifier(src, out, name, input) {
-  const cfg = `${src}/vitest.config.ts`;
-  const original = readFileSync(cfg, "utf8");
+// ---- The candidate half. The candidate's install, build and tests run only in a pinned container: no host token,
+// environment variable or mount but a scratch copy of its tracked files, and no network except for npm's install.
+// The host reads its checkout and never writes it, and takes back only the container's output and plain files.
+const IMAGE =
+  "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
+const NPM_CACHE = process.env.SANDBOX_NPM_CACHE; // local: install offline from this npm cache, mounted read-only
+const DOCKER = ["run", "--rm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
+const ENV = ["HOME=/tmp", "CI=true", "NO_COLOR=1"]; // CI=true makes vitest colour piped output
+const CA = "/etc/ssl/certs/ca-certificates.crt"; // workerd's roots
+function sandbox(dir, command, { net = false, volumes = [] } = {}) {
+  const args = [...DOCKER, "--network", net ? "bridge" : "none", "--workdir", "/w"];
+  args.push(
+    "--user",
+    `${process.getuid()}:${process.getgid()}`,
+    ...ENV.flatMap((e) => ["--env", e]),
+  );
+  for (const v of [`${CA}:${CA}:ro`, `${dir}:/w`, ...volumes]) args.push("--volume", v);
+  const run = spawnSync("docker", [...args, IMAGE, ...command], {
+    encoding: "utf8",
+    timeout: 600_000,
+    maxBuffer: 1 << 28,
+  });
+  return { status: run.status, text: stripVTControlCharacters(`${run.stdout}${run.stderr}`) };
+}
+// A fresh copy of the pinned commit's tracked files, without .git. Whatever a container changes there is thrown away.
+function copyTracked(src, dir) {
+  mkdirSync(dir);
+  const tree = spawnSync("git", ["-C", src, "archive", "--format=tar", pins.commit], {
+    maxBuffer: 1 << 30,
+  });
+  if (tree.status !== 0 || spawnSync("tar", ["-x", "-C", dir], { input: tree.stdout }).status !== 0)
+    throw new Error(`could not copy ${pins.commit} from ${src}`);
+  return dir;
+}
+function install(dir) {
+  const cache = NPM_CACHE ? ["--offline", "--cache", "/npm-cache"] : [];
+  const run = sandbox(dir, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", ...cache], {
+    net: !NPM_CACHE,
+    volumes: NPM_CACHE ? [`${NPM_CACHE}:/npm-cache:ro`] : [],
+  });
+  if (run.status !== 0) throw new Error(`npm ci exited ${run.status}: ${run.text.slice(-500)}`);
+  return `${dir}/node_modules`;
+}
+const isPinnedCheckout = (src) => {
+  const git = (...args) =>
+    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
+  return (
+    git("rev-parse", "HEAD") === pins.commit &&
+    git("status", "--porcelain", "--untracked-files=no") === ""
+  );
+};
+const scratch = () => mkdtempSync(`${tmpdir()}/alert-shadow-`);
+const discard = (dir) => {
   try {
-    writeFileSync(
-      cfg,
-      original.replace(
-        'd1Databases: { UNMIGRATED_DB: "unmigrated" }',
-        'd1Databases: { UNMIGRATED_DB: "unmigrated", CANDIDATE_DB: "candidate" }',
-      ),
-    );
-    cpSync(`${HERE}/ledger.ts`, `${src}/test/zz-ledger.ts`);
-    writeFileSync(
-      `${src}/test/zz-verify.test.ts`,
-      readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", JSON.stringify(input)),
-    );
-    const run = spawnSync(
-      "npx",
-      ["--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"],
-      {
-        cwd: src,
-        env: { ...process.env, NO_COLOR: "1" }, // CI=true makes vitest colour piped output
-        encoding: "utf8",
-        timeout: 600_000,
-        maxBuffer: 1 << 28,
-      },
-    );
-    const text = stripVTControlCharacters(run.stdout + run.stderr);
-    writeFileSync(`${out}/verifier-${name}.log`, text);
-    const verdict = JSON.parse(text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
-    const dump = JSON.parse(text.match(/^DUMP (.*)$/m)?.[1] ?? "null");
-    if (run.status !== 0 || !verdict || !dump)
-      throw new Error(`verifier ${name} exited ${run.status}`);
-    writeFileSync(`${out}/verifier-${name}.dump.json`, JSON.stringify(dump));
-    return { verdict, dump };
-  } finally {
-    writeFileSync(cfg, original);
-    rmSync(`${src}/test/zz-ledger.ts`, { force: true });
-    rmSync(`${src}/test/zz-verify.test.ts`, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  } catch {} // a container can leave files it made unremovable; the runner discards its temp directory anyway
+};
+
+// build: the candidate's own test-site build, as Deploy preview runs it, writing only into <bundle dir>
+function build(src, bundle) {
+  if (!isPinnedCheckout(src)) {
+    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+    return 3;
   }
+  const work = scratch();
+  try {
+    const dir = copyTracked(src, `${work}/build`);
+    install(dir);
+    mkdirSync(bundle, { recursive: true });
+    const run = sandbox(dir, ["bash", ".github/scripts/test-site-build.sh", "/bundle"], {
+      volumes: [`${bundle}:/bundle`],
+    });
+    console.log(run.text);
+    if (run.status !== 0) throw new Error(`the build exited ${run.status}`);
+    const odd = readdirSync(bundle, { recursive: true, withFileTypes: true }).filter(
+      (e) => !e.isFile() && !e.isDirectory(),
+    );
+    if (odd.length) throw new Error(`the build left a link or special file: ${odd[0].name}`);
+  } catch (error) {
+    console.log(`FAILED ${String(error).slice(0, 500)}`);
+    return 1;
+  } finally {
+    discard(work);
+  }
+  console.log(`BUILT ${bundle}`);
+  return 0;
+}
+if (MODE === "build") process.exit(build(ARG, REST[0]));
+
+// One verifier pass per container, on a fresh copy of the pinned candidate with ledger.ts, on the readings the site
+// half exported. Nothing here reaches the site, a secret or the ledger. A candidate file in the way is refused, never
+// replaced.
+function verifier(src, nodeModules, work, out, name, input) {
+  const dir = copyTracked(src, `${work}/pass-${name}`);
+  const cfg = `${dir}/vitest.config.ts`;
+  const is = (path, kind) => lstatSync(path, { throwIfNoEntry: false })?.[kind]() === true;
+  const added = ["test/zz-ledger.ts", "test/zz-verify.test.ts"];
+  if (
+    !is(cfg, "isFile") ||
+    !is(`${dir}/test`, "isDirectory") ||
+    added.some((f) => lstatSync(`${dir}/${f}`, { throwIfNoEntry: false }))
+  )
+    throw new Error(
+      `verifier ${name}: the candidate has its own ${added.join(" or ")}, or links its test files`,
+    );
+  writeFileSync(
+    cfg,
+    readFileSync(cfg, "utf8").replace(
+      'd1Databases: { UNMIGRATED_DB: "unmigrated" }',
+      'd1Databases: { UNMIGRATED_DB: "unmigrated", CANDIDATE_DB: "candidate" }',
+    ),
+  );
+  cpSync(`${HERE}/ledger.ts`, `${dir}/test/zz-ledger.ts`);
+  writeFileSync(
+    `${dir}/test/zz-verify.test.ts`,
+    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
+      JSON.stringify(input),
+    ),
+  );
+  const run = sandbox(
+    dir,
+    ["npx", "--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"].concat(
+      ["--configLoader", "runner"], // node_modules is read-only: load the config without writing a bundle into it
+    ),
+    { volumes: [`${nodeModules}:/w/node_modules:ro`] },
+  );
+  writeFileSync(`${out}/verifier-${name}.log`, run.text);
+  const verdict = JSON.parse(run.text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
+  const dump = JSON.parse(run.text.match(/^DUMP (.*)$/m)?.[1] ?? "null");
+  if (run.status !== 0 || !verdict || !dump)
+    throw new Error(`verifier ${name} exited ${run.status}`);
+  writeFileSync(`${out}/verifier-${name}.dump.json`, JSON.stringify(dump));
+  return { verdict, dump };
 }
 // A: a faulty candidate must be refused. B: a later pass on A's databases keeps refusing and its reference replay
 // raises the site's drops. C: a fresh clean attempt passes with the same drops. Anything else fails.
@@ -111,12 +210,7 @@ function verify(file, src, out) {
     console.log(line);
     appendFileSync(`${out}/results.jsonl`, line + "\n");
   };
-  const git = (...args) =>
-    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
-  if (
-    git("rev-parse", "HEAD") !== pins.commit ||
-    git("status", "--porcelain", "--untracked-files=no") !== ""
-  ) {
+  if (!isPinnedCheckout(src)) {
     say("REFUSED", { reason: `${src} is not the clean pinned commit ${pins.commit}` });
     return 3;
   }
@@ -152,8 +246,11 @@ function verify(file, src, out) {
     );
   const site = JSON.stringify(input.siteDrops);
   const verdicts = {};
+  const work = scratch();
   try {
-    const a = verifier(src, out, "a", input.a);
+    const nodeModules = install(copyTracked(src, `${work}/install`));
+    const pass = (name, data) => verifier(src, nodeModules, work, out, name, data);
+    const a = pass("a", input.a);
     verdicts.a = a.verdict;
     if (
       !(
@@ -163,7 +260,7 @@ function verify(file, src, out) {
       )
     )
       throw new Error("verifier A did not refuse");
-    verdicts.b = verifier(src, out, "b", { ...input.b, previous: a.dump }).verdict;
+    verdicts.b = pass("b", { ...input.b, previous: a.dump }).verdict;
     if (
       !(
         verdicts.b.pass === "match" &&
@@ -175,7 +272,7 @@ function verify(file, src, out) {
     say("DROPS", { site: input.siteDrops, verifierB: JSON.parse(drops(verdicts.b)) });
     if (!(input.siteDrops.length === 2 && drops(verdicts.b) === site))
       throw new Error("the reference replay did not raise the site's drops");
-    verdicts.c = verifier(src, out, "c", input.c).verdict;
+    verdicts.c = pass("c", input.c).verdict;
     if (
       !(
         verdicts.c.pass === "match" &&
@@ -187,6 +284,8 @@ function verify(file, src, out) {
   } catch (error) {
     say("FAILED", { error: String(error).slice(0, 300), verdicts });
     return 1;
+  } finally {
+    discard(work);
   }
   say("VERIFIED", verdicts);
   return 0;
@@ -803,7 +902,7 @@ async function analyticsFor(db, since) {
     const response = await fetch(`${CF_API}/graphql`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
+        Authorization: `Bearer ${CF_TOKEN}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -881,7 +980,7 @@ async function proof() {
     const dbs = await (
       await fetch(
         `${CF_API}/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/d1/database?name=ts-game-data-api-${KEY}-db`,
-        { headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` } },
+        { headers: { Authorization: `Bearer ${CF_TOKEN}` } },
       )
     ).json();
     const db = dbs.result?.find((d) => d.name === `ts-game-data-api-${KEY}-db`)?.uuid;
@@ -915,53 +1014,76 @@ async function proof() {
   writeFileSync(`${RUN}/tables-after-setup.json`, JSON.stringify(await snapshot()));
 
   const ctx = {};
+  // A retry of the seed step repeats none of its writes. Each runs at most once: a retry resumes after the last one that
+  // answered, and one whose answer was lost fails the step, since it can be neither confirmed nor repeated.
+  const answered = new Map();
+  const once = async (what, fn) => {
+    if (answered.has(what)) {
+      check(answered.get(what) !== null, `seed: ${what} got no answer, so it cannot be confirmed`);
+      return answered.get(what).out;
+    }
+    answered.set(what, null);
+    const out = await fn();
+    answered.set(what, { out });
+    return out;
+  };
   await step("seed", async () => {
-    const now = Date.now();
     ctx.game = "00000000-0000-4000-8000-00000000a137";
-    await sql(
-      [
-        "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?, 'shadow-proof-game', 'Shadow proof game', 'shadow proof game', 'steam')",
-        ctx.game,
-      ],
-      [
-        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
-        APP,
-        ctx.game,
-      ],
-      [
-        "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, 6, 6, ?)",
-        now,
-        now,
-        now,
-      ],
-    );
-    const account = await api("POST", "/v1/admin/accounts", ADMIN, {
-      name: "Shadow proof",
-      plan: "starter",
+    await once("the fixture rows", async () => {
+      const now = Date.now();
+      await sql(
+        [
+          "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?, 'shadow-proof-game', 'Shadow proof game', 'shadow proof game', 'steam')",
+          ctx.game,
+        ],
+        [
+          "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+          APP,
+          ctx.game,
+        ],
+        [
+          "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, 6, 6, ?)",
+          now,
+          now,
+          now,
+        ],
+      );
     });
-    check(account.status === 201, `admin account: ${account.status} ${account.text.slice(0, 200)}`);
-    ctx.key = account.json.key.secret;
+    ctx.key = await once("the account", async () => {
+      const account = await api("POST", "/v1/admin/accounts", ADMIN, {
+        name: "Shadow proof",
+        plan: "starter",
+      });
+      check(
+        account.status === 201,
+        `admin account: ${account.status} ${account.text.slice(0, 200)}`,
+      );
+      return account.json.key.secret;
+    });
     await shadow("state", { hook: HOOK, price: 2000 });
-    const alert = await api("POST", "/v1/price-alerts", ctx.key, {
-      endpoint: `https://${HOOK}/price-drop`,
-      gameId: ctx.game,
-      store: "steam",
-      region: "us",
-      currency: "USD",
-      dropPercent: 5,
+    const alert = await once("the alert", async () => {
+      const made = await api("POST", "/v1/price-alerts", ctx.key, {
+        endpoint: `https://${HOOK}/price-drop`,
+        gameId: ctx.game,
+        store: "steam",
+        region: "us",
+        currency: "USD",
+        dropPercent: 5,
+      });
+      check(made.status === 201, `alert: ${made.status} ${made.text.slice(0, 200)}`);
+      await shadow("state", { challenge: made.json.challenge, wrongChallengeOnce: 1 });
+      return made.json;
     });
-    check(alert.status === 201, `alert: ${alert.status} ${alert.text.slice(0, 200)}`);
-    ctx.alert = alert.json.data.id;
-    ctx.secret = alert.json.signingSecret;
-    await shadow("state", { challenge: alert.json.challenge, wrongChallengeOnce: 1 });
+    ctx.alert = alert.data.id;
+    ctx.secret = alert.signingSecret;
     // the receiver echoes a wrong challenge once: that must be refused, then the right one accepted
     const verify = () => api("POST", `/v1/price-alerts/${ctx.alert}/verify`, ctx.key);
-    const wrong = await verify();
+    const wrong = await once("the wrong echo", verify);
     check(
       wrong.status === 422 && wrong.json?.error?.code === "price_alert_verification_failed",
       `a wrong challenge echo was not refused: ${wrong.status} ${wrong.text.slice(0, 200)}`,
     );
-    const verified = await verify();
+    const verified = await once("the right echo", verify);
     check(verified.status === 200, `verify: ${verified.status} ${verified.text.slice(0, 200)}`);
     return { alert: ctx.alert, wrongEcho: wrong.status, rightEcho: verified.status };
   });
@@ -978,6 +1100,9 @@ async function proof() {
   // delivered. The receiver logs the 204 before the sender records it, so either can be seen first.
   const confirmed = (n) => async () => {
     const oks = (await posts()).filter((p) => p.status === 204 && signed(p, ctx.secret));
+    const ids = oks.map((p) => p.headers["x-gda-event-id"]);
+    const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+    check(twice === undefined, `event ${twice} was delivered twice`);
     const rows = await read(
       "SELECT id, state, attempts, last_http_status FROM price_alert_deliveries WHERE state = 'delivered' ORDER BY sequence",
     );
@@ -1161,8 +1286,15 @@ async function finish(code) {
   const held = deployed ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0) : 0;
   // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
   const proofRan = [...r.started].some((id) => id !== "migrations");
-  const verdict =
-    total === null ? (proofRan && deployed ? "uncertain" : null) : total > held ? "overrun" : null;
+  // a reading under what the ledger proves was written is incomplete, as a missing one is
+  const incomplete = total === null || total < mine().floor;
+  const verdict = incomplete
+    ? proofRan && deployed
+      ? "uncertain"
+      : null
+    : total > held
+      ? "overrun"
+      : null;
   append(LEDGER, { t: "close", run: RUN_ID, code: verdict ?? code });
   const reading =
     total === null

@@ -27,7 +27,8 @@ GITHUB_REPOSITORY. Dry run unless --apply or --dispatch.
 """
 import argparse, datetime as dt, json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
 
-CF = os.environ.get("TEST_SITE_CLOUDFLARE_API", "https://api.cloudflare.com/client/v4")
+CF_CANONICAL = "https://api.cloudflare.com/client/v4"
+CF = os.environ.get("TEST_SITE_CLOUDFLARE_API", CF_CANONICAL)
 SITE_KEY = re.compile(r"[a-z0-9]{1,38}", re.ASCII)
 RETRY_DELAYS = (0, 1, 2, 4, 8, 16)
 
@@ -84,7 +85,9 @@ def ts(s):
 
 class Cloudflare:
     def __init__(self, token, account, http=http):
-        self.t, self.a, self.http = token, account, http
+        # A simulated API (TEST_SITE_CLOUDFLARE_API) gets a fixed test token: a real one goes only to Cloudflare.
+        self.t = token if CF == CF_CANONICAL else "test-only-not-a-cloudflare-token"
+        self.a, self.http = account, http
     def get_all(self, path, key=None):
         out, page, cursor, seen = [], 1, None, set()
         while True:

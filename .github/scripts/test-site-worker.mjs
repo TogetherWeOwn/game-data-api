@@ -144,7 +144,8 @@ async function shadowApi(request, env, path) {
     );
   }
   if (path === "refresh") {
-    if (!/^[1-9][0-9]{0,9}$/.test(body.productId)) return new Response(null, { status: 400 });
+    if (typeof body.productId !== "string" || !/^[1-9][0-9]{0,9}$/.test(body.productId))
+      return new Response(null, { status: 400 });
     const message = {
       kind: "price.refresh",
       store: "steam",

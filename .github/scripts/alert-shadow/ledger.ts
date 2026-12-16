@@ -167,7 +167,8 @@ export async function replay(live: D1Database, to: Target, fault?: Fault) {
 
 // The drop trigger resolves a product to its game through the catalog, and a drop records the game and the product's
 // slug. So each target gets the public catalog rows of the captured products: their store mappings, their games and the
-// games merged with them, and their slugs. No customer data.
+// games merged with them, and their slugs. No customer data. A restored target already holds rows from an earlier pass,
+// so a row the mirror has since changed (a new slug) is updated, not kept.
 async function copyCatalog(live: D1Database, db: D1Database, captures: Row[]) {
   const products = [
     ...new Set(
@@ -223,12 +224,14 @@ async function copyCatalog(live: D1Database, db: D1Database, captures: Row[]) {
     ...rows
       .sort(([a], [b]) => (a === "games" ? -1 : b === "games" ? 1 : 0))
       .map(([table, r]) => {
-        const cols = Object.keys(r);
+        const cols = Object.keys(r).map((c) => `"${c}"`);
         return db
           .prepare(
-            `INSERT OR IGNORE INTO ${table} (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+            `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})
+            ON CONFLICT DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(", ")}
+            WHERE ${cols.map((c) => `${table}.${c} IS NOT excluded.${c}`).join(" OR ")}`,
           )
-          .bind(...cols.map((c) => r[c]));
+          .bind(...Object.values(r));
       }),
   ]);
 }

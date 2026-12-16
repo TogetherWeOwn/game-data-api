@@ -19,19 +19,24 @@ import {
   writeSync,
 } from "node:fs";
 
+// Every complete record. A last line without its newline is an append the process died in: it never happened.
 export function entries(path) {
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8")
     .split("\n")
+    .slice(0, -1)
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 }
 
-// The whole record or nothing: a short or failed write is cut back to the earlier length, and the append throws.
+// The whole record or nothing: a short or failed write is cut back to the earlier length, and the append throws. A
+// record an earlier process left unfinished is cut off first.
 export function append(path, entry) {
   const bytes = Buffer.from(JSON.stringify({ ...entry, at: Date.now() }) + "\n");
   const fd = openSync(path, "a");
-  const length = fstatSync(fd).size;
+  const text = readFileSync(path, "utf8");
+  const length = Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1));
+  if (length < fstatSync(fd).size) ftruncateSync(fd, length);
   try {
     for (let done = 0; done < bytes.length;) {
       const wrote = writeSync(fd, bytes, done);

@@ -53,14 +53,16 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # a shadow proof's site key, so a delete of that site waits for the proof
-  group: deploy-ts-${{ inputs.verify_alert_shadow && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
+  # the site key the run targets: a shadow proof's own key, so a delete or sweep of that site waits for the proof
+  group: deploy-ts-${{ inputs.operation == 'deploy' && inputs.verify_alert_shadow && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
   queue: max
 
 jobs:
   shadow-build:
     # The pinned candidate's own build, as Deploy preview runs it, in a job with no environment, secrets or write
-    # token. The deploy job takes only the bytes, and its precheck refuses them unless every byte equals pins.json.
+    # token. Its install and build run only in a container (run.mjs build), so candidate code never shares the runner
+    # with the job's cache token. The deploy job takes only the bytes, and its precheck refuses them unless every byte
+    # equals pins.json.
     name: Build the pinned alert shadow candidate without credentials
     if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_shadow
     runs-on: ubuntu-24.04
@@ -88,11 +90,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build without staging credentials
-        working-directory: candidate
-        run: |
-          npm ci --ignore-scripts
-          bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - name: Build in pinned containers with no token (network only for npm ci)
+        run: node .github/scripts/alert-shadow/run.mjs build "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/test-site-bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: alert-shadow-bundle-${{ github.run_id }}
@@ -337,7 +336,7 @@ jobs:
           name: alert-shadow-verifier-input-${{ github.run_id }}
           path: ${{ runner.temp }}/alert-shadow/verifier-input.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30 # as long as GitHub lets the verifier job be re-run
       - name: Delete the site after the proof
         if: always() && steps.source.outputs.sha != '' && (inputs.verify_alert_shadow && steps.shadow_precheck.outcome == 'success' || !inputs.verify_alert_shadow && inputs.cleanup_after_smoke)
         env:
@@ -363,8 +362,9 @@ jobs:
 
   shadow-verify:
     # The pinned candidate's verifier, on the readings the deploy job exported, in a job with no environment, secret
-    # or site. Nothing flows back: the deploy job never checks out, installs or runs the candidate. It runs even when
-    # the deploy job failed on late write counts after a passing proof; without readings it fails.
+    # or site, and the candidate's install and tests run only in containers (run.mjs verify). Nothing flows back: the
+    # deploy job never checks out, installs or runs the candidate. It runs even when the deploy job failed on late
+    # write counts after a passing proof; without readings it fails.
     name: Verify the alert shadow proof's readings with the pinned candidate
     needs: [shadow-build, deploy]
     if: >-
@@ -398,14 +398,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: npm ci --ignore-scripts --prefix candidate
-      - name: Run the three verifier passes and check their results
+      - name: Run the three verifier passes in pinned containers with no token, and check their results
         run: node .github/scripts/alert-shadow/run.mjs verify "$RUNNER_TEMP/verifier-input.json" "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/alert-shadow-verify"
       - name: Keep the verifier's results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: alert-shadow-verifier-${{ github.run_id }}
+          name: alert-shadow-verifier-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alert-shadow-verify
           if-no-files-found: ignore
           retention-days: 90
