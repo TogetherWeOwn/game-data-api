@@ -1,6 +1,7 @@
 import http.server, json, os, pathlib, subprocess, tempfile, threading, unittest
 
 RUN = pathlib.Path(__file__).resolve().parents[1] / "alert-shadow" / "run.mjs"
+IMAGE = "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
 HOLDS = {"migrations": 798, "shadow-setup": 10, "seed": 60, "reading-baseline": 25, "reading-drop": 75, "verify-a": 10,
          "restart-drop": 65, "verify-b": 10, "verify-fresh": 10, "rollback": 120, "cleanup": 10}  # 1193 held
 
@@ -142,7 +143,7 @@ args = sys.argv[1:]
 with open(os.environ["DOCKER_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
 vols = dict(reversed(v.split(":")[:2]) for k, v in zip(args, args[1:]) if k == "--volume")
-command = args[args.index(next(a for a in args if a.startswith("node:"))) + 1:]
+command = args[args.index(next(a for a in args if "@sha256:" in a)) + 1:]
 if command[:2] == ["npm", "ci"]:
     os.mkdir(vols["/w"] + "/node_modules")
 elif "vitest" in command:
@@ -201,7 +202,7 @@ class Sandbox(unittest.TestCase):
         self.assertEqual((self.src / "test" / "zz-verify.test.ts").read_text(), "the maintainer's own file")
         self.assertEqual([c[c.index("--network") + 1] for c in calls], ["bridge", "none"])  # npm ci, then pass A
         for c in calls:
-            self.assertTrue(any(a.startswith("node:24-bookworm-slim@sha256:") for a in c))
+            self.assertIn(IMAGE, c)
             self.assertEqual(c[c.index("--cap-drop") + 1], "ALL")
             self.assertNotIn("secret", json.dumps(c))
             work = next(v for k, v in zip(c, c[1:]) if k == "--volume" and v.endswith(":/w"))
