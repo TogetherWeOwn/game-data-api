@@ -4,8 +4,8 @@ import type { Offer, StoreAdapter } from "./types";
 
 // Temporary rollout capture (migration 0052): the statements that record one committed reading, run in the
 // same D1 batch as its prices, so a reading is captured exactly when it commits. Offers are split into parts
-// to keep each bound value far below D1's limit. A repeat delivery inserts nothing and, unlike ON CONFLICT,
-// takes no seq, so seq stays gap-free and a lost capture row shows as a gap.
+// to keep each bound value far below D1's limit. A repeat delivery inserts nothing. A build without these statements
+// commits readings that leave no gap in seq; `node scripts/alert-recovery.mjs marks` lists them.
 // The capture stops for good at CAPTURE_ROWS rows, so its writes and storage are bounded however long it stays
 // deployed. A reading's first part needs room under the cap and its other parts need its first, so a reading is
 // kept whole or not at all.
