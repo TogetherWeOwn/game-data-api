@@ -1119,6 +1119,27 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
       ]);
     }
 
+    it("upgrades a public current row whose snapshots are all private by hiding it, not failing", async () => {
+      key = (await createAccount({ plan: "starter" })).key;
+      const started = start();
+      await started.apply({ reader: "bucket", at: 0, final: SALE });
+      await env.DB.prepare(
+        "UPDATE game_price_snapshot SET api_sellable = 0 WHERE store = ? AND product_id = ?",
+      )
+        .bind(store, started.product)
+        .run();
+      const { queries } = env.TEST_MIGRATIONS.find(({ name }) =>
+        name.includes("late_price_readings"),
+      )!;
+      for (const query of queries.filter((q) => /^UPDATE price_current\b/m.test(q)))
+        await env.DB.prepare(query).run();
+      const response = await call(`/v1/prices/${store}/${started.product}?region=us`, {
+        key,
+        origin: `https://${crypto.randomUUID()}.test`,
+      });
+      expect(response.status).toBe(404);
+    });
+
     // Public 24.00 at 0 and 18.00 at 2h with a private 9.99 at 1h between them, all written by the code before
     // 0052, which leaves a public current row with the private low. Stored before the upgrade, the migration
     // dates it again; written during a rollback, the trigger does as the public price is written. Either way

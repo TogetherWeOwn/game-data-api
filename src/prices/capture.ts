@@ -6,8 +6,15 @@ import type { Offer, StoreAdapter } from "./types";
 // same D1 batch as its prices, so a reading is captured exactly when it commits. Offers are split into parts
 // to keep each bound value far below D1's limit. A repeat delivery inserts nothing and, unlike ON CONFLICT,
 // takes no seq, so seq stays gap-free and a lost capture row shows as a gap.
+// The capture stops for good at CAPTURE_ROWS rows, so its writes and storage are bounded however long it stays
+// deployed. A reading's first part needs room under the cap and its other parts need its first, so a reading is
+// kept whole or not at all.
+export const CAPTURE_ROWS = 20_000;
+const ROOM = `(?6 = 0 AND (SELECT COALESCE(MAX(seq), 0) FROM price_input_capture) < ${CAPTURE_ROWS}
+  OR ?6 > 0 AND EXISTS (SELECT 1 FROM price_input_capture
+    WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND fetched_at = ?4 AND body_hash = ?5 AND part = 0))`;
 const CAPTURE_SQL = `INSERT INTO price_input_capture (store, region, check_key, fetched_at, body_hash, part, reading)
-  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM price_input_capture
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${ROOM} AND NOT EXISTS (SELECT 1 FROM price_input_capture
     WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND fetched_at = ?4 AND body_hash = ?5 AND part = ?6)`;
 const PART_OFFERS = 500;
 // A listing reading's page guard and signal match read listing_signal, which the rebuild does not hold. Part 0 of
@@ -17,7 +24,7 @@ const SIGNALS_SQL = `INSERT INTO price_input_capture (store, region, check_key, 
   SELECT ?1, ?2, ?3, ?4, ?5, ?6, json_set(?7, '$.signals', (
     SELECT json_group_array(json_array(s.product_id, s.signal_key, s.read_at, s.signal_since)) FROM listing_signal s
     WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?8))))
-  WHERE NOT EXISTS (SELECT 1 FROM price_input_capture
+  WHERE ${ROOM} AND NOT EXISTS (SELECT 1 FROM price_input_capture
     WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND fetched_at = ?4 AND body_hash = ?5 AND part = ?6)`;
 
 function publicOffer(offer: Offer) {

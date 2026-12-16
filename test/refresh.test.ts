@@ -11,6 +11,7 @@ import {
   sha256Hex,
 } from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
+import { CAPTURE_ROWS } from "../src/prices/capture";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
 import {
@@ -1033,6 +1034,44 @@ describe("applyOffers", () => {
         .first("final_minor"),
     ).toBe(1000);
     expect((await applyOffers(env, steamAdapter, input)).changes).toBe(0);
+  });
+
+  it("captures whole readings until the capture cap, then none, and still applies prices", async () => {
+    const capture = () =>
+      env.DB.prepare("SELECT seq, part FROM price_input_capture WHERE seq >= ? ORDER BY seq")
+        .bind(CAPTURE_ROWS - 1)
+        .all<{
+          seq: number;
+          part: number;
+        }>();
+    await env.DB.prepare(
+      `INSERT INTO price_input_capture (seq, store, region, check_key, fetched_at, body_hash, part, reading)
+       VALUES (?1, 'steam', 'us', 'listing:filler', 0, 'filler', 0, '{}')`,
+    )
+      .bind(CAPTURE_ROWS - 1)
+      .run();
+    const read = (at: number, finalMinor: number) =>
+      applyOffers(env, steamAdapter, {
+        region: "us",
+        checkKey: "listing:capture-cap",
+        offers: Array.from({ length: 501 }, (_, index) => ({
+          productId: String(7_600_000 + index),
+          status: "priced" as const,
+          currency: "USD",
+          initialMinor: 2000,
+          finalMinor,
+          discountPercent: finalMinor === 2000 ? 0 : 50,
+        })),
+        rawResponses: [],
+        bodyHash: `capture-cap-${at}`,
+        fetchedAt: at,
+        unconfirmedIds: [],
+      });
+    await read(t0, 2000);
+    expect((await capture()).results.map(({ part }) => part)).toEqual([0, 0, 1]);
+    const after = await read(t0 + 3_600_000, 1000);
+    expect((await capture()).results.at(-1)?.seq).toBe(CAPTURE_ROWS + 1);
+    expect(after.changedProductIds).toHaveLength(501);
   });
 
   it("keeps a stored sale end when the source does not report one, and clears it on null", async () => {
