@@ -1,9 +1,23 @@
 // One D1 write budget per test-site key, across processes, retries and restarts. The ledger is an append-only JSONL
 // file, written ahead: a run holds every step's budget before its setup, marks a step started before it runs, and
-// replaces a hold with the step's counted rows once known. A run's charge is the sum of its holds and counts, or the
-// database's own observed total when that is larger, or exactly a final observed total. A repeated or late count
-// replaces the earlier one, so nothing is counted twice; a missing count leaves the hold in place.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
+// replaces a hold with the step's counted rows once known. A repeated or late count replaces the earlier one, so
+// nothing is counted twice; a missing count leaves the hold in place.
+// A run's readings of D1's own total are partial (lagging) or final (settled). Its floor is what the ledger proves was
+// written: its largest reading, its counted steps, and the deploy's measured migrations once the deploy succeeded or
+// the proof ran past them.
+// One final at or above the floor confirms the run, which is then charged exactly that final. Until then the run is
+// pending and keeps the larger of its holds and its floor. Finals that disagree, or a final under the floor, put the
+// run in conflict: it keeps that same larger charge, so no reading ever lowers it, and it stays uncertain.
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  fsyncSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  writeSync,
+} from "node:fs";
 
 export function entries(path) {
   if (!existsSync(path)) return [];
@@ -13,11 +27,21 @@ export function entries(path) {
     .map((line) => JSON.parse(line));
 }
 
+// The whole record or nothing: a short or failed write is cut back to the earlier length, and the append throws.
 export function append(path, entry) {
+  const bytes = Buffer.from(JSON.stringify({ ...entry, at: Date.now() }) + "\n");
   const fd = openSync(path, "a");
+  const length = fstatSync(fd).size;
   try {
-    writeSync(fd, JSON.stringify({ ...entry, at: Date.now() }) + "\n");
+    for (let done = 0; done < bytes.length;) {
+      const wrote = writeSync(fd, bytes, done);
+      if (wrote <= 0) throw new Error(`could not append to ${path}`);
+      done += wrote;
+    }
     fsyncSync(fd);
+  } catch (error) {
+    ftruncateSync(fd, length);
+    throw error;
   } finally {
     closeSync(fd);
   }
@@ -31,6 +55,8 @@ export function runs(list) {
         holds: new Map(),
         counts: new Map(),
         started: new Set(),
+        finals: new Set(),
+        deployed: false,
         observed: null,
         open: null,
         closed: null,
@@ -41,18 +67,36 @@ export function runs(list) {
     if (e.t === "open") r.open = e;
     if (e.t === "hold") r.holds.set(e.id, e.rows);
     if (e.t === "start") r.started.add(e.id);
+    if (e.t === "deployed") r.deployed = true;
     if (e.t === "count") r.counts.set(e.id, e.rows);
-    if (e.t === "observed" && !r.observed?.final && (e.final || e.rows >= (r.observed?.rows ?? 0)))
-      r.observed = e;
+    if (e.t === "observed") {
+      if (e.rows >= (r.observed?.rows ?? 0)) r.observed = e; // the largest reading, partial or final
+      if (e.final) r.finals.add(e.rows);
+    }
     if (e.t === "close") r.closed = e;
   }
   for (const r of out.values()) {
-    const steps = [...r.holds].reduce(
-      (n, [id, rows]) => n + (r.counts.has(id) ? r.counts.get(id) : rows),
-      0,
-    );
-    r.charge = r.observed?.final ? r.observed.rows : Math.max(steps, r.observed?.rows ?? 0);
+    const migrated = r.deployed || [...r.started].some((id) => id !== "migrations");
+    let held = 0;
+    let proven = 0;
+    for (const [id, rows] of r.holds) {
+      held += r.counts.has(id) ? r.counts.get(id) : rows;
+      if (r.counts.has(id)) proven += r.counts.get(id);
+      else if (id === "migrations" && migrated) proven += rows;
+    }
+    const [final] = r.finals;
+    r.held = held;
+    r.floor = Math.max(proven, r.observed?.rows ?? 0);
+    r.state =
+      r.finals.size === 0
+        ? "pending"
+        : r.finals.size === 1 && final >= r.floor
+          ? "confirmed"
+          : "conflict";
+    r.charge = r.state === "confirmed" ? final : Math.max(held, r.floor);
     r.unsettled = [...r.holds.keys()].filter((id) => !r.counts.has(id));
+    r.uncertain =
+      r.state === "conflict" || (r.state === "pending" && r.closed?.code === "uncertain");
   }
   return out;
 }

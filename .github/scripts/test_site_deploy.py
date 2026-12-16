@@ -150,7 +150,8 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
             **({"TEST_SITE_ALERT_SHADOW": "on"} if alert_shadow else {}),
             "NEWS_PAID_READ": "on" if paid_news or news_webhook_proof else "off",
             **({"NEWS_WEBHOOKS": "on"} if news_webhook_proof else {}),
-            "SIGNUP_DELIVERY": "response",
+            # Anonymous signup writes D1 without bound. The shadow proof makes its own account as admin.
+            **({} if alert_shadow else {"SIGNUP_DELIVERY": "response"}),
             "METERING_DATASET": "",
         },
         "d1_databases": [{

@@ -44,7 +44,7 @@ on:
         type: boolean
         default: false
       verify_alert_shadow:
-        description: Run the price-alert shadow proof on synthetic Steam, DNS and receiver fakes under its write cap, then delete the site
+        description: Build the pinned candidate here (no PR or preview), run the price-alert shadow proof on synthetic Steam, DNS and receiver fakes within its planned write budget, delete the site, then run the candidate's verifier in a job with no secrets
         type: boolean
         default: false
 
@@ -53,12 +53,59 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: deploy-ts-${{ inputs.key }}
+  # a shadow proof's site key, so a delete of that site waits for the proof
+  group: deploy-ts-${{ inputs.verify_alert_shadow && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
   queue: max
 
 jobs:
+  shadow-build:
+    # The pinned candidate's own build, as Deploy preview runs it, in a job with no environment, secrets or write
+    # token. The deploy job takes only the bytes, and its precheck refuses them unless every byte equals pins.json.
+    name: Build the pinned alert shadow candidate without credentials
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_shadow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read the pinned commit
+        id: pin
+        run: |
+          commit="$(jq -r .commit .github/scripts/alert-shadow/pins.json)"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || { echo '::error::pins.json names no commit'; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build without staging credentials
+        working-directory: candidate
+        run: |
+          npm ci --ignore-scripts
+          bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-bundle-${{ github.run_id }}
+          path: ${{ runner.temp }}/test-site-bundle
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
+    needs: shadow-build
+    # shadow-build is skipped unless the shadow proof is on; a shadow proof deploys only what that job built
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' &&
+      (inputs.verify_alert_shadow && needs.shadow-build.result == 'success' || !inputs.verify_alert_shadow)
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.verify_alert_shadow && 40 || 15 }}
     environment:
@@ -86,14 +133,11 @@ jobs:
           AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
           REQUIREMENTS_PROOF: ${{ inputs.verify_system_requirements }}
           ALERT_SHADOW: ${{ inputs.verify_alert_shadow }}
+          PINNED: ${{ needs.shadow-build.outputs.commit }}
         run: |
           set -euo pipefail
           [[ "$ALERT_SHADOW" != true || "$PRICE_ALERT_PROOF$AGE_RATING_PROOF$PAID_NEWS_PROOF$NEWS_WEBHOOK_PROOF$AVAILABILITY_PROOF$REQUIREMENTS_PROOF" == falsefalsefalsefalsefalsefalse ]] || {
             echo '::error::The alert shadow proof runs alone'
-            exit 1
-          }
-          [[ "$ALERT_SHADOW" != true || -n "$PR" || "$KEY" =~ ^pr[1-9] ]] || {
-            echo '::error::The alert shadow proof needs a PR head'
             exit 1
           }
           [[ "$ALERT_SHADOW" != true || "$SITE_KEY" =~ ^[a-z0-9]{1,38}$ ]] || {
@@ -125,6 +169,16 @@ jobs:
             exit 1
           }
           [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          if [[ "$ALERT_SHADOW" == true ]]; then
+            # shadow-build built the pinned commit in this run: no PR, preview or label takes part
+            [[ -z "$PR" && ! "$KEY" =~ ^pr[0-9] && ( -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$PINNED" ) ]] || {
+              echo "::error::The alert shadow proof builds the pinned commit $PINNED itself: use a row slug, no pull_request, and sha blank or $PINNED"
+              exit 1
+            }
+            echo "sha=$PINNED" >> "$GITHUB_OUTPUT"
+            echo "built=alert-shadow-bundle-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$KEY" =~ ^pr([1-9][0-9]*)$ ]]; then
             [[ -z "$PR" || "$PR" == "${BASH_REMATCH[1]}" ]] || exit 1
             PR="${BASH_REMATCH[1]}"
@@ -167,7 +221,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - name: Build the selected main commit
-        if: steps.source.outputs.artifact == ''
+        if: steps.source.outputs.artifact == '' && steps.source.outputs.built == ''
         run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
       - name: Fetch and validate the PR build artifact
         if: steps.source.outputs.artifact != ''
@@ -177,28 +231,28 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/test-site.zip"
           python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
-      - name: Check out the alert shadow proof's candidate for its verifier
-        if: inputs.verify_alert_shadow
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ steps.source.outputs.sha }}
-          path: candidate
-          persist-credentials: false
+      - name: Fetch and validate the bundle shadow-build made
+        if: steps.source.outputs.built != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ steps.source.outputs.built }}
+        run: |
+          artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -r --arg name "$ARTIFACT_NAME" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+          [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::shadow-build uploaded no $ARTIFACT_NAME artifact"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/test-site.zip"
+          python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
       - name: Check the alert shadow proof's bytes, pins, site and write budget before setup
         id: shadow_precheck
         if: inputs.verify_alert_shadow
         env:
           SITE_SHA: ${{ steps.source.outputs.sha }}
           BUNDLE: ${{ runner.temp }}/test-site-bundle
-          CANDIDATE: ${{ github.workspace }}/candidate
           PRICE_ALERT_PROOF: true
           ALERT_SHADOW: true
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          npm ci --ignore-scripts --prefix candidate
-          node .github/scripts/alert-shadow/run.mjs hosted precheck
+        run: node .github/scripts/alert-shadow/run.mjs hosted precheck
       - name: Apply migrations and deploy the isolated Worker
         id: deploy
         env:
@@ -270,13 +324,20 @@ jobs:
           SITE_URL: ${{ steps.deploy.outputs.url }}
           SITE_SHA: ${{ steps.source.outputs.sha }}
           BUNDLE: ${{ runner.temp }}/test-site-bundle
-          CANDIDATE: ${{ github.workspace }}/candidate
           PRICE_ALERT_PROOF: true
           ALERT_SHADOW: true
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: node .github/scripts/alert-shadow/run.mjs hosted proof
+      - name: Keep the site's readings for the verifier
+        if: inputs.verify_alert_shadow && steps.alert_shadow.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-verifier-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/alert-shadow/verifier-input.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Delete the site after the proof
         if: always() && steps.source.outputs.sha != '' && (inputs.verify_alert_shadow && steps.shadow_precheck.outcome == 'success' || !inputs.verify_alert_shadow && inputs.cleanup_after_smoke)
         env:
@@ -297,6 +358,55 @@ jobs:
         with:
           name: alert-shadow-writes-${{ env.SITE_KEY }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alert-shadow/writes-${{ env.SITE_KEY }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 90
+
+  shadow-verify:
+    # The pinned candidate's verifier, on the readings the deploy job exported, in a job with no environment, secret
+    # or site. Nothing flows back: the deploy job never checks out, installs or runs the candidate. It runs even when
+    # the deploy job failed on late write counts after a passing proof; without readings it fails.
+    name: Verify the alert shadow proof's readings with the pinned candidate
+    needs: [shadow-build, deploy]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_shadow &&
+      needs.shadow-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the readings the deploy job saved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -r --arg name "alert-shadow-verifier-input-$GITHUB_RUN_ID" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+          [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::The deploy job saved no verifier input"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/verifier-input.zip"
+          python3 -I -c 'import sys, zipfile; open(sys.argv[2], "wb").write(zipfile.ZipFile(sys.argv[1]).read("verifier-input.json"))' \
+            "$RUNNER_TEMP/verifier-input.zip" "$RUNNER_TEMP/verifier-input.json"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.shadow-build.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --prefix candidate
+      - name: Run the three verifier passes and check their results
+        run: node .github/scripts/alert-shadow/run.mjs verify "$RUNNER_TEMP/verifier-input.json" "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/alert-shadow-verify"
+      - name: Keep the verifier's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-verifier-${{ github.run_id }}
+          path: ${{ runner.temp }}/alert-shadow-verify
           if-no-files-found: ignore
           retention-days: 90
 

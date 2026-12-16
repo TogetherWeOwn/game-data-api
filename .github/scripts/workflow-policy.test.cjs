@@ -94,6 +94,53 @@ for (const { file, text } of workflows) {
   }
 }
 
+test("test-site.yml runs the pinned alert shadow candidate only in bare jobs, never in the deploy job", () => {
+  const { text } = workflows.find((w) => w.file === "test-site.yml");
+  const { "shadow-build": build, "shadow-verify": verify, deploy } = jobs(text);
+  for (const [name, job] of [
+    ["shadow-build", build],
+    ["shadow-verify", verify],
+  ]) {
+    assert.match(
+      job,
+      /ref: \$\{\{ (?:steps\.pin|needs\.shadow-build)\.outputs\.commit \}\}\n {10}path: candidate\n/,
+    );
+    assert.doesNotMatch(job, /secrets\./, `${name} runs the candidate next to a secret`);
+    assert.doesNotMatch(job, /^ {4}environment:/m, `${name} runs the candidate in an environment`);
+  }
+  assert.doesNotMatch(build, /github\.token/);
+  assert.match(header(build), /^ {4}permissions:\n {6}contents: read\n(?! {6}\S)/m);
+  // shadow-verify's token, read-only, fetches the readings before the candidate is checked out
+  assert.match(
+    header(verify),
+    /^ {4}permissions:\n {6}actions: read\n {6}contents: read\n(?! {6}\S)/m,
+  );
+  const verifySteps = steps(verify);
+  const candidateAt = verifySteps.findIndex((step) => /path: candidate/.test(step));
+  verifySteps.forEach((step, i) => {
+    if (/github\.token/.test(step))
+      assert.ok(i < candidateAt, "the token reaches a step after the candidate");
+  });
+  assert.match(header(verify), /^ {4}needs: \[shadow-build, deploy\]\n/m);
+  assert.match(
+    header(verify),
+    /!cancelled\(\)/,
+    "a deploy job failed on late counts would drop the verifier",
+  );
+  // the deploy job holds the staging environment: it takes the bundle from shadow-build and never touches the candidate
+  assert.match(header(deploy), /^ {4}needs: shadow-build\n/m);
+  const builds = steps(deploy).filter((step) => /test-site-build\.sh/.test(step));
+  assert.equal(builds.length, 1);
+  assert.match(builds[0], /steps\.source\.outputs\.built == ''/);
+  assert.doesNotMatch(deploy, /candidate|CANDIDATE|run\.mjs verify/);
+  for (const step of steps(deploy).filter((step) => /uses: actions\/checkout@/.test(step)))
+    assert.doesNotMatch(
+      step,
+      /ref:|path:/,
+      "the deploy job checks out something other than this workflow's commit",
+    );
+});
+
 test("PR limits can load the contribution triage exemptions", () => {
   parseExemptions(readFileSync(join(__dirname, "..", "TRIAGE_EXEMPTIONS.td"), "utf8"));
 });

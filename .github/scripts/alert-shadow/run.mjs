@@ -1,13 +1,18 @@
 // The price-alert shadow proof on one disposable test site, with synthetic data and fake Steam, DNS and receiver
-// services (test-site-worker.mjs, TEST_SITE_ALERT_SHADOW=on). One proof, two places to run it:
-//   run.mjs local <run dir>               one process: checks, the site in workerd, the proof, rollback, cleanup
-//   run.mjs hosted precheck|proof|finish  the Test site workflow, around its own deploy and delete steps
+// services (test-site-worker.mjs, TEST_SITE_ALERT_SHADOW=on). One proof in two halves that share only a data file:
+//   run.mjs local <run dir>               the site half offline: checks, the site in workerd, the proof, rollback,
+//                                         cleanup; it writes <run dir>/verifier-input.json
+//   run.mjs hosted precheck|proof|finish  the site half in the Test site deploy job, around its deploy and delete steps
+//   run.mjs verify <input> <candidate tree> <out dir>  the candidate half: three verifier passes, no site or secret
 //   run.mjs totals <ledger>               write charges per run and for the key, from the ledger
-//   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (replaces, never adds)
+//   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
 //   run.mjs check <bundle dir> [site url]  compare a bundle's bytes, and a site's commit, with pins.json
 // Before any setup the bundle's actual bytes must equal pins.json, and every earlier charge for the key plus this
-// run's whole plan must fit the cap (writes.mjs). Exit codes: 0 passed, 3 refused before setup, 4 safe stop, 1 a check
-// failed. Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
+// run's whole plan must fit the cap (writes.mjs). The cap limits the plan: hosted D1 counts arrive late, so nothing
+// stops a run at runtime that writes more than it planned. Exit codes: 0 passed, 3 refused before setup, 4 safe stop,
+// 1 a check failed, 5 the total was over the run's holds, unknown or contradictory, 2 an invalid observation.
+// The site half never runs candidate code: the verifier runs the candidate's tests and dependencies, so only `verify`
+// runs it. Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
 import { createHash, createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -21,6 +26,7 @@ import {
   appendFileSync,
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath } from "node:url";
 import { append, charged, entries, runs } from "./writes.mjs";
 
@@ -31,6 +37,9 @@ const [MODE, ARG, ...REST] = process.argv.slice(2);
 const pins = JSON.parse(readFileSync(process.env.PINS ?? `${HERE}/pins.json`, "utf8"));
 const budget = JSON.parse(readFileSync(`${HERE}/budget.json`, "utf8"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+// A row count is a safe nonnegative integer. Text from the environment or the command line must be plain digits.
+const isRows = (n) => Number.isSafeInteger(n) && n >= 0;
+const parseRows = (text) => (/^(0|[1-9][0-9]*)$/.test(text ?? "") ? Number(text) : NaN);
 
 function manifest(dir) {
   // every file the site runs: worker/ and migrations/, by path
@@ -50,6 +59,140 @@ function bytesDiffer(dir) {
     );
 }
 
+// ---- The candidate half: one verifier pass per process in the pinned candidate tree, with ledger.ts, on the
+// readings the site half exported. Nothing here reaches the site, a secret or the ledger.
+function verifier(src, out, name, input) {
+  const cfg = `${src}/vitest.config.ts`;
+  const original = readFileSync(cfg, "utf8");
+  try {
+    writeFileSync(
+      cfg,
+      original.replace(
+        'd1Databases: { UNMIGRATED_DB: "unmigrated" }',
+        'd1Databases: { UNMIGRATED_DB: "unmigrated", CANDIDATE_DB: "candidate" }',
+      ),
+    );
+    cpSync(`${HERE}/ledger.ts`, `${src}/test/zz-ledger.ts`);
+    writeFileSync(
+      `${src}/test/zz-verify.test.ts`,
+      readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", JSON.stringify(input)),
+    );
+    const run = spawnSync(
+      "npx",
+      ["--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"],
+      {
+        cwd: src,
+        env: { ...process.env, NO_COLOR: "1" }, // CI=true makes vitest colour piped output
+        encoding: "utf8",
+        timeout: 600_000,
+        maxBuffer: 1 << 28,
+      },
+    );
+    const text = stripVTControlCharacters(run.stdout + run.stderr);
+    writeFileSync(`${out}/verifier-${name}.log`, text);
+    const verdict = JSON.parse(text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
+    const dump = JSON.parse(text.match(/^DUMP (.*)$/m)?.[1] ?? "null");
+    if (run.status !== 0 || !verdict || !dump)
+      throw new Error(`verifier ${name} exited ${run.status}`);
+    writeFileSync(`${out}/verifier-${name}.dump.json`, JSON.stringify(dump));
+    return { verdict, dump };
+  } finally {
+    writeFileSync(cfg, original);
+    rmSync(`${src}/test/zz-ledger.ts`, { force: true });
+    rmSync(`${src}/test/zz-verify.test.ts`, { force: true });
+  }
+}
+// A: a faulty candidate must be refused. B: a later pass on A's databases keeps refusing and its reference replay
+// raises the site's drops. C: a fresh clean attempt passes with the same drops. Anything else fails.
+function verify(file, src, out) {
+  mkdirSync(out, { recursive: true });
+  const say = (kind, data) => {
+    const line = `${kind} ${JSON.stringify(data)}`;
+    console.log(line);
+    appendFileSync(`${out}/results.jsonl`, line + "\n");
+  };
+  const git = (...args) =>
+    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
+  if (
+    git("rev-parse", "HEAD") !== pins.commit ||
+    git("status", "--porcelain", "--untracked-files=no") !== ""
+  ) {
+    say("REFUSED", { reason: `${src} is not the clean pinned commit ${pins.commit}` });
+    return 3;
+  }
+  let input = null;
+  try {
+    input = JSON.parse(readFileSync(file, "utf8"));
+  } catch {}
+  const exported = (x, fault) =>
+    Number.isSafeInteger(x?.at) &&
+    Array.isArray(x.rules) &&
+    Array.isArray(x.captures) &&
+    typeof x.catalog === "object" &&
+    x.previous === null &&
+    x.fault === fault;
+  if (
+    !(
+      input?.commit === pins.commit &&
+      exported(input.a, "malformed JSON") &&
+      exported(input.b, null) &&
+      exported(input.c, null) &&
+      Array.isArray(input.siteDrops)
+    )
+  ) {
+    say("FAILED", { reason: `no valid verifier input for ${pins.commit} in ${file}` });
+    return 1;
+  }
+  const drops = (v) =>
+    JSON.stringify(
+      v.referenceDrops.map(
+        (d) =>
+          `${d.product_id}:${d.previous_minor}->${d.final_minor}@${new Date(d.observed_at).toISOString()}`,
+      ),
+    );
+  const site = JSON.stringify(input.siteDrops);
+  const verdicts = {};
+  try {
+    const a = verifier(src, out, "a", input.a);
+    verdicts.a = a.verdict;
+    if (
+      !(
+        a.verdict.pass === "failed" &&
+        /malformed JSON/.test(a.verdict.detail) &&
+        a.verdict.gate.allowed === false
+      )
+    )
+      throw new Error("verifier A did not refuse");
+    verdicts.b = verifier(src, out, "b", { ...input.b, previous: a.dump }).verdict;
+    if (
+      !(
+        verdicts.b.pass === "match" &&
+        verdicts.b.gate.allowed === false &&
+        /failed/.test(verdicts.b.gate.reason)
+      )
+    )
+      throw new Error("verifier B did not keep refusing");
+    say("DROPS", { site: input.siteDrops, verifierB: JSON.parse(drops(verdicts.b)) });
+    if (!(input.siteDrops.length === 2 && drops(verdicts.b) === site))
+      throw new Error("the reference replay did not raise the site's drops");
+    verdicts.c = verifier(src, out, "c", input.c).verdict;
+    if (
+      !(
+        verdicts.c.pass === "match" &&
+        verdicts.c.gate.allowed === true &&
+        drops(verdicts.c) === site
+      )
+    )
+      throw new Error("a fresh clean attempt did not pass");
+  } catch (error) {
+    say("FAILED", { error: String(error).slice(0, 300), verdicts });
+    return 1;
+  }
+  say("VERIFIED", verdicts);
+  return 0;
+}
+if (MODE === "verify") process.exit(verify(ARG, REST[0], REST[1]));
+
 if (MODE === "totals" || MODE === "check") {
   if (MODE === "totals") {
     const all = runs(entries(ARG));
@@ -57,7 +200,11 @@ if (MODE === "totals" || MODE === "check") {
       console.log(
         JSON.stringify({
           run,
+          state: r.state,
           charge: r.charge,
+          held: r.held,
+          floor: r.floor,
+          finals: [...r.finals],
           closed: r.closed?.code ?? null,
           unsettled: r.unsettled,
           observed: r.observed ?? null,
@@ -72,24 +219,28 @@ if (MODE === "totals" || MODE === "check") {
       `${ARG}/worker/test-site-worker.mjs`,
     ); // as test-site-deploy.sh does
     const differ = bytesDiffer(ARG);
-    const health = REST[0]
-      ? await (
-          await fetch(`${REST[0]}/v1/health`, {
-            headers: { "User-Agent": "game-data-api-test-site-smoke/1.0" },
-          })
-        ).json()
-      : null;
+    // with a site, its health check must answer 200 with the pinned commit
+    let health = null;
+    if (REST[0]) {
+      const response = await fetch(`${REST[0]}/v1/health`, {
+        headers: { "User-Agent": "game-data-api-test-site-smoke/1.0" },
+      }).catch(() => null);
+      const json = await response?.json().catch(() => null);
+      health = { status: response?.status ?? null, commit: json?.commit ?? null };
+    }
+    const healthy = !health || (health.status === 200 && health.commit === pins.commit);
     console.log(
       JSON.stringify({
         bytesMatch: differ.length === 0,
         differ,
         ...(health && {
+          healthStatus: health.status,
           healthCommit: health.commit,
           commitMatches: health.commit === pins.commit,
         }),
       }),
     );
-    process.exit(differ.length || (health && health.commit !== pins.commit) ? 1 : 0);
+    process.exit(differ.length || !healthy ? 1 : 0);
   }
   process.exit(0);
 }
@@ -132,34 +283,57 @@ if (!process.env.ALERT_SHADOW_LOCKED) {
   process.exit(held.status ?? 1);
 }
 if (MODE === "observe") {
-  append(LEDGER, {
-    t: "observed",
-    run: REST[0],
-    rows: Number(REST[1]),
-    final: REST[2] === "final",
-    by: "observe",
-  });
+  const rows = parseRows(REST[1]);
+  const run = runs(entries(LEDGER)).get(REST[0]);
+  const final = REST[2] === "final";
+  const refuse = (reason) => {
+    say("REFUSED", { reason });
+    process.exit(2);
+  };
+  if (!run?.open || !isRows(rows) || ![undefined, "final"].includes(REST[2]) || REST.length > 3)
+    refuse(
+      `invalid observation ${JSON.stringify(REST)}: needs a run in the ledger, plain digits and optionally final`,
+    );
+  if (final && rows < run.floor)
+    refuse(
+      `final ${rows} for ${REST[0]} is under the ${run.floor} rows the ledger already proves (largest reading, counted steps, migrations once deployed)`,
+    );
+  append(LEDGER, { t: "observed", run: REST[0], rows, final, by: "observe" });
+  const r = runs(entries(LEDGER)).get(REST[0]);
   console.log(
     JSON.stringify({
       run: REST[0],
-      charge: runs(entries(LEDGER)).get(REST[0])?.charge,
+      state: r.state,
+      charge: r.charge,
+      held: r.held,
+      floor: r.floor,
       total: charged(entries(LEDGER)),
     }),
   );
-  process.exit(0);
+  process.exit(r.state === "conflict" || r.charge > r.held ? 5 : 0);
 }
 
 const RUN_ID = HOSTED
   ? `gh-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`
   : `${basename(RUN)}-${process.pid}-${Date.now()}`;
-const CAP = Number(process.env.CAP ?? budget.cap);
+const CAP = process.env.CAP === undefined ? budget.cap : parseRows(process.env.CAP);
 for (const step of Object.keys(budget.steps)) {
   const override = process.env[`BUDGET_${step.replaceAll("-", "_")}`];
-  if (override !== undefined) budget.steps[step].rows = Number(override);
+  if (override !== undefined) budget.steps[step].rows = parseRows(override);
+}
+const badBudget = [
+  ...(isRows(CAP) && CAP > 0 ? [] : [`cap ${process.env.CAP ?? budget.cap}`]),
+  ...Object.entries(budget.steps)
+    .filter(([, b]) => !isRows(b.rows) || !isRows(b.tries) || b.tries < 1)
+    .map(([id]) => `${id} ${process.env[`BUDGET_${id.replaceAll("-", "_")}`] ?? "budget.json"}`),
+];
+if (badBudget.length) {
+  say("REFUSED", { reason: `invalid row budget: ${badBudget.join(", ")}`, stateCreated: false });
+  process.exit(3);
 }
 const BUILD = process.env.BUILD;
+const NM = process.env.NODE_MODULES ?? `${CHECKOUT}/node_modules`; // this checkout's own dependencies, never the candidate's
 const BUNDLE = HOSTED ? process.env.BUNDLE : `${BUILD}/bundle`;
-const SRC = HOSTED ? process.env.CANDIDATE : `${BUILD}/src`; // the verifier's tree: the candidate at the pinned commit
 const SITE_DIR = HOSTED ? BUNDLE : `${RUN}/site`;
 const STATE = `${RUN}/state`;
 const SEED = HOSTED ? process.env.TEST_SITE_SIGNING_SEED : "synthetic-seed-not-a-secret";
@@ -198,7 +372,12 @@ if (HOSTED) {
         [".github/scripts/test-site-deploy.sh", KEY, process.env.SITE_SHA, BUNDLE],
         {
           cwd: CHECKOUT,
-          env: { ...process.env, GITHUB_OUTPUT: out },
+          env: {
+            ...process.env,
+            PRICE_ALERT_PROOF: "true",
+            ALERT_SHADOW: "true",
+            GITHUB_OUTPUT: out,
+          },
           stdio: ["ignore", "inherit", "inherit"],
         },
       );
@@ -206,7 +385,6 @@ if (HOSTED) {
     },
   });
 } else {
-  const NM = process.env.NODE_MODULES ?? `${CHECKOUT}/node_modules`;
   const { Miniflare, convertV4MiniflareOptions } = await import(
     `${NM}/miniflare/dist/src/index.js`
   );
@@ -383,49 +561,10 @@ async function step(name, fn) {
   return out;
 }
 
-// ---- The verifier: one pass per process, in the candidate tree, with ledger.ts. No secrets reach it. ----
-function verifier(name, input) {
-  const cfg = `${SRC}/vitest.config.ts`;
-  const original = readFileSync(cfg, "utf8");
-  try {
-    writeFileSync(
-      cfg,
-      original.replace(
-        'd1Databases: { UNMIGRATED_DB: "unmigrated" }',
-        'd1Databases: { UNMIGRATED_DB: "unmigrated", CANDIDATE_DB: "candidate" }',
-      ),
-    );
-    cpSync(`${HERE}/ledger.ts`, `${SRC}/test/zz-ledger.ts`);
-    writeFileSync(
-      `${SRC}/test/zz-verify.test.ts`,
-      readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", JSON.stringify(input)),
-    );
-    const secret = ["CLOUDFLARE_API_TOKEN", "TEST_SITE_SIGNING_SEED", "GH_TOKEN", "GITHUB_TOKEN"];
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) => !secret.includes(k)),
-    );
-    const run = spawnSync(
-      "npx",
-      ["--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"],
-      { cwd: SRC, env, encoding: "utf8", timeout: 600_000, maxBuffer: 1 << 28 },
-    );
-    const out = run.stdout + run.stderr;
-    writeFileSync(`${RUN}/verifier-${name}.log`, out);
-    const verdict = JSON.parse(out.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
-    const dump = JSON.parse(out.match(/^DUMP (.*)$/m)?.[1] ?? "null");
-    check(run.status === 0 && verdict && dump, `verifier ${name} exited ${run.status}`);
-    writeFileSync(`${RUN}/verifier-${name}.dump.json`, JSON.stringify(dump));
-    return { verdict, dump };
-  } finally {
-    writeFileSync(cfg, original);
-    rmSync(`${SRC}/test/zz-ledger.ts`, { force: true });
-    rmSync(`${SRC}/test/zz-verify.test.ts`, { force: true });
-  }
-}
 const RULES = `SELECT a.game_id, a.store, a.region, a.currency, a.drop_percent, a.target_minor, a.created_at, a.verified_at
   FROM price_alerts a JOIN api_keys k ON k.id = a.key_id JOIN accounts account ON account.id = k.account_id
   WHERE a.verified_at IS NOT NULL AND k.status = 'active' AND account.status = 'active' AND account.plan IN ('starter', 'pro', 'business')`;
-async function exportSite(at, previous, fault) {
+async function exportSite(fault) {
   // read only: rule fields, captures and public catalog; no key, secret or endpoint
   const catalog = Object.fromEntries(
     await Promise.all(
@@ -436,11 +575,11 @@ async function exportSite(at, previous, fault) {
     ),
   );
   return {
-    at,
+    at: Date.now(),
     rules: await read(RULES),
     captures: await read("SELECT * FROM price_input_capture ORDER BY seq"),
     catalog,
-    previous,
+    previous: null, // verify passes verifier A's databases to B
     fault,
   };
 }
@@ -486,6 +625,9 @@ async function snapshot() {
 const ATTEMPT = Number(process.env.GITHUB_RUN_ATTEMPT);
 function unboundKey() {
   if (!(Number.isInteger(ATTEMPT) && ATTEMPT >= 1)) return `no run attempt number`;
+  // D1's totals lag, so no attempt's final total is certain: a rerun would add to writes nobody can bound
+  if (ATTEMPT !== 1)
+    return `attempt ${ATTEMPT} would reuse key ${KEY} after an earlier attempt; dispatch the workflow again for a new key`;
   if (
     !/^[1-9][0-9]*$/.test(process.env.GITHUB_RUN_ID ?? "") ||
     !KEY.endsWith(`r${process.env.GITHUB_RUN_ID}`)
@@ -551,8 +693,6 @@ async function precheck() {
   const commit = HOSTED
     ? process.env.SITE_SHA
     : JSON.parse(readFileSync(`${BUILD}/build.json`, "utf8")).commit;
-  const git = (...args) =>
-    spawnSync("git", ["-C", SRC, ...args], { encoding: "utf8" }).stdout?.trim();
   const env = HOSTED
     ? process.env
     : { ...process.env, PRICE_ALERT_PROOF: "true", ALERT_SHADOW: "true" };
@@ -578,14 +718,12 @@ async function precheck() {
   const pinned = {
     bytes: differ.length === 0,
     commit: commit === pins.commit,
-    verifierTree:
-      git("rev-parse", "HEAD") === pins.commit &&
-      git("status", "--porcelain", "--untracked-files=no") === "",
     proofSwitch: config.vars.TEST_SITE_PRICE_ALERT_PROOF === "on",
     shadowSwitch: config.vars.TEST_SITE_ALERT_SHADOW === "on",
     noCrons: config.triggers.crons.length === 0,
     alertConsumer: consumers.alerts?.dead_letter_queue?.endsWith("-altdlq") === true,
     refreshNoRetry: consumers.refresh?.max_retries === 0,
+    signupClosed: config.vars.SIGNUP_DELIVERY === undefined,
   };
   const { measure } = await import(`${CHECKOUT}/scripts/ci-d1-row-budget.mjs`);
   budget.steps.migrations = {
@@ -593,7 +731,7 @@ async function precheck() {
     tries: 1,
   };
   const plan = Object.values(budget.steps).reduce((n, b) => n + b.rows * b.tries, 0);
-  const prior = HOSTED ? (ATTEMPT - 1) * plan : charged(ledger(), RUN_ID);
+  const prior = HOSTED ? 0 : charged(ledger(), RUN_ID);
   say("PRECHECK", {
     run: RUN_ID,
     key: KEY,
@@ -617,7 +755,18 @@ async function precheck() {
     });
     return 3;
   }
-  if (prior + plan > CAP) {
+  const uncertain = [...runs(ledger())]
+    .filter(([, r]) => r.uncertain)
+    .map(([run, r]) => `${run} (${r.state})`);
+  if (uncertain.length) {
+    say("REFUSED", {
+      reason: `key ${KEY} has runs without a known total: ${uncertain.join(", ")}; a pending run needs one final total, a conflicting one needs review`,
+      stateCreated: existsSync(STATE),
+      charged: 0,
+    });
+    return 3;
+  }
+  if (!isRows(prior + plan) || prior + plan > CAP) {
     say("REFUSED", {
       reason: `key ${KEY} has ${prior} charged; this run's plan ${plan} would reach ${prior + plan} of ${CAP}`,
       stateCreated: existsSync(STATE),
@@ -667,16 +816,39 @@ async function analyticsFor(db, since) {
         },
       }),
     });
-    return (await response.json()).data.viewer.accounts[0].d1AnalyticsAdaptiveGroups.reduce(
-      (n, g) => n + g.sum.rowsWritten,
-      0,
-    );
+    // a total only from a whole answer: no errors, one account, every group a row count, a safe sum
+    if (!response.ok) return null;
+    const body = await response.json();
+    const accounts = body?.data?.viewer?.accounts;
+    if ((body.errors ?? []).length !== 0 || !Array.isArray(accounts) || accounts.length !== 1)
+      return null;
+    const groups = accounts[0]?.d1AnalyticsAdaptiveGroups;
+    if (!Array.isArray(groups) || groups.length >= 10000) return null; // at the query's limit: possibly partial
+    let total = 0;
+    for (const g of groups) {
+      if (!isRows(g?.sum?.rowsWritten)) return null;
+      total += g.sum.rowsWritten;
+    }
+    return isRows(total) ? total : null;
   } catch {
     return null;
   }
 }
 
-// The proof: setup, readings through the real queue, delivery, three verifier processes and a Worker restart.
+// Anonymous signup writes D1 without bound, so the site must refuse it. The precheck refused an open config; the
+// live page must agree at setup and after the restart. A GET writes nothing.
+async function signupClosed(when) {
+  const page = await api("GET", "/signup");
+  check(
+    page.status === 200 &&
+      page.text.includes("Self-serve signup is not open") &&
+      !page.text.includes('action="/signup"'),
+    `signup is open on the site ${when}: ${page.status}`,
+  );
+}
+
+// The proof: setup, readings through the real queue, delivery and a Worker restart, then the site's state exported for
+// the three verifier passes, which `verify` runs elsewhere.
 async function proof() {
   check(mine()?.open && !mine().closed, `no open run ${RUN_ID} in the ledger`);
   if (!HOSTED) {
@@ -695,7 +867,7 @@ async function proof() {
           .run(),
       );
       const { readD1Migrations } = await import(
-        `${SRC}/node_modules/@cloudflare/vitest-plugin/dist/pool/index.mjs`
+        `${NM}/@cloudflare/vitest-plugin/dist/pool/index.mjs`
       );
       for (const { name, queries } of await readD1Migrations(`${SITE_DIR}/migrations`))
         add(
@@ -717,6 +889,7 @@ async function proof() {
     append(LEDGER, { t: "db", run: RUN_ID, id: db });
   }
   await step("shadow-setup", async () => {
+    await signupClosed("at setup");
     await shadow("setup", {});
     const migrations = Object.keys(pins.bundle)
       .filter((f) => f.startsWith("migrations/"))
@@ -742,54 +915,55 @@ async function proof() {
   writeFileSync(`${RUN}/tables-after-setup.json`, JSON.stringify(await snapshot()));
 
   const ctx = {};
-  await step("seed", async (attempt) => {
-    // the first challenge read is wrong, so verification is retried once
-    if (attempt === 1) {
-      const now = Date.now();
-      ctx.game = "00000000-0000-4000-8000-00000000a137";
-      await sql(
-        [
-          "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?, 'shadow-proof-game', 'Shadow proof game', 'shadow proof game', 'steam')",
-          ctx.game,
-        ],
-        [
-          "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
-          APP,
-          ctx.game,
-        ],
-        [
-          "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, 6, 6, ?)",
-          now,
-          now,
-          now,
-        ],
-      );
-      const account = await api("POST", "/v1/admin/accounts", ADMIN, {
-        name: "Shadow proof",
-        plan: "starter",
-      });
-      check(
-        account.status === 201,
-        `admin account: ${account.status} ${account.text.slice(0, 200)}`,
-      );
-      ctx.key = account.json.key.secret;
-      await shadow("state", { hook: HOOK, price: 2000 });
-      const alert = await api("POST", "/v1/price-alerts", ctx.key, {
-        endpoint: `https://${HOOK}/price-drop`,
-        gameId: ctx.game,
-        store: "steam",
-        region: "us",
-        currency: "USD",
-        dropPercent: 5,
-      });
-      check(alert.status === 201, `alert: ${alert.status} ${alert.text.slice(0, 200)}`);
-      ctx.alert = alert.json.data.id;
-      ctx.secret = alert.json.signingSecret;
-      await shadow("state", { challenge: alert.json.challenge, wrongChallengeOnce: 1 });
-    }
-    const verified = await api("POST", `/v1/price-alerts/${ctx.alert}/verify`, ctx.key);
-    if (verified.status !== 200) throw new Error(`verify returned ${verified.status}`);
-    return { alert: ctx.alert, verifiedOnAttempt: attempt };
+  await step("seed", async () => {
+    const now = Date.now();
+    ctx.game = "00000000-0000-4000-8000-00000000a137";
+    await sql(
+      [
+        "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?, 'shadow-proof-game', 'Shadow proof game', 'shadow proof game', 'steam')",
+        ctx.game,
+      ],
+      [
+        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+        APP,
+        ctx.game,
+      ],
+      [
+        "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, 6, 6, ?)",
+        now,
+        now,
+        now,
+      ],
+    );
+    const account = await api("POST", "/v1/admin/accounts", ADMIN, {
+      name: "Shadow proof",
+      plan: "starter",
+    });
+    check(account.status === 201, `admin account: ${account.status} ${account.text.slice(0, 200)}`);
+    ctx.key = account.json.key.secret;
+    await shadow("state", { hook: HOOK, price: 2000 });
+    const alert = await api("POST", "/v1/price-alerts", ctx.key, {
+      endpoint: `https://${HOOK}/price-drop`,
+      gameId: ctx.game,
+      store: "steam",
+      region: "us",
+      currency: "USD",
+      dropPercent: 5,
+    });
+    check(alert.status === 201, `alert: ${alert.status} ${alert.text.slice(0, 200)}`);
+    ctx.alert = alert.json.data.id;
+    ctx.secret = alert.json.signingSecret;
+    await shadow("state", { challenge: alert.json.challenge, wrongChallengeOnce: 1 });
+    // the receiver echoes a wrong challenge once: that must be refused, then the right one accepted
+    const verify = () => api("POST", `/v1/price-alerts/${ctx.alert}/verify`, ctx.key);
+    const wrong = await verify();
+    check(
+      wrong.status === 422 && wrong.json?.error?.code === "price_alert_verification_failed",
+      `a wrong challenge echo was not refused: ${wrong.status} ${wrong.text.slice(0, 200)}`,
+    );
+    const verified = await verify();
+    check(verified.status === 200, `verify: ${verified.status} ${verified.text.slice(0, 200)}`);
+    return { alert: ctx.alert, wrongEcho: wrong.status, rightEcho: verified.status };
   });
 
   const refresh = async () => (await shadow("refresh", { productId: APP })).sent;
@@ -800,7 +974,19 @@ async function proof() {
         APP,
       )
     )[0]?.final_minor === minor;
-  const delivered = (n) => async () => (await posts()).filter((p) => p.status === 204).length >= n;
+  // A delivery is confirmed by both ends: the receiver's signed 204 for an event, and that event's row committed as
+  // delivered. The receiver logs the 204 before the sender records it, so either can be seen first.
+  const confirmed = (n) => async () => {
+    const oks = (await posts()).filter((p) => p.status === 204 && signed(p, ctx.secret));
+    const rows = await read(
+      "SELECT id, state, attempts, last_http_status FROM price_alert_deliveries WHERE state = 'delivered' ORDER BY sequence",
+    );
+    const both = rows.flatMap((row) => {
+      const post = oks.find((p) => p.headers["x-gda-event-id"] === row.id);
+      return post ? [{ post, row }] : [];
+    });
+    return both.length >= n && both;
+  };
   await step("reading-baseline", async () => {
     await refresh();
     await until("price 2000", priceIs(2000));
@@ -810,23 +996,21 @@ async function proof() {
     // the receiver fails the first delivery with 503; the Worker's own retry delivers it
     await shadow("state", { price: 1200, failNextPost: 1 });
     const at = await refresh();
-    await until("signed delivery after one 503", delivered(1), 150);
+    const [{ post: ok, row }] = await until(
+      "signed delivery after one 503, committed as delivered",
+      confirmed(1),
+      150,
+    );
     const all = await posts();
-    const ok = all.find((p) => p.status === 204);
     const event = JSON.parse(ok.body);
-    const row = (
-      await read("SELECT state, attempts, last_http_status FROM price_alert_deliveries")
-    )[0];
     const timing = {
       secondsFromReading: (ok.at - at) / 1000,
       timestampSkew: Number(ok.headers["x-gda-timestamp"]) - Math.floor(ok.at / 1000),
     };
     check(
-      signed(ok, ctx.secret) &&
-        event.productId === APP &&
+      event.productId === APP &&
         event.previousMinor === 2000 &&
         event.finalMinor === 1200 &&
-        row.state === "delivered" &&
         row.attempts === 2,
       `delivery: ${JSON.stringify({ event, row })}`,
     );
@@ -847,15 +1031,11 @@ async function proof() {
     };
   });
 
-  const a = await step("verify-a", async () => ({
-    verdict: verifier("a", await exportSite(Date.now(), null, "malformed JSON")).verdict,
-  }));
-  check(
-    a.verdict.pass === "failed" &&
-      /malformed JSON/.test(a.verdict.detail) &&
-      a.verdict.gate.allowed === false,
-    "verifier A did not refuse",
-  );
+  const input = { commit: pins.commit };
+  await step("verify-a", async () => {
+    input.a = await exportSite("malformed JSON");
+    return { captures: input.a.captures.length };
+  });
 
   await step("restart-drop", async () => {
     // the Worker restarts on the same database; the next drop delivers once
@@ -867,6 +1047,7 @@ async function proof() {
       )[0];
     const before = await kept();
     await site.restart();
+    await signupClosed("after the restart");
     const afterRestart = await kept();
     check(
       JSON.stringify(before) === JSON.stringify(afterRestart) && before.deliveries === 1,
@@ -875,15 +1056,18 @@ async function proof() {
     const health = await api("GET", "/v1/health");
     await shadow("state", { price: 1100 });
     const at = await refresh();
-    await until("second delivery after restart", delivered(2), 90);
-    const oks = (await posts()).filter((p) => p.status === 204);
+    const both = await until(
+      "second delivery after restart, committed as delivered",
+      confirmed(2),
+      90,
+    );
+    const oks = both.map((b) => b.post);
     const ids = oks.map((p) => p.headers["x-gda-event-id"]);
     const usage = (await read("SELECT COALESCE(SUM(count), 0) AS n FROM price_alert_usage"))[0].n;
     const second = JSON.parse(oks[1].body);
     check(
       health.status === 200 &&
         new Set(ids).size === 2 &&
-        oks.every((p) => signed(p, ctx.secret)) &&
         second.previousMinor === 1200 &&
         second.finalMinor === 1100 &&
         usage === 2,
@@ -899,47 +1083,22 @@ async function proof() {
     };
   });
 
-  const b = await step("verify-b", async () => ({
-    verdict: verifier(
-      "b",
-      await exportSite(
-        Date.now(),
-        JSON.parse(readFileSync(`${RUN}/verifier-a.dump.json`, "utf8")),
-        null,
-      ),
-    ).verdict,
-  }));
-  check(
-    b.verdict.pass === "match" &&
-      b.verdict.gate.allowed === false &&
-      /failed/.test(b.verdict.gate.reason),
-    "verifier B did not keep refusing",
-  );
-  const siteDrops = (
+  await step("verify-b", async () => {
+    input.b = await exportSite(null);
+    return { captures: input.b.captures.length };
+  });
+  await step("verify-fresh", async () => {
+    input.c = await exportSite(null);
+    return { captures: input.c.captures.length };
+  });
+  input.siteDrops = (
     await read("SELECT payload FROM price_alert_deliveries ORDER BY observed_at")
   ).map((r) => {
     const e = JSON.parse(r.payload);
     return `${e.productId}:${e.previousMinor}->${e.finalMinor}@${e.observedAt}`;
   });
-  const replayDrops = (v) =>
-    v.referenceDrops.map(
-      (d) =>
-        `${d.product_id}:${d.previous_minor}->${d.final_minor}@${new Date(d.observed_at).toISOString()}`,
-    );
-  say("DROPS", { site: siteDrops, verifierB: replayDrops(b.verdict) });
-  check(
-    siteDrops.length === 2 && JSON.stringify(replayDrops(b.verdict)) === JSON.stringify(siteDrops),
-    "the reference replay did not raise the site's drops",
-  );
-  const c = await step("verify-fresh", async () => ({
-    verdict: verifier("c", await exportSite(Date.now(), null, null)).verdict,
-  }));
-  check(
-    c.verdict.pass === "match" &&
-      c.verdict.gate.allowed === true &&
-      JSON.stringify(replayDrops(c.verdict)) === JSON.stringify(siteDrops),
-    "a fresh clean attempt did not pass",
-  );
+  say("DROPS", { site: input.siteDrops });
+  writeFileSync(`${RUN}/verifier-input.json`, JSON.stringify(input));
 }
 
 // Rollback and cleanup always run once anything was set up, from the holds the plan placed before setup.
@@ -981,18 +1140,42 @@ async function rollbackAndCleanup() {
 async function finish(code) {
   // unstarted holds are released; started ones without a count stay at their budget
   const r = mine();
-  if (!r?.open || r.closed) return;
+  if (!r?.open || r.closed) return 0;
   const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
+  // a deploy step that succeeded applied every migration, even when the proof never started
+  if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
   for (const id of r.holds.keys())
     if ((!deployed || !r.started.has(id)) && !r.counts.has(id))
       append(LEDGER, { t: "count", run: RUN_ID, id, rows: 0, released: true });
-  if (COUNTS === "delayed")
-    append(LEDGER, { t: "observed", run: RUN_ID, rows: site.counted, final: true });
+  // the run's final total: exact when counted per step, D1's own (lagging) total when hosted, unknown when missing
+  let total = null;
+  if (COUNTS === "immediate") total = [...mine().counts.values()].reduce((n, rows) => n + rows, 0);
+  if (COUNTS === "delayed") {
+    total = site.counted;
+    append(LEDGER, { t: "observed", run: RUN_ID, rows: total, final: true });
+  }
   if (COUNTS === "analytics") {
-    const total = await analytics();
+    total = await analytics();
     if (total !== null) append(LEDGER, { t: "observed", run: RUN_ID, rows: total });
   }
-  append(LEDGER, { t: "close", run: RUN_ID, code });
+  const held = deployed ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0) : 0;
+  // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
+  const proofRan = [...r.started].some((id) => id !== "migrations");
+  const verdict =
+    total === null ? (proofRan && deployed ? "uncertain" : null) : total > held ? "overrun" : null;
+  append(LEDGER, { t: "close", run: RUN_ID, code: verdict ?? code });
+  const reading =
+    total === null
+      ? "unknown"
+      : total > held
+        ? "over"
+        : total === held
+          ? "boundary"
+          : total === 0
+            ? "zero"
+            : "under";
+  say("FINISH", { closed: verdict ?? code, reading, total, held, charge: mine().charge });
+  return verdict ? 5 : 0;
 }
 
 // ================================ main ================================
@@ -1024,8 +1207,11 @@ try {
     }
   }
   if (PHASE === "local" && !site.up()) rmSync(STATE, { recursive: true, force: true });
-  if (PHASE === "local" && mine()?.open) await finish(code);
-  if (PHASE === "finish") await finish(process.env.PROOF_OUTCOME ?? "unknown");
+  if (PHASE === "local" && mine()?.open) {
+    const finished = await finish(code);
+    code ||= finished;
+  }
+  if (PHASE === "finish") code = await finish(process.env.PROOF_OUTCOME ?? "unknown");
 } catch (error) {
   code = 1;
   say("FAILED", { error: String(error?.stack ?? error).slice(0, 600) });
@@ -1051,12 +1237,6 @@ say("END", {
   byStep,
   refused: site.refused ?? [],
   escaped: [...new Set(site.escaped)],
-  leftovers: {
-    state: existsSync(STATE),
-    verifierFiles:
-      SRC && existsSync(`${SRC}/test`)
-        ? ["zz-ledger.ts", "zz-verify.test.ts"].filter((f) => existsSync(`${SRC}/test/${f}`))
-        : [],
-  },
+  leftovers: { state: existsSync(STATE) },
 });
 process.exit(code);
