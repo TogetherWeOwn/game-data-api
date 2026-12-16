@@ -166,5 +166,22 @@ class P(unittest.TestCase):
         rc, out = run(cf, "--apply", "--only", "ts-game-data-api-pr1", prs={1: "closed"})
         self.assertEqual(rc, 0); self.assertNotIn("workers/domains/d9", cf.deleted)
 
+class Token(unittest.TestCase):
+    def sent(self, api):
+        seen = []
+        def http(method, url, token, *a, **k):
+            seen.append((url, token))
+            return 200, {"success": True, "result": [], "result_info": {"total_pages": 1}}
+        with patch.object(S, "CF", api):
+            S.Cloudflare("real-token", "acct", http=http).get_all("workers/scripts")
+        return seen
+
+    def test_a_simulated_api_never_receives_the_real_token(self):
+        [(url, token)] = self.sent("http://127.0.0.1:9/client/v4")
+        self.assertTrue(url.startswith("http://127.0.0.1:9/client/v4/accounts/acct/"))
+        self.assertNotEqual(token, "real-token")
+        [(url, token)] = self.sent(S.CF_CANONICAL)
+        self.assertEqual(token, "real-token")
+
 if __name__ == "__main__":
     unittest.main()

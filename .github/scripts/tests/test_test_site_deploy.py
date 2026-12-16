@@ -130,3 +130,19 @@ class ProvisionTests(unittest.TestCase):
                     "ts-game-data-api-pr42-refresh", "ts-game-data-api-pr42-alerts", "ts-game-data-api-pr42-altdlq",
                 ])
                 self.assertEqual(consumers[1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")
+
+    def test_alert_shadow_needs_the_price_alert_proof_and_only_closes_signup(self):
+        resources = {"db": "private-db", "kv": "private-kv"}
+        bundle = Path("/tmp/bundle")
+        for flags in ({}, {"PRICE_ALERT_PROOF": "true"}, {"NEWS_WEBHOOK_PROOF": "true"}):
+            with self.subTest(flags=flags):
+                with patch.dict(os.environ, flags, clear=True):
+                    before = worker_config("pr42", "a" * 40, bundle, resources)
+                with patch.dict(os.environ, {**flags, "ALERT_SHADOW": "true"}, clear=True):
+                    after = worker_config("pr42", "a" * 40, bundle, resources)
+                shadow = "PRICE_ALERT_PROOF" in flags
+                self.assertEqual(after["vars"].pop("TEST_SITE_ALERT_SHADOW", None), "on" if shadow else None)
+                self.assertEqual(before["vars"]["SIGNUP_DELIVERY"], "response")
+                if shadow:
+                    before["vars"].pop("SIGNUP_DELIVERY")
+                self.assertEqual(after, before)

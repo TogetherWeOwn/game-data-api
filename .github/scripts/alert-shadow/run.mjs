@@ -1,0 +1,1374 @@
+// The price-alert shadow proof on one disposable test site, with synthetic data and fake Steam, DNS and receiver
+// services (test-site-worker.mjs, TEST_SITE_ALERT_SHADOW=on). One proof in two halves that share only a data file:
+//   run.mjs local <run dir>               the site half offline: checks, the site in workerd, the proof, rollback,
+//                                         cleanup; it writes <run dir>/verifier-input.json
+//   run.mjs hosted precheck|proof|finish  the site half in the Test site deploy job, around its deploy and delete steps
+//   run.mjs build <candidate tree> <bundle dir>       the candidate's own build, in a container, no site or secret
+//   run.mjs verify <input> <candidate tree> <out dir>  the candidate half: three verifier passes, no site or secret
+//   run.mjs totals <ledger>               write charges per run and for the key, from the ledger
+//   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
+//   run.mjs check <bundle dir> [site url]  compare a bundle's bytes, and a site's commit, with pins.json
+// Before any setup the bundle's actual bytes must equal pins.json, and every earlier charge for the key plus this
+// run's whole plan must fit the cap (writes.mjs). The cap limits the plan: hosted D1 counts arrive late, so nothing
+// stops a run at runtime that writes more than it planned. Exit codes: 0 passed, 3 refused before setup, 4 safe stop,
+// 1 a check failed, 5 the total was over the run's holds, unknown or contradictory, 2 an invalid observation.
+// The site half never runs candidate code. Only `build` and `verify` run it, and only in a pinned container.
+// Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
+import { createHash, createHmac } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  appendFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { fileURLToPath } from "node:url";
+import { append, charged, entries, runs } from "./writes.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CF_CANONICAL = "https://api.cloudflare.com/client/v4";
+const CF_API = process.env.TEST_SITE_CLOUDFLARE_API ?? CF_CANONICAL;
+// a simulated Cloudflare API gets a fixed test token, as test_site_sweep.py's client does: a real one goes only to Cloudflare
+const CF_TOKEN =
+  CF_API === CF_CANONICAL ? process.env.CLOUDFLARE_API_TOKEN : "test-only-not-a-cloudflare-token";
+const CHECKOUT = resolve(HERE, "../../..");
+const [MODE, ARG, ...REST] = process.argv.slice(2);
+const pins = JSON.parse(readFileSync(process.env.PINS ?? `${HERE}/pins.json`, "utf8"));
+const budget = JSON.parse(readFileSync(`${HERE}/budget.json`, "utf8"));
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+// A row count is a safe nonnegative integer. Text from the environment or the command line must be plain digits.
+const isRows = (n) => Number.isSafeInteger(n) && n >= 0;
+const parseRows = (text) => (/^(0|[1-9][0-9]*)$/.test(text ?? "") ? Number(text) : NaN);
+
+function manifest(dir) {
+  // every file the site runs: worker/ and migrations/, by path
+  const out = {};
+  for (const sub of ["worker", "migrations"])
+    for (const f of readdirSync(`${dir}/${sub}`).sort())
+      out[`${sub}/${f}`] = sha256(readFileSync(`${dir}/${sub}/${f}`));
+  return out;
+}
+function bytesDiffer(dir) {
+  const actual = manifest(dir);
+  return [...new Set([...Object.keys(actual), ...Object.keys(pins.bundle)])]
+    .sort()
+    .filter((f) => actual[f] !== pins.bundle[f])
+    .map(
+      (f) => `${f}: ${!(f in actual) ? "missing" : !(f in pins.bundle) ? "not pinned" : "changed"}`,
+    );
+}
+
+// ---- The candidate half. The candidate's install, build and tests run only in a pinned container: no host token,
+// environment variable or mount but a scratch copy of its tracked files, and no network except for npm's install.
+// The host reads its checkout and never writes it, and takes back only the container's output and plain files.
+const IMAGE =
+  "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
+const NPM_CACHE = process.env.SANDBOX_NPM_CACHE; // local: install offline from this npm cache, mounted read-only
+const DOCKER = ["run", "--rm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
+const ENV = ["HOME=/tmp", "CI=true", "NO_COLOR=1"]; // CI=true makes vitest colour piped output
+const CA = "/etc/ssl/certs/ca-certificates.crt"; // workerd's roots
+function sandbox(dir, command, { net = false, volumes = [] } = {}) {
+  const args = [...DOCKER, "--network", net ? "bridge" : "none", "--workdir", "/w"];
+  args.push(
+    "--user",
+    `${process.getuid()}:${process.getgid()}`,
+    ...ENV.flatMap((e) => ["--env", e]),
+  );
+  for (const v of [`${CA}:${CA}:ro`, `${dir}:/w`, ...volumes]) args.push("--volume", v);
+  const run = spawnSync("docker", [...args, IMAGE, ...command], {
+    encoding: "utf8",
+    timeout: 600_000,
+    maxBuffer: 1 << 28,
+  });
+  return { status: run.status, text: stripVTControlCharacters(`${run.stdout}${run.stderr}`) };
+}
+// A fresh copy of the pinned commit's tracked files, without .git. Whatever a container changes there is thrown away.
+function copyTracked(src, dir) {
+  mkdirSync(dir);
+  const tree = spawnSync("git", ["-C", src, "archive", "--format=tar", pins.commit], {
+    maxBuffer: 1 << 30,
+  });
+  if (tree.status !== 0 || spawnSync("tar", ["-x", "-C", dir], { input: tree.stdout }).status !== 0)
+    throw new Error(`could not copy ${pins.commit} from ${src}`);
+  return dir;
+}
+function install(dir) {
+  const cache = NPM_CACHE ? ["--offline", "--cache", "/npm-cache"] : [];
+  const run = sandbox(dir, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", ...cache], {
+    net: !NPM_CACHE,
+    volumes: NPM_CACHE ? [`${NPM_CACHE}:/npm-cache:ro`] : [],
+  });
+  if (run.status !== 0) throw new Error(`npm ci exited ${run.status}: ${run.text.slice(-500)}`);
+  return `${dir}/node_modules`;
+}
+const isPinnedCheckout = (src) => {
+  const git = (...args) =>
+    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
+  return (
+    git("rev-parse", "HEAD") === pins.commit &&
+    git("status", "--porcelain", "--untracked-files=no") === ""
+  );
+};
+const scratch = () => mkdtempSync(`${tmpdir()}/alert-shadow-`);
+const discard = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {} // a container can leave files it made unremovable; the runner discards its temp directory anyway
+};
+
+// build: the candidate's own test-site build, as Deploy preview runs it, writing only into <bundle dir>
+function build(src, bundle) {
+  if (!isPinnedCheckout(src)) {
+    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+    return 3;
+  }
+  const work = scratch();
+  try {
+    const dir = copyTracked(src, `${work}/build`);
+    install(dir);
+    mkdirSync(bundle, { recursive: true });
+    const run = sandbox(dir, ["bash", ".github/scripts/test-site-build.sh", "/bundle"], {
+      volumes: [`${bundle}:/bundle`],
+    });
+    console.log(run.text);
+    if (run.status !== 0) throw new Error(`the build exited ${run.status}`);
+    const odd = readdirSync(bundle, { recursive: true, withFileTypes: true }).filter(
+      (e) => !e.isFile() && !e.isDirectory(),
+    );
+    if (odd.length) throw new Error(`the build left a link or special file: ${odd[0].name}`);
+  } catch (error) {
+    console.log(`FAILED ${String(error).slice(0, 500)}`);
+    return 1;
+  } finally {
+    discard(work);
+  }
+  console.log(`BUILT ${bundle}`);
+  return 0;
+}
+if (MODE === "build") process.exit(build(ARG, REST[0]));
+
+// One verifier pass per container, on a fresh copy of the pinned candidate with ledger.ts, on the readings the site
+// half exported. Nothing here reaches the site, a secret or the ledger. A candidate file in the way is refused, never
+// replaced.
+function verifier(src, nodeModules, work, out, name, input) {
+  const dir = copyTracked(src, `${work}/pass-${name}`);
+  const cfg = `${dir}/vitest.config.ts`;
+  const is = (path, kind) => lstatSync(path, { throwIfNoEntry: false })?.[kind]() === true;
+  const added = ["test/zz-ledger.ts", "test/zz-verify.test.ts"];
+  if (
+    !is(cfg, "isFile") ||
+    !is(`${dir}/test`, "isDirectory") ||
+    added.some((f) => lstatSync(`${dir}/${f}`, { throwIfNoEntry: false }))
+  )
+    throw new Error(
+      `verifier ${name}: the candidate has its own ${added.join(" or ")}, or links its test files`,
+    );
+  writeFileSync(
+    cfg,
+    readFileSync(cfg, "utf8").replace(
+      'd1Databases: { UNMIGRATED_DB: "unmigrated" }',
+      'd1Databases: { UNMIGRATED_DB: "unmigrated", CANDIDATE_DB: "candidate" }',
+    ),
+  );
+  cpSync(`${HERE}/ledger.ts`, `${dir}/test/zz-ledger.ts`);
+  writeFileSync(
+    `${dir}/test/zz-verify.test.ts`,
+    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
+      JSON.stringify(input),
+    ),
+  );
+  const run = sandbox(
+    dir,
+    ["npx", "--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"].concat(
+      ["--configLoader", "runner"], // node_modules is read-only: load the config without writing a bundle into it
+    ),
+    { volumes: [`${nodeModules}:/w/node_modules:ro`] },
+  );
+  writeFileSync(`${out}/verifier-${name}.log`, run.text);
+  const verdict = JSON.parse(run.text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
+  const dump = JSON.parse(run.text.match(/^DUMP (.*)$/m)?.[1] ?? "null");
+  if (run.status !== 0 || !verdict || !dump)
+    throw new Error(`verifier ${name} exited ${run.status}`);
+  writeFileSync(`${out}/verifier-${name}.dump.json`, JSON.stringify(dump));
+  return { verdict, dump };
+}
+// A: a faulty candidate must be refused. B: a later pass on A's databases keeps refusing and its reference replay
+// raises the site's drops. C: a fresh clean attempt passes with the same drops. Anything else fails.
+function verify(file, src, out) {
+  mkdirSync(out, { recursive: true });
+  const say = (kind, data) => {
+    const line = `${kind} ${JSON.stringify(data)}`;
+    console.log(line);
+    appendFileSync(`${out}/results.jsonl`, line + "\n");
+  };
+  if (!isPinnedCheckout(src)) {
+    say("REFUSED", { reason: `${src} is not the clean pinned commit ${pins.commit}` });
+    return 3;
+  }
+  let input = null;
+  try {
+    input = JSON.parse(readFileSync(file, "utf8"));
+  } catch {}
+  const exported = (x, fault) =>
+    Number.isSafeInteger(x?.at) &&
+    Array.isArray(x.rules) &&
+    Array.isArray(x.captures) &&
+    typeof x.catalog === "object" &&
+    x.previous === null &&
+    x.fault === fault;
+  if (
+    !(
+      input?.commit === pins.commit &&
+      exported(input.a, "malformed JSON") &&
+      exported(input.b, null) &&
+      exported(input.c, null) &&
+      Array.isArray(input.siteDrops)
+    )
+  ) {
+    say("FAILED", { reason: `no valid verifier input for ${pins.commit} in ${file}` });
+    return 1;
+  }
+  const drops = (v) =>
+    JSON.stringify(
+      v.referenceDrops.map(
+        (d) =>
+          `${d.product_id}:${d.previous_minor}->${d.final_minor}@${new Date(d.observed_at).toISOString()}`,
+      ),
+    );
+  const site = JSON.stringify(input.siteDrops);
+  const verdicts = {};
+  const work = scratch();
+  try {
+    const nodeModules = install(copyTracked(src, `${work}/install`));
+    const pass = (name, data) => verifier(src, nodeModules, work, out, name, data);
+    const a = pass("a", input.a);
+    verdicts.a = a.verdict;
+    if (
+      !(
+        a.verdict.pass === "failed" &&
+        /malformed JSON/.test(a.verdict.detail) &&
+        a.verdict.gate.allowed === false
+      )
+    )
+      throw new Error("verifier A did not refuse");
+    verdicts.b = pass("b", { ...input.b, previous: a.dump }).verdict;
+    if (
+      !(
+        verdicts.b.pass === "match" &&
+        verdicts.b.gate.allowed === false &&
+        /failed/.test(verdicts.b.gate.reason)
+      )
+    )
+      throw new Error("verifier B did not keep refusing");
+    say("DROPS", { site: input.siteDrops, verifierB: JSON.parse(drops(verdicts.b)) });
+    if (!(input.siteDrops.length === 2 && drops(verdicts.b) === site))
+      throw new Error("the reference replay did not raise the site's drops");
+    verdicts.c = pass("c", input.c).verdict;
+    if (
+      !(
+        verdicts.c.pass === "match" &&
+        verdicts.c.gate.allowed === true &&
+        drops(verdicts.c) === site
+      )
+    )
+      throw new Error("a fresh clean attempt did not pass");
+  } catch (error) {
+    say("FAILED", { error: String(error).slice(0, 300), verdicts });
+    return 1;
+  } finally {
+    discard(work);
+  }
+  say("VERIFIED", verdicts);
+  return 0;
+}
+if (MODE === "verify") process.exit(verify(ARG, REST[0], REST[1]));
+
+if (MODE === "totals" || MODE === "check") {
+  if (MODE === "totals") {
+    const all = runs(entries(ARG));
+    for (const [run, r] of all)
+      console.log(
+        JSON.stringify({
+          run,
+          state: r.state,
+          charge: r.charge,
+          held: r.held,
+          floor: r.floor,
+          finals: [...r.finals],
+          closed: r.closed?.code ?? null,
+          unsettled: r.unsettled,
+          observed: r.observed ?? null,
+        }),
+      );
+    console.log(
+      JSON.stringify({ key: basename(ARG), total: charged(entries(ARG)), cap: budget.cap }),
+    );
+  } else {
+    cpSync(
+      `${CHECKOUT}/.github/scripts/test-site-worker.mjs`,
+      `${ARG}/worker/test-site-worker.mjs`,
+    ); // as test-site-deploy.sh does
+    const differ = bytesDiffer(ARG);
+    // with a site, its health check must answer 200 with the pinned commit
+    let health = null;
+    if (REST[0]) {
+      const response = await fetch(`${REST[0]}/v1/health`, {
+        headers: { "User-Agent": "game-data-api-test-site-smoke/1.0" },
+      }).catch(() => null);
+      const json = await response?.json().catch(() => null);
+      health = { status: response?.status ?? null, commit: json?.commit ?? null };
+    }
+    const healthy = !health || (health.status === 200 && health.commit === pins.commit);
+    console.log(
+      JSON.stringify({
+        bytesMatch: differ.length === 0,
+        differ,
+        ...(health && {
+          healthStatus: health.status,
+          healthCommit: health.commit,
+          commitMatches: health.commit === pins.commit,
+        }),
+      }),
+    );
+    process.exit(differ.length || !healthy ? 1 : 0);
+  }
+  process.exit(0);
+}
+
+// One process per key at a time: a kernel lock that dies with its holder. A run it finds unclosed is a dead one.
+const HOSTED = MODE === "hosted";
+const KEY = process.env.SITE_KEY ?? "pr343";
+const RUN =
+  MODE === "local"
+    ? resolve(ARG)
+    : MODE === "observe"
+      ? dirname(resolve(ARG))
+      : `${process.env.RUNNER_TEMP}/alert-shadow`;
+const LEDGER =
+  MODE === "observe"
+    ? resolve(ARG)
+    : (process.env.LEDGER ??
+      (HOSTED ? `${RUN}/writes-${KEY}.jsonl` : `${dirname(RUN)}/writes-${KEY}.jsonl`));
+mkdirSync(RUN, { recursive: true });
+mkdirSync(dirname(LEDGER), { recursive: true });
+const say = (kind, data) => {
+  const line = `${kind} ${JSON.stringify(data)}`;
+  console.log(line);
+  appendFileSync(`${RUN}/results.jsonl`, line + "\n");
+};
+if (!process.env.ALERT_SHADOW_LOCKED) {
+  const held = spawnSync(
+    "flock",
+    ["-n", "-E", "75", `${LEDGER}.lock`, process.execPath, ...process.argv.slice(1)],
+    { stdio: "inherit", env: { ...process.env, ALERT_SHADOW_LOCKED: "1" } },
+  );
+  if (held.status === 75) {
+    say("REFUSED", {
+      reason: `another process holds the ledger for ${KEY}`,
+      ledger: LEDGER,
+      stateTouched: false,
+    });
+    process.exit(3);
+  }
+  process.exit(held.status ?? 1);
+}
+if (MODE === "observe") {
+  const rows = parseRows(REST[1]);
+  const run = runs(entries(LEDGER)).get(REST[0]);
+  const final = REST[2] === "final";
+  const refuse = (reason) => {
+    say("REFUSED", { reason });
+    process.exit(2);
+  };
+  if (!run?.open || !isRows(rows) || ![undefined, "final"].includes(REST[2]) || REST.length > 3)
+    refuse(
+      `invalid observation ${JSON.stringify(REST)}: needs a run in the ledger, plain digits and optionally final`,
+    );
+  if (final && rows < run.floor)
+    refuse(
+      `final ${rows} for ${REST[0]} is under the ${run.floor} rows the ledger already proves (largest reading, counted steps, migrations once deployed)`,
+    );
+  append(LEDGER, { t: "observed", run: REST[0], rows, final, by: "observe" });
+  const r = runs(entries(LEDGER)).get(REST[0]);
+  console.log(
+    JSON.stringify({
+      run: REST[0],
+      state: r.state,
+      charge: r.charge,
+      held: r.held,
+      floor: r.floor,
+      total: charged(entries(LEDGER)),
+    }),
+  );
+  process.exit(r.state === "conflict" || r.charge > r.held ? 5 : 0);
+}
+
+const RUN_ID = HOSTED
+  ? `gh-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`
+  : `${basename(RUN)}-${process.pid}-${Date.now()}`;
+const CAP = process.env.CAP === undefined ? budget.cap : parseRows(process.env.CAP);
+for (const step of Object.keys(budget.steps)) {
+  const override = process.env[`BUDGET_${step.replaceAll("-", "_")}`];
+  if (override !== undefined) budget.steps[step].rows = parseRows(override);
+}
+const badBudget = [
+  ...(isRows(CAP) && CAP > 0 ? [] : [`cap ${process.env.CAP ?? budget.cap}`]),
+  ...Object.entries(budget.steps)
+    .filter(([, b]) => !isRows(b.rows) || !isRows(b.tries) || b.tries < 1)
+    .map(([id]) => `${id} ${process.env[`BUDGET_${id.replaceAll("-", "_")}`] ?? "budget.json"}`),
+];
+if (badBudget.length) {
+  say("REFUSED", { reason: `invalid row budget: ${badBudget.join(", ")}`, stateCreated: false });
+  process.exit(3);
+}
+const BUILD = process.env.BUILD;
+const NM = process.env.NODE_MODULES ?? `${CHECKOUT}/node_modules`; // this checkout's own dependencies, never the candidate's
+const BUNDLE = HOSTED ? process.env.BUNDLE : `${BUILD}/bundle`;
+const SITE_DIR = HOSTED ? BUNDLE : `${RUN}/site`;
+const STATE = `${RUN}/state`;
+const SEED = HOSTED ? process.env.TEST_SITE_SIGNING_SEED : "synthetic-seed-not-a-secret";
+const ADMIN = createHmac("sha256", SEED ?? "")
+  .update(`game-data-api/test-site/v1/${KEY}/admin-token`)
+  .digest("hex");
+const HOST = HOSTED
+  ? process.env.SITE_URL
+  : `https://ts-game-data-api-${KEY}-api.shadow-proof.workers.dev`;
+const HOOK = `ts-game-data-api-${KEY}-hook.shadow-proof.workers.dev`;
+const APP = "990001";
+const COUNTS = HOSTED ? "analytics" : (process.env.COUNTS ?? "immediate");
+class Check extends Error {}
+class SafeStop extends Error {}
+const check = (ok, message) => {
+  if (!ok) throw new Check(message);
+};
+const ledger = () => entries(LEDGER);
+const mine = () => runs(ledger()).get(RUN_ID);
+
+// ---- The site: a local workerd (Miniflare) on the staged bundle, or the deployed test site. ----
+const site = { counted: 0, escaped: [] };
+process.on("unhandledRejection", (error) =>
+  say("UNHANDLED", { error: String(error).slice(0, 300) }),
+);
+if (HOSTED) {
+  Object.assign(site, {
+    fetch: (path, init) => fetch(`${HOST}${path}`, init),
+    sync: async () => {},
+    stop: async () => {},
+    async restart() {
+      // the same deploy again: same bundle, same config, so the Worker starts afresh on the same database
+      const out = `${RUN}/restart-output`;
+      const run = spawnSync(
+        "bash",
+        [".github/scripts/test-site-deploy.sh", KEY, process.env.SITE_SHA, BUNDLE],
+        {
+          cwd: CHECKOUT,
+          env: {
+            ...process.env,
+            PRICE_ALERT_PROOF: "true",
+            ALERT_SHADOW: "true",
+            GITHUB_OUTPUT: out,
+          },
+          stdio: ["ignore", "inherit", "inherit"],
+        },
+      );
+      check(run.status === 0, `redeploy exited ${run.status}`);
+    },
+  });
+} else {
+  const { Miniflare, convertV4MiniflareOptions } = await import(
+    `${NM}/miniflare/dist/src/index.js`
+  );
+  const { unstable_getMiniflareWorkerOptions } = await import(
+    `${NM}/wrangler/wrangler-dist/cli.js`
+  );
+  let mf = null;
+  let seen = 0;
+  Object.assign(site, {
+    fetch: (path, init) => mf.dispatchFetch(`${HOST}${path}`, init),
+    db: () => mf.getD1Database("DB"),
+    async start() {
+      const config = JSON.parse(readFileSync(`${RUN}/config.json`, "utf8"));
+      writeFileSync(
+        `${RUN}/config.local.json`,
+        JSON.stringify({ ...config, main: `${SITE_DIR}/worker/count-worker.mjs` }),
+      );
+      const worker = Object.fromEntries(
+        Object.entries(
+          unstable_getMiniflareWorkerOptions(`${RUN}/config.local.json`).workerOptions,
+        ).filter(([option]) => option !== "modulesRules"), // the modules are listed explicitly
+      );
+      mf = new Miniflare({
+        ...convertV4MiniflareOptions({
+          ...worker,
+          name: config.name,
+          modulesRoot: `${SITE_DIR}/worker`,
+          modules: ["count-worker.mjs", "test-site-worker.mjs", "index.js"].map((f) => ({
+            type: "ESModule",
+            path: `${SITE_DIR}/worker/${f}`,
+          })),
+          bindings: {
+            ...worker.bindings,
+            ...JSON.parse(readFileSync(`${RUN}/secrets.json`, "utf8")),
+          },
+          // The wrapper's fakes answer every service the proof uses. Anything reaching here escaped them.
+          outboundService: (request) => {
+            site.escaped.push(`${request.method} ${new URL(request.url).host}`);
+            return new Response("escaped the fakes", { status: 599 });
+          },
+        }),
+        resourcePersistencePath: STATE,
+      });
+      await mf.ready;
+      seen = 0;
+    },
+    async sync() {
+      // the Worker's own row writes since the last read (its counter restarts with it)
+      if (!mf) return;
+      const { written } = await (await mf.dispatchFetch(`${HOST}/__rehearsal/written`)).json();
+      site.counted += written - seen;
+      seen = written;
+    },
+    async stop() {
+      if (mf) {
+        await site.sync();
+        await mf.dispose();
+        mf = null;
+      }
+    },
+    async restart() {
+      await site.stop();
+      await site.start();
+    },
+    up: () => mf !== null,
+  });
+}
+const UA = { "User-Agent": "game-data-api-test-site-smoke/1.0" };
+async function api(method, path, token, body) {
+  const response = await site.fetch(path, {
+    method,
+    headers: {
+      ...UA,
+      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(body && { "Content-Type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { status: response.status, json, text };
+}
+async function shadow(path, body) {
+  const r = await api(body === undefined ? "GET" : "POST", `/__shadow/${path}`, ADMIN, body);
+  check(r.status === 200, `/__shadow/${path}: ${r.status} ${r.text.slice(0, 200)}`);
+  return r.json;
+}
+const sql = (...statements) => shadow("sql", { statements });
+const read = async (query, ...params) => (await sql([query, ...params]))[0].results;
+const posts = async () =>
+  (await shadow("log")).filter((e) => e.kind === "post").map((e) => ({ at: e.at, ...e.data }));
+async function until(what, fn, seconds = 90) {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Check(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+// ---- Counting a step: its rows replace its hold, or the database's total so far is recorded and checked. ----
+async function analytics() {
+  // hosted: D1's own rowsWritten for this run's database (it lags; null when unreadable)
+  const db = ledger().findLast((e) => e.t === "db" && e.run === RUN_ID)?.id;
+  return db ? analyticsFor(db, mine().open.at) : null;
+}
+const ANALYTICS = `query ($account: string, $db: string, $since: Time, $until: Time) { viewer { accounts(filter: {accountTag: $account}) {
+  d1AnalyticsAdaptiveGroups(limit: 10000, filter: {databaseId: $db, datetimeHour_geq: $since, datetimeHour_leq: $until}) { sum { rowsWritten } } } } }`;
+let lagged = null;
+async function count(name, before) {
+  await site.sync();
+  const rows = site.counted - before;
+  if (COUNTS === "immediate") append(LEDGER, { t: "count", run: RUN_ID, id: name, rows });
+  if (COUNTS === "delayed") {
+    if (lagged !== null) append(LEDGER, { t: "observed", run: RUN_ID, rows: lagged });
+    lagged = site.counted;
+  }
+  if (COUNTS === "analytics") {
+    const total = await analytics();
+    if (total !== null) append(LEDGER, { t: "observed", run: RUN_ID, rows: total });
+  }
+  const r = mine();
+  const startedHolds = [...r.started].reduce((n, id) => n + r.holds.get(id), 0);
+  const hold = r.holds.get(name);
+  if ((COUNTS === "immediate" && rows > hold) || (r.observed && r.observed.rows > startedHolds))
+    throw new SafeStop(
+      `${name}: wrote ${rows}, held ${hold}; run observed ${r.observed?.rows ?? "-"} of ${startedHolds} held so far`,
+    );
+  return rows;
+}
+async function step(name, fn) {
+  const hold = mine().holds.get(name);
+  check(hold !== undefined, `${name} has no hold`);
+  append(LEDGER, { t: "start", run: RUN_ID, id: name });
+  const before = site.counted;
+  let out;
+  let failure = null;
+  for (let attempt = 1; attempt <= budget.steps[name].tries; attempt += 1) {
+    try {
+      if (process.env.FAULT_AT === name && attempt === 1)
+        throw new Error(`injected failure in ${name}`);
+      out = await fn(attempt);
+      failure = null;
+      break;
+    } catch (error) {
+      failure = error;
+      if (error instanceof SafeStop || error instanceof Check) break;
+      say("RETRY", { step: name, attempt, error: String(error) });
+    }
+  }
+  let wrote;
+  try {
+    wrote = await count(name, before);
+  } catch (error) {
+    if (failure) say("STEP_FAILED", { step: name, error: String(failure).slice(0, 300) });
+    throw error;
+  }
+  if (failure)
+    throw failure instanceof Check || failure instanceof SafeStop
+      ? failure
+      : new Check(`${name} failed after ${budget.steps[name].tries} tries: ${failure}`);
+  say("STEP", {
+    step: name,
+    wrote,
+    held: hold,
+    keyTotal: charged(ledger()),
+    cap: CAP,
+    ...(out ?? {}),
+  });
+  return out;
+}
+
+const RULES = `SELECT a.game_id, a.store, a.region, a.currency, a.drop_percent, a.target_minor, a.created_at, a.verified_at
+  FROM price_alerts a JOIN api_keys k ON k.id = a.key_id JOIN accounts account ON account.id = k.account_id
+  WHERE a.verified_at IS NOT NULL AND k.status = 'active' AND account.status = 'active' AND account.plan IN ('starter', 'pro', 'business')`;
+async function exportSite(fault) {
+  // read only: rule fields, captures and public catalog; no key, secret or endpoint
+  const catalog = Object.fromEntries(
+    await Promise.all(
+      ["games", "game_external_ids", "store_product_slug"].map(async (t) => [
+        t,
+        await read(`SELECT * FROM ${t}`),
+      ]),
+    ),
+  );
+  return {
+    at: Date.now(),
+    rules: await read(RULES),
+    captures: await read("SELECT * FROM price_input_capture ORDER BY seq"),
+    catalog,
+    previous: null, // verify passes verifier A's databases to B
+    fault,
+  };
+}
+function signed(post, secret) {
+  const sig = createHmac("sha256", secret)
+    .update(`${post.headers["x-gda-timestamp"]}.${post.body}`)
+    .digest("hex");
+  return post.headers["x-gda-signature"] === `v1=${sig}`;
+}
+async function snapshot() {
+  // every table's rows, keyed by primary key (rowid where there is none)
+  const names = (
+    await read(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name",
+    )
+  ).map((r) => r.name);
+  const pks = await sql(
+    ...names.map((n) => [`SELECT name FROM pragma_table_info('${n}') WHERE pk > 0 ORDER BY pk`]),
+  );
+  const keys = pks.map((p) => (p.results.length ? p.results.map((r) => r.name) : ["rowid"]));
+  const rows = await sql(
+    ...names.map((n, i) => [
+      `SELECT json_array(${keys[i].map((k) => `"${k}"`).join(", ")}) AS _k, * FROM "${n}"`,
+    ]),
+  );
+  return Object.fromEntries(
+    names.map((n, i) => [
+      n,
+      {
+        keys: keys[i],
+        rows: Object.fromEntries(
+          rows[i].results.map(({ _k, ...row }) => [_k, JSON.stringify(row)]),
+        ),
+      },
+    ]),
+  );
+}
+
+// ================================ phases ================================
+// Before setup: recover dead runs, then the actual bytes, the pins and the whole plan against the key's ledger.
+// Hosted, the key belongs to one workflow run (<key>r<run id>), and GitHub's run attempt number says how many attempts
+// came before this one. Each is charged its whole plan, so the bound needs no artifact listing and no earlier ledger.
+const ATTEMPT = Number(process.env.GITHUB_RUN_ATTEMPT);
+function unboundKey() {
+  if (!(Number.isInteger(ATTEMPT) && ATTEMPT >= 1)) return `no run attempt number`;
+  // D1's totals lag, so no attempt's final total is certain: a rerun would add to writes nobody can bound
+  if (ATTEMPT !== 1)
+    return `attempt ${ATTEMPT} would reuse key ${KEY} after an earlier attempt; dispatch the workflow again for a new key`;
+  if (
+    !/^[1-9][0-9]*$/.test(process.env.GITHUB_RUN_ID ?? "") ||
+    !KEY.endsWith(`r${process.env.GITHUB_RUN_ID}`)
+  )
+    return `key ${KEY} is not bound to run ${process.env.GITHUB_RUN_ID}`;
+  return null;
+}
+function existingSite() {
+  // A site already under this key is either another run's orphan or someone else's: never reuse it, never delete it.
+  const listed = spawnSync("python3", ["-c", INVENTORY, KEY], { cwd: CHECKOUT, encoding: "utf8" });
+  if (listed.status !== 0) return `could not list Cloudflare resources for ${KEY}`;
+  const items = JSON.parse(listed.stdout);
+  return items.length
+    ? `ts-game-data-api-${KEY} already exists (${items.join(", ")}); delete it with operation=delete first`
+    : null;
+}
+const INVENTORY = `import json, os, sys
+sys.path.insert(0, ".github/scripts")
+import test_site_sweep as sweep
+cf = sweep.Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
+items = sweep.inventory(cf, "ts-game-data-api-", only="ts-game-data-api-" + sys.argv[1])
+print(json.dumps(sorted(i["kind"] + ":" + i["name"] for i in items)))`;
+
+async function precheck() {
+  if (HOSTED) {
+    const refused = unboundKey() ?? existingSite();
+    if (refused) {
+      say("REFUSED", { reason: refused, stateCreated: false, deleted: [] });
+      return 3;
+    }
+  }
+  for (const [run, r] of runs(ledger())) {
+    if (run === RUN_ID || r.closed || !r.open) continue;
+    // A dead local run. Its fsynced ledger shows which steps started: the rest are released and its state removed.
+    let removed = false;
+    if (existsSync(r.open.state)) {
+      rmSync(r.open.state, { recursive: true, force: true });
+      removed = true;
+    }
+    for (const id of r.holds.keys())
+      if (!r.started.has(id) && !r.counts.has(id))
+        append(LEDGER, { t: "count", run, id, rows: 0, released: true, by: RUN_ID });
+    append(LEDGER, { t: "close", run, code: "recovered", by: RUN_ID });
+    say("RECOVERED", {
+      run,
+      stateRemoved: removed,
+      charge: runs(ledger()).get(run).charge,
+      heldAtBudget: runs(ledger()).get(run).unsettled,
+    });
+  }
+
+  if (!HOSTED) {
+    rmSync(SITE_DIR, { recursive: true, force: true });
+    mkdirSync(`${SITE_DIR}/worker`, { recursive: true });
+    cpSync(`${BUNDLE}/worker`, `${SITE_DIR}/worker`, { recursive: true });
+    cpSync(`${BUNDLE}/migrations`, `${SITE_DIR}/migrations`, { recursive: true });
+  }
+  cpSync(
+    `${CHECKOUT}/.github/scripts/test-site-worker.mjs`,
+    `${SITE_DIR}/worker/test-site-worker.mjs`,
+  ); // as test-site-deploy.sh does
+  const differ = bytesDiffer(SITE_DIR);
+  const commit = HOSTED
+    ? process.env.SITE_SHA
+    : JSON.parse(readFileSync(`${BUILD}/build.json`, "utf8")).commit;
+  const env = HOSTED
+    ? process.env
+    : { ...process.env, PRICE_ALERT_PROOF: "true", ALERT_SHADOW: "true" };
+  const made = spawnSync(
+    "python3",
+    [
+      "-c",
+      CONFIG,
+      KEY,
+      commit,
+      SITE_DIR,
+      `${RUN}/config.json`,
+      `${RUN}/secrets.json`,
+      HOSTED ? "" : SEED,
+    ],
+    { cwd: CHECKOUT, env, encoding: "utf8" },
+  );
+  check(made.status === 0, `worker_config: ${made.stderr}`);
+  const config = JSON.parse(readFileSync(`${RUN}/config.json`, "utf8"));
+  const consumers = Object.fromEntries(
+    config.queues.consumers.map((c) => [c.queue.replace(`ts-game-data-api-${KEY}-`, ""), c]),
+  );
+  const pinned = {
+    bytes: differ.length === 0,
+    commit: commit === pins.commit,
+    proofSwitch: config.vars.TEST_SITE_PRICE_ALERT_PROOF === "on",
+    shadowSwitch: config.vars.TEST_SITE_ALERT_SHADOW === "on",
+    noCrons: config.triggers.crons.length === 0,
+    alertConsumer: consumers.alerts?.dead_letter_queue?.endsWith("-altdlq") === true,
+    refreshNoRetry: consumers.refresh?.max_retries === 0,
+    signupClosed: config.vars.SIGNUP_DELIVERY === undefined,
+  };
+  const { measure } = await import(`${CHECKOUT}/scripts/ci-d1-row-budget.mjs`);
+  budget.steps.migrations = {
+    rows: differ.length ? 0 : await measure({ directory: `${SITE_DIR}/migrations`, max: CAP }),
+    tries: 1,
+  };
+  const plan = Object.values(budget.steps).reduce((n, b) => n + b.rows * b.tries, 0);
+  const prior = HOSTED ? 0 : charged(ledger(), RUN_ID);
+  say("PRECHECK", {
+    run: RUN_ID,
+    key: KEY,
+    pinned,
+    differ,
+    migrationRows: budget.steps.migrations.rows,
+    plan,
+    prior,
+    cap: CAP,
+    siteLifetime: 5000,
+  });
+  const wrong = Object.entries(pinned)
+    .filter(([, ok]) => !ok)
+    .map(([k]) => k);
+  if (wrong.length) {
+    say("REFUSED", {
+      reason: `not the pinned build or bindings: ${wrong.join(", ")}`,
+      differ,
+      stateCreated: existsSync(STATE),
+      charged: 0,
+    });
+    return 3;
+  }
+  const uncertain = [...runs(ledger())]
+    .filter(([, r]) => r.uncertain)
+    .map(([run, r]) => `${run} (${r.state})`);
+  if (uncertain.length) {
+    say("REFUSED", {
+      reason: `key ${KEY} has runs without a known total: ${uncertain.join(", ")}; a pending run needs one final total, a conflicting one needs review`,
+      stateCreated: existsSync(STATE),
+      charged: 0,
+    });
+    return 3;
+  }
+  if (!isRows(prior + plan) || prior + plan > CAP) {
+    say("REFUSED", {
+      reason: `key ${KEY} has ${prior} charged; this run's plan ${plan} would reach ${prior + plan} of ${CAP}`,
+      stateCreated: existsSync(STATE),
+      charged: 0,
+    });
+    return 3;
+  }
+  if (!HOSTED) cpSync(`${HERE}/count-worker.mjs`, `${SITE_DIR}/worker/count-worker.mjs`); // local only, after the byte check
+  append(LEDGER, {
+    t: "open",
+    run: RUN_ID,
+    key: KEY,
+    pid: process.pid,
+    state: HOSTED ? `ts-game-data-api-${KEY}` : STATE,
+    cap: CAP,
+  });
+  for (const [id, b] of Object.entries(budget.steps))
+    append(LEDGER, { t: "hold", run: RUN_ID, id, rows: b.rows * b.tries });
+  if (HOSTED) append(LEDGER, { t: "start", run: RUN_ID, id: "migrations" }); // the workflow's deploy step applies them next
+  return 0;
+}
+const CONFIG = `import json, os, sys
+from pathlib import Path
+sys.path.insert(0, ".github/scripts")
+from test_site_deploy import worker_config, worker_secrets, PREFIX
+key, commit, bundle, config, secrets, seed = sys.argv[1:7]
+site = PREFIX + key
+stand_in = {"db": "00000000-0000-4000-8000-0000000000d1", "data": f"{site}-data", "refresh": "q", "alerts": "q", "altdlq": "q", "news": "q", "kv": "0" * 29 + "kv1"}
+Path(config).write_text(json.dumps(worker_config(key, commit, Path(bundle), stand_in), indent=1))
+if seed: Path(secrets).write_text(json.dumps(worker_secrets(key, seed)))`;
+
+async function analyticsFor(db, since) {
+  try {
+    const response = await fetch(`${CF_API}/graphql`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${CF_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: ANALYTICS,
+        variables: {
+          account: process.env.CLOUDFLARE_ACCOUNT_ID,
+          db,
+          since: new Date(since - 3_600_000).toISOString(),
+          until: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      }),
+    });
+    // a total only from a whole answer: no errors, one account, every group a row count, a safe sum
+    if (!response.ok) return null;
+    const body = await response.json();
+    const accounts = body?.data?.viewer?.accounts;
+    if ((body.errors ?? []).length !== 0 || !Array.isArray(accounts) || accounts.length !== 1)
+      return null;
+    const groups = accounts[0]?.d1AnalyticsAdaptiveGroups;
+    if (!Array.isArray(groups) || groups.length >= 10000) return null; // at the query's limit: possibly partial
+    let total = 0;
+    for (const g of groups) {
+      if (!isRows(g?.sum?.rowsWritten)) return null;
+      total += g.sum.rowsWritten;
+    }
+    return isRows(total) ? total : null;
+  } catch {
+    return null;
+  }
+}
+
+// Anonymous signup writes D1 without bound, so the site must refuse it. The precheck refused an open config; the
+// live page must agree at setup and after the restart. A GET writes nothing.
+async function signupClosed(when) {
+  const page = await api("GET", "/signup");
+  check(
+    page.status === 200 &&
+      page.text.includes("Self-serve signup is not open") &&
+      !page.text.includes('action="/signup"'),
+    `signup is open on the site ${when}: ${page.status}`,
+  );
+}
+
+// The proof: setup, readings through the real queue, delivery and a Worker restart, then the site's state exported for
+// the three verifier passes, which `verify` runs elsewhere.
+async function proof() {
+  check(mine()?.open && !mine().closed, `no open run ${RUN_ID} in the ledger`);
+  if (!HOSTED) {
+    await site.start();
+    await step("migrations", async () => {
+      // as ci-d1-row-budget applies them; these writes bypass the Worker's counter
+      const db = await site.db();
+      const add = (results) => {
+        site.counted += [results].flat().reduce((n, r) => n + r.meta.rows_written, 0);
+      };
+      add(
+        await db
+          .prepare(
+            "CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+          )
+          .run(),
+      );
+      const { readD1Migrations } = await import(
+        `${NM}/@cloudflare/vitest-plugin/dist/pool/index.mjs`
+      );
+      for (const { name, queries } of await readD1Migrations(`${SITE_DIR}/migrations`))
+        add(
+          await db.batch([
+            ...queries.map((q) => db.prepare(q)),
+            db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(name),
+          ]),
+        );
+    });
+  } else {
+    const dbs = await (
+      await fetch(
+        `${CF_API}/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/d1/database?name=ts-game-data-api-${KEY}-db`,
+        { headers: { Authorization: `Bearer ${CF_TOKEN}` } },
+      )
+    ).json();
+    const db = dbs.result?.find((d) => d.name === `ts-game-data-api-${KEY}-db`)?.uuid;
+    check(db, "the site database was not found");
+    append(LEDGER, { t: "db", run: RUN_ID, id: db });
+  }
+  await step("shadow-setup", async () => {
+    await signupClosed("at setup");
+    await shadow("setup", {});
+    const migrations = Object.keys(pins.bundle)
+      .filter((f) => f.startsWith("migrations/"))
+      .map((f) => f.slice(11).replace(/\.sql$/, ""));
+    const applied = (await read("SELECT name FROM d1_migrations ORDER BY id")).map((r) =>
+      r.name.replace(/\.sql$/, ""),
+    );
+    const objects = (
+      await read(
+        "SELECT type, name FROM sqlite_master WHERE name IN ('price_input_capture', 'price_alert_release', 'test_site_shadow_state', 'test_site_shadow_log')",
+      )
+    ).map((r) => `${r.type}:${r.name}`);
+    const health = await api("GET", "/v1/health");
+    check(
+      JSON.stringify(applied) === JSON.stringify(migrations) &&
+        objects.length === 4 &&
+        health.status === 200 &&
+        health.json?.commit === pins.commit,
+      `schema or health: ${JSON.stringify({ applied: applied.length, objects, health: health.status, commit: health.json?.commit })}`,
+    );
+    return { applied: applied.length, commit: health.json.commit };
+  });
+  writeFileSync(`${RUN}/tables-after-setup.json`, JSON.stringify(await snapshot()));
+
+  const ctx = {};
+  // A retry of the seed step repeats none of its writes. Each runs at most once: a retry resumes after the last one that
+  // answered, and one whose answer was lost fails the step, since it can be neither confirmed nor repeated.
+  const answered = new Map();
+  const once = async (what, fn) => {
+    if (answered.has(what)) {
+      check(answered.get(what) !== null, `seed: ${what} got no answer, so it cannot be confirmed`);
+      return answered.get(what).out;
+    }
+    answered.set(what, null);
+    const out = await fn();
+    answered.set(what, { out });
+    return out;
+  };
+  await step("seed", async () => {
+    ctx.game = "00000000-0000-4000-8000-00000000a137";
+    await once("the fixture rows", async () => {
+      const now = Date.now();
+      await sql(
+        [
+          "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?, 'shadow-proof-game', 'Shadow proof game', 'shadow proof game', 'steam')",
+          ctx.game,
+        ],
+        [
+          "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+          APP,
+          ctx.game,
+        ],
+        [
+          "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, 6, 6, ?)",
+          now,
+          now,
+          now,
+        ],
+      );
+    });
+    ctx.key = await once("the account", async () => {
+      const account = await api("POST", "/v1/admin/accounts", ADMIN, {
+        name: "Shadow proof",
+        plan: "starter",
+      });
+      check(
+        account.status === 201,
+        `admin account: ${account.status} ${account.text.slice(0, 200)}`,
+      );
+      return account.json.key.secret;
+    });
+    await shadow("state", { hook: HOOK, price: 2000 });
+    const alert = await once("the alert", async () => {
+      const made = await api("POST", "/v1/price-alerts", ctx.key, {
+        endpoint: `https://${HOOK}/price-drop`,
+        gameId: ctx.game,
+        store: "steam",
+        region: "us",
+        currency: "USD",
+        dropPercent: 5,
+      });
+      check(made.status === 201, `alert: ${made.status} ${made.text.slice(0, 200)}`);
+      await shadow("state", { challenge: made.json.challenge, wrongChallengeOnce: 1 });
+      return made.json;
+    });
+    ctx.alert = alert.data.id;
+    ctx.secret = alert.signingSecret;
+    // the receiver echoes a wrong challenge once: that must be refused, then the right one accepted
+    const verify = () => api("POST", `/v1/price-alerts/${ctx.alert}/verify`, ctx.key);
+    const wrong = await once("the wrong echo", verify);
+    check(
+      wrong.status === 422 && wrong.json?.error?.code === "price_alert_verification_failed",
+      `a wrong challenge echo was not refused: ${wrong.status} ${wrong.text.slice(0, 200)}`,
+    );
+    const verified = await once("the right echo", verify);
+    check(verified.status === 200, `verify: ${verified.status} ${verified.text.slice(0, 200)}`);
+    return { alert: ctx.alert, wrongEcho: wrong.status, rightEcho: verified.status };
+  });
+
+  const refresh = async () => (await shadow("refresh", { productId: APP })).sent;
+  const priceIs = (minor) => async () =>
+    (
+      await read(
+        "SELECT final_minor FROM price_current WHERE store = 'steam' AND product_id = ? AND region = 'us'",
+        APP,
+      )
+    )[0]?.final_minor === minor;
+  // A delivery is confirmed by both ends: the receiver's signed 204 for an event, and that event's row committed as
+  // delivered. The receiver logs the 204 before the sender records it, so either can be seen first.
+  const confirmed = (n) => async () => {
+    const oks = (await posts()).filter((p) => p.status === 204 && signed(p, ctx.secret));
+    const ids = oks.map((p) => p.headers["x-gda-event-id"]);
+    const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+    check(twice === undefined, `event ${twice} was delivered twice`);
+    const rows = await read(
+      "SELECT id, state, attempts, last_http_status FROM price_alert_deliveries WHERE state = 'delivered' ORDER BY sequence",
+    );
+    const both = rows.flatMap((row) => {
+      const post = oks.find((p) => p.headers["x-gda-event-id"] === row.id);
+      return post ? [{ post, row }] : [];
+    });
+    return both.length >= n && both;
+  };
+  await step("reading-baseline", async () => {
+    await refresh();
+    await until("price 2000", priceIs(2000));
+    return { posts: (await posts()).length };
+  });
+  await step("reading-drop", async () => {
+    // the receiver fails the first delivery with 503; the Worker's own retry delivers it
+    await shadow("state", { price: 1200, failNextPost: 1 });
+    const at = await refresh();
+    const [{ post: ok, row }] = await until(
+      "signed delivery after one 503, committed as delivered",
+      confirmed(1),
+      150,
+    );
+    const all = await posts();
+    const event = JSON.parse(ok.body);
+    const timing = {
+      secondsFromReading: (ok.at - at) / 1000,
+      timestampSkew: Number(ok.headers["x-gda-timestamp"]) - Math.floor(ok.at / 1000),
+    };
+    check(
+      event.productId === APP &&
+        event.previousMinor === 2000 &&
+        event.finalMinor === 1200 &&
+        row.attempts === 2,
+      `delivery: ${JSON.stringify({ event, row })}`,
+    );
+    check(
+      timing.secondsFromReading < 120 && Math.abs(timing.timestampSkew) <= 1,
+      `timing ${JSON.stringify(timing)}`,
+    );
+    return {
+      event: {
+        productId: event.productId,
+        previousMinor: event.previousMinor,
+        finalMinor: event.finalMinor,
+        observedAt: event.observedAt,
+      },
+      delivery: row,
+      timing,
+      posts: all.map((p) => p.status),
+    };
+  });
+
+  const input = { commit: pins.commit };
+  await step("verify-a", async () => {
+    input.a = await exportSite("malformed JSON");
+    return { captures: input.a.captures.length };
+  });
+
+  await step("restart-drop", async () => {
+    // the Worker restarts on the same database; the next drop delivers once
+    const kept = async () =>
+      (
+        await read(
+          "SELECT (SELECT COUNT(*) FROM price_alert_deliveries) AS deliveries, (SELECT COUNT(*) FROM price_input_capture) AS captures, (SELECT COUNT(*) FROM price_alerts) AS alerts",
+        )
+      )[0];
+    const before = await kept();
+    await site.restart();
+    await signupClosed("after the restart");
+    const afterRestart = await kept();
+    check(
+      JSON.stringify(before) === JSON.stringify(afterRestart) && before.deliveries === 1,
+      `state lost across restart ${JSON.stringify({ before, afterRestart })}`,
+    );
+    const health = await api("GET", "/v1/health");
+    await shadow("state", { price: 1100 });
+    const at = await refresh();
+    const both = await until(
+      "second delivery after restart, committed as delivered",
+      confirmed(2),
+      90,
+    );
+    const oks = both.map((b) => b.post);
+    const ids = oks.map((p) => p.headers["x-gda-event-id"]);
+    const usage = (await read("SELECT COALESCE(SUM(count), 0) AS n FROM price_alert_usage"))[0].n;
+    const second = JSON.parse(oks[1].body);
+    check(
+      health.status === 200 &&
+        new Set(ids).size === 2 &&
+        second.previousMinor === 1200 &&
+        second.finalMinor === 1100 &&
+        usage === 2,
+      `after restart ${JSON.stringify({ ids, usage, second })}`,
+    );
+    return {
+      persisted: afterRestart,
+      health: health.status,
+      eventIds: ids.length,
+      usage,
+      secondsFromReading: (oks[1].at - at) / 1000,
+      second: { previousMinor: second.previousMinor, finalMinor: second.finalMinor },
+    };
+  });
+
+  await step("verify-b", async () => {
+    input.b = await exportSite(null);
+    return { captures: input.b.captures.length };
+  });
+  await step("verify-fresh", async () => {
+    input.c = await exportSite(null);
+    return { captures: input.c.captures.length };
+  });
+  input.siteDrops = (
+    await read("SELECT payload FROM price_alert_deliveries ORDER BY observed_at")
+  ).map((r) => {
+    const e = JSON.parse(r.payload);
+    return `${e.productId}:${e.previousMinor}->${e.finalMinor}@${e.observedAt}`;
+  });
+  say("DROPS", { site: input.siteDrops });
+  writeFileSync(`${RUN}/verifier-input.json`, JSON.stringify(input));
+}
+
+// Rollback and cleanup always run once anything was set up, from the holds the plan placed before setup.
+async function rollbackAndCleanup() {
+  await step("rollback", async () => {
+    if (!HOSTED) await site.restart(); // locally, stop delivery first: no message in flight survives into the reset
+    site.refused = await shadow("log").then(
+      (log) => log.filter((e) => e.kind === "refused").map((e) => e.data),
+      () => "unreadable",
+    );
+    if (!existsSync(`${RUN}/tables-after-setup.json`))
+      return { reset: 0, note: "no migrated state to return to" };
+    const clean = JSON.parse(readFileSync(`${RUN}/tables-after-setup.json`, "utf8"));
+    const now = await snapshot();
+    const extra = Object.entries(now).flatMap(([t, { keys, rows }]) =>
+      Object.keys(rows)
+        .filter((k) => !(k in (clean[t]?.rows ?? {})))
+        .map((k) => [
+          `DELETE FROM "${t}" WHERE ${keys.map((c) => `"${c}" = ?`).join(" AND ")}`,
+          ...JSON.parse(k),
+        ]),
+    );
+    await sql(["PRAGMA defer_foreign_keys = on"], ...extra); // one transaction
+    const after = await snapshot();
+    const differs = Object.keys({ ...clean, ...after }).filter(
+      (t) => JSON.stringify(after[t]?.rows) !== JSON.stringify(clean[t]?.rows),
+    );
+    check(differs.length === 0, `rollback left differences in ${differs.join(" ")}`);
+    return { rowsRemoved: extra.length, equalToAfterSetup: true };
+  });
+  if (!HOSTED)
+    await step("cleanup", async () => {
+      await site.stop();
+      rmSync(STATE, { recursive: true, force: true });
+      return { stateRemoved: !existsSync(STATE) };
+    });
+}
+
+async function finish(code) {
+  // unstarted holds are released; started ones without a count stay at their budget
+  const r = mine();
+  if (!r?.open || r.closed) return 0;
+  const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
+  // a deploy step that succeeded applied every migration, even when the proof never started
+  if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
+  for (const id of r.holds.keys())
+    if ((!deployed || !r.started.has(id)) && !r.counts.has(id))
+      append(LEDGER, { t: "count", run: RUN_ID, id, rows: 0, released: true });
+  // the run's final total: exact when counted per step, D1's own (lagging) total when hosted, unknown when missing
+  let total = null;
+  if (COUNTS === "immediate") total = [...mine().counts.values()].reduce((n, rows) => n + rows, 0);
+  if (COUNTS === "delayed") {
+    total = site.counted;
+    append(LEDGER, { t: "observed", run: RUN_ID, rows: total, final: true });
+  }
+  if (COUNTS === "analytics") {
+    total = await analytics();
+    if (total !== null) append(LEDGER, { t: "observed", run: RUN_ID, rows: total });
+  }
+  const held = deployed ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0) : 0;
+  // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
+  const proofRan = [...r.started].some((id) => id !== "migrations");
+  // a reading under what the ledger proves was written is incomplete, as a missing one is
+  const incomplete = total === null || total < mine().floor;
+  const verdict = incomplete
+    ? proofRan && deployed
+      ? "uncertain"
+      : null
+    : total > held
+      ? "overrun"
+      : null;
+  append(LEDGER, { t: "close", run: RUN_ID, code: verdict ?? code });
+  const reading =
+    total === null
+      ? "unknown"
+      : total > held
+        ? "over"
+        : total === held
+          ? "boundary"
+          : total === 0
+            ? "zero"
+            : "under";
+  say("FINISH", { closed: verdict ?? code, reading, total, held, charge: mine().charge });
+  return verdict ? 5 : 0;
+}
+
+// ================================ main ================================
+const PHASE = HOSTED ? ARG : "local";
+let code = 0;
+try {
+  if (PHASE === "local" || PHASE === "precheck") code = await precheck();
+  if (code === 0 && (PHASE === "local" || PHASE === "proof")) {
+    try {
+      await proof();
+    } catch (error) {
+      if (error instanceof SafeStop) {
+        code = 4;
+        say("SAFE_STOP", { reason: error.message });
+      } else {
+        code = 1;
+        say("FAILED", { error: String(error?.stack ?? error).slice(0, 600) });
+      }
+    }
+    if (HOSTED || site.up()) {
+      try {
+        await rollbackAndCleanup();
+      } catch (error) {
+        code = code || (error instanceof SafeStop ? 4 : 1);
+        say("CLEANUP_FAILED", { error: String(error).slice(0, 400) });
+        await site.stop();
+        if (!HOSTED) rmSync(STATE, { recursive: true, force: true });
+      }
+    }
+  }
+  if (PHASE === "local" && !site.up()) rmSync(STATE, { recursive: true, force: true });
+  if (PHASE === "local" && mine()?.open) {
+    const finished = await finish(code);
+    code ||= finished;
+  }
+  if (PHASE === "finish") code = await finish(process.env.PROOF_OUTCOME ?? "unknown");
+} catch (error) {
+  code = 1;
+  say("FAILED", { error: String(error?.stack ?? error).slice(0, 600) });
+  if (!HOSTED) {
+    await site.stop?.();
+  }
+}
+const r = mine();
+const byStep = r
+  ? Object.fromEntries(
+      [...r.holds].map(([id, held]) => [id, r.counts.has(id) ? r.counts.get(id) : `held ${held}`]),
+    )
+  : {};
+say("END", {
+  code,
+  phase: PHASE,
+  run: RUN_ID,
+  runCharge: r?.charge ?? 0,
+  keyTotal: charged(ledger()),
+  cap: CAP,
+  counts: COUNTS,
+  localCounted: site.counted,
+  byStep,
+  refused: site.refused ?? [],
+  escaped: [...new Set(site.escaped)],
+  leftovers: { state: existsSync(STATE) },
+});
+process.exit(code);

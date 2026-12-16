@@ -1,0 +1,242 @@
+import http.server, json, os, pathlib, subprocess, tempfile, threading, unittest
+
+RUN = pathlib.Path(__file__).resolve().parents[1] / "alert-shadow" / "run.mjs"
+HOLDS = {"migrations": 798, "shadow-setup": 10, "seed": 60, "reading-baseline": 25, "reading-drop": 75, "verify-a": 10,
+         "restart-drop": 65, "verify-b": 10, "verify-fresh": 10, "rollback": 120, "cleanup": 10}  # 1193 held
+
+
+class Ledger(unittest.TestCase):
+    """A hosted run's ledger as precheck, proof and finish leave it, then late D1 totals recorded with `observe`."""
+
+    def ledger(self, *tail, started=tuple(HOLDS), released=()):
+        path = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "alert-shadow" / "writes-pr1r1.jsonl"
+        path.parent.mkdir()
+        lines = [{"t": "open", "run": "gh-1-1", "key": "pr1r1"}]
+        lines += [{"t": "hold", "run": "gh-1-1", "id": i, "rows": r} for i, r in HOLDS.items()]
+        lines += [{"t": "start", "run": "gh-1-1", "id": i} for i in started]
+        lines += [{"t": "count", "run": "gh-1-1", "id": i, "rows": 0, "released": True} for i in released]
+        path.write_text("".join(json.dumps(e) + "\n" for e in lines + list(tail)))
+        return path
+
+    def node(self, *args, **env):
+        p = subprocess.run(["node", str(RUN), *args], capture_output=True, text=True,
+                           env={"PATH": os.environ["PATH"], **env}, timeout=60)
+        return p.returncode, [json.loads(l if l.startswith("{") else l.partition(" ")[2])
+                              for l in p.stdout.splitlines() if l.strip()]
+
+    def finish(self, path, deploy):
+        """The workflow's finish step: no database was recorded, so D1's reading is missing."""
+        code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
+                              GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME=deploy, PROOF_OUTCOME="skipped")
+        return code, out[0]
+
+    def observe(self, path, *args):
+        before = path.read_text()
+        code, out = self.node("observe", str(path), "gh-1-1", *args)
+        return code, out[-1], path.read_text() != before
+
+    def run_total(self, path):
+        return self.node("totals", str(path))[1][0]
+
+    def test_a_final_never_erases_an_overrun(self):
+        path = self.ledger({"t": "observed", "run": "gh-1-1", "rows": 1300}, {"t": "close", "run": "gh-1-1", "code": "overrun"})
+        code, out, wrote = self.observe(path, "0", "final")
+        self.assertEqual((code, wrote), (2, False))
+        self.assertIn("under the 1300 rows", out["reason"])
+        code, out, _ = self.observe(path, "1350", "final")
+        self.assertEqual((code, out["state"], out["charge"], out["total"]), (5, "confirmed", 1350, 1350))
+
+    def test_a_final_under_the_deployed_migrations_is_refused(self):
+        path = self.ledger({"t": "observed", "run": "gh-1-1", "rows": 600}, {"t": "close", "run": "gh-1-1", "code": "success"})
+        for rows in ("0", "797"):
+            code, _, wrote = self.observe(path, rows, "final")
+            self.assertEqual((code, wrote), (2, False))
+        self.assertEqual((self.run_total(path)["state"], self.run_total(path)["charge"]), ("pending", 1193))
+
+    def test_a_lower_final_settles_and_a_contradicting_one_keeps_the_reservation(self):
+        path = self.ledger({"t": "observed", "run": "gh-1-1", "rows": 600}, {"t": "close", "run": "gh-1-1", "code": "success"})
+        for _ in range(2):  # the same final again is a no-op
+            code, out, _ = self.observe(path, "1040", "final")
+            self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 1040))
+        code, out, _ = self.observe(path, "1100", "final")
+        self.assertEqual((code, out["state"], out["charge"]), (5, "conflict", 1193))
+
+    def test_a_partial_reading_never_confirms(self):
+        path = self.ledger({"t": "close", "run": "gh-1-1", "code": "uncertain"})
+        code, out, _ = self.observe(path, "900")
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1193))
+        code, out, _ = self.observe(path, "1300")
+        self.assertEqual((code, out["state"], out["charge"]), (5, "pending", 1300))
+
+    def test_a_deploy_that_succeeded_keeps_its_migrations_when_the_proof_never_ran(self):
+        path = self.ledger(started=("migrations",))
+        self.assertEqual(self.finish(path, "success"), (0, {"closed": "skipped", "reading": "unknown", "total": None,
+                                                            "held": 798, "charge": 798}))
+        self.assertEqual(self.finish(path, "success")[0], 0)  # a rerun of finish changes nothing
+        for args in (("0", "final"), ("797", "final")):
+            code, _, wrote = self.observe(path, *args)
+            self.assertEqual((code, wrote), (2, False))
+        code, out, _ = self.observe(path, "300")  # a lagging reading
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 798))
+        code, out, _ = self.observe(path, "798", "final")
+        self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 798, 798))
+
+    def test_a_higher_reading_after_the_deploy_is_charged(self):
+        path = self.ledger(started=("migrations",))
+        self.finish(path, "success")
+        code, out, _ = self.observe(path, "900")
+        self.assertEqual((code, out["state"], out["charge"]), (5, "pending", 900))
+
+    def test_zero_stays_possible_when_the_deploy_did_not_succeed(self):
+        for deploy, held in (("skipped", 0), ("failure", 798), ("cancelled", 798)):
+            path = self.ledger(started=("migrations",))
+            self.assertEqual(self.finish(path, deploy)[1]["charge"], held)
+            code, out, _ = self.observe(path, "0", "final")
+            self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 0))
+
+    def test_a_reading_under_the_floor_closes_uncertain_and_a_simulated_api_never_gets_the_real_token(self):
+        seen = []
+
+        class Analytics(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.headers["Authorization"])
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = {"data": {"viewer": {"accounts": [{"d1AnalyticsAdaptiveGroups": [{"sum": {"rowsWritten": 0}}]}]}}}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Analytics)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        path = self.ledger({"t": "db", "run": "gh-1-1", "id": "d1"})
+        path.write_text(path.read_text().replace('"key": "pr1r1"}', '"key": "pr1r1", "at": 1797400000000}', 1))
+        code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
+                              GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME="success", PROOF_OUTCOME="success",
+                              TEST_SITE_CLOUDFLARE_API=f"http://127.0.0.1:{server.server_port}",
+                              CLOUDFLARE_API_TOKEN="real-token", CLOUDFLARE_ACCOUNT_ID="A")
+        self.assertEqual((code, out[0]["closed"], out[0]["total"], out[0]["charge"]), (5, "uncertain", 0, 1193))
+        self.assertEqual(seen, ["Bearer test-only-not-a-cloudflare-token"])
+
+    def test_an_append_the_process_died_in_is_dropped(self):
+        path = self.ledger({"t": "close", "run": "gh-1-1", "code": "uncertain"})
+        path.write_text(path.read_text() + '{"t": "observed", "run": "gh-1-1", "ro')
+        code, out, _ = self.observe(path, "900")
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1193))
+        self.assertTrue(all(json.loads(line) for line in path.read_text().splitlines()))
+
+    def test_an_existing_ledger_with_contradicting_finals_keeps_the_larger_charge(self):
+        path = self.ledger({"t": "observed", "run": "gh-1-1", "rows": 1300}, {"t": "close", "run": "gh-1-1", "code": "overrun"},
+                           {"t": "observed", "run": "gh-1-1", "rows": 0, "final": True},
+                           {"t": "observed", "run": "gh-1-1", "rows": 1350, "final": True})
+        total = self.run_total(path)
+        self.assertEqual((total["state"], total["charge"], total["finals"]), ("conflict", 1350, [0, 1350]))
+
+
+FAKE_DOCKER = r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["DOCKER_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+vols = dict(reversed(v.split(":")[:2]) for k, v in zip(args, args[1:]) if k == "--volume")
+command = args[args.index(next(a for a in args if a.startswith("node:"))) + 1:]
+if command[:2] == ["npm", "ci"]:
+    os.mkdir(vols["/w"] + "/node_modules")
+elif "vitest" in command:
+    open(os.environ["DOCKER_LOG"] + ".test", "w").write(open(vols["/w"] + "/test/zz-verify.test.ts").read())
+elif command[0] == "bash":
+    os.makedirs(vols["/bundle"] + "/worker")
+    open(vols["/bundle"] + "/worker/index.js", "w").write("built")
+    if os.environ.get("FAKE_LINK"):
+        os.symlink("/etc/passwd", vols["/bundle"] + "/worker/link.js")
+"""
+
+
+class Sandbox(unittest.TestCase):
+    """build and verify run the candidate only through docker, on copies; a fake docker records each container."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "bin" / "docker").write_text(FAKE_DOCKER)
+        (self.tmp / "bin" / "docker").chmod(0o755)
+        self.src = self.tmp / "candidate"
+        (self.src / "test").mkdir(parents=True)
+        (self.src / "vitest.config.ts").write_text('d1Databases: { UNMIGRATED_DB: "unmigrated" }\n')
+        (self.src / "test" / "a.test.ts").write_text("")
+
+    def commit(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.src), *a], check=True, capture_output=True, text=True)
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "candidate")
+        sha = git("rev-parse", "HEAD").stdout.strip()
+        (self.tmp / "pins.json").write_text(json.dumps({"commit": sha, "bundle": {}}))
+        return sha
+
+    def run_mjs(self, *args, **env):
+        p = subprocess.run(["node", str(RUN), *args], capture_output=True, text=True, timeout=60, cwd=self.tmp,
+                           env={"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "TMPDIR": str(self.tmp),
+                                "PINS": str(self.tmp / "pins.json"), "DOCKER_LOG": str(self.tmp / "docker.log"),
+                                "CLOUDFLARE_API_TOKEN": "secret", **env})
+        log = self.tmp / "docker.log"
+        return p.returncode, p.stdout, [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+
+    def verify(self, untracked=None):
+        side = lambda fault: {"at": 1, "rules": [], "captures": [], "catalog": {"store_product_slug": [{"slug": "a-$&-b"}]},
+                              "previous": None, "fault": fault}
+        data = {"commit": self.commit(), "a": side("malformed JSON"), "b": side(None), "c": side(None), "siteDrops": []}
+        if untracked:
+            (self.src / "test" / "zz-verify.test.ts").write_text(untracked)
+        (self.tmp / "input.json").write_text(json.dumps(data))
+        return self.run_mjs("verify", str(self.tmp / "input.json"), str(self.src), str(self.tmp / "out"))
+
+    def test_the_candidate_runs_only_in_pinned_containers_and_never_overwrites_a_verifier_file(self):
+        code, out, calls = self.verify(untracked="the maintainer's own file")
+        self.assertEqual(code, 1)  # the fake runs no tests
+        self.assertIn("verifier a exited", out)
+        self.assertEqual((self.src / "test" / "zz-verify.test.ts").read_text(), "the maintainer's own file")
+        self.assertEqual([c[c.index("--network") + 1] for c in calls], ["bridge", "none"])  # npm ci, then pass A
+        for c in calls:
+            self.assertTrue(any(a.startswith("node:24-bookworm-slim@sha256:") for a in c))
+            self.assertEqual(c[c.index("--cap-drop") + 1], "ALL")
+            self.assertNotIn("secret", json.dumps(c))
+            work = next(v for k, v in zip(c, c[1:]) if k == "--volume" and v.endswith(":/w"))
+            self.assertFalse(work.startswith(f"{self.src}:"))  # a copy, never the checkout
+        self.assertFalse(list(self.tmp.glob("alert-shadow-*")))
+        self.assertIn('"slug":"a-$&-b"', (self.tmp / "docker.log.test").read_text())  # the input exactly as exported
+
+    def test_a_candidate_that_tracks_a_verifier_file_is_refused(self):
+        (self.src / "test" / "zz-ledger.ts").write_text("the candidate's own file")
+        code, out, calls = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("the candidate has its own", out)
+        self.assertEqual(len(calls), 1)  # npm ci only: no pass ran
+        self.assertEqual((self.src / "test" / "zz-ledger.ts").read_text(), "the candidate's own file")
+
+    def test_a_candidate_that_links_its_config_out_of_the_tree_is_refused(self):
+        (self.tmp / "outside.ts").write_text("outside")
+        (self.src / "vitest.config.ts").unlink()
+        (self.src / "vitest.config.ts").symlink_to(self.tmp / "outside.ts")
+        code, out, calls = self.verify()
+        self.assertEqual((code, len(calls)), (1, 1))
+        self.assertIn("links its test files", out)
+        self.assertEqual((self.tmp / "outside.ts").read_text(), "outside")
+
+    def test_a_build_keeps_only_plain_files(self):
+        self.commit()
+        code, out, _ = self.run_mjs("build", str(self.src), str(self.tmp / "bundle"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.tmp / "bundle" / "worker" / "index.js").read_text(), "built")
+        code, out, _ = self.run_mjs("build", str(self.src), str(self.tmp / "linked"), FAKE_LINK="1")
+        self.assertEqual(code, 1)
+        self.assertIn("the build left a link or special file", out)
+        (self.src / "vitest.config.ts").write_text("edited")
+        self.assertEqual(self.run_mjs("build", str(self.src), str(self.tmp / "dirty"))[0], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
