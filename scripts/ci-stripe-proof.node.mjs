@@ -18,16 +18,32 @@ const fakeCurl = `#!/usr/bin/env node
 const fs = require("node:fs");
 const file = process.env.FAKE_WORLD;
 const w = JSON.parse(fs.readFileSync(file, "utf8"));
-const t = w.clock - ${START};
 const args = process.argv.slice(2);
 const url = new URL(args.find((a) => /^https?:/.test(a)));
 const data = new URLSearchParams();
 args.forEach((a, i) => args[i - 1] === "--data-urlencode" && data.append(...a.split(/=(.*)/s)));
 const method = args.includes("-X") ? args[args.indexOf("-X") + 1] : args.includes("-G") || !data.size ? "GET" : "POST";
+// slow answers: slowHealth [from second, seconds], slowStripe seconds per call, slowFirstCreate seconds;
+// an answer slower than --max-time is a timeout at --max-time, as curl's exit 28
+const health = url.origin === "${BASE}";
+const sent = w.clock - ${START};
+const delay = health
+  ? (w.slowHealth && sent >= w.slowHealth[0] ? w.slowHealth[1] : 0)
+  : (w.slowStripe ?? 0) + (method === "POST" && url.pathname === "/v1/checkout/sessions" && !w.sessions.length ? (w.slowFirstCreate ?? 0) : 0);
+const maxTime = Number(args[args.indexOf("--max-time") + 1]);
+if (!(maxTime > 0)) process.exit(2);
+if (delay > maxTime) {
+  w.clock += maxTime;
+  w.log.push({ t: w.clock - ${START}, sent, method, path: url.pathname, status: 28 });
+  fs.writeFileSync(file, JSON.stringify(w));
+  process.exit(28);
+}
+w.clock += delay;
+const t = w.clock - ${START};
 const at = (n) => (w.fail?.[n] && w.fail[n].attempt === w.sessions.length ? w.fail[n] : null);
 const save = () => fs.writeFileSync(file, JSON.stringify(w));
 const reply = (status, body) => {
-  w.log.push({ t, method, path: url.pathname, status });
+  w.log.push({ t, sent, method, path: url.pathname, status });
   save();
   process.stdout.write(JSON.stringify(body));
   process.exit(status >= 400 && args.includes("--fail-with-body") ? 22 : 0);
@@ -37,10 +53,10 @@ const shown = (s) => ({ id: s.id, status: s.status, currency: w.fail?.currency ?
   line_items: { data: [{ description: "Game Data API", price: { currency: "usd" } }] } });
 const delivered = (s, i) => s.expiredAt !== null && s.deploy === w.worker.deploy &&
   [w.deliveries[i] ?? "lost"].flat().some((d) => d !== "lost" && s.expiredAt + d <= t);
-if (url.origin === "${BASE}") {
+if (health) {
   if (url.pathname !== "/v1/health") reply(404, {});
   if (w.unreachable && t >= w.unreachable[0] && t < w.unreachable[1]) {
-    w.log.push({ t, method, path: url.pathname, status: 0 });
+    w.log.push({ t, sent, method, path: url.pathname, status: 0 });
     save();
     process.exit(7);
   }
@@ -117,15 +133,20 @@ console.log(JSON.parse(require("node:fs").readFileSync(process.env.FAKE_WORLD, "
       },
     });
     const end = JSON.parse(readFileSync(file, "utf8"));
+    const creates = end.log.filter(
+      (r) => r.method === "POST" && r.path === "/v1/checkout/sessions",
+    );
     return {
       code: result.status,
       out: result.stdout + result.stderr,
       // when each proof session opened, in seconds from the start
       opened: end.sessions.map((s) => s.created),
       sessions: end.sessions,
-      creates: end.log.filter((r) => r.method === "POST" && r.path === "/v1/checkout/sessions")
-        .length,
+      creates: creates.length,
       seconds: end.clock - START,
+      // seconds from sending the first create, where the five minutes start, to each create and to the end
+      starts: creates.map((r) => r.sent - creates[0].sent),
+      window: creates.length ? end.clock - START - creates[0].sent : null,
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -166,7 +187,7 @@ test("with no delivery it opens at most four sessions and fails at five minutes 
   const r = prove({});
   assert.equal(r.code, 1);
   assert.deepEqual(r.opened, [0, 30, 90, 210]);
-  assert.ok(r.seconds >= 300 && r.seconds < 310, String(r.seconds));
+  assert.ok(r.window >= 299 && r.window <= 300, String(r.window));
   assert.match(
     r.out,
     /No Stripe event verified deploy 900\.1 within 5 minutes after 4 proof Checkout sessions/,
@@ -234,4 +255,42 @@ test("rollback proves the target's own deploy ID the same way", () => {
   );
   assert.equal(verified.code, 0, verified.out);
   assert.equal(verified.creates, 0);
+});
+
+test("a proof counts only if health reports it within the five minutes, however slow the calls", () => {
+  // the first session takes 3 s to create, so its event lands 299, 300 or 301 s after the start
+  const inside = prove({ slowFirstCreate: 3, deliveries: [296] });
+  assert.equal(inside.code, 0, inside.out);
+  assert.equal(inside.seconds, 299);
+  for (const after of [297, 298]) {
+    const late = prove({ slowFirstCreate: 3, deliveries: [after] });
+    assert.equal(late.code, 1, late.out);
+    assert.ok(late.window <= 300, String(late.window));
+    assert.doesNotMatch(late.out, /verified after/);
+  }
+  // each health answer takes 4 s, so a request that cannot answer before the deadline times out at it
+  const slowInside = prove({ slowHealth: [0, 4], deliveries: [280] });
+  assert.equal(slowInside.code, 0, slowInside.out);
+  const slowLate = prove({ slowHealth: [0, 4], deliveries: [298] });
+  assert.equal(slowLate.code, 1, slowLate.out);
+  assert.ok(slowLate.window <= 300, String(slowLate.window));
+  // an answer that arrives at the deadline itself is late too
+  const atDeadline = prove({ slowHealth: [0, 2], deliveries: [298] });
+  assert.equal(atDeadline.code, 1, atDeadline.out);
+  assert.match(
+    atDeadline.out,
+    /last \/v1\/health answer before the deadline reported billing 'unverified'/,
+  );
+});
+
+test("slow Stripe calls still expire every session and open none in the last minute", () => {
+  const r = prove({ slowStripe: 15 });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.sessions.length > 1);
+  assert.ok(r.sessions.every((s) => s.status === "expired"));
+  assert.ok(
+    r.starts.every((t) => t <= 240),
+    String(r.starts),
+  );
+  assert.ok(r.window <= 300, String(r.window));
 });

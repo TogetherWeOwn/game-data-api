@@ -6,8 +6,9 @@ base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
 deploy_id="${PROOF_DEPLOY_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}}"
 
+# $1: the most seconds the health request may take (15 by default)
 billing_state() {
-  curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null |
+  curl -q -sS --max-time "${1:-15}" "$base/v1/health" 2>/dev/null |
     jq -r --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
       if ($commit != "" and .commit != $commit) or (.billing.mode != "off" and .billing.deploy != $deploy) then "stale"
       else (.billing.webhook // .billing.mode // "missing") end' 2>/dev/null ||
@@ -112,25 +113,34 @@ open_proof() {
   fi
 }
 
-# Five minutes in all. A Worker of another deploy can receive the event and answer 200 without
-# recording it, and Stripe does not resend an answered event, so while health still reports this
-# deploy unverified a fresh session opens after 30, 60 and 120 more seconds: at most four.
+# Five minutes in all, counted from before the first session. A Worker of another deploy can
+# receive the event and answer 200 without recording it, and Stripe does not resend an answered
+# event, so while health still reports this deploy unverified a fresh session opens after 30, 60
+# and 120 more seconds, none in the last minute: at most four. Sleeps and health requests end by
+# the deadline, and only a health answer received before it counts.
 deadline=$(($(now) + 300))
 attempt=1
 wait=30
 open_proof "$attempt"
 next=$(($(now) + wait))
+last="$state"
 echo "Waiting for Stripe's webhook."
-while (($(now) < deadline)); do
-  sleep 5
-  state="$(billing_state)"
+while :; do
+  left=$((deadline - $(now)))
+  ((left > 1)) || break
+  sleep $((left > 6 ? 5 : left - 1))
+  left=$((deadline - $(now)))
+  ((left > 0)) || break
+  state="$(billing_state $((left < 15 ? left : 15)))"
+  (($(now) < deadline)) || break
+  last="$state"
   case "$state" in
     verified)
-      echo "Stripe webhook verified after $attempt proof Checkout session$( ((attempt > 1)) && echo s): the Worker's secret signs endpoint $endpoint_id's events. Checkout is open."
+      echo "Stripe webhook verified after $attempt proof Checkout session$( ((attempt > 1)) && echo s): /v1/health reports deploy $deploy_id's webhook verified, so the Worker's secret signs endpoint $endpoint_id's events."
       exit 0
       ;;
     stale)
-      echo "::error::$base no longer serves commit ${GITHUB_SHA:-?} with deploy $deploy_id, so this proof stopped. Checkout stays closed (503) until a deployment is proved."
+      echo "::error::$base no longer serves commit ${GITHUB_SHA:-?} with deploy $deploy_id, so this proof stopped."
       exit 1
       ;;
     unverified)
@@ -149,5 +159,5 @@ while (($(now) < deadline)); do
       ;;
   esac
 done
-echo "::error::No Stripe event verified deploy $deploy_id within 5 minutes after $attempt proof Checkout session$( ((attempt > 1)) && echo s); /v1/health last reported billing '$state'. Checkout stays closed (503). Endpoint $endpoint_id's event deliveries in Stripe show each event's response, and webhook_proof_rejected in the Worker logs marks a proof event a Worker did not record. If the Worker secret changes, deploy a new main commit through protected CI."
+echo "::error::No Stripe event verified deploy $deploy_id within 5 minutes after $attempt proof Checkout session$( ((attempt > 1)) && echo s); the last /v1/health answer before the deadline reported billing '$last'. Endpoint $endpoint_id's event deliveries in Stripe show each event's response, and webhook_proof_rejected in the Worker logs marks a proof event a Worker did not record. If the Worker secret changes, deploy a new main commit through protected CI."
 exit 1
