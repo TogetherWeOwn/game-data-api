@@ -53,9 +53,10 @@ export function append(path, entry) {
   }
 }
 
-// The deploy's own window, before any proof step. migrations holds the rows measured on the bundle: once the deploy ran
-// they are the minimum it proves. pre-setup reserves what a hosted deploy writes beyond them (811 against 798 on two runs,
-// not attributed to a statement): it is held, never proven, so no final is refused for falling short of it.
+// The deploy's own window, before any proof step. migrations holds the rows measured on the bundle: once the deploy
+// succeeded, or a proof step started, they are the minimum it proves. pre-setup reserves what a hosted deploy writes
+// beyond them (811 against 798 on two runs, not attributed to a statement): it is held, never proven, so no final is
+// refused for falling short of it.
 export const BEFORE_SETUP = ["migrations", "pre-setup"];
 
 export function runs(list) {

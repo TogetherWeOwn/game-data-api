@@ -74,7 +74,7 @@ class Ledger(unittest.TestCase):
     def test_a_deploy_that_succeeded_reserves_its_whole_window_and_proves_only_the_measured_migrations(self):
         path = self.ledger(started=BEFORE)
         self.assertEqual(self.finish(path, "success"), (0, {"closed": "skipped", "reading": "unknown", "total": None,
-                                                            "held": 848, "charge": 848}))
+                                                            "floor": 798, "held": 848, "charge": 848}))
         self.assertGreaterEqual(self.node("totals", str(path))[1][-1]["total"], HOSTED_WINDOW)
         self.assertEqual(self.finish(path, "success")[0], 0)  # a rerun of finish changes nothing
         for args in (("0", "final"), ("797", "final")):
@@ -326,6 +326,59 @@ class RepeatedFinish(unittest.TestCase):
                         for cut in range(len(before.splitlines()), len(lines)):
                             path.write_text("".join(lines[:cut]))
                             self.assertEqual(finish(), first, f"restarted after line {cut}")
+
+
+    def test_a_restart_around_the_reading_and_the_close_answers_as_its_ledger_does(self):
+        # the first finish reads `first`; a restart cut just before or after that reading, or after the close, reads
+        # `again` (missing, lower, equal or higher). Whatever the ledger already proves stays proven: an overrun on record
+        # fails at its charge however the next reading looks, and the restart's answer is the one a repeat gives.
+        paths = {"standard": ("alert-shadow", "finish", "budget.json", "proof"),
+                 "recovery": ("alert-recovery", "recovery-finish", "recovery.json", "recovery-site")}
+        runs = [("success", "skipped"), ("failure", "skipped"), ("cancelled", "skipped"),
+                ("success", "success"), ("success", "failure"), ("success", "cancelled")]
+        for name, (folder, phase, plan, proof_phase) in paths.items():
+            budget = json.loads((RUN.parent / plan).read_text())["steps"]
+            holds = {i: 798 if i == "migrations" else b["rows"] * b["tries"] for i, b in budget.items()}
+            for deploy, proof in runs:
+                started = [i for i in holds if i != "cleanup"] if proof != "skipped" else list(BEFORE)
+                held = sum(holds.values()) if proof == "cancelled" else sum(holds[i] for i in started)
+                for first in (None, held, held + 1):
+                    temp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+                    path = temp / folder / "writes-k1.jsonl"
+                    path.parent.mkdir()
+                    lines = [{"t": "open", "run": "gh-1-1", "key": "k1", "at": 1797400000000}]
+                    lines += [{"t": "hold", "run": "gh-1-1", "id": i, "rows": r} for i, r in holds.items()]
+                    lines += [{"t": "start", "run": "gh-1-1", "id": i} for i in started]
+                    lines += [{"t": "db", "run": "gh-1-1", "id": "d1"}]
+                    if proof in ("success", "failure"):
+                        lines += [{"t": "ended", "run": "gh-1-1", "phase": proof_phase, "code": 0}]
+                    path.write_text("".join(json.dumps(e) + "\n" for e in lines))
+
+                    def finish(rows):
+                        RepeatedFinish.rows = rows
+                        code, out = Ledger.node(self, "hosted", phase, RUNNER_TEMP=str(temp), SITE_KEY="k1",
+                                                GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME=deploy,
+                                                PROOF_OUTCOME=proof, MIGRATION_ROWS="798", CLOUDFLARE_ACCOUNT_ID="A",
+                                                TEST_SITE_CLOUDFLARE_API=f"http://127.0.0.1:{self.server.server_port}")
+                        return code, out[-1]["runCharge"]
+
+                    finish(first)
+                    written = path.read_text().splitlines(True)
+                    kinds = [json.loads(l)["t"] for l in written]
+                    close = kinds.index("close")
+                    reading = close - 1 if first is not None else close
+                    for cut in sorted({kinds.index("observed") if "observed" in kinds else close, reading, close, len(written)}):
+                        for again in (None, 811, held, held + 1):
+                            with self.subTest(path=name, deploy=deploy, proof=proof, first=first, cut=kinds[cut:cut + 1],
+                                              again=again):
+                                path.write_text("".join(written[:cut]))
+                                restarted = finish(again)
+                                self.assertEqual(finish(None), restarted, "a repeat answers as the restart did")
+                                if first == held + 1 and cut > reading:  # the overrun is on record before the cut
+                                    self.assertEqual(restarted[0], 5)
+                                    self.assertGreaterEqual(restarted[1], held + 1)
+                                if again == held + 1 and cut <= reading:  # a reading over the holds is an overrun
+                                    self.assertEqual(restarted, (5, held + 1))
 
 
 FAKE_DOCKER = r"""#!/usr/bin/env python3

@@ -1584,8 +1584,8 @@ async function rollbackAndCleanup() {
 async function finish(code) {
   // unstarted holds are released; started ones without a count stay at their budget
   let r = mine();
-  // a repeated finish reports what the first one did, as observe does: a run still unknown, or one charged more than it
-  // held (an overrun, at close or read later), fails again
+  // a closed run answers from its ledger as it stands now, as observe does, so a reading recorded after the close can
+  // change the answer: a run still unknown, or one charged more than it held, fails
   if (r?.closed) return r.uncertain || r.charge > r.held ? 5 : 0;
   // A deployed site whose record is not whole (missing, cut short or another run's) proves nothing about which steps
   // ran. One lost entry marks it: the run is then charged at least its whole cap, releases nothing, and stays unknown
@@ -1633,8 +1633,8 @@ async function finish(code) {
     !ledger().some((e) => e.t === "ended" && e.run === RUN_ID && e.phase === proofPhase);
   if (unended) say("UNENDED", { run: RUN_ID, phase: proofPhase, proof: process.env.PROOF_OUTCOME });
   const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
-  // a deploy step that ran started the migrations, even when the record was cut before precheck marked them started;
-  // one that succeeded applied every one of them, even when the proof never started
+  // a deploy step that ran may have written its window, so that window stays held even when the record was cut before
+  // precheck marked it started; only a deploy that succeeded (or a proof step that started) proves the migrations applied
   if (deployRan) {
     if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
     for (const id of BEFORE_SETUP)
@@ -1661,14 +1661,16 @@ async function finish(code) {
       : deployed
         ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0)
         : 0;
-  // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
+  // when the proof never started only the deploy's window ran, and its holds cover a reading that lags or is missing
   const proofRan = [...r.started].some((id) => !BEFORE_SETUP.includes(id));
-  // a reading under what the ledger proves was written is incomplete, as a missing one is
-  const incomplete = total === null || total < mine().floor;
+  // A reading under what the ledger proves was written is incomplete, as a missing one is. The verdict comes from what
+  // the ledger proves, never from this reading alone: a larger reading on record before a restart stays an overrun.
+  const { floor } = mine();
+  const incomplete = total === null || total < floor;
   const verdict =
     lost || unended || (incomplete && proofRan && deployed)
       ? "uncertain"
-      : !incomplete && total > held
+      : floor > held
         ? "overrun"
         : null;
   append(LEDGER, { t: "close", run: RUN_ID, code: verdict ?? code });
@@ -1682,7 +1684,7 @@ async function finish(code) {
           : total === 0
             ? "zero"
             : "under";
-  say("FINISH", { closed: verdict ?? code, reading, total, held, charge: mine().charge });
+  say("FINISH", { closed: verdict ?? code, reading, total, floor, held, charge: mine().charge });
   return verdict ? 5 : 0;
 }
 
