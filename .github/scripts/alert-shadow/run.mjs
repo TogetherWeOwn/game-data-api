@@ -113,14 +113,46 @@ function install(dir) {
   if (run.status !== 0) throw new Error(`npm ci exited ${run.status}: ${run.text.slice(-500)}`);
   return `${dir}/node_modules`;
 }
-const isPinnedCheckout = (src) => {
-  const git = (...args) =>
-    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
-  return (
-    git("rev-parse", "HEAD") === pins.commit &&
-    git("status", "--porcelain", "--untracked-files=no") === ""
-  );
-};
+// Why src may not run as the pinned candidate: it is not the clean pinned commit, or pins.json does not describe that
+// commit. The record names the commit's tree, the base and source it merges, in that order, and the hash of every
+// migration it holds (frozen: those it adds over base), so a record carried over from another build is refused.
+function pinnedCheckoutProblems(src) {
+  const git = (...args) => spawnSync("git", ["-C", src, ...args], { maxBuffer: 1 << 30 });
+  const text = (...args) =>
+    git(...args)
+      .stdout?.toString()
+      .trim();
+  if (
+    text("rev-parse", "HEAD") !== pins.commit ||
+    text("status", "--porcelain", "--untracked-files=no") !== ""
+  )
+    return [`${src} is not the clean pinned commit ${pins.commit}`];
+  const header = text("cat-file", "commit", pins.commit).split("\n\n")[0].split("\n");
+  const field = (name) =>
+    header.filter((l) => l.startsWith(`${name} `)).map((l) => l.slice(name.length + 1));
+  const problems = [];
+  if (field("tree")[0] !== pins.tree)
+    problems.push(`tree ${pins.tree} is not the commit's ${field("tree")[0]}`);
+  if (field("parent").join() !== `${pins.base},${pins.source}`)
+    problems.push(
+      `base ${pins.base} and source ${pins.source} are not the commit's parents ${field("parent")}`,
+    );
+  if ("patches" in pins)
+    problems.push("patches are listed, but the pinned commit is built as it is");
+  const migrations = {};
+  for (const line of text("ls-tree", pins.commit, "migrations/").split("\n").filter(Boolean)) {
+    const [meta, path] = line.split("\t");
+    migrations[path.slice("migrations/".length)] = sha256(
+      git("cat-file", "blob", meta.split(" ")[2]).stdout,
+    );
+  }
+  for (const [file, hash] of Object.entries(migrations))
+    if (pins.bundle[`migrations/${file}`] !== hash)
+      problems.push(`bundle migrations/${file} is not the commit's`);
+  for (const [file, hash] of Object.entries(pins.frozen ?? {}))
+    if (migrations[file] !== hash) problems.push(`frozen ${file} is not the commit's`);
+  return problems;
+}
 const scratch = () => mkdtempSync(`${tmpdir()}/alert-shadow-`);
 const discard = (dir) => {
   try {
@@ -130,8 +162,9 @@ const discard = (dir) => {
 
 // build: the candidate's own test-site build, as Deploy preview runs it, writing only into <bundle dir>
 function build(src, bundle) {
-  if (!isPinnedCheckout(src)) {
-    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    console.log(`REFUSED ${problems.join("; ")}`);
     return 3;
   }
   const work = scratch();
@@ -220,8 +253,9 @@ function verify(file, src, out) {
     console.log(line);
     appendFileSync(`${out}/results.jsonl`, line + "\n");
   };
-  if (!isPinnedCheckout(src)) {
-    say("REFUSED", { reason: `${src} is not the clean pinned commit ${pins.commit}` });
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    say("REFUSED", { reason: problems.join("; ") });
     return 3;
   }
   let input = null;
@@ -307,8 +341,9 @@ if (MODE === "verify") process.exit(verify(ARG, REST[0], REST[1]));
 // while whole multipart, retried and gapped captures verify.
 function ledgerCases(src, out) {
   mkdirSync(out, { recursive: true });
-  if (!isPinnedCheckout(src)) {
-    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    console.log(`REFUSED ${problems.join("; ")}`);
     return 3;
   }
   const work = scratch();

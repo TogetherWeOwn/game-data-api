@@ -1,4 +1,4 @@
-import http.server, json, os, pathlib, subprocess, tempfile, threading, unittest
+import hashlib, http.server, json, os, pathlib, subprocess, tempfile, threading, unittest
 
 RUN = pathlib.Path(__file__).resolve().parents[1] / "alert-shadow" / "run.mjs"
 IMAGE = "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
@@ -168,15 +168,26 @@ class Sandbox(unittest.TestCase):
         (self.src / "test").mkdir(parents=True)
         (self.src / "vitest.config.ts").write_text('d1Databases: { UNMIGRATED_DB: "unmigrated" }\n')
         (self.src / "test" / "a.test.ts").write_text("")
+        (self.src / "migrations").mkdir()
+        (self.src / "migrations" / "0001_a.sql").write_text("SELECT 1;\n")
 
     def commit(self):
-        git = lambda *a: subprocess.run(["git", "-C", str(self.src), *a], check=True, capture_output=True, text=True)
-        git("init", "-q")
+        """The pinned candidate, as the hosted proof pins it: the merge of a base and a source, with its record."""
+        git = lambda *a: subprocess.run(["git", "-C", str(self.src), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                         *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "base")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        git("checkout", "-q", "-b", "source")
         git("add", ".")
-        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "candidate")
-        sha = git("rev-parse", "HEAD").stdout.strip()
-        (self.tmp / "pins.json").write_text(json.dumps({"commit": sha, "bundle": {}}))
-        return sha
+        git("commit", "-qm", "candidate")
+        git("checkout", "-q", "base")
+        git("merge", "-q", "--no-ff", "-m", "merge", "source")
+        migration = hashlib.sha256(b"SELECT 1;\n").hexdigest()
+        self.record = {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}"),
+                       "base": git("rev-parse", "HEAD^1"), "source": git("rev-parse", "HEAD^2"),
+                       "frozen": {"0001_a.sql": migration}, "bundle": {"migrations/0001_a.sql": migration}}
+        (self.tmp / "pins.json").write_text(json.dumps(self.record))
+        return self.record["commit"]
 
     def run_mjs(self, *args, **env):
         p = subprocess.run(["node", str(RUN), *args], capture_output=True, text=True, timeout=60, cwd=self.tmp,
@@ -237,6 +248,20 @@ class Sandbox(unittest.TestCase):
         self.assertIn("the build left a link or special file", out)
         (self.src / "vitest.config.ts").write_text("edited")
         self.assertEqual(self.run_mjs("build", str(self.src), str(self.tmp / "dirty"))[0], 3)
+
+    def test_a_record_that_does_not_describe_the_pinned_commit_is_refused_before_any_container(self):
+        self.commit()
+        stale = {"tree": "0" * 40, "base": self.record["source"], "source": self.record["base"], "patches": [],
+                 "frozen": {"0001_a.sql": "0" * 64}, "bundle": {"migrations/0001_a.sql": "0" * 64}}
+        for field, reason in [("tree", "is not the commit's"), ("base", "are not the commit's parents"),
+                              ("patches", "patches are listed"), ("frozen", "frozen 0001_a.sql"),
+                              ("bundle", "bundle migrations/0001_a.sql")]:
+            (self.tmp / "pins.json").write_text(json.dumps({**self.record, field: stale[field]}))
+            for mode in (["build", str(self.src), str(self.tmp / f"b-{field}")],
+                         ["ledger", str(self.src), str(self.tmp / f"l-{field}")]):
+                code, out, calls = self.run_mjs(*mode)
+                self.assertEqual((code, calls), (3, []), (field, mode[0], out))
+                self.assertIn(reason, out)
 
 
 if __name__ == "__main__":
