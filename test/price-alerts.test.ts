@@ -5,13 +5,13 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   CAPTURE_ROWS as RECOVERY_ROWS,
   holdStatement,
-  incomplete,
   MARKS_SQL,
-  PARTS_SQL,
+  mismatched,
   releaseStatements,
   SNAPSHOT_SQL,
   uncaptured,
 } from "../scripts/alert-recovery.mjs";
+import { replayCapture } from "../scripts/alert-replay-worker";
 import { ALERT_DELIVER, ALERT_DRAIN, DAY_MS, schedulePriceAlerts } from "../src/alerts/outbox";
 import { handleAlertMessage } from "../src/alerts/queue";
 import { type WorkerEnv } from "../src/env";
@@ -400,7 +400,7 @@ it.each([
     const { key, keyId, accountId } = await createAccount({ plan: "starter" });
     const alert = await activeAlert(key, { store });
     const { isolated, work } = lane();
-    // the replay's own database starts from the live one: here, the alert rule and its key and account
+    // the replay's database starts as the live one did when the starting export was taken
     const replica = { ...isolated, DB: env.UNMIGRATED_DB };
     await applyD1Migrations(env.UNMIGRATED_DB, env.TEST_MIGRATIONS);
     for (const [table, rowId] of [
@@ -446,15 +446,6 @@ it.each([
       (await env.DB.prepare("SELECT MAX(seq) AS seq FROM price_input_capture").first<number>(
         "seq",
       ))!;
-    const drops = async (db: D1Database) =>
-      (
-        await db
-          .prepare(`SELECT store, region, product_id, currency, game_id,
-      product_slug, previous_minor, final_minor, observed_at FROM price_alert_drops
-      WHERE store = ? AND product_id IN (SELECT value FROM json_each(?)) ORDER BY product_id`)
-          .bind(store, JSON.stringify(products))
-          .all()
-      ).results;
     const held = async () =>
       (
         await env.DB.prepare(`SELECT product_id, final_minor, held FROM price_alert_drops
@@ -476,9 +467,9 @@ it.each([
     )
       .bind(start)
       .run();
-    await both("a", 1100, start + 10);
-    await both("b", 2000, start + 10);
-    await both("c", 1040, start + 10);
+    await observe(isolated, id("a"), 1100, start + 10, true, adapter);
+    await observe(isolated, id("b"), 2000, start + 10, true, adapter);
+    await observe(isolated, id("c"), 1040, start + 10, true, adapter);
     const through = await seq();
     // the bad build's own drops: one for an unchanged price, one with a wrong price, one for a reading no capture holds
     const bad = env.DB
@@ -500,10 +491,18 @@ it.each([
     await drain(start + 100);
     expect(posts).toEqual([]);
 
-    const verified = await drops(env.UNMIGRATED_DB);
+    const replay = await replayCapture({ ...replica, END: env.DB }, after, through);
+    const replayed = replay.replayed.map(([s, region, at]) => [s, region, at] as const);
+    expect(replay.drops.map((drop) => [drop.product_id, drop.final_minor]).sort()).toEqual([
+      [id("a"), 1100],
+      [id("c"), 1040],
+    ]);
     // a drop the replay raised for a reading observed over a day ago is past its delivery day
-    verified.push({ ...verified[0], product_id: id("e"), observed_at: start - 2 * DAY_MS });
-    const pass = releaseStatements({ after, through, drops: verified });
+    const old: [string, string, number] = [store, "us", start - 2 * DAY_MS];
+    const pass = releaseStatements({
+      replayed: [...replayed, old],
+      drops: [...replay.drops, { ...replay.drops[0], product_id: id("e"), observed_at: old[2] }],
+    });
     await run(pass.slice(0, 2)); // stopped partway
     for (const [index, statement] of pass.entries()) await run([statement, pass[index]]); // two passes overlapping
     await run(pass); // a rerun after a lost answer
@@ -520,13 +519,21 @@ it.each([
     expect(posts).toHaveLength(2);
 
     // the last pass after the hold ends releases what was raised under it
-    await both("g", 2000, start + 20);
-    await both("g", 1100, start + 30);
+    await observe(isolated, id("g"), 2000, start + 20, true, adapter);
+    await observe(isolated, id("g"), 1100, start + 30, true, adapter);
     const last = await seq();
     await env.DB.prepare("DELETE FROM price_alert_hold").run();
-    const tail = (await drops(env.UNMIGRATED_DB)).filter((drop) => drop.product_id === id("g"));
-    await run(releaseStatements({ after: through, through: last, drops: tail }));
-    await run(releaseStatements({ after: through, through: last, drops: tail }));
+    const { replayed: later, drops: raised } = await replayCapture(
+      { ...replica, END: env.DB },
+      through,
+      last,
+    );
+    const tail = releaseStatements({
+      replayed: later.map(([s, region, at]) => [s, region, at]),
+      drops: raised,
+    });
+    await run(tail);
+    await run(tail);
     await drain(start + 400);
     expect(posts.sort()).toEqual([`${id("a")}:1100`, `${id("c")}:1040`, `${id("g")}:1100`]);
 
@@ -596,20 +603,16 @@ it.each([
       "UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'price_input_capture'",
     ).run();
     await observe(isolated, id(99_999), 2000, at + 1, true, adapter);
-    const parts = (
-      await env.DB.prepare(PARTS_SQL).all<{
+    const listing = (
+      await env.DB.prepare(SNAPSHOT_SQL).all<{
         seq: number;
         fetched_at: number;
         part: number;
-        parts: number;
+        parts: number | null;
       }>()
     ).results;
-    const { results: snapshot } = await env.DB.prepare(SNAPSHOT_SQL).all<{
-      max_seq: number;
-      row_count: number;
-    }>();
     expect(
-      parts.filter((row) => row.fetched_at === at).map((row) => [row.part, row.parts]),
+      listing.filter((row) => row.fetched_at === at).map((row) => [row.part, row.parts]),
     ).toEqual(
       store === "steam"
         ? [
@@ -622,16 +625,16 @@ it.each([
             [1, null],
           ],
     );
-    expect(snapshot[0].max_seq).toBeGreaterThan(snapshot[0].row_count);
-    expect(incomplete(parts, snapshot)).toEqual([]);
-    const tail = parts.find((row) => row.fetched_at === at && row.part === 1);
-    expect(
-      incomplete(
-        parts.filter((row) => row !== tail),
-        snapshot,
-      ),
-    ).toEqual([
-      expect.stringMatching(/capture rows up to seq/),
+    expect(listing.some((row, index) => index > 0 && row.seq > listing[index - 1].seq + 1)).toBe(
+      true,
+    );
+    expect(mismatched(listing, [], listing, 0).problems).toEqual([]);
+    const tail = listing.find((row) => row.fetched_at === at && row.part === 1);
+    const cut = listing.filter((row) => row !== tail);
+    expect(mismatched(listing, [], cut, 0).problems).toEqual([
+      `the ending export lacks seq ${tail!.seq}, which the snapshot holds`,
+    ]);
+    expect(mismatched(cut, [], cut, 0).problems).toEqual([
       expect.stringMatching(/has parts \[0(,2)?\] of/),
     ]);
   },
