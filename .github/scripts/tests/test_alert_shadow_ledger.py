@@ -82,6 +82,35 @@ class Ledger(unittest.TestCase):
         code, out, _ = self.observe(path, "798", "final")
         self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 798, 798))
 
+    def test_a_deployed_site_whose_record_did_not_arrive_whole_closes_unknown_at_its_cap(self):
+        other = [{"t": "open", "run": "gh-1-2", "key": "pr1r1"}, {"t": "hold", "run": "gh-1-2", "id": "seed", "rows": 60}]
+        cases = {  # ledger, the deploy job's word that the site half passed -> exit, charge
+            "missing": (None, "", 5, 2500),
+            "another attempt's": (other, "success", 5, 2500 + 60),
+            "cut short": ([], "success", 5, 2500),
+            "whole": ([{"t": "awaiting", "run": "gh-1-1"}], "success", 0, 798),
+            "missing, no deploy": (None, "", 0, 0),
+        }
+        for name, (tail, site_half, exit_code, total) in cases.items():
+            with self.subTest(name):
+                path = self.ledger(*(tail or []), started=("migrations",))
+                if tail is None:
+                    path.unlink()
+                elif tail is other:
+                    path.write_text("".join(json.dumps(e) + "\n" for e in other))
+                before = path.read_text() if path.exists() else ""
+                code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
+                                      GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", PROOF_OUTCOME="skipped", SITE_HALF=site_half,
+                                      TEST_SITE_CLOUDFLARE_API="http://127.0.0.1:9",  # unreachable: no database found
+                                      DEPLOY_OUTCOME="skipped" if name.endswith("no deploy") else "success")
+                self.assertEqual((code, self.node("totals", str(path))[1][-1]["total"] if path.exists() else 0), (exit_code, total))
+                if exit_code:  # visible, every earlier line kept, nothing released, and settled only by D1's own total
+                    self.assertEqual(out[-2]["closed"], "uncertain")
+                    self.assertTrue(path.read_text().startswith(before))
+                    self.assertNotIn('"released"', path.read_text())
+                    code, out, _ = self.observe(path, "1040", "final")
+                    self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 1040))
+
     def test_a_higher_reading_after_the_deploy_is_charged(self):
         path = self.ledger(started=("migrations",))
         self.finish(path, "success")
@@ -450,6 +479,7 @@ class ReplayGate(unittest.TestCase):
         self.assertIn("REPLAY_RESULT: ${{ needs.recovery-replay.result }}", step(apply, "Apply the release"))
         self.assertIn("if: always() && steps.apply.outputs.confirmed == 'true'", step(apply, "Delete the site"))
         self.assertIn("if: always()\n", step(apply, "Record the rehearsal's writes"))
+        self.assertIn("SITE_HALF: ${{ needs.deploy.outputs.recovery }}", step(apply, "Record the rehearsal's writes"))
         self.assertNotIn("environment:", replay)
         self.assertNotIn("secrets.", replay)
 

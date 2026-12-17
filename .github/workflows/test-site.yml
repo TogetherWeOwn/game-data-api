@@ -608,6 +608,8 @@ jobs:
         env:
           PROOF_OUTCOME: ${{ steps.apply.outcome }}
           DEPLOY_OUTCOME: success
+          # the site half passed, so its record must say so; one that does not arrived missing or cut short
+          SITE_HALF: ${{ needs.deploy.outputs.recovery }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node .github/scripts/alert-shadow/run.mjs hosted recovery-finish
       - name: Keep the rehearsal's final write ledger

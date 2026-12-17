@@ -1574,13 +1574,44 @@ async function rollbackAndCleanup() {
 
 async function finish(code) {
   // unstarted holds are released; started ones without a count stay at their budget
-  const r = mine();
-  if (!r?.open || r.closed) return 0;
+  let r = mine();
+  if (r?.closed) return 0;
+  // A deployed site whose record did not arrive whole (the site half's artifact missing, cut short or another run's)
+  // proves nothing about which steps ran: nothing is released, the run holds its whole cap, and it closes unknown
+  // until one final D1 total for its database settles it (observe).
+  const lost =
+    process.env.DEPLOY_OUTCOME === "success" &&
+    (!r?.open || (process.env.SITE_HALF === "success" && !awaited()));
+  if (lost) {
+    if (!r?.open)
+      append(LEDGER, {
+        t: "open",
+        run: RUN_ID,
+        key: KEY,
+        state: `ts-game-data-api-${KEY}`,
+        cap: CAP,
+        lost: true,
+      });
+    if (HOSTED && !ledger().some((e) => e.t === "db" && e.run === RUN_ID)) {
+      const db = await siteDb().catch(() => null);
+      if (db) append(LEDGER, { t: "db", run: RUN_ID, id: db });
+    }
+    append(LEDGER, {
+      t: "hold",
+      run: RUN_ID,
+      id: "unrecorded",
+      rows: Math.max(0, CAP - (r?.held ?? 0)),
+    });
+    append(LEDGER, { t: "start", run: RUN_ID, id: "unrecorded" });
+    say("UNRECORDED", { run: RUN_ID, record: r?.open ? "incomplete" : "missing", cap: CAP });
+    r = mine();
+  }
+  if (!r?.open) return 0;
   const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
   // a deploy step that succeeded applied every migration, even when the proof never started
   if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
   for (const id of r.holds.keys())
-    if ((!deployed || !r.started.has(id)) && !r.counts.has(id))
+    if (!lost && (!deployed || !r.started.has(id)) && !r.counts.has(id))
       append(LEDGER, { t: "count", run: RUN_ID, id, rows: 0, released: true });
   // the run's final total: exact when counted per step, D1's own (lagging) total when hosted, unknown when missing
   let total = null;
@@ -1598,13 +1629,14 @@ async function finish(code) {
   const proofRan = [...r.started].some((id) => id !== "migrations");
   // a reading under what the ledger proves was written is incomplete, as a missing one is
   const incomplete = total === null || total < mine().floor;
-  const verdict = incomplete
-    ? proofRan && deployed
-      ? "uncertain"
-      : null
-    : total > held
-      ? "overrun"
-      : null;
+  const verdict =
+    incomplete || lost
+      ? proofRan && deployed
+        ? "uncertain"
+        : null
+      : total > held
+        ? "overrun"
+        : null;
   append(LEDGER, { t: "close", run: RUN_ID, code: verdict ?? code });
   const reading =
     total === null
@@ -1821,6 +1853,8 @@ async function siteIdentity() {
     accounts: (await read(ACCOUNTS))[0]?.ids ?? null,
   };
 }
+// the site half passed and recorded so, as its last entry for the run
+const awaited = () => ledger().some((e) => e.t === "awaiting" && e.run === RUN_ID);
 let confirmed = false; // the apply job's site is the one the site half recorded
 async function confirmSite() {
   const recorded = existsSync(`${RUN}/site.json`)
@@ -1831,6 +1865,7 @@ async function confirmSite() {
   const problems = [
     ...(recorded ? [] : ["no record of the site half's site"]),
     ...(mine()?.open && !mine().closed ? [] : [`no open run ${RUN_ID}`]),
+    ...(awaited() ? [] : [`no record that ${RUN_ID}'s site half passed`]),
     ...(recorded?.commit === pins.commit && live.commit === pins.commit
       ? []
       : [`the site serves ${live.commit}, not ${pins.commit}`]),
