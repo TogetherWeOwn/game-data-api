@@ -2,8 +2,10 @@ import hashlib, http.server, json, os, pathlib, subprocess, tempfile, threading,
 
 RUN = pathlib.Path(__file__).resolve().parents[1] / "alert-shadow" / "run.mjs"
 IMAGE = "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
-HOLDS = {"migrations": 798, "shadow-setup": 10, "seed": 60, "reading-baseline": 25, "reading-drop": 75, "verify-a": 10,
-         "restart-drop": 65, "verify-b": 10, "verify-fresh": 10, "rollback": 120, "cleanup": 10}  # 1193 held
+HOLDS = {"migrations": 798, "pre-setup": 50, "shadow-setup": 10, "seed": 60, "reading-baseline": 25, "reading-drop": 75,
+         "verify-a": 10, "restart-drop": 65, "verify-b": 10, "verify-fresh": 10, "rollback": 120, "cleanup": 10}  # 1243 held
+BEFORE = ("migrations", "pre-setup")  # the deploy window precheck starts: 798 measured, 50 reserved beyond it
+HOSTED_WINDOW = 811  # D1 rows two hosted runs wrote before shadow setup, against the 798 measured
 
 
 class Ledger(unittest.TestCase):
@@ -52,7 +54,7 @@ class Ledger(unittest.TestCase):
         for rows in ("0", "797"):
             code, _, wrote = self.observe(path, rows, "final")
             self.assertEqual((code, wrote), (2, False))
-        self.assertEqual((self.run_total(path)["state"], self.run_total(path)["charge"]), ("pending", 1193))
+        self.assertEqual((self.run_total(path)["state"], self.run_total(path)["charge"]), ("pending", 1243))
 
     def test_a_lower_final_settles_and_a_contradicting_one_keeps_the_reservation(self):
         path = self.ledger({"t": "observed", "run": "gh-1-1", "rows": 600}, {"t": "close", "run": "gh-1-1", "code": "success"})
@@ -60,27 +62,28 @@ class Ledger(unittest.TestCase):
             code, out, _ = self.observe(path, "1040", "final")
             self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 1040))
         code, out, _ = self.observe(path, "1100", "final")
-        self.assertEqual((code, out["state"], out["charge"]), (5, "conflict", 1193))
+        self.assertEqual((code, out["state"], out["charge"]), (5, "conflict", 1243))
 
     def test_a_partial_reading_never_confirms(self):
         path = self.ledger({"t": "close", "run": "gh-1-1", "code": "uncertain"})
         code, out, _ = self.observe(path, "900")
-        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1193))
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1243))
         code, out, _ = self.observe(path, "1300")
         self.assertEqual((code, out["state"], out["charge"]), (5, "pending", 1300))
 
-    def test_a_deploy_that_succeeded_keeps_its_migrations_when_the_proof_never_ran(self):
-        path = self.ledger(started=("migrations",))
+    def test_a_deploy_that_succeeded_reserves_its_whole_window_and_proves_only_the_measured_migrations(self):
+        path = self.ledger(started=BEFORE)
         self.assertEqual(self.finish(path, "success"), (0, {"closed": "skipped", "reading": "unknown", "total": None,
-                                                            "held": 798, "charge": 798}))
+                                                            "held": 848, "charge": 848}))
+        self.assertGreaterEqual(self.node("totals", str(path))[1][-1]["total"], HOSTED_WINDOW)
         self.assertEqual(self.finish(path, "success")[0], 0)  # a rerun of finish changes nothing
         for args in (("0", "final"), ("797", "final")):
             code, _, wrote = self.observe(path, *args)
             self.assertEqual((code, wrote), (2, False))
         code, out, _ = self.observe(path, "300")  # a lagging reading
-        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 798))
-        code, out, _ = self.observe(path, "798", "final")
-        self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 798, 798))
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 848))
+        code, out, _ = self.observe(path, str(HOSTED_WINDOW), "final")  # over the measured 798, inside the reserve
+        self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 811, 811))
 
     def test_a_record_lost_after_a_deploy_ran_keeps_its_cap_and_proven_minimum_through_restarts_until_settled(self):
         other = [{"t": "open", "run": "gh-1-2", "key": "pr1r1"}, {"t": "hold", "run": "gh-1-2", "id": "seed", "rows": 60}]
@@ -97,15 +100,15 @@ class Ledger(unittest.TestCase):
             "opened only, deploy job": (opened, "", "success", "failure", "798", True, 5, 2500, below + settled),
             "missing, deploy failed": (None, "", "failure", "skipped", "798", True, 5, 2500, [("0", 0, 0)]),
             "missing, deploy cancelled": (None, "", "cancelled", "skipped", "798", True, 5, 2500, [("0", 0, 0)]),
-            "cut before migrations started, deploy failed": ([], "", "failure", "skipped", "798", False, 0, 798,
+            "cut before migrations started, deploy failed": ([], "", "failure", "skipped", "798", False, 0, 848,
                                                               [("0", 0, 0)]),
-            "whole": ([awaiting], "success", "success", "skipped", "798", True, 0, 798, below + [("798", 0, 798)]),
-            "migrations only, deploy job": ([], "", "success", "skipped", "798", True, 0, 798, below),
+            "whole": ([awaiting], "success", "success", "skipped", "798", True, 0, 848, below + [("798", 0, 798)]),
+            "migrations only, deploy job": ([], "", "success", "skipped", "798", True, 0, 848, below),
             "missing, no deploy": (None, "", "skipped", "skipped", "", True, 0, 0, []),
         }
         for name, (tail, site_half, deploy, proof, rows, started, exit_code, total, finals) in cases.items():
             with self.subTest(name):
-                path = self.ledger(*(tail or []) if name == "whole" else (), started=("migrations",) * started)
+                path = self.ledger(*(tail or []) if name == "whole" else (), started=BEFORE * started)
                 if tail is None:
                     path.unlink()
                 elif tail and name != "whole":
@@ -138,15 +141,15 @@ class Ledger(unittest.TestCase):
                     self.assertEqual(finish()[0], 0)
 
     def test_a_proof_whose_end_is_not_on_record_releases_nothing_until_a_final_settles_it(self):
-        started = ("migrations", "shadow-setup", "seed")
+        started = BEFORE + ("shadow-setup", "seed")
         ended = lambda phase: {"t": "ended", "run": "gh-1-1", "phase": phase, "code": 1}
         cases = {  # proof outcome, ledger tail -> exit, key total, released lines
-            "failed, end on record": ("failure", [ended("proof")], 5, 868, True),
-            "failed, record ends early": ("failure", [], 5, 1193, False),
-            "cancelled, record ends early": ("cancelled", [], 5, 1193, False),
-            "failed, only another phase's end": ("failure", [ended("recovery-site")], 5, 1193, False),
-            "succeeded, record ends early": ("success", [], 5, 1193, False),
-            "skipped": ("skipped", [], 5, 868, True),
+            "failed, end on record": ("failure", [ended("proof")], 5, 918, True),
+            "failed, record ends early": ("failure", [], 5, 1243, False),
+            "cancelled, record ends early": ("cancelled", [], 5, 1243, False),
+            "failed, only another phase's end": ("failure", [ended("recovery-site")], 5, 1243, False),
+            "succeeded, record ends early": ("success", [], 5, 1243, False),
+            "skipped": ("skipped", [], 5, 918, True),
         }
         for name, (proof, tail, exit_code, total, released) in cases.items():
             with self.subTest(name):
@@ -174,14 +177,14 @@ class Ledger(unittest.TestCase):
                 self.assertEqual((code, out["state"], out["charge"]), (0 if total >= 900 else 5, "confirmed", 900))
 
     def test_a_higher_reading_after_the_deploy_is_charged(self):
-        path = self.ledger(started=("migrations",))
+        path = self.ledger(started=BEFORE)
         self.finish(path, "success")
         code, out, _ = self.observe(path, "900")
         self.assertEqual((code, out["state"], out["charge"]), (5, "pending", 900))
 
     def test_zero_stays_possible_when_the_deploy_did_not_succeed(self):
-        for deploy, held in (("skipped", 0), ("failure", 798), ("cancelled", 798)):
-            path = self.ledger(started=("migrations",))
+        for deploy, held in (("skipped", 0), ("failure", 848), ("cancelled", 848)):
+            path = self.ledger(started=BEFORE)
             self.assertEqual(self.finish(path, deploy)[1]["charge"], held)
             code, out, _ = self.observe(path, "0", "final")
             self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 0))
@@ -210,7 +213,7 @@ class Ledger(unittest.TestCase):
                               GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME="success", PROOF_OUTCOME="success",
                               TEST_SITE_CLOUDFLARE_API=f"http://127.0.0.1:{server.server_port}",
                               CLOUDFLARE_API_TOKEN="real-token", CLOUDFLARE_ACCOUNT_ID="A")
-        self.assertEqual((code, out[0]["closed"], out[0]["total"], out[0]["charge"]), (5, "uncertain", 0, 1193))
+        self.assertEqual((code, out[0]["closed"], out[0]["total"], out[0]["charge"]), (5, "uncertain", 0, 1243))
         self.assertEqual(seen, ["Bearer test-only-not-a-cloudflare-token"])
 
     def test_a_local_recovery_refuses_what_it_could_not_finish_before_starting_anything(self):
@@ -234,7 +237,7 @@ class Ledger(unittest.TestCase):
         path = self.ledger({"t": "close", "run": "gh-1-1", "code": "uncertain"})
         path.write_text(path.read_text() + '{"t": "observed", "run": "gh-1-1", "ro')
         code, out, _ = self.observe(path, "900")
-        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1193))
+        self.assertEqual((code, out["state"], out["charge"]), (0, "pending", 1243))
         self.assertTrue(all(json.loads(line) for line in path.read_text().splitlines()))
 
     def test_an_existing_ledger_with_contradicting_finals_keeps_the_larger_charge(self):

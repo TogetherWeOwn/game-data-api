@@ -42,7 +42,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath } from "node:url";
-import { append, charged, entries, runs } from "./writes.mjs";
+import { BEFORE_SETUP, append, charged, entries, runs } from "./writes.mjs";
 import {
   checkRelease,
   replayProblems,
@@ -1166,7 +1166,8 @@ async function precheck() {
   for (const [id, b] of Object.entries(budget.steps))
     append(LEDGER, { t: "hold", run: RUN_ID, id, rows: b.rows * b.tries });
   if (!HOSTED) writeFileSync(`${RUN}/run-id`, RUN_ID);
-  if (HOSTED) append(LEDGER, { t: "start", run: RUN_ID, id: "migrations" }); // the workflow's deploy step applies them next
+  // the workflow's deploy step applies them next
+  if (HOSTED) for (const id of BEFORE_SETUP) append(LEDGER, { t: "start", run: RUN_ID, id });
   // for finish, should this record not survive (MIGRATION_ROWS)
   if (HOSTED && process.env.GITHUB_OUTPUT)
     appendFileSync(process.env.GITHUB_OUTPUT, `migration_rows=${budget.steps.migrations.rows}\n`);
@@ -1634,8 +1635,8 @@ async function finish(code) {
   // one that succeeded applied every one of them, even when the proof never started
   if (deployRan) {
     if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
-    if (r.holds.has("migrations") && !r.started.has("migrations"))
-      append(LEDGER, { t: "start", run: RUN_ID, id: "migrations" });
+    for (const id of BEFORE_SETUP)
+      if (r.holds.has(id) && !r.started.has(id)) append(LEDGER, { t: "start", run: RUN_ID, id });
     r = mine();
   }
   for (const id of r.holds.keys())
@@ -1659,7 +1660,7 @@ async function finish(code) {
         ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0)
         : 0;
   // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
-  const proofRan = [...r.started].some((id) => id !== "migrations");
+  const proofRan = [...r.started].some((id) => !BEFORE_SETUP.includes(id));
   // a reading under what the ledger proves was written is incomplete, as a missing one is
   const incomplete = total === null || total < mine().floor;
   const verdict =
