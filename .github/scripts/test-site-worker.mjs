@@ -143,6 +143,11 @@ async function shadowApi(request, env, path) {
       results.map((r) => ({ results: r.results, rowsWritten: r.meta.rows_written })),
     );
   }
+  if (path === "drain") {
+    // the alert drain's own wake, as a reading's drop or the cron sends it (test sites run no cron)
+    await (env.PRICE_ALERT_QUEUE ?? env.REFRESH_QUEUE).send({ kind: "price.alert.drain" });
+    return Response.json({ sent: Date.now() });
+  }
   if (path === "refresh") {
     if (typeof body.productId !== "string" || !/^[1-9][0-9]{0,9}$/.test(body.productId))
       return new Response(null, { status: 400 });

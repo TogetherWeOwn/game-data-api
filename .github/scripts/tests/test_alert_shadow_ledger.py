@@ -249,6 +249,20 @@ class Sandbox(unittest.TestCase):
         (self.src / "vitest.config.ts").write_text("edited")
         self.assertEqual(self.run_mjs("build", str(self.src), str(self.tmp / "dirty"))[0], 3)
 
+    def test_a_replay_runs_no_container_with_a_credential_set_or_another_recovery_tool(self):
+        self.commit()
+        given = self.tmp / "in"
+        given.mkdir()
+        for name in ("start.sql", "stale.sql", "end.sql", "final.json"):
+            (given / name).write_text("")
+        replay = lambda **env: self.run_mjs("replay", str(self.src), str(given), str(self.tmp / "out"), **env)
+        code, out, calls = replay(GITHUB_TOKEN="t")
+        self.assertEqual((code, calls), (3, []))
+        self.assertIn("no credential may be set: CLOUDFLARE_API_TOKEN, GITHUB_TOKEN", out)
+        code, out, calls = replay(CLOUDFLARE_API_TOKEN="")
+        self.assertEqual((code, calls), (3, []))
+        self.assertIn("scripts/alert-recovery.mjs is not the reviewed one", out)
+
     def test_a_record_that_does_not_describe_the_pinned_commit_is_refused_before_any_container(self):
         self.commit()
         stale = {"tree": "0" * 40, "base": self.record["source"], "source": self.record["base"], "patches": [],
@@ -262,6 +276,53 @@ class Sandbox(unittest.TestCase):
                 code, out, calls = self.run_mjs(*mode)
                 self.assertEqual((code, calls), (3, []), (field, mode[0], out))
                 self.assertIn(reason, out)
+
+
+CHECK_RELEASE = """
+import { checkRelease, releaseStatements } from %s;
+const { commit, token, hold, readings, products, falls, extra } = JSON.parse(process.argv[1]);
+const rows = falls.map(([previous_minor, final_minor, observed_at]) => ({
+  id: `release:${JSON.stringify(["steam", "us", "USD", "990001", observed_at])}`, store: "steam", region: "us",
+  product_id: "990001", currency: "USD", previous_minor, final_minor, observed_at }));
+const head = `-- replayed 3 readings (3 applied) with seq 2 to 4 on ${commit}, releasing what production's alerts cover of ${rows.length} price falls from seq 3 to 4 under hold ${token}\\n`;
+const file = head + releaseStatements([["steam", "us", 200], ["steam", "us", 300]], rows).map((s) => `${s};\\n`).join("") + extra;
+const { problems, falls: released } = checkRelease(file, { hold, readings, commit: "c".repeat(40), products });
+console.log(JSON.stringify({ problems, released: released?.length ?? 0 }));
+"""
+
+
+class Recovery(unittest.TestCase):
+    """The apply job applies a replayed release only when it is exactly the reviewed statements for the live hold."""
+
+    def check(self, **change):
+        token = "a" * 32
+        case = {"commit": "c" * 40, "token": token, "products": ["990001"], "extra": "",
+                "falls": [[1800, 1500, 200], [1500, 1200, 300]],
+                "hold": {"token": token, "start_after": 1, "held_after": 2, "lifted_through": 4},
+                "readings": [{"seq": s, "store": "steam", "region": "us", "fetched_at": a, "part": 0}
+                             for s, a in ((2, 100), (3, 200), (4, 300))]}
+        case.update(change)
+        module = json.dumps((RUN.parent / "recovery-sql.mjs").as_uri())
+        p = subprocess.run(["node", "--input-type=module", "-e", CHECK_RELEASE % module, json.dumps(case)],
+                           capture_output=True, text=True, timeout=60, check=True)
+        return json.loads(p.stdout)
+
+    def test_only_the_reviewed_release_for_the_live_hold_is_applied(self):
+        self.assertEqual(self.check(), {"problems": [], "released": 2})
+        hold = {"token": "a" * 32, "start_after": 1, "held_after": 2, "lifted_through": 4}
+        for change, reason in [
+            ({"token": "b" * 32}, "not the site's"),
+            ({"commit": "d" * 40}, "not cccc"),
+            ({"hold": {**hold, "lifted_through": None}}, "not lifted"),
+            ({"hold": {**hold, "held_after": 1}}, "released seq 3 to 4, not 2 to 4"),
+            ({"readings": []}, "not the hold's"),
+            ({"products": ["990002"]}, "not a fall the rehearsal can release"),
+            ({"falls": [[1500, 1800, 200], [1500, 1200, 300]]}, "not a fall the rehearsal can release"),
+            ({"extra": "DELETE FROM accounts;\n"}, "not exactly the reviewed statements"),
+        ]:
+            result = self.check(**change)
+            self.assertEqual(result["released"], 0, change)
+            self.assertTrue(any(reason in p for p in result["problems"]), (change, result))
 
 
 if __name__ == "__main__":
