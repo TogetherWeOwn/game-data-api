@@ -137,6 +137,42 @@ class Ledger(unittest.TestCase):
                 if finals and finals[-1][2] is not None:
                     self.assertEqual(finish()[0], 0)
 
+    def test_a_proof_whose_end_is_not_on_record_releases_nothing_until_a_final_settles_it(self):
+        started = ("migrations", "shadow-setup", "seed")
+        ended = lambda phase: {"t": "ended", "run": "gh-1-1", "phase": phase, "code": 1}
+        cases = {  # proof outcome, ledger tail -> exit, key total, released lines
+            "failed, end on record": ("failure", [ended("proof")], 5, 868, True),
+            "failed, record ends early": ("failure", [], 5, 1193, False),
+            "cancelled, record ends early": ("cancelled", [], 5, 1193, False),
+            "failed, only another phase's end": ("failure", [ended("recovery-site")], 5, 1193, False),
+            "succeeded, record ends early": ("success", [], 5, 1193, False),
+            "skipped": ("skipped", [], 5, 868, True),
+        }
+        for name, (proof, tail, exit_code, total, released) in cases.items():
+            with self.subTest(name):
+                path = self.ledger(*tail, started=started)
+                before = path.read_text()
+
+                def finish():  # a fresh process, as the deploy job's finish step runs it
+                    code, _ = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
+                                        GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME="success",
+                                        PROOF_OUTCOME=proof, MIGRATION_ROWS="798")
+                    return code, self.node("totals", str(path))[1][-1]["total"]
+
+                for _ in range(2):  # repeated after its close: the same answer
+                    self.assertEqual(finish(), (exit_code, total))
+                after = path.read_text()
+                self.assertEqual('"released"' in after, released)
+                lines = after.splitlines(True)
+                for cut in range(len(before.splitlines()), len(lines)):  # restarted after any line it wrote
+                    path.write_text("".join(lines[:cut]))
+                    self.assertEqual(finish(), (exit_code, total), f"restarted after line {cut}")
+                # D1's own final settles it once, never under the deployed migrations
+                code, _, wrote = self.observe(path, "797", "final")
+                self.assertEqual((code, wrote), (2, False))
+                code, out, _ = self.observe(path, "900", "final")
+                self.assertEqual((code, out["state"], out["charge"]), (0 if total >= 900 else 5, "confirmed", 900))
+
     def test_a_higher_reading_after_the_deploy_is_charged(self):
         path = self.ledger(started=("migrations",))
         self.finish(path, "success")
@@ -168,7 +204,7 @@ class Ledger(unittest.TestCase):
         server = http.server.HTTPServer(("127.0.0.1", 0), Analytics)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        path = self.ledger({"t": "db", "run": "gh-1-1", "id": "d1"})
+        path = self.ledger({"t": "db", "run": "gh-1-1", "id": "d1"}, {"t": "ended", "run": "gh-1-1", "phase": "proof", "code": 0})
         path.write_text(path.read_text().replace('"key": "pr1r1"}', '"key": "pr1r1", "at": 1797400000000}', 1))
         code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
                               GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME="success", PROOF_OUTCOME="success",

@@ -1616,6 +1616,19 @@ async function finish(code) {
     r = mine();
   }
   if (!r?.open) return 0;
+  // A hosted proof step that ran but did not record its end may have started steps its surviving record no longer
+  // shows: nothing is released, and the run stays unknown until one final total settles it (observe).
+  const proofPhase =
+    PHASE === "finish"
+      ? "proof"
+      : process.env.SITE_HALF === "success"
+        ? "recovery-apply"
+        : "recovery-site";
+  const unended =
+    HOSTED &&
+    ["success", "failure", "cancelled"].includes(process.env.PROOF_OUTCOME) &&
+    !ledger().some((e) => e.t === "ended" && e.run === RUN_ID && e.phase === proofPhase);
+  if (unended) say("UNENDED", { run: RUN_ID, phase: proofPhase, proof: process.env.PROOF_OUTCOME });
   const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
   // a deploy step that ran started the migrations, even when the record was cut before precheck marked them started;
   // one that succeeded applied every one of them, even when the proof never started
@@ -1626,7 +1639,7 @@ async function finish(code) {
     r = mine();
   }
   for (const id of r.holds.keys())
-    if (!lost && (!deployed || !r.started.has(id)) && !r.counts.has(id))
+    if (!lost && !unended && (!deployed || !r.started.has(id)) && !r.counts.has(id))
       append(LEDGER, { t: "count", run: RUN_ID, id, rows: 0, released: true });
   // the run's final total: exact when counted per step, D1's own (lagging) total when hosted, unknown when missing
   let total = null;
@@ -1639,17 +1652,18 @@ async function finish(code) {
     total = await analytics();
     if (total !== null) append(LEDGER, { t: "observed", run: RUN_ID, rows: total });
   }
-  const held = lost
-    ? r.held // its whole cap
-    : deployed
-      ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0)
-      : 0;
+  const held =
+    lost || unended
+      ? r.held // its whole cap, or every hold
+      : deployed
+        ? [...r.started].reduce((n, id) => n + r.holds.get(id), 0)
+        : 0;
   // only the deploy's migrations ran when the proof never started: their rows are measured and fixed
   const proofRan = [...r.started].some((id) => id !== "migrations");
   // a reading under what the ledger proves was written is incomplete, as a missing one is
   const incomplete = total === null || total < mine().floor;
   const verdict =
-    lost || (incomplete && proofRan && deployed)
+    lost || unended || (incomplete && proofRan && deployed)
       ? "uncertain"
       : !incomplete && total > held
         ? "overrun"
@@ -2079,6 +2093,9 @@ try {
         if (!HOSTED) rmSync(STATE, { recursive: true, force: true });
       }
     }
+    // The process stopped on its own, so its record holds every step it started: a hosted finish may now release the
+    // rest. A crash or a cancelled job writes no such entry, and then the record may be only what survived.
+    if (mine()?.open) append(LEDGER, { t: "ended", run: RUN_ID, phase: PHASE, code });
   }
   if (!HOSTED && !keep && confirmed && !site.up()) rmSync(STATE, { recursive: true, force: true });
   // an unconfirmed local apply wrote nothing and keeps the run open, so a corrected command can still finish it
