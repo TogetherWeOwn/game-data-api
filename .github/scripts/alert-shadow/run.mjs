@@ -5,6 +5,7 @@
 //   run.mjs hosted precheck|proof|finish  the site half in the Test site deploy job, around its deploy and delete steps
 //   run.mjs build <candidate tree> <bundle dir>       the candidate's own build, in a container, no site or secret
 //   run.mjs verify <input> <candidate tree> <out dir>  the candidate half: three verifier passes, no site or secret
+//   run.mjs ledger <candidate tree> <out dir>          the ledger's own regression cases (ledger.test.ts) on the candidate
 //   run.mjs totals <ledger>               write charges per run and for the key, from the ledger
 //   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
 //   run.mjs check <bundle dir> [site url]  compare a bundle's bytes, and a site's commit, with pins.json
@@ -158,21 +159,20 @@ function build(src, bundle) {
 }
 if (MODE === "build") process.exit(build(ARG, REST[0]));
 
-// One verifier pass per container, on a fresh copy of the pinned candidate with ledger.ts, on the readings the site
-// half exported. Nothing here reaches the site, a secret or the ledger. A candidate file in the way is refused, never
-// replaced.
-function verifier(src, nodeModules, work, out, name, input) {
-  const dir = copyTracked(src, `${work}/pass-${name}`);
+// A fresh copy of the pinned candidate with ledger.ts as test/zz-ledger.ts, one test file and a CANDIDATE_DB binding,
+// run in its own container. A candidate file in the way is refused, never replaced.
+function inCandidate(src, nodeModules, dir, test, text) {
+  copyTracked(src, dir);
   const cfg = `${dir}/vitest.config.ts`;
   const is = (path, kind) => lstatSync(path, { throwIfNoEntry: false })?.[kind]() === true;
-  const added = ["test/zz-ledger.ts", "test/zz-verify.test.ts"];
+  const added = ["test/zz-ledger.ts", test];
   if (
     !is(cfg, "isFile") ||
     !is(`${dir}/test`, "isDirectory") ||
     added.some((f) => lstatSync(`${dir}/${f}`, { throwIfNoEntry: false }))
   )
     throw new Error(
-      `verifier ${name}: the candidate has its own ${added.join(" or ")}, or links its test files`,
+      `${dir}: the candidate has its own ${added.join(" or ")}, or links its test files`,
     );
   writeFileSync(
     cfg,
@@ -182,18 +182,26 @@ function verifier(src, nodeModules, work, out, name, input) {
     ),
   );
   cpSync(`${HERE}/ledger.ts`, `${dir}/test/zz-ledger.ts`);
-  writeFileSync(
-    `${dir}/test/zz-verify.test.ts`,
-    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
-      JSON.stringify(input),
-    ),
-  );
-  const run = sandbox(
+  writeFileSync(`${dir}/${test}`, text);
+  return sandbox(
     dir,
-    ["npx", "--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"].concat(
+    ["npx", "--no-install", "vitest", "run", test, "--silent=false"].concat(
       ["--configLoader", "runner"], // node_modules is read-only: load the config without writing a bundle into it
     ),
     { volumes: [`${nodeModules}:/w/node_modules:ro`] },
+  );
+}
+// One verifier pass per container on the readings the site half exported. Nothing here reaches the site, a secret or
+// the ledger.
+function verifier(src, nodeModules, work, out, name, input) {
+  const run = inCandidate(
+    src,
+    nodeModules,
+    `${work}/pass-${name}`,
+    "test/zz-verify.test.ts",
+    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
+      JSON.stringify(input),
+    ),
   );
   writeFileSync(`${out}/verifier-${name}.log`, run.text);
   const verdict = JSON.parse(run.text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
@@ -293,6 +301,34 @@ function verify(file, src, out) {
   return 0;
 }
 if (MODE === "verify") process.exit(verify(ARG, REST[0], REST[1]));
+
+// The ledger's regression cases on the pinned candidate, as a verifier pass runs: on both stores, a missing or repeated
+// part stops a replay before anything is applied, and the gate refuses a pass behind live or a capture at its cap,
+// while whole multipart, retried and gapped captures verify.
+function ledgerCases(src, out) {
+  mkdirSync(out, { recursive: true });
+  if (!isPinnedCheckout(src)) {
+    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+    return 3;
+  }
+  const work = scratch();
+  try {
+    const nodeModules = install(copyTracked(src, `${work}/install`));
+    const run = inCandidate(
+      src,
+      nodeModules,
+      `${work}/cases`,
+      "test/zz-ledger.test.ts",
+      readFileSync(`${HERE}/ledger.test.ts`, "utf8"),
+    );
+    writeFileSync(`${out}/ledger-cases.log`, run.text);
+    console.log(run.status === 0 ? "PASSED" : `FAILED vitest exited ${run.status}`);
+    return run.status === 0 ? 0 : 1;
+  } finally {
+    discard(work);
+  }
+}
+if (MODE === "ledger") process.exit(ledgerCases(ARG, REST[0]));
 
 if (MODE === "totals" || MODE === "check") {
   if (MODE === "totals") {
