@@ -1584,7 +1584,9 @@ async function rollbackAndCleanup() {
 async function finish(code) {
   // unstarted holds are released; started ones without a count stay at their budget
   let r = mine();
-  if (r?.closed) return r.uncertain ? 5 : 0; // a repeated finish reports what the first one did
+  // a repeated finish reports what the first one did, as observe does: a run still unknown, or one charged more than it
+  // held (an overrun, at close or read later), fails again
+  if (r?.closed) return r.uncertain || r.charge > r.held ? 5 : 0;
   // A deployed site whose record is not whole (missing, cut short or another run's) proves nothing about which steps
   // ran. One lost entry marks it: the run is then charged at least its whole cap, releases nothing, and stays unknown
   // until one final D1 total for its database settles it (observe). The entry is the same however often it is written.

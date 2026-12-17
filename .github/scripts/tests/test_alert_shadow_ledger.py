@@ -248,6 +248,86 @@ class Ledger(unittest.TestCase):
         self.assertEqual((total["state"], total["charge"], total["finals"]), ("conflict", 1350, [0, 1350]))
 
 
+class RepeatedFinish(unittest.TestCase):
+    """Each path's finish, as the workflow runs it, then the same step again after every line it wrote."""
+
+    rows = None  # D1's reading the simulated analytics API serves; None answers 500
+
+    @classmethod
+    def setUpClass(cls):
+        class Analytics(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if RepeatedFinish.rows is None:
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                groups = [{"sum": {"rowsWritten": RepeatedFinish.rows}}]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": {"viewer": {"accounts": [{"d1AnalyticsAdaptiveGroups": groups}]}}}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        cls.server = http.server.HTTPServer(("127.0.0.1", 0), Analytics)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_a_repeated_or_restarted_finish_keeps_an_overrun_failing_at_its_charge(self):
+        paths = {  # ledger folder, finish phase, plan, the phase whose end the proof step records
+            "standard": ("alert-shadow", "finish", "budget.json", "proof"),
+            "recovery": ("alert-recovery", "recovery-finish", "recovery.json", "recovery-site"),
+        }
+        runs = [("success", "skipped"), ("failure", "skipped"), ("cancelled", "skipped"),
+                ("success", "success"), ("success", "failure"), ("success", "cancelled")]  # deploy, proof
+        for name, (folder, phase, plan, proof_phase) in paths.items():
+            budget = json.loads((RUN.parent / plan).read_text())["steps"]
+            holds = {i: 798 if i == "migrations" else b["rows"] * b["tries"] for i, b in budget.items()}
+            for deploy, proof in runs:
+                started = [i for i in holds if i != "cleanup"] if proof != "skipped" else list(BEFORE)
+                # a proof with no end on record keeps every hold; otherwise what started is held
+                held = sum(holds.values()) if proof == "cancelled" else sum(holds[i] for i in started)
+                for rows in (held, held + 1, None):
+                    with self.subTest(path=name, deploy=deploy, proof=proof, rows=rows):
+                        RepeatedFinish.rows = rows
+                        temp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+                        path = temp / folder / "writes-k1.jsonl"
+                        path.parent.mkdir()
+                        lines = [{"t": "open", "run": "gh-1-1", "key": "k1", "at": 1797400000000}]
+                        lines += [{"t": "hold", "run": "gh-1-1", "id": i, "rows": r} for i, r in holds.items()]
+                        lines += [{"t": "start", "run": "gh-1-1", "id": i} for i in started]
+                        lines += [{"t": "db", "run": "gh-1-1", "id": "d1"}]
+                        if proof in ("success", "failure"):
+                            lines += [{"t": "ended", "run": "gh-1-1", "phase": proof_phase, "code": 0}]
+                        path.write_text("".join(json.dumps(e) + "\n" for e in lines))
+                        before = path.read_text()
+
+                        def finish():  # a fresh process with what the workflow's finish step passes
+                            code, _ = Ledger.node(self, "hosted", phase, RUNNER_TEMP=str(temp), SITE_KEY="k1",
+                                                  GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", DEPLOY_OUTCOME=deploy,
+                                                  PROOF_OUTCOME=proof, MIGRATION_ROWS="798", CLOUDFLARE_ACCOUNT_ID="A",
+                                                  TEST_SITE_CLOUDFLARE_API=f"http://127.0.0.1:{self.server.server_port}")
+                            return code, Ledger.node(self, "totals", str(path))[1][-1]["total"]
+
+                        first = finish()
+                        if rows == held + 1:  # one row over what the run held: a failure, charged what D1 counted
+                            self.assertEqual(first, (5, rows))
+                        if (deploy, proof, rows) == ("success", "skipped", held):  # the boundary itself passes
+                            self.assertEqual(first, (0, 848))
+                        after = path.read_text()
+                        self.assertEqual(finish(), first, "repeated")
+                        self.assertEqual(path.read_text(), after)  # and it wrote nothing new
+                        lines = after.splitlines(True)
+                        for cut in range(len(before.splitlines()), len(lines)):
+                            path.write_text("".join(lines[:cut]))
+                            self.assertEqual(finish(), first, f"restarted after line {cut}")
+
+
 FAKE_DOCKER = r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
