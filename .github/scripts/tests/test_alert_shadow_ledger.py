@@ -82,34 +82,52 @@ class Ledger(unittest.TestCase):
         code, out, _ = self.observe(path, "798", "final")
         self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 798, 798))
 
-    def test_a_deployed_site_whose_record_did_not_arrive_whole_closes_unknown_at_its_cap(self):
+    def test_a_deployed_site_whose_record_is_not_whole_stays_unknown_at_its_cap_through_restarts_until_settled(self):
         other = [{"t": "open", "run": "gh-1-2", "key": "pr1r1"}, {"t": "hold", "run": "gh-1-2", "id": "seed", "rows": 60}]
-        cases = {  # ledger, the deploy job's word that the site half passed -> exit, charge
-            "missing": (None, "", 5, 2500),
-            "another attempt's": (other, "success", 5, 2500 + 60),
-            "cut short": ([], "success", 5, 2500),
-            "whole": ([{"t": "awaiting", "run": "gh-1-1"}], "success", 0, 798),
-            "missing, no deploy": (None, "", 0, 0),
+        opened = [{"t": "open", "run": "gh-1-1", "key": "pr1r1"}]
+        cases = {  # ledger (None: no file, []: precheck's whole reservation), SITE_HALF, deploy, proof -> exit, key total
+            "missing": (None, "success", "success", "skipped", 5, 2500),
+            "another attempt's": (other, "success", "success", "skipped", 5, 2500 + 60),
+            "cut before the site half passed": ([], "success", "success", "skipped", 5, 2500),
+            "opened only, deploy job": (opened, "", "success", "failure", 5, 2500),
+            "whole": ([{"t": "awaiting", "run": "gh-1-1"}], "success", "success", "skipped", 0, 798),
+            "migrations only, deploy job": ([], "", "success", "skipped", 0, 798),
+            "missing, no deploy": (None, "", "skipped", "skipped", 0, 0),
         }
-        for name, (tail, site_half, exit_code, total) in cases.items():
+        for name, (tail, site_half, deploy, proof, exit_code, total) in cases.items():
             with self.subTest(name):
-                path = self.ledger(*(tail or []), started=("migrations",))
+                path = self.ledger(*({"t": "awaiting", "run": "gh-1-1"},) * (name == "whole"), started=("migrations",))
                 if tail is None:
                     path.unlink()
-                elif tail is other:
-                    path.write_text("".join(json.dumps(e) + "\n" for e in other))
+                elif tail and name != "whole":
+                    path.write_text("".join(json.dumps(e) + "\n" for e in tail))
                 before = path.read_text() if path.exists() else ""
-                code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
-                                      GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", PROOF_OUTCOME="skipped", SITE_HALF=site_half,
-                                      TEST_SITE_CLOUDFLARE_API="http://127.0.0.1:9",  # unreachable: no database found
-                                      DEPLOY_OUTCOME="skipped" if name.endswith("no deploy") else "success")
-                self.assertEqual((code, self.node("totals", str(path))[1][-1]["total"] if path.exists() else 0), (exit_code, total))
-                if exit_code:  # visible, every earlier line kept, nothing released, and settled only by D1's own total
-                    self.assertEqual(out[-2]["closed"], "uncertain")
-                    self.assertTrue(path.read_text().startswith(before))
-                    self.assertNotIn('"released"', path.read_text())
+
+                def finish():
+                    code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
+                                          GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", PROOF_OUTCOME=proof, SITE_HALF=site_half,
+                                          TEST_SITE_CLOUDFLARE_API="http://127.0.0.1:9",  # unreachable: no database found
+                                          DEPLOY_OUTCOME=deploy)
+                    return code, self.node("totals", str(path))[1][-1]["total"] if path.exists() else 0
+
+                self.assertEqual(finish(), (exit_code, total))
+                after = path.read_text() if path.exists() else ""
+                self.assertEqual(finish(), (exit_code, total))  # repeated after its close: the same answer, no new line
+                self.assertEqual(path.read_text() if path.exists() else "", after)
+                if not exit_code:
+                    continue
+                # visible and kept: every earlier line, nothing released, and a restart cut after any line it wrote
+                self.assertTrue(after.startswith(before))
+                self.assertNotIn('"released"', after)
+                lines = after.splitlines(True)
+                for cut in range(len(before.splitlines()), len(lines)):
+                    path.write_text("".join(lines[:cut]))
+                    self.assertEqual(finish(), (5, total), f"restarted after line {cut}")
+                # settled once, by D1's own final total, and no longer unknown
+                for _ in range(2):
                     code, out, _ = self.observe(path, "1040", "final")
                     self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 1040))
+                self.assertEqual(finish(), (0, total - 2500 + 1040))
 
     def test_a_higher_reading_after_the_deploy_is_charged(self):
         path = self.ledger(started=("migrations",))
