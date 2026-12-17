@@ -403,6 +403,7 @@ jobs:
           path: |
             ${{ runner.temp }}/alert-recovery/writes-${{ env.SITE_KEY }}.jsonl
             ${{ runner.temp }}/alert-recovery/tables-after-setup.json
+            ${{ runner.temp }}/alert-recovery/site.json
           if-no-files-found: ignore
           retention-days: 90
 
@@ -500,14 +501,25 @@ jobs:
           package-manager-cache: false
       - name: Replay in pinned containers with no token
         run: node .github/scripts/alert-shadow/run.mjs replay "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/recovery-input" "$RUNNER_TEMP/alert-recovery-replay"
-      - name: Keep the replay's output
-        if: always()
+      - name: Keep the replay's release
+        # only a passing replay leaves release.sql and replay.json, and only this job's success publishes them
+        if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: alert-recovery-replay-${{ github.run_id }}
           path: ${{ runner.temp }}/alert-recovery-replay
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 1
+      - name: Keep the failed replay's log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-replay-log-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/alert-recovery-replay/results.jsonl
+            ${{ runner.temp }}/alert-recovery-replay/replay.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   recovery-apply:
     # The release, from this checkout's statements only, then rollback, the site's deletion and the run's write total.
@@ -539,6 +551,7 @@ jobs:
       - name: Fetch the site half's ledger and exports, and the replay's output
         env:
           GH_TOKEN: ${{ github.token }}
+          REPLAY_RESULT: ${{ needs.recovery-replay.result }}
         run: |
           fetch() { # <artifact> <dir>: this run's artifact, flat plain files only
             artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
@@ -553,20 +566,22 @@ jobs:
           }
           fetch "alert-recovery-site-$SITE_KEY-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/alert-recovery"
           fetch "alert-recovery-input-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery/recovery-input"
-          # without the replay's output the release is refused, and the site still goes
-          fetch "alert-recovery-replay-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery-replay" || true
+          # only a replay job that succeeded is fetched; without it the release is refused, and the site still goes
+          if [[ "$REPLAY_RESULT" == success ]]; then fetch "alert-recovery-replay-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery-replay" || true; fi
       - name: Apply the release this checkout renders, then roll back
         id: apply
         env:
           SITE_URL: ${{ needs.deploy.outputs.url }}
           REPLAY_DIR: ${{ runner.temp }}/alert-recovery-replay
+          REPLAY_RESULT: ${{ needs.recovery-replay.result }}
           PRICE_ALERT_PROOF: true
           ALERT_SHADOW: true
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: node .github/scripts/alert-shadow/run.mjs hosted recovery-apply
       - name: Delete the site after the rehearsal
-        if: always()
+        # only the site the apply step confirmed as this run's; any other waits for the hourly sweep
+        if: always() && steps.apply.outputs.confirmed == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete

@@ -148,6 +148,20 @@ if command[:2] == ["npm", "ci"]:
     os.mkdir(vols["/w"] + "/node_modules")
 elif "vitest" in command:
     open(os.environ["DOCKER_LOG"] + ".test", "w").write(open(vols["/w"] + "/test/zz-verify.test.ts").read())
+elif command[:2] == ["sh", "-c"]:  # the recovery replay: out/<case>.sql, .err, .code as the candidate leaves them
+    mode, out = os.environ.get("FAKE_REPLAY", "clean"), vols["/w"] + "/out"
+    os.mkdir(out)
+    cases = {"hold": (0, "hold;\n", ""), "snapshot": (0, "snapshot;\n", ""), "end": (0, "end;\n", ""),
+             "release": (0, "-- replayed\nDELETE;\n", "summary"),
+             "stale-end": (1, "unexpected output" if mode == "stale-output" else "", "taken under hold"),
+             "stale-start": (1, "", "not the one hold records")}
+    for name, (code, sql, err) in cases.items():
+        if mode == "stale-missing" and name == "stale-start":
+            continue
+        open(f"{out}/{name}.sql", "w").write(sql)
+        open(f"{out}/{name}.err", "w").write(err)
+        open(f"{out}/{name}.code", "w").write(f"{code}\n")
+    sys.exit(1 if mode == "failed" else 0)
 elif command[0] == "bash":
     os.makedirs(vols["/bundle"] + "/worker")
     open(vols["/bundle"] + "/worker/index.js", "w").write("built")
@@ -263,6 +277,30 @@ class Sandbox(unittest.TestCase):
         self.assertEqual((code, calls), (3, []))
         self.assertIn("scripts/alert-recovery.mjs is not the reviewed one", out)
 
+    def test_a_replay_that_did_not_pass_leaves_no_release(self):
+        tool = b"// the reviewed recovery tool\n"
+        (self.src / "scripts").mkdir()
+        (self.src / "scripts" / "alert-recovery.mjs").write_bytes(tool)
+        self.commit()
+        (self.tmp / "pins.json").write_text(json.dumps({**self.record, "tool": {
+            "scripts/alert-recovery.mjs": hashlib.sha256(tool).hexdigest()}}))
+        given = self.tmp / "in"
+        given.mkdir()
+        for name in ("start.sql", "stale.sql", "end.sql", "final.json"):
+            (given / name).write_text("")
+        for mode, want in [("clean", 0), ("failed", 1), ("stale-output", 1), ("stale-missing", 1)]:
+            out = self.tmp / f"out-{mode}"
+            code, text, calls = self.run_mjs("replay", str(self.src), str(given), str(out),
+                                             CLOUDFLARE_API_TOKEN="", FAKE_REPLAY=mode)
+            self.assertEqual(code, want, (mode, text))
+            self.assertEqual(calls[-1][calls[-1].index("--network") + 1], "none")
+            left = sorted(f.name for f in out.iterdir())
+            if mode == "clean":
+                self.assertEqual(left, ["release.sql", "replay.json", "replay.log", "results.jsonl"])
+                self.assertIs(json.loads((out / "replay.json").read_text())["passed"], True)
+            else:  # whatever the container left, nothing here can authorize a release
+                self.assertEqual(left, ["replay.log", "results.jsonl"], mode)
+
     def test_a_record_that_does_not_describe_the_pinned_commit_is_refused_before_any_container(self):
         self.commit()
         stale = {"tree": "0" * 40, "base": self.record["source"], "source": self.record["base"], "patches": [],
@@ -323,6 +361,75 @@ class Recovery(unittest.TestCase):
             result = self.check(**change)
             self.assertEqual(result["released"], 0, change)
             self.assertTrue(any(reason in p for p in result["problems"]), (change, result))
+
+
+REPLAY_PROBLEMS = """
+import { createHash } from "node:crypto";
+import { replayProblems } from %s;
+const cases = JSON.parse(process.argv[1]);
+const release = "-- replayed\\nDELETE;\\n";
+const clean = () => ({ status: 0, codes: { hold: 0, snapshot: 0, end: 0 },
+  cases: { release: { code: 0, error: "summary" }, "stale-end": { code: 1, sql: "", error: "taken under hold" },
+           "stale-start": { code: 1, sql: "", error: "not the one hold records" } },
+  releaseSha256: createHash("sha256").update(release).digest("hex") });
+const out = {};
+for (const [name, change] of Object.entries(cases)) {
+  const record = clean();
+  let text = release, result = "success";
+  new Function("record", "set", change)(record, (t, r) => { if (t !== undefined) text = t; if (r !== undefined) result = r; });
+  out[name] = replayProblems(name === "no record" ? null : record, text, result);
+}
+console.log(JSON.stringify(out));
+"""
+
+
+class ReplayGate(unittest.TestCase):
+    """The apply job's gate: only a replay job that succeeded, with a complete record, authorizes a release."""
+
+    def test_only_a_successful_complete_replay_authorizes_a_release(self):
+        cases = {
+            "clean": "",
+            "job failed": "set(undefined, 'failure')",
+            "job cancelled": "set(undefined, 'cancelled')",
+            "job skipped": "set(undefined, 'skipped')",
+            "no job result": "set(undefined, '')",
+            "container failed": "record.status = 1",
+            "container killed": "record.status = null",
+            "release failed": "record.cases.release.code = 1",
+            "hold unknown": "record.codes.hold = null",
+            "stale end with output": "record.cases['stale-end'].sql = 'unexpected output'",
+            "stale end accepted": "record.cases['stale-end'].code = 0",
+            "stale start missing": "delete record.cases['stale-start']",
+            "stale start without output field": "delete record.cases['stale-start'].sql",
+            "stale refusal without reason": "record.cases['stale-start'].error = ''",
+            "release truncated": "set('-- replayed\\n')",
+            "release empty": "set('')",
+            "no record": "",
+        }
+        module = json.dumps((RUN.parent / "recovery-sql.mjs").as_uri())
+        p = subprocess.run(["node", "--input-type=module", "-e", REPLAY_PROBLEMS % module, json.dumps(cases)],
+                           capture_output=True, text=True, timeout=60, check=True)
+        problems = json.loads(p.stdout)
+        self.assertEqual(problems["clean"], [])
+        for name in cases:
+            if name != "clean":
+                self.assertTrue(problems[name], name)
+
+    def test_the_workflow_releases_only_after_a_successful_replay_and_deletes_only_a_confirmed_site(self):
+        workflow = (RUN.parents[2] / "workflows" / "test-site.yml").read_text()
+        job = lambda name: workflow.split(f"\n  {name}:\n")[1].split("\n  delete:\n")[0].split("\n  recovery-apply:\n")[0]
+        step = lambda text, name: next(s for s in text.split("\n      - ") if s.startswith(f"name: {name}"))
+        replay, apply = job("recovery-replay"), workflow.split("\n  recovery-apply:\n")[1].split("\n  delete:\n")[0]
+        self.assertIn("if: success()", step(replay, "Keep the replay's release"))
+        log = step(replay, "Keep the failed replay's log")
+        self.assertIn("if: failure()", log)
+        self.assertNotIn("release.sql", log)
+        self.assertNotIn("replay.json", log)
+        self.assertIn("REPLAY_RESULT: ${{ needs.recovery-replay.result }}", step(apply, "Apply the release"))
+        self.assertIn("if: always() && steps.apply.outputs.confirmed == 'true'", step(apply, "Delete the site"))
+        self.assertIn("if: always()\n", step(apply, "Record the rehearsal's writes"))
+        self.assertNotIn("environment:", replay)
+        self.assertNotIn("secrets.", replay)
 
 
 if __name__ == "__main__":

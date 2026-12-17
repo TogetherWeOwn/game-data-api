@@ -116,6 +116,40 @@ WHERE held = 1 AND id IN (${ids}) AND id IN (SELECT id FROM price_alert_release)
   return statements;
 }
 
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+
+// Why a replay record (replay.json) and its release file may not authorize a release. The replay job writes them only
+// when this returns nothing, and the apply job asks again with the job's own result, so a failed, skipped, cancelled or
+// incomplete replay never releases, whatever files it left. A stale export is refused only with exit 1, no output and
+// a reason.
+export function replayProblems(record, release, result = "success") {
+  const problems = [];
+  if (result !== "success")
+    problems.push(`the replay job's result is ${result || "missing"}, not success`);
+  if (!record || typeof record !== "object") return [...problems, "no replay record"];
+  if (record.status !== 0) problems.push(`the replay container exited ${record.status}`);
+  for (const name of ["hold", "snapshot", "end"])
+    if (record.codes?.[name] !== 0)
+      problems.push(`the candidate's ${name} exited ${record.codes?.[name]}`);
+  if (record.cases?.release?.code !== 0)
+    problems.push(`the candidate's release exited ${record.cases?.release?.code}`);
+  if (typeof release !== "string" || release === "" || record.releaseSha256 !== digest(release))
+    problems.push("the release file is missing, empty or not the one the replay made");
+  for (const name of ["stale-end", "stale-start"]) {
+    const refusal = record.cases?.[name];
+    const refused =
+      refusal?.code === 1 &&
+      refusal.sql === "" &&
+      typeof refusal.error === "string" &&
+      refusal.error.trim() !== "";
+    if (!refused)
+      problems.push(
+        `the candidate did not refuse the ${name} export: exit ${refusal?.code}, output ${JSON.stringify(refusal?.sql)?.slice(0, 40)}`,
+      );
+  }
+  return problems;
+}
+
 const SUMMARY =
   /^-- replayed (\d+) readings \((\d+) applied\) with seq (\d+) to (\d+) on ([0-9a-f]{40}), releasing what production's alerts cover of (\d+) price falls from seq (\d+) to (\d+) under hold ([0-9a-f]{32})\n/;
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;

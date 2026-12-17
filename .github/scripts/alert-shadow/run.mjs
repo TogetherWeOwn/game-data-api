@@ -41,6 +41,7 @@ import { fileURLToPath } from "node:url";
 import { append, charged, entries, runs } from "./writes.mjs";
 import {
   checkRelease,
+  replayProblems,
   holdStatement,
   LIFT_SQL,
   oneLine,
@@ -439,7 +440,7 @@ function replay(src, input, out) {
       ? [`candidate code runs here, so no credential may be set: ${held.join(", ")}`]
       : []),
     ...pinnedCheckoutProblems(src),
-    ...(tool.status === 0 && sha256(tool.stdout) === budget.tool["scripts/alert-recovery.mjs"]
+    ...(tool.status === 0 && sha256(tool.stdout) === pins.tool?.["scripts/alert-recovery.mjs"]
       ? []
       : ["the candidate's scripts/alert-recovery.mjs is not the reviewed one"]),
     ...(missing.length ? [`the site half's evidence lacks ${missing.join(", ")}`] : []),
@@ -461,37 +462,42 @@ function replay(src, input, out) {
     });
     writeFileSync(`${out}/replay.log`, run.text);
     const file = (f) => readFileSync(`${dir}/out/${f}`, "utf8");
-    const cases = Object.fromEntries(
-      ["release", "stale-end", "stale-start"].map((c) => [
-        c,
-        {
-          code: Number(file(`${c}.code`)),
-          sql: file(`${c}.sql`),
-          error: file(`${c}.err`).slice(-600),
-        },
-      ]),
-    );
-    const statements = Object.fromEntries(
-      ["hold", "snapshot", "end"].map((c) => [c, file(`${c}.sql`)]),
-    );
-    writeFileSync(`${out}/release.sql`, cases.release.sql);
-    delete cases.release.sql;
-    writeFileSync(`${out}/replay.json`, JSON.stringify({ commit: pins.commit, statements, cases }));
-    const refused = (c) => cases[c].code === 1 && cases[c].sql === "";
-    const ok =
-      run.status === 0 &&
-      cases.release.code === 0 &&
-      refused("stale-end") &&
-      refused("stale-start");
-    say(ok ? "REPLAYED" : "FAILED", {
-      release: cases.release.code,
-      staleEnd: cases["stale-end"].code,
-      staleStart: cases["stale-start"].code,
+    const code = (f) => (/^\d+\n?$/.test(file(`${f}.code`)) ? Number(file(`${f}.code`)) : null);
+    const release = file("release.sql");
+    const refusal = (c) => ({
+      code: code(c),
+      sql: file(`${c}.sql`),
+      error: file(`${c}.err`).slice(-600),
+    });
+    const record = {
+      commit: pins.commit,
+      status: run.status,
+      codes: { hold: code("hold"), snapshot: code("snapshot"), end: code("end") },
+      statements: { hold: file("hold.sql"), snapshot: file("snapshot.sql"), end: file("end.sql") },
+      cases: {
+        release: { code: code("release"), error: file("release.err").slice(-600) },
+        "stale-end": refusal("stale-end"),
+        "stale-start": refusal("stale-start"),
+      },
+      releaseSha256: sha256(release),
+    };
+    // Only a replay that passed leaves a release, and replay.json, written last, says so.
+    const problems = replayProblems(record, release);
+    if (problems.length) {
+      say("FAILED", { problems });
+      return 1;
+    }
+    writeFileSync(`${out}/release.sql`, release);
+    writeFileSync(`${out}/replay.json`, JSON.stringify({ ...record, passed: true }));
+    say("REPLAYED", {
+      release: record.cases.release.code,
+      staleEnd: record.cases["stale-end"].code,
+      staleStart: record.cases["stale-start"].code,
       errors: Object.fromEntries(
-        Object.entries(cases).map(([c, v]) => [c, v.error.split("\n")[0]]),
+        Object.entries(record.cases).map(([c, v]) => [c, v.error.split("\n")[0]]),
       ),
     });
-    return ok ? 0 : 1;
+    return 0;
   } catch (error) {
     say("FAILED", { error: String(error).slice(0, 500) });
     return 1;
@@ -1728,16 +1734,73 @@ async function recoverySite() {
     await exportDb("end.sql");
     return { live: (await delivered()).map((e) => `${e.previousMinor}->${e.finalMinor}`) };
   });
+  // what the apply job must find before it writes, rolls back or deletes anything
+  writeFileSync(`${RUN}/site.json`, JSON.stringify(await siteIdentity()));
+}
+
+// This run's site: its database (hosted, by exact name), the pinned commit its Worker serves, and the account the
+// site half seeded, which no other site has.
+const ACCOUNTS = "SELECT group_concat(id) AS ids FROM (SELECT id FROM accounts ORDER BY id)";
+async function siteIdentity() {
+  const health = await api("GET", "/v1/health");
+  return {
+    db: HOSTED ? await siteDb() : null,
+    commit: health.status === 200 ? (health.json?.commit ?? null) : null,
+    accounts: (await read(ACCOUNTS))[0]?.ids ?? null,
+  };
+}
+let confirmed = false; // the apply job's site is the one the site half recorded
+async function confirmSite() {
+  const recorded = existsSync(`${RUN}/site.json`)
+    ? JSON.parse(readFileSync(`${RUN}/site.json`, "utf8"))
+    : null;
+  const ledgerDb = ledger().findLast((e) => e.t === "db" && e.run === RUN_ID)?.id ?? null;
+  const live = await siteIdentity().catch((error) => ({ error: String(error).slice(0, 200) }));
+  const problems = [
+    ...(recorded ? [] : ["no record of the site half's site"]),
+    ...(mine()?.open && !mine().closed ? [] : [`no open run ${RUN_ID}`]),
+    ...(recorded?.commit === pins.commit && live.commit === pins.commit
+      ? []
+      : [`the site serves ${live.commit}, not ${pins.commit}`]),
+    ...(recorded && live.accounts === recorded.accounts && live.accounts
+      ? []
+      : ["the site's account is not the one the site half seeded"]),
+    ...(!HOSTED || (live.db && live.db === recorded?.db && live.db === ledgerDb)
+      ? []
+      : [
+          `the database named for ${KEY} is ${live.db}, not ${recorded?.db} (${ledgerDb} in the ledger)`,
+        ]),
+    ...(live.error ? [live.error] : []),
+  ];
+  if (problems.length)
+    throw new Check(
+      `not this run's site, so nothing is written, rolled back or deleted: ${problems.join("; ")}`,
+    );
+  confirmed = true;
+  if (HOSTED && process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, "confirmed=true\n");
 }
 
 async function recoveryApply(dir) {
-  // Evidence first, all read only: refused before any write when missing, stale, foreign or not the reviewed text.
+  await confirmSite();
+  // Then every piece of evidence, read only: the replay job passed, its record and release agree, the candidate's
+  // statements are this checkout's, and the release is the reviewed one for the live hold. Nothing is written first.
   const problems = [];
   const has = (f) => lstatSync(f, { throwIfNoEntry: false })?.isFile() === true;
-  for (const f of [`${dir}/replay.json`, `${dir}/release.sql`, `${INPUT}/start.sql`])
-    if (!has(f)) problems.push(`missing ${basename(f)}`);
+  const files = [
+    `${dir}/replay.json`,
+    `${dir}/release.sql`,
+    ...REPLAY_INPUT.map((f) => `${INPUT}/${f}`),
+  ];
+  for (const f of files) if (!has(f)) problems.push(`missing ${basename(f)}`);
   if (problems.length) throw new Check(`release refused before any write: ${problems.join("; ")}`);
-  const replayed = JSON.parse(readFileSync(`${dir}/replay.json`, "utf8"));
+  let replayed = null;
+  try {
+    replayed = JSON.parse(readFileSync(`${dir}/replay.json`, "utf8"));
+  } catch {}
+  const releaseText = readFileSync(`${dir}/release.sql`, "utf8");
+  problems.push(...replayProblems(replayed, releaseText, process.env.REPLAY_RESULT));
+  if (replayed?.passed !== true) problems.push("the replay record does not say it passed");
   const start = startOf(readFileSync(`${INPUT}/start.sql`, "utf8"));
   const texts = {
     hold: `${holdStatement("rehearsal", start)};\n`,
@@ -1745,24 +1808,13 @@ async function recoveryApply(dir) {
     end: `${oneLine(LIFT_SQL)}\n${oneLine(SNAPSHOT_SQL)}\n`,
   };
   for (const [name, text] of Object.entries(texts))
-    if (replayed.statements?.[name] !== text)
+    if (replayed?.statements?.[name] !== text)
       problems.push(`the candidate's ${name} statement is not this checkout's`);
-  if (replayed.commit !== pins.commit) problems.push(`replayed on ${replayed.commit}`);
-  for (const c of ["stale-end", "stale-start"])
-    if (replayed.cases?.[c]?.code !== 1)
-      problems.push(`the candidate did not refuse the ${c} export`);
-  if (replayed.cases?.release?.code !== 0) problems.push("the candidate made no release");
-  const health = await api("GET", "/v1/health");
-  if (health.status !== 200 || health.json?.commit !== pins.commit)
-    problems.push(`the site runs ${health.json?.commit}, not ${pins.commit}`);
-  if (HOSTED) {
-    const db = ledger().findLast((e) => e.t === "db" && e.run === RUN_ID)?.id;
-    if (!db || db !== (await siteDb())) problems.push(`the site database is not ${db}`);
-  }
+  if (replayed?.commit !== pins.commit) problems.push(`replayed on ${replayed?.commit}`);
   const live = await read(SNAPSHOT_SQL);
   const hold = live[0];
   const readings = live.filter((r) => r.seq !== null && r.part === 0);
-  const release = checkRelease(readFileSync(`${dir}/release.sql`, "utf8"), {
+  const release = checkRelease(releaseText, {
     hold,
     readings,
     commit: pins.commit,
@@ -1850,6 +1902,8 @@ const PHASE = HOSTED ? ARG : MODE === "recovery" ? `recovery-${REST[0]}` : "loca
 const SITE_PHASES = ["local", "proof", "recovery-site", "recovery-apply"];
 let code = 0;
 let keep = false; // the recovery site half passed: the apply half needs the site as it is
+// The site half's site is this run's own (precheck refused any other); the apply job's must be confirmed first.
+if (PHASE !== "recovery-apply") confirmed = true;
 try {
   if (!HOSTED && !["local", "recovery-site", "recovery-apply"].includes(PHASE))
     throw new Check(`usage: run.mjs recovery <run dir> site | apply <replay dir>`);
@@ -1878,7 +1932,7 @@ try {
         say("FAILED", { error: String(error?.stack ?? error).slice(0, 600) });
       }
     }
-    if (keep) await site.stop();
+    if (keep || !confirmed) await site.stop();
     else if (HOSTED || site.up()) {
       try {
         await rollbackAndCleanup();
@@ -1890,7 +1944,7 @@ try {
       }
     }
   }
-  if (!HOSTED && !keep && !site.up()) rmSync(STATE, { recursive: true, force: true });
+  if (!HOSTED && !keep && confirmed && !site.up()) rmSync(STATE, { recursive: true, force: true });
   if (!HOSTED && !keep && mine()?.open) {
     const finished = await finish(code);
     code ||= finished;

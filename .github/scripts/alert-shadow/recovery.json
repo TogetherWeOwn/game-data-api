@@ -1,9 +1,6 @@
 {
   "cap": 2500,
-  "note": "The recovery rehearsal's own plan, on its own fresh site and key: rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup. tool is the reviewed candidate scripts/alert-recovery.mjs.",
-  "tool": {
-    "scripts/alert-recovery.mjs": "3acf5dd783ae3c8e3456b3bcdd070c5ae03f782ea7acb09bb951c5ea547ba599"
-  },
+  "note": "The recovery rehearsal's own plan, on its own fresh site and key: rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup.",
   "steps": {
     "migrations": {
       "rows": 0,
