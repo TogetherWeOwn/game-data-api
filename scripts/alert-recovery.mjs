@@ -1,13 +1,21 @@
 // The operator steps of a price alert hold (docs/operations/10_deployments.md, "Holding price alerts").
-//   node scripts/alert-recovery.mjs marks                       SQL listing every success a non-capturing build wrote
-//   node scripts/alert-recovery.mjs drained <earlier> <later>   exit 1 if <later> holds a success <earlier> does not
-//   node scripts/alert-recovery.mjs release <replay.json>       SQL that releases the drops a verified replay raised
-// <earlier> and <later> are `wrangler d1 execute --json` outputs of the marks SQL. The release SQL is for
+//   node scripts/alert-recovery.mjs hold <reason>                SQL that starts a hold, failing once capture is at its cap
+//   node scripts/alert-recovery.mjs marks                        SQL listing every success a non-capturing build wrote
+//   node scripts/alert-recovery.mjs drained <earlier> <later>    exit 1 if <later> holds a success <earlier> does not
+//   node scripts/alert-recovery.mjs snapshot                     SQL reading the capture's MAX(seq) and COUNT(*) at once
+//   node scripts/alert-recovery.mjs parts                        SQL listing each capture row and its reading's parts
+//   node scripts/alert-recovery.mjs complete <parts> <snapshot>  exit 1 unless an export holds every capture row
+//   node scripts/alert-recovery.mjs release <replay.json> <parts> <snapshot>
+//                                                                SQL that releases the drops a verified replay raised
+// Every JSON argument but replay.json is a `wrangler d1 execute --json` output. The release SQL is for
 // `wrangler d1 execute --file` and may be rerun, run beside another pass, or rerun after it stopped partway.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const DAY_MS = 86_400_000;
+// CAPTURE_ROWS in src/prices/capture.ts: once MAX(seq) reaches it the capture stops for good, so readings after it
+// cannot be replayed and a hold could only strand its drops.
+export const CAPTURE_ROWS = 20_000;
 const CHUNK = 200;
 const RELEASED = "release:";
 
@@ -29,6 +37,59 @@ const markKey = ({ store, region, check_key, at }) =>
 export function uncaptured(earlier, later) {
   const seen = new Set(rowsOf(earlier).map(markKey));
   return rowsOf(later).filter((mark) => !seen.has(markKey(mark)));
+}
+
+export const SNAPSHOT_SQL =
+  "SELECT COALESCE(MAX(seq), 0) AS max_seq, COUNT(*) AS row_count FROM price_input_capture";
+export const PARTS_SQL = `SELECT seq, store, region, check_key, fetched_at, body_hash, part,
+  CASE WHEN part = 0 THEN COALESCE(json_extract(reading, '$.parts'), 1) END AS parts
+FROM price_input_capture ORDER BY seq`;
+
+// Past the cap the id is 0, which price_alert_hold's CHECK (id = 1) refuses, so the statement fails rather than hold.
+export const holdStatement = (reason) => `INSERT INTO price_alert_hold (id, since, reason)
+SELECT CASE WHEN (SELECT COALESCE(MAX(seq), 0) FROM price_input_capture) < ${CAPTURE_ROWS} THEN 1 ELSE 0 END,
+  unixepoch() * 1000, ${text(reason)}`;
+
+// Why an export cannot stand for the capture: [] when it holds exactly the rows the snapshot counted, up to its
+// MAX(seq), with every reading whole. Taken in one statement, the snapshot sees each reading all or none, and a later
+// commit gets a higher seq, so an export taken after it is cut at its MAX(seq). seq may have gaps: rows are counted.
+export function incomplete(parts, snapshot) {
+  const [taken] = rowsOf(snapshot);
+  const max = taken?.max_seq;
+  const count = taken?.row_count;
+  if (!isCount(max) || !isCount(count)) return ["the snapshot needs max_seq and row_count"];
+  const problems = [];
+  if (max >= CAPTURE_ROWS) {
+    problems.push(
+      `capture is at its cap: MAX(seq) ${max} >= ${CAPTURE_ROWS}, so later readings were not captured`,
+    );
+  }
+  const rows = rowsOf(parts).filter(({ seq }) => seq <= max);
+  if (rows.length !== count) {
+    problems.push(
+      `the export holds ${rows.length} capture rows up to seq ${max}, the snapshot counted ${count}`,
+    );
+  }
+  const readings = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([
+      row.store,
+      row.region,
+      row.check_key,
+      row.fetched_at,
+      row.body_hash,
+    ]);
+    readings.set(key, [...(readings.get(key) ?? []), row]);
+  }
+  for (const [key, rowsOfReading] of readings) {
+    const total = rowsOfReading.find(({ part }) => part === 0)?.parts;
+    const found = rowsOfReading.map(({ part }) => part).sort((a, b) => a - b);
+    const whole =
+      isCount(total) && found.length === total && found.every((part, index) => part === index);
+    if (!whole)
+      problems.push(`reading ${key} has parts [${found}] of ${total ?? "an unknown count"}`);
+  }
+  return problems;
 }
 
 const TEXT = ["store", "region", "product_id", "currency", "game_id"];
@@ -83,6 +144,8 @@ export function releaseStatements({ after, through, drops }) {
   if (!isCount(after) || !isCount(through) || through < after) {
     throw new Error("after and through are the replayed capture seq range, after <= through");
   }
+  if (through >= CAPTURE_ROWS)
+    throw new Error(`capture is at its cap: seq ${through} >= ${CAPTURE_ROWS}`);
   const rows = drops.map(parseDrop);
   if (new Set(rows.map(({ id }) => id)).size !== rows.length) {
     throw new Error("a replay raises at most one drop per product in a reading");
@@ -118,20 +181,43 @@ WHERE held = 1 AND id IN (${ids}) AND id IN (SELECT id FROM price_alert_release)
 }
 
 function main() {
-  const [mode, ...files] = process.argv.slice(2);
+  const [mode, ...args] = process.argv.slice(2);
   const read = (file) => JSON.parse(readFileSync(file, "utf8"));
-  if (mode === "marks" && files.length === 0) {
-    console.log(`${MARKS_SQL.replace(/\s+/g, " ")};`);
-  } else if (mode === "drained" && files.length === 2) {
-    const found = uncaptured(read(files[0]), read(files[1]));
-    for (const mark of found) console.error(`not captured: ${markKey(mark)}`);
-    if (found.length > 0) process.exit(1);
+  const sql = (statement) => console.log(`${statement.replace(/\s+/g, " ")};`);
+  const refuse = (problems) => {
+    for (const problem of problems) console.error(problem);
+    if (problems.length > 0) process.exit(1);
+  };
+  if (mode === "hold" && args.length === 1 && args[0] !== "") {
+    console.log(`${holdStatement(args[0])};`);
+  } else if (mode === "marks" && args.length === 0) {
+    sql(MARKS_SQL);
+  } else if (mode === "snapshot" && args.length === 0) {
+    sql(SNAPSHOT_SQL);
+  } else if (mode === "parts" && args.length === 0) {
+    sql(PARTS_SQL);
+  } else if (mode === "drained" && args.length === 2) {
+    const found = uncaptured(read(args[0]), read(args[1]));
+    refuse(found.map((mark) => `not captured: ${markKey(mark)}`));
     console.log("No success outside the capture since the earlier listing.");
-  } else if (mode === "release" && files.length === 1) {
-    for (const statement of releaseStatements(read(files[0]))) console.log(`${statement};`);
+  } else if (mode === "complete" && args.length === 2) {
+    refuse(incomplete(read(args[0]), read(args[1])));
+    console.log("The export holds every capture row the snapshot counted, each reading whole.");
+  } else if (mode === "release" && args.length === 3) {
+    const replay = read(args[0]);
+    const snapshot = read(args[2]);
+    const problems = incomplete(read(args[1]), snapshot);
+    if (replay.through !== rowsOf(snapshot)[0]?.max_seq) {
+      problems.push(
+        `the replay ran through seq ${replay.through}, the snapshot's MAX(seq) is ${rowsOf(snapshot)[0]?.max_seq}`,
+      );
+    }
+    refuse(problems);
+    for (const statement of releaseStatements(replay)) console.log(`${statement};`);
   } else {
     console.error(
-      "usage: alert-recovery.mjs marks | drained <earlier.json> <later.json> | release <replay.json>",
+      "usage: alert-recovery.mjs hold <reason> | marks | snapshot | parts | drained <earlier> <later> |\n" +
+        "  complete <parts> <snapshot> | release <replay.json> <parts> <snapshot>",
     );
     process.exit(2);
   }

@@ -2,10 +2,20 @@ import { createHmac } from "node:crypto";
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { MARKS_SQL, releaseStatements, uncaptured } from "../scripts/alert-recovery.mjs";
+import {
+  CAPTURE_ROWS as RECOVERY_ROWS,
+  holdStatement,
+  incomplete,
+  MARKS_SQL,
+  PARTS_SQL,
+  releaseStatements,
+  SNAPSHOT_SQL,
+  uncaptured,
+} from "../scripts/alert-recovery.mjs";
 import { ALERT_DELIVER, ALERT_DRAIN, DAY_MS, schedulePriceAlerts } from "../src/alerts/outbox";
 import { handleAlertMessage } from "../src/alerts/queue";
 import { type WorkerEnv } from "../src/env";
+import { CAPTURE_ROWS } from "../src/prices/capture";
 import { sha256Hex } from "../src/prices/engine";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -551,4 +561,98 @@ it("lists the successes a build without the capture committed since an earlier l
   expect(uncaptured(earlier, await marks())).toEqual([mark("631", at + 3)]);
   await observe(isolated, "631", 1800, at + 4);
   expect(uncaptured(earlier, [{ results: await marks() }])).toEqual([mark("631", at + 3)]);
+});
+
+it.each([
+  ["steam", steamAdapter, 1000],
+  ["xbox", xboxAdapter, 600],
+] as const)(
+  "takes a whole %s capture with parts, a retry and a gap, and refuses one missing a part",
+  async (store, adapter, extra) => {
+    const { isolated } = lane();
+    const at = Date.now() + 1000;
+    const id = (index: number) =>
+      store === "steam" ? String(7_300_000 + index) : `9NPART${String(index).padStart(6, "0")}`;
+    const rawResponses = [{ url: "https://store.example/prices", body: `${store} bulk` }];
+    const input = {
+      region: "us",
+      checkKey: `bulk:${store}`,
+      unconfirmedIds: [],
+      fetchedAt: at,
+      rawResponses,
+      bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
+      offers: Array.from({ length: extra + 1 }, (_, index) => ({
+        productId: id(index),
+        status: "priced" as const,
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1200,
+        discountPercent: 40,
+      })),
+    };
+    await applyOffers(isolated, adapter, input);
+    await applyOffers(isolated, adapter, input); // a retry of the same reading
+    await env.DB.prepare(
+      "UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'price_input_capture'",
+    ).run();
+    await observe(isolated, id(99_999), 2000, at + 1, true, adapter);
+    const parts = (
+      await env.DB.prepare(PARTS_SQL).all<{
+        seq: number;
+        fetched_at: number;
+        part: number;
+        parts: number;
+      }>()
+    ).results;
+    const { results: snapshot } = await env.DB.prepare(SNAPSHOT_SQL).all<{
+      max_seq: number;
+      row_count: number;
+    }>();
+    expect(
+      parts.filter((row) => row.fetched_at === at).map((row) => [row.part, row.parts]),
+    ).toEqual(
+      store === "steam"
+        ? [
+            [0, 3],
+            [1, null],
+            [2, null],
+          ]
+        : [
+            [0, 2],
+            [1, null],
+          ],
+    );
+    expect(snapshot[0].max_seq).toBeGreaterThan(snapshot[0].row_count);
+    expect(incomplete(parts, snapshot)).toEqual([]);
+    const tail = parts.find((row) => row.fetched_at === at && row.part === 1);
+    expect(
+      incomplete(
+        parts.filter((row) => row !== tail),
+        snapshot,
+      ),
+    ).toEqual([
+      expect.stringMatching(/capture rows up to seq/),
+      expect.stringMatching(/has parts \[0(,2)?\] of/),
+    ]);
+  },
+);
+
+it("refuses a hold once the capture is at its cap", async () => {
+  const db = env.UNMIGRATED_DB;
+  await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  expect(RECOVERY_ROWS).toBe(CAPTURE_ROWS);
+  const filler =
+    db.prepare(`INSERT INTO price_input_capture (seq, store, region, check_key, fetched_at, body_hash, part, reading)
+    VALUES (?1, 'steam', 'us', 'cap', ?1, 'cap', 0, '{"private":true}')`);
+  await filler.bind(CAPTURE_ROWS - 1).run();
+  await db.prepare(holdStatement("below the cap")).run();
+  expect(await db.prepare("SELECT reason FROM price_alert_hold").first("reason")).toBe(
+    "below the cap",
+  );
+  await db.prepare("DELETE FROM price_alert_hold").run();
+  await filler.bind(CAPTURE_ROWS).run();
+  await expect(db.prepare(holdStatement("at the cap")).run()).rejects.toThrow(
+    /CHECK constraint failed/,
+  );
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM price_alert_hold").first("n")).toBe(0);
 });
