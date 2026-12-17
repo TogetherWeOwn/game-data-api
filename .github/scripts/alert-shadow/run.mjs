@@ -481,8 +481,9 @@ function replay(src, input, out) {
       },
       releaseSha256: sha256(release),
     };
-    // Only a replay that passed leaves a release, and replay.json, written last, says so.
-    const problems = replayProblems(record, release);
+    // Only a replay that passed leaves a release, and replay.json, written last, says so. This is the replay job itself,
+    // so its result is success exactly when the record passes.
+    const problems = replayProblems(record, release, "success");
     if (problems.length) {
       say("FAILED", { problems });
       return 1;
@@ -1785,7 +1786,12 @@ async function recoveryApply(dir) {
   await confirmSite();
   // Then every piece of evidence, read only: the replay job passed, its record and release agree, the candidate's
   // statements are this checkout's, and the release is the reviewed one for the live hold. Nothing is written first.
-  const problems = [];
+  // The fetch step says fetched=true only when it retrieved every artifact whole; files left by a fetch that failed
+  // part way, or by anything else, never release.
+  const problems =
+    process.env.FETCHED === "true"
+      ? []
+      : [`the evidence was not fetched whole (fetched=${process.env.FETCHED || "unset"})`];
   const has = (f) => lstatSync(f, { throwIfNoEntry: false })?.isFile() === true;
   const files = [
     `${dir}/replay.json`,

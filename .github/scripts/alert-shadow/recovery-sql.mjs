@@ -120,9 +120,9 @@ const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 // Why a replay record (replay.json) and its release file may not authorize a release. The replay job writes them only
 // when this returns nothing, and the apply job asks again with the job's own result, so a failed, skipped, cancelled or
-// incomplete replay never releases, whatever files it left. A stale export is refused only with exit 1, no output and
-// a reason.
-export function replayProblems(record, release, result = "success") {
+// incomplete replay never releases, whatever files it left. Only an explicit "success" passes: an unset result is
+// refused like any other. A stale export is refused only with exit 1, no output and a reason.
+export function replayProblems(record, release, result) {
   const problems = [];
   if (result !== "success")
     problems.push(`the replay job's result is ${result || "missing"}, not success`);

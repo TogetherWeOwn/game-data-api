@@ -549,31 +549,45 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Fetch the site half's ledger and exports, and the replay's output
+        # Each artifact is fetched on its own and a missing or broken one fails nothing here, so the apply step still
+        # confirms, rolls back and deletes the site. Only fetched=true, set when all three arrived whole, lets it release.
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
           REPLAY_RESULT: ${{ needs.recovery-replay.result }}
         run: |
-          fetch() { # <artifact> <dir>: this run's artifact, flat plain files only
+          fetch() { # <artifact> <dir>: this run's artifact, flat plain files only; nonzero on any failure
+            local artifact
             artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-              jq -r --arg name "$1" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+              jq -r --arg name "$1" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')" || return 1
             [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::This run saved no $1 artifact"; return 1; }
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/artifact.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/artifact.zip" || { echo "::error::$1 did not download"; return 1; }
             python3 -I -c 'import os, sys, zipfile
           z = zipfile.ZipFile(sys.argv[1]); os.makedirs(sys.argv[2], exist_ok=True)
           for n in z.namelist():
               assert "/" not in n and "\\" not in n and not n.startswith("."), n
-              open(os.path.join(sys.argv[2], n), "wb").write(z.read(n))' "$RUNNER_TEMP/artifact.zip" "$2"
+              open(os.path.join(sys.argv[2], n), "wb").write(z.read(n))' "$RUNNER_TEMP/artifact.zip" "$2" || { echo "::error::$1 did not unpack"; return 1; }
           }
-          fetch "alert-recovery-site-$SITE_KEY-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/alert-recovery"
-          fetch "alert-recovery-input-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery/recovery-input"
+          fetched=true
+          fetch "alert-recovery-site-$SITE_KEY-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/alert-recovery" || fetched=false
+          fetch "alert-recovery-input-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery/recovery-input" || fetched=false
           # only a replay job that succeeded is fetched; without it the release is refused, and the site still goes
-          if [[ "$REPLAY_RESULT" == success ]]; then fetch "alert-recovery-replay-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery-replay" || true; fi
+          if [[ "$REPLAY_RESULT" == success ]]; then
+            fetch "alert-recovery-replay-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery-replay" || fetched=false
+          else
+            fetched=false
+          fi
+          echo "fetched=$fetched" >> "$GITHUB_OUTPUT"
       - name: Apply the release this checkout renders, then roll back
+        # it runs after a failed fetch too, so a confirmed site is still rolled back and deleted; a cancelled run waits
+        # for the hourly sweep, as before
         id: apply
+        if: ${{ !cancelled() }}
         env:
           SITE_URL: ${{ needs.deploy.outputs.url }}
           REPLAY_DIR: ${{ runner.temp }}/alert-recovery-replay
           REPLAY_RESULT: ${{ needs.recovery-replay.result }}
+          FETCHED: ${{ steps.fetch.outputs.fetched }}
           PRICE_ALERT_PROOF: true
           ALERT_SHADOW: true
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

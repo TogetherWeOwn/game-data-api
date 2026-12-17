@@ -1,4 +1,4 @@
-import hashlib, http.server, json, os, pathlib, subprocess, tempfile, threading, unittest
+import hashlib, http.server, json, os, pathlib, subprocess, tempfile, threading, unittest, zipfile
 
 RUN = pathlib.Path(__file__).resolve().parents[1] / "alert-shadow" / "run.mjs"
 IMAGE = "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
@@ -375,9 +375,10 @@ const clean = () => ({ status: 0, codes: { hold: 0, snapshot: 0, end: 0 },
 const out = {};
 for (const [name, change] of Object.entries(cases)) {
   const record = clean();
-  let text = release, result = "success";
-  new Function("record", "set", change)(record, (t, r) => { if (t !== undefined) text = t; if (r !== undefined) result = r; });
-  out[name] = replayProblems(name === "no record" ? null : record, text, result);
+  let text = release, result = ["success"];
+  new Function("record", "set", "unset", change)(record, (t, r) => { if (t !== undefined) text = t; if (r !== undefined) result = [r]; },
+    () => { result = []; });
+  out[name] = replayProblems(name === "no record" ? null : record, text, ...result);
 }
 console.log(JSON.stringify(out));
 """
@@ -393,6 +394,7 @@ class ReplayGate(unittest.TestCase):
             "job cancelled": "set(undefined, 'cancelled')",
             "job skipped": "set(undefined, 'skipped')",
             "no job result": "set(undefined, '')",
+            "job result unset": "unset()",
             "container failed": "record.status = 1",
             "container killed": "record.status = null",
             "release failed": "record.cases.release.code = 1",
@@ -430,6 +432,57 @@ class ReplayGate(unittest.TestCase):
         self.assertIn("if: always()\n", step(apply, "Record the rehearsal's writes"))
         self.assertNotIn("environment:", replay)
         self.assertNotIn("secrets.", replay)
+
+    def test_a_failed_fetch_never_releases_and_still_lets_apply_confirm_roll_back_and_delete(self):
+        workflow = (RUN.parents[2] / "workflows" / "test-site.yml").read_text()
+        apply = workflow.split("\n  recovery-apply:\n")[1].split("\n  delete:\n")[0]
+        step = lambda name: next(s for s in apply.split("\n      - ") if s.startswith(f"name: {name}"))
+        run = step("Fetch the site half's").split("run: |\n")[1]
+        script = "\n".join(line[10:] for line in run.splitlines())
+        self.assertIn("if: ${{ !cancelled() }}", step("Apply the release"))
+        self.assertIn("FETCHED: ${{ steps.fetch.outputs.fetched }}", step("Apply the release"))
+        site, inp, rep = "alert-recovery-site-k-1", "alert-recovery-input-42", "alert-recovery-replay-42"
+        files = {site: ["site.json", "writes-k.jsonl"], inp: ["start.sql", "stale.sql", "end.sql", "final.json"],
+                 rep: ["replay.json", "release.sql"]}
+        # gh as the step calls it: the run's artifact listing, or one artifact's zip; FAIL names artifacts whose download
+        # breaks after the bytes before it were written, BAD those whose zip holds a name the unpacker refuses
+        gh = """gh() { case "$2" in
+          */zip) id="${2%/zip}"; id="${id##*/}"; n="$(sed -n "${id}p" "$RUNNER_TEMP/names")"
+            if [[ " $FAIL " == *" $n "* ]]; then head -c 40 "$RUNNER_TEMP/$n.zip"; return 1; fi; cat "$RUNNER_TEMP/$n.zip";;
+          *) echo "$LIST";; esac; }\n"""
+        cases = {  # saved artifacts, replay job result, broken downloads, refused zips -> fetched
+            "all whole": ([site, inp, rep], "success", "", "", "true"),
+            "input missing": ([site, rep], "success", "", "", "false"),
+            "site missing": ([inp, rep], "success", "", "", "false"),
+            "replay missing": ([site, inp], "success", "", "", "false"),
+            "replay job failed": ([site, inp, rep], "failure", "", "", "false"),
+            "input breaks after the site arrived": ([site, inp, rep], "success", inp, "", "false"),
+            "replay breaks part way": ([site, inp, rep], "success", rep, "", "false"),
+            "input zip refused part way": ([site, inp, rep], "success", "", inp, "false"),
+        }
+        for name, (saved, result, fail, bad, fetched) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                tmp = pathlib.Path(d)
+                for artifact, names in files.items():
+                    with zipfile.ZipFile(tmp / f"{artifact}.zip", "w") as z:
+                        for n in names[:1] + ([".hidden"] if artifact == bad else []) + names[1:]:
+                            z.writestr(n, artifact)
+                (tmp / "names").write_text("".join(f"{n}\n" for n in saved))
+                listing = {"artifacts": [{"name": n, "id": i + 1, "size_in_bytes": 800, "expired": False}
+                                         for i, n in enumerate(saved)]}
+                p = subprocess.run(["bash", "-eo", "pipefail", "-c", gh + script], capture_output=True, text=True,
+                                   timeout=60, env={"PATH": os.environ["PATH"], "RUNNER_TEMP": d, "GITHUB_OUTPUT": f"{d}/out",
+                                                    "SITE_KEY": "k", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "42",
+                                                    "GITHUB_REPOSITORY": "fixture", "REPLAY_RESULT": result,
+                                                    "LIST": json.dumps(listing), "FAIL": fail})
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual((tmp / "out").read_text(), f"fetched={fetched}\n")
+                # the site half's files arrive whenever they were saved whole, so apply can still confirm the site,
+                # and no artifact's files land in another's place
+                self.assertEqual((tmp / "alert-recovery" / "site.json").exists(), site in saved, p.stdout)
+                for artifact, where in [(inp, "alert-recovery/recovery-input"), (rep, "alert-recovery-replay")]:
+                    for f in (tmp / where).glob("*") if (tmp / where).exists() else []:
+                        self.assertEqual(f.read_text(), artifact, f)
 
 
 if __name__ == "__main__":
