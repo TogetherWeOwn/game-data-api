@@ -82,52 +82,60 @@ class Ledger(unittest.TestCase):
         code, out, _ = self.observe(path, "798", "final")
         self.assertEqual((code, out["state"], out["charge"], out["total"]), (0, "confirmed", 798, 798))
 
-    def test_a_deployed_site_whose_record_is_not_whole_stays_unknown_at_its_cap_through_restarts_until_settled(self):
+    def test_a_record_lost_after_a_deploy_ran_keeps_its_cap_and_proven_minimum_through_restarts_until_settled(self):
         other = [{"t": "open", "run": "gh-1-2", "key": "pr1r1"}, {"t": "hold", "run": "gh-1-2", "id": "seed", "rows": 60}]
         opened = [{"t": "open", "run": "gh-1-1", "key": "pr1r1"}]
-        cases = {  # ledger (None: no file, []: precheck's whole reservation), SITE_HALF, deploy, proof -> exit, key total
-            "missing": (None, "success", "success", "skipped", 5, 2500),
-            "another attempt's": (other, "success", "success", "skipped", 5, 2500 + 60),
-            "cut before the site half passed": ([], "success", "success", "skipped", 5, 2500),
-            "opened only, deploy job": (opened, "", "success", "failure", 5, 2500),
-            "whole": ([{"t": "awaiting", "run": "gh-1-1"}], "success", "success", "skipped", 0, 798),
-            "migrations only, deploy job": ([], "", "success", "skipped", 0, 798),
-            "missing, no deploy": (None, "", "skipped", "skipped", 0, 0),
+        awaiting = {"t": "awaiting", "run": "gh-1-1"}
+        below, settled = [("0", 2, None), ("797", 2, None)], [("1040", 0, 1040), ("1040", 0, 1040)]
+        cases = {  # ledger (None: no file, []: precheck's reservation), SITE_HALF, deploy, proof, MIGRATION_ROWS,
+            # migrations started -> exit, key total, then finals in turn -> observe's exit and the charge (None: refused)
+            "missing": (None, "success", "success", "skipped", "798", True, 5, 2500, below + settled),
+            "missing, migration rows unknown": (None, "success", "success", "skipped", "", True, 5, 2500,
+                                                [("0", 2, None), ("1040", 2, None)]),
+            "another attempt's": (other, "success", "success", "skipped", "798", True, 5, 2500 + 60, below + settled),
+            "cut before the site half passed": ([], "success", "success", "skipped", "798", True, 5, 2500, below + settled),
+            "opened only, deploy job": (opened, "", "success", "failure", "798", True, 5, 2500, below + settled),
+            "missing, deploy failed": (None, "", "failure", "skipped", "798", True, 5, 2500, [("0", 0, 0)]),
+            "missing, deploy cancelled": (None, "", "cancelled", "skipped", "798", True, 5, 2500, [("0", 0, 0)]),
+            "cut before migrations started, deploy failed": ([], "", "failure", "skipped", "798", False, 0, 798,
+                                                              [("0", 0, 0)]),
+            "whole": ([awaiting], "success", "success", "skipped", "798", True, 0, 798, below + [("798", 0, 798)]),
+            "migrations only, deploy job": ([], "", "success", "skipped", "798", True, 0, 798, below),
+            "missing, no deploy": (None, "", "skipped", "skipped", "", True, 0, 0, []),
         }
-        for name, (tail, site_half, deploy, proof, exit_code, total) in cases.items():
+        for name, (tail, site_half, deploy, proof, rows, started, exit_code, total, finals) in cases.items():
             with self.subTest(name):
-                path = self.ledger(*({"t": "awaiting", "run": "gh-1-1"},) * (name == "whole"), started=("migrations",))
+                path = self.ledger(*(tail or []) if name == "whole" else (), started=("migrations",) * started)
                 if tail is None:
                     path.unlink()
                 elif tail and name != "whole":
                     path.write_text("".join(json.dumps(e) + "\n" for e in tail))
                 before = path.read_text() if path.exists() else ""
 
-                def finish():
+                def finish():  # a fresh process with the inputs the workflow's finish step passes
                     code, out = self.node("hosted", "finish", RUNNER_TEMP=str(path.parent.parent), SITE_KEY="pr1r1",
                                           GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", PROOF_OUTCOME=proof, SITE_HALF=site_half,
                                           TEST_SITE_CLOUDFLARE_API="http://127.0.0.1:9",  # unreachable: no database found
-                                          DEPLOY_OUTCOME=deploy)
+                                          DEPLOY_OUTCOME=deploy, MIGRATION_ROWS=rows)
                     return code, self.node("totals", str(path))[1][-1]["total"] if path.exists() else 0
 
                 self.assertEqual(finish(), (exit_code, total))
                 after = path.read_text() if path.exists() else ""
                 self.assertEqual(finish(), (exit_code, total))  # repeated after its close: the same answer, no new line
                 self.assertEqual(path.read_text() if path.exists() else "", after)
-                if not exit_code:
-                    continue
-                # visible and kept: every earlier line, nothing released, and a restart cut after any line it wrote
-                self.assertTrue(after.startswith(before))
-                self.assertNotIn('"released"', after)
-                lines = after.splitlines(True)
-                for cut in range(len(before.splitlines()), len(lines)):
-                    path.write_text("".join(lines[:cut]))
-                    self.assertEqual(finish(), (5, total), f"restarted after line {cut}")
-                # settled once, by D1's own final total, and no longer unknown
-                for _ in range(2):
-                    code, out, _ = self.observe(path, "1040", "final")
-                    self.assertEqual((code, out["state"], out["charge"]), (0, "confirmed", 1040))
-                self.assertEqual(finish(), (0, total - 2500 + 1040))
+                if exit_code:  # visible and kept: every earlier line, nothing released, and a restart cut after any line
+                    self.assertTrue(after.startswith(before))
+                    self.assertNotIn('"released"', after)
+                    lines = after.splitlines(True)
+                    for cut in range(len(before.splitlines()), len(lines)):
+                        path.write_text("".join(lines[:cut]))
+                        self.assertEqual(finish(), (5, total), f"restarted after line {cut}")
+                # settled once, only by a final D1 total at or above what the deploy proves
+                for final, code, charge in finals:
+                    got, out, wrote = self.observe(path, final, "final")
+                    self.assertEqual((got, out.get("charge"), wrote), (code, charge, charge is not None), final)
+                if finals and finals[-1][2] is not None:
+                    self.assertEqual(finish()[0], 0)
 
     def test_a_higher_reading_after_the_deploy_is_charged(self):
         path = self.ledger(started=("migrations",))
@@ -498,6 +506,11 @@ class ReplayGate(unittest.TestCase):
         self.assertIn("if: always() && steps.apply.outputs.confirmed == 'true'", step(apply, "Delete the site"))
         self.assertIn("if: always()\n", step(apply, "Record the rehearsal's writes"))
         self.assertIn("SITE_HALF: ${{ needs.deploy.outputs.recovery }}", step(apply, "Record the rehearsal's writes"))
+        # the rows precheck measured for the migrations reach both finish steps outside the ledger
+        self.assertIn("migration_rows: ${{ steps.shadow_precheck.outputs.migration_rows }}", workflow.split("\n  deploy:\n")[1])
+        self.assertIn("MIGRATION_ROWS: ${{ needs.deploy.outputs.migration_rows }}", step(apply, "Record the rehearsal's writes"))
+        self.assertIn("MIGRATION_ROWS: ${{ steps.shadow_precheck.outputs.migration_rows }}",
+                      step(workflow.split("\n  deploy:\n")[1], "Record the alert shadow proof's writes"))
         self.assertNotIn("environment:", replay)
         self.assertNotIn("secrets.", replay)
 

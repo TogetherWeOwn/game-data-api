@@ -22,7 +22,8 @@
 // stops a run at runtime that writes more than it planned. Exit codes: 0 passed, 3 refused before setup, 4 safe stop,
 // 1 a check failed, 5 the total was over the run's holds, unknown or contradictory, 2 an invalid observation.
 // The site half never runs candidate code. Only `build`, `verify` and `replay` run it, and only in a pinned container.
-// Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local).
+// Env: SITE_KEY, CAP, BUDGET_<step>=rows, FAULT_AT=<step>, COUNTS=delayed|missing (local), BUILD (local),
+// DEPLOY_OUTCOME, SITE_HALF and MIGRATION_ROWS (hosted finish, as the workflow passes them).
 import { createHash, createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -614,6 +615,10 @@ if (MODE === "observe") {
     refuse(
       `invalid observation ${JSON.stringify(REST)}: needs a run in the ledger, plain digits and optionally final`,
     );
+  if (final && run.deployed && !run.holds.has("migrations"))
+    refuse(
+      `${REST[0]} deployed but the rows its migrations wrote are not on record, so no final can be checked against them`,
+    );
   if (final && rows < run.floor)
     refuse(
       `final ${rows} for ${REST[0]} is under the ${run.floor} rows the ledger already proves (largest reading, counted steps, migrations once deployed)`,
@@ -1162,6 +1167,9 @@ async function precheck() {
     append(LEDGER, { t: "hold", run: RUN_ID, id, rows: b.rows * b.tries });
   if (!HOSTED) writeFileSync(`${RUN}/run-id`, RUN_ID);
   if (HOSTED) append(LEDGER, { t: "start", run: RUN_ID, id: "migrations" }); // the workflow's deploy step applies them next
+  // for finish, should this record not survive (MIGRATION_ROWS)
+  if (HOSTED && process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `migration_rows=${budget.steps.migrations.rows}\n`);
   return 0;
 }
 const CONFIG = `import json, os, sys
@@ -1579,10 +1587,11 @@ async function finish(code) {
   // A deployed site whose record is not whole (missing, cut short or another run's) proves nothing about which steps
   // ran. One lost entry marks it: the run is then charged at least its whole cap, releases nothing, and stays unknown
   // until one final D1 total for its database settles it (observe). The entry is the same however often it is written.
+  // The deploy step applies the migrations before anything else can fail, so one that failed or was cancelled may have
+  // written them too. Only a skipped one never started.
+  const deployRan = ["success", "failure", "cancelled"].includes(process.env.DEPLOY_OUTCOME);
   const lost =
-    r?.lost ||
-    (process.env.DEPLOY_OUTCOME === "success" &&
-      !(whole(r) && (process.env.SITE_HALF !== "success" || awaited())));
+    r?.lost || (deployRan && !(whole(r) && (process.env.SITE_HALF !== "success" || awaited())));
   if (lost) {
     if (!r?.lost)
       append(LEDGER, {
@@ -1591,7 +1600,14 @@ async function finish(code) {
         key: KEY,
         state: `ts-game-data-api-${KEY}`,
         cap: CAP,
+        deploy: process.env.DEPLOY_OUTCOME,
       });
+    // The rows precheck measured for those migrations reach finish outside the ledger (the workflow's MIGRATION_ROWS),
+    // so a lost record still holds them, and once the deploy succeeded they are its proven minimum. Without them a
+    // succeeded deploy's run takes no final (observe).
+    const rows = parseRows(process.env.MIGRATION_ROWS);
+    if (!mine().holds.has("migrations") && isRows(rows))
+      append(LEDGER, { t: "hold", run: RUN_ID, id: "migrations", rows });
     if (HOSTED && !ledger().some((e) => e.t === "db" && e.run === RUN_ID)) {
       const db = await siteDb().catch(() => null);
       if (db) append(LEDGER, { t: "db", run: RUN_ID, id: db });
@@ -1601,10 +1617,10 @@ async function finish(code) {
   }
   if (!r?.open) return 0;
   const deployed = process.env.DEPLOY_OUTCOME !== "skipped"; // hosted: skipped when the reservation was not saved
-  // a deploy step that succeeded applied every migration, even when the proof never started, and even when the record
-  // was cut before precheck marked them started
-  if (process.env.DEPLOY_OUTCOME === "success") {
-    append(LEDGER, { t: "deployed", run: RUN_ID });
+  // a deploy step that ran started the migrations, even when the record was cut before precheck marked them started;
+  // one that succeeded applied every one of them, even when the proof never started
+  if (deployRan) {
+    if (process.env.DEPLOY_OUTCOME === "success") append(LEDGER, { t: "deployed", run: RUN_ID });
     if (r.holds.has("migrations") && !r.started.has("migrations"))
       append(LEDGER, { t: "start", run: RUN_ID, id: "migrations" });
     r = mine();

@@ -75,6 +75,7 @@ export function runs(list) {
     if (e.t === "lost") {
       r.lost = e;
       r.open ??= e; // it opens a run whose record never arrived
+      if (e.deploy === "success") r.deployed = true;
     }
     if (e.t === "hold") r.holds.set(e.id, e.rows);
     if (e.t === "start") r.started.add(e.id);

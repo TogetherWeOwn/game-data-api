@@ -121,6 +121,7 @@ jobs:
     outputs:
       url: ${{ steps.deploy.outputs.url }}
       recovery: ${{ steps.recovery_site.outcome }}
+      migration_rows: ${{ steps.shadow_precheck.outputs.migration_rows }}
     env:
       SITE_KEY: ${{ (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
     steps:
@@ -384,6 +385,7 @@ jobs:
           PHASE: ${{ inputs.verify_alert_recovery && 'recovery-finish' || 'finish' }}
           PROOF_OUTCOME: ${{ inputs.verify_alert_recovery && steps.recovery_site.outcome || steps.alert_shadow.outcome }}
           DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          MIGRATION_ROWS: ${{ steps.shadow_precheck.outputs.migration_rows }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node .github/scripts/alert-shadow/run.mjs hosted "$PHASE"
@@ -610,6 +612,7 @@ jobs:
           DEPLOY_OUTCOME: success
           # the site half passed, so its record must say so; one that does not arrived missing or cut short
           SITE_HALF: ${{ needs.deploy.outputs.recovery }}
+          MIGRATION_ROWS: ${{ needs.deploy.outputs.migration_rows }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node .github/scripts/alert-shadow/run.mjs hosted recovery-finish
       - name: Keep the rehearsal's final write ledger
