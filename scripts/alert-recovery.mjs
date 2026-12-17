@@ -7,7 +7,7 @@
 //   node scripts/alert-recovery.mjs snapshot                     SQL listing the hold and the capture after its start
 //   node scripts/alert-recovery.mjs end                          SQL that lifts the hold and takes the last snapshot at once
 //   node scripts/alert-recovery.mjs release <starting export> <ending export> <snapshot>
-//       replays the captured readings on this checkout and prints SQL that releases the drops the replay raised, or
+//       replays the captured readings on this checkout and prints SQL that releases drops for the price falls it saw, or
 //       exits 1, printing no SQL, when the exports and the snapshot disagree
 // The exports are `wrangler d1 export` files and the snapshot a `wrangler d1 execute --json` output. The release SQL is
 // for `wrangler d1 execute --file` and may be rerun, run beside another pass, or rerun after it stopped partway.
@@ -175,64 +175,69 @@ export function mismatched(snapshot, ending, start) {
   return { problems, after, through, held };
 }
 
-const TEXT = ["store", "region", "product_id", "currency", "game_id"];
+const TEXT = ["store", "region", "product_id", "currency"];
 const NUMBERS = ["previous_minor", "final_minor", "observed_at"];
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 
-function parseDrop(drop) {
+// A price movement the replay saw: a product's priced final price falling at an observation, as price_current's
+// update records it. It carries no rule, game or slug: the release resolves those in production when it is applied.
+function parseMovement(move) {
   for (const field of TEXT) {
-    if (typeof drop?.[field] !== "string" || (field !== "game_id" && drop[field] === "")) {
-      throw new Error(`a drop needs text ${field}: ${JSON.stringify(drop)}`);
-    }
-  }
-  if (drop.product_slug !== null && typeof drop.product_slug !== "string") {
-    throw new Error(`a drop's product_slug is text or null: ${JSON.stringify(drop)}`);
+    if (typeof move?.[field] !== "string" || move[field] === "")
+      throw new Error(`a movement needs text ${field}: ${JSON.stringify(move)}`);
   }
   for (const field of NUMBERS) {
-    if (!isCount(drop[field]))
-      throw new Error(`a drop needs a whole ${field}: ${JSON.stringify(drop)}`);
+    if (!isCount(move[field]))
+      throw new Error(`a movement needs a whole ${field}: ${JSON.stringify(move)}`);
   }
-  const {
-    store,
-    region,
-    product_id,
-    currency,
-    game_id,
-    product_slug,
-    previous_minor,
-    final_minor,
-    observed_at,
-  } = drop;
+  const { store, region, product_id, currency, previous_minor, final_minor, observed_at } = move;
   // One drop per product in a reading, so a pass with a different answer for the reading cannot queue a second.
   const id = `${RELEASED}${JSON.stringify([store, region, currency, product_id, observed_at])}`;
-  return {
-    id,
-    store,
-    region,
-    product_id,
-    currency,
-    game_id,
-    product_slug,
-    previous_minor,
-    final_minor,
-    observed_at,
-  };
+  return { id, store, region, product_id, currency, previous_minor, final_minor, observed_at };
 }
 
 const text = (value) => `'${value.replaceAll("'", "''")}'`;
 
-// replayed: the [store, region, fetched_at] of each reading the replay covered. drops: the drops it raised, as the live
-// table's columns. The live build's own held drops for those readings are replaced by the replay's; drops of readings
-// the replay did not cover stay held until a pass covers them or they expire.
-export function releaseStatements({ replayed, drops }) {
+// What price_alert_capture_drop (migration 0029) decides for a movement m, read from production when the release is
+// applied: the product's canonical game through at most 32 merges, its slug, and whether a verified alert of an active
+// key and account covers it. So the ending export's rules and catalog never decide a release, an alert deleted or a
+// key revoked since gets nothing, and the drain checks each delivery against production again.
+const GAME = (store, product) => `COALESCE((WITH RECURSIVE chain(id, hops) AS (
+    SELECT game_id, 0 FROM game_external_ids WHERE provider = ${store} AND external_id = ${product}
+    UNION ALL
+    SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+    WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+  ) SELECT chain.id FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL), '')`;
+const COVERED = `EXISTS (WITH RECURSIVE members(id, hops) AS (
+    SELECT m.game_id, 0 WHERE m.game_id <> ''
+    UNION ALL
+    SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+  ) SELECT 1 FROM price_alerts a
+  JOIN api_keys k ON k.id = a.key_id JOIN accounts account ON account.id = k.account_id
+  WHERE a.verified_at IS NOT NULL AND a.verified_at <= m.observed_at
+    AND a.region = m.region AND a.currency = m.currency
+    AND a.store IN ('', m.store) AND a.game_id IN (SELECT '' UNION ALL SELECT id FROM members)
+    AND k.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    AND account.status = 'active' AND account.plan IN ('starter', 'pro', 'business')
+    AND ((a.drop_percent IS NOT NULL AND m.final_minor * 100 <= m.previous_minor * (100 - a.drop_percent))
+      OR (a.target_minor IS NOT NULL AND m.previous_minor > a.target_minor AND m.final_minor <= a.target_minor)))`;
+
+// replayed: the [store, region, fetched_at] of each reading the replay covered. movements: the price falls it saw. The
+// live build's own held drops for those readings are replaced by drops for the movements production's alerts cover;
+// drops of readings the replay did not cover stay held until a pass covers them or they expire.
+export function releaseStatements({ replayed, movements }) {
   const readings = new Set(replayed.map((reading) => JSON.stringify(reading)));
-  const rows = drops.map(parseDrop).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const rows = movements
+    .map(parseMovement)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const { store, region, observed_at } of rows) {
     if (!readings.has(JSON.stringify([store, region, observed_at])))
-      throw new Error(`a drop at ${store} ${region} ${observed_at} is not from a replayed reading`);
+      throw new Error(
+        `a movement at ${store} ${region} ${observed_at} is not from a replayed reading`,
+      );
   }
   if (new Set(rows.map(({ id }) => id)).size !== rows.length) {
-    throw new Error("a replay raises at most one drop per product in a reading");
+    throw new Error("a replay moves each product at most once in a reading");
   }
   const now = "unixepoch() * 1000";
   const statements = [];
@@ -243,17 +248,21 @@ export function releaseStatements({ replayed, drops }) {
     WHERE json_extract(r.value, '$[0]') = price_alert_drops.store AND json_extract(r.value, '$[1]') = price_alert_drops.region
       AND json_extract(r.value, '$[2]') = price_alert_drops.observed_at)`);
   }
-  const columns = Object.keys(rows[0] ?? {});
+  const field = (column) => `json_extract(value, '$.${column}')`;
   for (let start = 0; start < rows.length; start += CHUNK) {
     const list = `json_each(${text(JSON.stringify(rows.slice(start, start + CHUNK)))})`;
     const ids = `SELECT json_extract(value, '$.id') FROM ${list}`;
     // Inserted held, recorded, then released: the drain sees a drop only once its release is recorded, and a
     // recorded release is never inserted again, so a rerun cannot queue a drop the drain already sent.
     statements.push(
-      `INSERT INTO price_alert_drops (${columns.join(", ")}, held)
-SELECT ${columns.map((column) => `json_extract(value, '$.${column}')`).join(", ")}, 1 FROM ${list}
-WHERE json_extract(value, '$.observed_at') >= ${now} - ${DAY_MS}
-  AND json_extract(value, '$.id') NOT IN (SELECT id FROM price_alert_release)
+      `INSERT INTO price_alert_drops (id, store, product_id, region, currency, game_id, product_slug, previous_minor,
+  final_minor, observed_at, held)
+SELECT m.id, m.store, m.product_id, m.region, m.currency, m.game_id,
+  (SELECT slug FROM store_product_slug WHERE store = m.store AND product_id = m.product_id),
+  m.previous_minor, m.final_minor, m.observed_at, 1
+FROM (SELECT ${["id", "store", "product_id", "region", "currency", "previous_minor", "final_minor", "observed_at"].map((column) => `${field(column)} AS ${column}`).join(", ")},
+  ${GAME(field("store"), field("product_id"))} AS game_id FROM ${list}) m
+WHERE m.observed_at >= ${now} - ${DAY_MS} AND m.id NOT IN (SELECT id FROM price_alert_release) AND ${COVERED}
 ON CONFLICT (id) DO NOTHING`,
       `INSERT INTO price_alert_release (id, released_at)
 SELECT id, ${now} FROM price_alert_drops WHERE id IN (${ids}) ON CONFLICT (id) DO NOTHING`,
@@ -440,13 +449,13 @@ async function replayExports(startFile, endFile, snapshotFile) {
       .filter(([, , , seq]) => seq > held && seq <= through)
       .map(([store, region, at]) => [store, region, at]);
     const keys = new Set(replayed.map((reading) => JSON.stringify(reading)));
-    const drops = result.drops.filter(({ store, region, observed_at }) =>
+    const movements = result.movements.filter(({ store, region, observed_at }) =>
       keys.has(JSON.stringify([store, region, observed_at])),
     );
     return {
       problems: [],
-      statements: releaseStatements({ replayed, drops }),
-      summary: `replayed ${result.readings} readings (${result.applied} applied) with seq ${after + 1} to ${through} on ${git("rev-parse", "HEAD")}, releasing ${drops.length} drops from seq ${held + 1} to ${through} under hold ${rowsOf(snapshot)[0].token}`,
+      statements: releaseStatements({ replayed, movements }),
+      summary: `replayed ${result.readings} readings (${result.applied} applied) with seq ${after + 1} to ${through} on ${git("rev-parse", "HEAD")}, releasing what production's alerts cover of ${movements.length} price falls from seq ${held + 1} to ${through} under hold ${rowsOf(snapshot)[0].token}`,
     };
   } finally {
     await mf?.dispose();

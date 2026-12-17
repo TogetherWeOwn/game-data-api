@@ -118,28 +118,29 @@ test("capture at its cap is refused, as K20 found it at 20008", () => {
   assert.deepEqual(problems(under, under), []);
 });
 
-test("release SQL covers only the replayed readings and refuses a drop from any other", () => {
-  const drop = {
+test("release SQL covers only the replayed readings and refuses a movement from any other", () => {
+  const move = {
     store: "xbox",
     region: "us",
     product_id: "9N1",
     currency: "USD",
-    game_id: "",
-    product_slug: null,
     previous_minor: 2000,
     final_minor: 1000,
     observed_at: 5,
   };
   const replayed = [["xbox", "us", 5]];
-  const sql = releaseStatements({ replayed, drops: [drop] }).join("\n");
+  const sql = releaseStatements({ replayed, movements: [move] }).join("\n");
   assert.match(sql, /json_each\('\[\["xbox","us",5\]\]'\) r/);
   assert.doesNotMatch(sql, /price_input_capture/);
+  // the game, slug and covering alert come from production when the file is applied, never from the replay
+  assert.doesNotMatch(sql, /game_id"|product_slug"/);
+  assert.match(sql, /FROM price_alerts a/);
   assert.throws(
-    () => releaseStatements({ replayed, drops: [{ ...drop, observed_at: 6 }] }),
+    () => releaseStatements({ replayed, movements: [{ ...move, observed_at: 6 }] }),
     /not from a replayed reading/,
   );
   // nothing replayed deletes nothing: an empty replay cannot release or discard a held drop
-  assert.deepEqual(releaseStatements({ replayed: [], drops: [] }), []);
+  assert.deepEqual(releaseStatements({ replayed: [], movements: [] }), []);
 });
 
 test("release takes exports and a snapshot, never a written replay result or a hold output", () => {

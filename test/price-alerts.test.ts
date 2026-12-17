@@ -491,15 +491,18 @@ it.each([
 
     const replay = await replayCapture({ ...replica, END: env.DB }, after, through);
     const replayed = replay.replayed.map(([s, region, at]) => [s, region, at] as const);
-    expect(replay.drops.map((drop) => [drop.product_id, drop.final_minor]).sort()).toEqual([
+    expect(replay.movements.map((move) => [move.product_id, move.final_minor]).sort()).toEqual([
       [id("a"), 1100],
       [id("c"), 1040],
     ]);
-    // a drop the replay raised for a reading observed over a day ago is past its delivery day
+    // a price fall the replay saw in a reading observed over a day ago is past its delivery day
     const old: [string, string, number] = [store, "us", start - 2 * DAY_MS];
     const pass = releaseStatements({
       replayed: [...replayed, old],
-      drops: [...replay.drops, { ...replay.drops[0], product_id: id("e"), observed_at: old[2] }],
+      movements: [
+        ...replay.movements,
+        { ...replay.movements[0], product_id: id("e"), observed_at: old[2] },
+      ],
     });
     await run(pass.slice(0, 2)); // stopped partway
     for (const [index, statement] of pass.entries()) await run([statement, pass[index]]); // two passes overlapping
@@ -524,14 +527,14 @@ it.each([
     expect(
       await env.DB.prepare("SELECT lifted_through FROM price_alert_hold").first("lifted_through"),
     ).toBe(last);
-    const { replayed: later, drops: raised } = await replayCapture(
+    const { replayed: later, movements: raised } = await replayCapture(
       { ...replica, END: env.DB },
       through,
       last,
     );
     const tail = releaseStatements({
       replayed: later.map(([s, region, at]) => [s, region, at]),
-      drops: raised,
+      movements: raised,
     });
     await run(tail);
     await run(tail);

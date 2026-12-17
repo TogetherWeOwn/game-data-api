@@ -11,7 +11,8 @@ type Row = Record<string, unknown>;
 type Env = Pick<WorkerEnv, "DB" | "DATA"> & { END: D1Database };
 
 // Applies END's readings with after < seq <= through to DB in capture order, as the live build would have, and returns
-// the drops that raised. The caller has checked that every reading in the range is whole.
+// every price fall that raised. The caller has checked that every reading in the range is whole. Only END's capture is
+// read: its rules and catalog do not decide what is released.
 export async function replayCapture(env: Env, after: number, through: number) {
   const { DB: db, END: end } = env;
   const rows = (
@@ -31,43 +32,24 @@ export async function replayCapture(env: Env, after: number, through: number) {
     ]);
     readings.set(key, [...(readings.get(key) ?? []), row]);
   }
-  // A drop is raised only for a matching subscription. DB gets END's rules alone, under one synthetic key.
-  const rules = (
-    await end
-      .prepare(`SELECT a.game_id, a.store, a.region, a.currency, a.drop_percent, a.target_minor, a.created_at, a.verified_at
-    FROM price_alerts a JOIN api_keys k ON k.id = a.key_id JOIN accounts account ON account.id = k.account_id
-    WHERE a.verified_at IS NOT NULL AND k.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-      AND account.status = 'active' AND account.plan IN ('starter', 'pro', 'business') ORDER BY a.id`)
-      .all<Row>()
-  ).results;
+  // price_alert_capture_drop raises a drop only for a covered product and records its game; here the same update
+  // records every fall, and the release asks production which ones its alerts cover. A second replay on DB finds the
+  // replacement already in place.
+  const trigger = await db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'trigger'
+      AND name IN ('price_alert_capture_drop', 'replay_price_fall') ORDER BY name LIMIT 1`)
+    .first<string>("sql");
+  const when = trigger?.match(/\bON price_current\s+(WHEN[\s\S]*?)\s+BEGIN\b/)?.[1];
+  if (!when) throw new Error("price_alert_capture_drop has no WHEN clause to replay");
   await db.batch([
-    db.prepare(
-      "INSERT INTO accounts (id, name, plan, created_at, updated_at) VALUES ('acct_replay', 'replay', 'starter', '', '') ON CONFLICT DO NOTHING",
-    ),
-    db
-      .prepare(`INSERT INTO api_keys (id, account_id, key_hash, last4, status, created_at)
-      VALUES ('replaykey0000000', 'acct_replay', ?, '0000', 'active', '') ON CONFLICT DO NOTHING`)
-      .bind("0".repeat(64)),
-    db.prepare("DELETE FROM price_alerts"),
+    db.prepare("DROP TRIGGER IF EXISTS price_alert_capture_drop"),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS replay_price_fall AFTER UPDATE OF final_minor ON price_current ${when}
+    BEGIN
+      INSERT INTO price_alert_drops (store, product_id, region, currency, game_id, previous_minor, final_minor, observed_at)
+      VALUES (NEW.store, NEW.product_id, NEW.region, NEW.currency, '', OLD.final_minor, NEW.final_minor, NEW.changed_at);
+    END`),
     db.prepare("DELETE FROM price_alert_drops"),
-    ...rules.map((r, i) =>
-      db
-        .prepare(`INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
-      drop_percent, target_minor, created_at, verified_at) VALUES (?, 'replaykey0000000', '', '', '', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(
-          `rule-${i}`,
-          r.game_id,
-          r.store,
-          r.region,
-          r.currency,
-          r.drop_percent,
-          r.target_minor,
-          r.created_at,
-          r.verified_at,
-        ),
-    ),
   ]);
-  await copyCatalog(end, db, rows);
   // A queue that only records, so a drop's wake-up message reaches no consumer.
   const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
   // applyOffers reads and writes only these bindings.
@@ -127,8 +109,12 @@ export async function replayCapture(env: Env, after: number, through: number) {
     await applyOffers(target as WorkerEnv, adapter, input);
     applied += 1;
   }
-  const drops = (await db.prepare("SELECT * FROM price_alert_drops ORDER BY id").all<Row>())
-    .results;
+  const movements = (
+    await db
+      .prepare(`SELECT store, product_id, region, currency, previous_minor, final_minor, observed_at
+      FROM price_alert_drops ORDER BY store, region, product_id, observed_at`)
+      .all<Row>()
+  ).results;
   // Each reading's store, region, observation time and first seq.
   const replayed = [...readings.values()].map(([row]) => [
     row.store as string,
@@ -136,76 +122,7 @@ export async function replayCapture(env: Env, after: number, through: number) {
     row.fetched_at as number,
     row.seq as number,
   ]);
-  return { readings: readings.size, applied, replayed, drops };
-}
-
-// A drop records the product's game and slug, so DB gets END's catalog rows for the captured products: their store
-// mappings, their games and the games merged with them, and their slugs.
-async function copyCatalog(end: D1Database, db: D1Database, captures: Row[]) {
-  const products = [
-    ...new Set(
-      captures.flatMap((c) =>
-        (JSON.parse(c.reading as string).offers ?? []).map((o: { productId: string }) =>
-          JSON.stringify([c.store, o.productId]),
-        ),
-      ),
-    ),
-  ].map((k) => JSON.parse(k) as [string, string]);
-  const rows: [string, Row][] = [];
-  const games = new Set<string>();
-  for (const [store, product] of products) {
-    for (const r of (
-      await end
-        .prepare("SELECT * FROM game_external_ids WHERE provider = ? AND external_id = ?")
-        .bind(store, product)
-        .all<Row>()
-    ).results) {
-      rows.push(["game_external_ids", r]);
-      games.add(r.game_id as string);
-    }
-    for (const r of (
-      await end
-        .prepare("SELECT * FROM store_product_slug WHERE store = ? AND product_id = ?")
-        .bind(store, product)
-        .all<Row>()
-    ).results)
-      rows.push(["store_product_slug", r]);
-  }
-  const seen = new Set<string>();
-  for (let frontier = [...games], hops = 0; frontier.length && hops <= 32; hops += 1) {
-    const next: string[] = [];
-    for (const id of frontier) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      for (const g of (
-        await end
-          .prepare("SELECT * FROM games WHERE id = ? OR merged_into = ?")
-          .bind(id, id)
-          .all<Row>()
-      ).results) {
-        if (!rows.some(([t, r]) => t === "games" && r.id === g.id)) rows.push(["games", g]);
-        for (const other of [g.id, g.merged_into])
-          if (typeof other === "string" && !seen.has(other)) next.push(other);
-      }
-    }
-    frontier = next;
-  }
-  if (rows.length === 0) return;
-  await db.batch([
-    db.prepare("PRAGMA defer_foreign_keys = on"),
-    ...rows
-      .sort(([a], [b]) => (a === "games" ? -1 : b === "games" ? 1 : 0))
-      .map(([table, r]) => {
-        const cols = Object.keys(r).map((c) => `"${c}"`);
-        return db
-          .prepare(
-            `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})
-            ON CONFLICT DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(", ")}
-            WHERE ${cols.map((c) => `${table}.${c} IS NOT excluded.${c}`).join(" OR ")}`,
-          )
-          .bind(...Object.values(r));
-      }),
-  ]);
+  return { readings: readings.size, applied, replayed, movements };
 }
 
 export default {
