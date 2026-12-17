@@ -1,16 +1,17 @@
 // The operator steps of a price alert hold (docs/operations/10_deployments.md, "Holding price alerts").
-//   node scripts/alert-recovery.mjs hold <reason>                SQL that starts a hold, failing once capture is at its cap,
-//                                                                and reads the capture's last seq at that moment
+//   node scripts/alert-recovery.mjs hold <reason> <starting export>
+//       SQL that starts a hold naming that export, failing once capture is at its cap, while a hold is on, or when the
+//       export holds capture rows production does not
 //   node scripts/alert-recovery.mjs marks                        SQL listing every success a non-capturing build wrote
 //   node scripts/alert-recovery.mjs drained <earlier> <later>    exit 1 if <later> holds a success <earlier> does not
-//   node scripts/alert-recovery.mjs snapshot                     SQL listing every capture row in one statement
-//   node scripts/alert-recovery.mjs end                          SQL that ends the hold and takes the last snapshot at once
-//   node scripts/alert-recovery.mjs release <starting export> <ending export> <hold> <snapshot>
+//   node scripts/alert-recovery.mjs snapshot                     SQL listing the hold and the capture after its start
+//   node scripts/alert-recovery.mjs end                          SQL that lifts the hold and takes the last snapshot at once
+//   node scripts/alert-recovery.mjs release <starting export> <ending export> <snapshot>
 //       replays the captured readings on this checkout and prints SQL that releases the drops the replay raised, or
 //       exits 1, printing no SQL, when the exports and the snapshot disagree
-// The exports are `wrangler d1 export` files and the other JSON arguments `wrangler d1 execute --json` outputs. The
-// release SQL is for `wrangler d1 execute --file` and may be rerun, run beside another pass, or rerun after it stopped
-// partway.
+// The exports are `wrangler d1 export` files and the snapshot a `wrangler d1 execute --json` output. The release SQL is
+// for `wrangler d1 execute --file` and may be rerun, run beside another pass, or rerun after it stopped partway.
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,21 +45,43 @@ export function uncaptured(earlier, later) {
   return rowsOf(later).filter((mark) => !seen.has(markKey(mark)));
 }
 
-// The capture as one statement sees it: each row's identity, the length of its reading and, on part 0, its reading's
-// part count. The snapshot is this listing taken from production; release takes it again from each export.
-export const SNAPSHOT_SQL = `SELECT seq, store, region, check_key, fetched_at, body_hash, part, length(reading) AS size,
-  CASE WHEN part = 0 THEN COALESCE(json_extract(reading, '$.parts'), 1) END AS parts
-FROM price_input_capture ORDER BY seq`;
+// The hold and, in one statement, every capture row after its starting export, readings included. The snapshot is
+// this listing taken from production; release takes it again from the ending export, so both name the same hold and
+// hold the same readings, byte for byte.
+export const SNAPSHOT_SQL = `SELECT h.token, h.start_sha, h.start_after, h.held_after, h.lifted_through,
+  c.seq, c.store, c.region, c.check_key, c.fetched_at, c.body_hash, c.part, c.reading
+FROM price_alert_hold h LEFT JOIN price_input_capture c ON c.seq > h.start_after ORDER BY c.seq`;
 
-// Past the cap the id is 0, which price_alert_hold's CHECK (id = 1) refuses, so the statement fails rather than hold.
-export const holdStatement = (reason) => `INSERT INTO price_alert_hold (id, since, reason)
-SELECT CASE WHEN (SELECT COALESCE(MAX(seq), 0) FROM price_input_capture) < ${CAPTURE_ROWS} THEN 1 ELSE 0 END,
-  unixepoch() * 1000, ${text(reason)}`;
+const CAPTURE_SQL = "SELECT COALESCE(MAX(seq), 0) AS seq FROM price_input_capture";
 
-// Run with the hold or its end in one command, so no reading commits between them.
-export const HELD_AFTER_SQL = "SELECT COALESCE(MAX(seq), 0) AS held_after FROM price_input_capture";
+// The starting export's digest and last capture seq, as `hold` records them.
+export function startOf(exportText) {
+  const sha = createHash("sha256").update(exportText).digest("hex");
+  const seqs = [
+    ...exportText.matchAll(/^INSERT INTO "price_input_capture" \([^)]*\) VALUES\((\d+),/gm),
+  ];
+  return { sha, after: Math.max(0, ...seqs.map(([, seq]) => Number(seq))) };
+}
 
-const LISTED = [
+// The id is 0, which price_alert_hold's CHECK (id = 1) refuses, past the cap, while a hold is on, or when the starting
+// export reaches past production's capture, so the statement fails rather than hold. A lifted hold is replaced.
+export const holdStatement = (reason, { sha, after }) => `INSERT INTO price_alert_hold
+  (id, token, since, reason, start_sha, start_after, held_after)
+SELECT CASE WHEN m < ${CAPTURE_ROWS} AND m >= ${after}
+    AND NOT EXISTS (SELECT 1 FROM price_alert_hold WHERE lifted_through IS NULL) THEN 1 ELSE 0 END,
+  lower(hex(randomblob(16))), unixepoch() * 1000, ${text(reason)}, '${sha}', ${after}, m
+FROM (SELECT COALESCE(MAX(seq), 0) AS m FROM price_input_capture) WHERE true
+ON CONFLICT (id) DO UPDATE SET token = excluded.token, since = excluded.since, reason = excluded.reason,
+  start_sha = excluded.start_sha, start_after = excluded.start_after, held_after = excluded.held_after,
+  lifted_through = NULL
+WHERE price_alert_hold.lifted_through IS NOT NULL`;
+
+// Lifting records the capture's last seq in the same statement, so the hold row says which readings it held.
+export const LIFT_SQL = `UPDATE price_alert_hold SET lifted_through = (SELECT COALESCE(MAX(seq), 0) FROM price_input_capture)
+WHERE lifted_through IS NULL`;
+
+const HOLD = ["token", "start_sha", "start_after", "held_after", "lifted_through"];
+const READING = [
   "seq",
   "store",
   "region",
@@ -66,65 +89,71 @@ const LISTED = [
   "fetched_at",
   "body_hash",
   "part",
-  "size",
-  "parts",
+  "reading",
 ];
-const listed = (row) => JSON.stringify(LISTED.map((column) => row[column] ?? null));
+const listed = (row, columns) => JSON.stringify(columns.map((column) => row[column] ?? null));
+const partsOf = (reading) => {
+  try {
+    return JSON.parse(reading).parts ?? 1;
+  } catch {
+    return undefined;
+  }
+};
 
-// Why the exports cannot stand for the capture the snapshot saw: [] when the ending export holds exactly the snapshot's
-// rows up to its last seq, the starting export holds exactly the ending export's rows up to its own last seq, every
-// reading is whole, and capture is under its cap. Rows are compared by seq, identity and reading length, so seq may
-// have gaps. Taken in one statement, the snapshot sees each reading all or none; rows after it are later arrivals.
-// held: the capture's last seq when the hold began. Every reading after it committed under the hold, and every one up to
-// it was delivered live, so the starting export must come first: a reading between them would be held and never
-// replayed. Returns the replay range too: after = the starting export's last seq, through = the snapshot's.
-export function mismatched(snapshot, start, end, held) {
+// Why the evidence cannot stand for the capture the hold covered: [] when the snapshot and the ending export name the
+// same hold, the starting export is the one that hold recorded, the ending export holds exactly the snapshot's rows up
+// to the replay's end, every reading there is whole, and capture is under its cap. Rows are compared by seq, identity
+// and reading text, so seq may have gaps. snapshot and ending are SNAPSHOT_SQL listings; start is the starting
+// export's digest and last seq. Returns the replay range, after = the starting export's last seq and through = the
+// capture's last seq when the hold was lifted, else the snapshot's, and held = its last seq when the hold began.
+export function mismatched(snapshot, ending, start) {
+  const taken = rowsOf(snapshot);
+  const ended = rowsOf(ending);
+  const hold = taken[0];
+  if (!hold || !isCount(hold.held_after)) return { problems: ["the snapshot lists no hold"] };
   const problems = [];
+  if (!ended[0]) problems.push("the ending export holds no hold");
+  else if (listed(ended[0], HOLD) !== listed(hold, HOLD))
+    problems.push(
+      `the ending export was taken under hold ${listed(ended[0], HOLD)}, the snapshot under ${listed(hold, HOLD)}`,
+    );
+  if (start.sha !== hold.start_sha || start.after !== hold.start_after)
+    problems.push(
+      `the starting export (sha256 ${start.sha}, seq ${start.after}) is not the one hold ${hold.token} records (sha256 ${hold.start_sha}, seq ${hold.start_after})`,
+    );
+  const { start_after: after, held_after: held, lifted_through: lifted } = hold;
   const bySeq = (rows, name) => {
     const map = new Map();
     for (const row of rows) {
-      if (!isCount(row?.seq) || row.seq === 0) problems.push(`${name} has a row without a seq`);
+      if (row.seq === null || row.seq === undefined) continue;
+      if (!isCount(row.seq) || row.seq <= after)
+        problems.push(`${name} has a row outside the hold's capture`);
       else if (map.has(row.seq)) problems.push(`${name} repeats seq ${row.seq}`);
       else map.set(row.seq, row);
     }
     return map;
   };
-  const taken = bySeq(rowsOf(snapshot), "the snapshot");
-  const ending = bySeq(rowsOf(end), "the ending export");
-  const starting = bySeq(rowsOf(start), "the starting export");
-  const through = Math.max(0, ...taken.keys());
-  const after = Math.max(0, ...starting.keys());
+  const seen = bySeq(taken, "the snapshot");
+  const found = bySeq(ended, "the ending export");
+  const through = lifted ?? Math.max(held, ...seen.keys());
   if (through >= CAPTURE_ROWS) {
     problems.push(
       `capture is at its cap: seq ${through} >= ${CAPTURE_ROWS}, so later readings were not captured`,
     );
   }
-  if (after > through)
-    problems.push(`the starting export reaches seq ${after}, past the snapshot's ${through}`);
-  if (!isCount(held)) problems.push("the hold output needs held_after");
-  else if (after > held)
-    problems.push(
-      `the starting export reaches seq ${after}, past seq ${held} where the hold began`,
-    );
-  else if (held > through)
-    problems.push(`the snapshot ends at seq ${through}, before the hold began`);
-  const compare = (expected, actual, upTo, names) => {
-    for (const [seq, row] of expected) {
-      if (seq > upTo) continue;
-      if (!actual.has(seq)) problems.push(`${names[1]} lacks seq ${seq}, which ${names[0]} holds`);
-      else if (listed(actual.get(seq)) !== listed(row))
-        problems.push(
-          `seq ${seq} differs: ${names[0]} ${listed(row)}, ${names[1]} ${listed(actual.get(seq))}`,
-        );
-    }
-    for (const seq of actual.keys())
-      if (seq <= upTo && !expected.has(seq))
-        problems.push(`${names[1]} holds seq ${seq}, which ${names[0]} does not`);
-  };
-  compare(taken, ending, through, ["the snapshot", "the ending export"]);
-  compare(ending, starting, after, ["the ending export", "the starting export"]);
+  for (const [seq, row] of seen) {
+    if (seq > through) continue;
+    if (!found.has(seq))
+      problems.push(`the ending export lacks seq ${seq}, which the snapshot holds`);
+    else if (listed(found.get(seq), READING) !== listed(row, READING))
+      problems.push(`seq ${seq} differs between the snapshot and the ending export`);
+  }
+  for (const seq of found.keys())
+    if (seq <= through && !seen.has(seq))
+      problems.push(`the ending export holds seq ${seq}, which the snapshot does not`);
   const readings = new Map();
-  for (const row of taken.values()) {
+  for (const row of seen.values()) {
+    if (row.seq > through) continue;
     const key = JSON.stringify([
       row.store,
       row.region,
@@ -135,19 +164,15 @@ export function mismatched(snapshot, start, end, held) {
     readings.set(key, [...(readings.get(key) ?? []), row]);
   }
   for (const [key, rowsOfReading] of readings) {
-    const total = rowsOfReading.find(({ part }) => part === 0)?.parts;
-    const found = rowsOfReading.map(({ part }) => part).sort((a, b) => a - b);
+    const head = rowsOfReading.find(({ part }) => part === 0);
+    const total = head && partsOf(head.reading);
+    const parts = rowsOfReading.map(({ part }) => part).sort((a, b) => a - b);
     const whole =
-      isCount(total) && found.length === total && found.every((part, index) => part === index);
+      isCount(total) && parts.length === total && parts.every((part, index) => part === index);
     if (!whole)
-      problems.push(`reading ${key} has parts [${found}] of ${total ?? "an unknown count"}`);
-    if (
-      rowsOfReading.some(({ seq }) => seq <= after) &&
-      rowsOfReading.some(({ seq }) => seq > after)
-    )
-      problems.push(`reading ${key} is split by the starting export's last seq ${after}`);
+      problems.push(`reading ${key} has parts [${parts}] of ${total ?? "an unknown count"}`);
   }
-  return { problems, after, through };
+  return { problems, after, through, held };
 }
 
 const TEXT = ["store", "region", "product_id", "currency", "game_id"];
@@ -252,9 +277,10 @@ const SCHEMA_SQL = `SELECT type, name FROM sqlite_master WHERE type IN ('table',
 ORDER BY type, name`;
 
 // Loads both exports into local D1 as wrangler does, checks them against the snapshot and this checkout's schema, and
-// replays the captured readings after the starting export, up to the snapshot, on this checkout's price writes. An
-// export cut short loses its indexes and triggers, which come last, so the schema check also refuses a cut file.
-async function replayExports(startFile, endFile, holdFile, snapshotFile) {
+// replays the captured readings after the starting export, up to the hold's lift or else the snapshot, on this
+// checkout's price writes. An export cut short loses its indexes and triggers, which come last, so the schema check
+// also refuses a cut file.
+async function replayExports(startFile, endFile, snapshotFile) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
   const changed = git(
@@ -274,9 +300,7 @@ async function replayExports(startFile, endFile, holdFile, snapshotFile) {
     };
   }
   const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8"));
-  const held = rowsOf(JSON.parse(readFileSync(holdFile, "utf8"))).find(
-    (row) => row?.held_after !== undefined,
-  )?.held_after;
+  const start = startOf(readFileSync(startFile, "utf8"));
   const { build } = await import("esbuild");
   const { convertV4MiniflareOptions, Miniflare } = await import("miniflare");
   const { readD1Migrations } = await import("@cloudflare/vitest-plugin");
@@ -393,11 +417,15 @@ async function replayExports(startFile, endFile, holdFile, snapshotFile) {
       for (const success of await all(binding, UNCAPTURED_SQL))
         problems.push(`the ${name} export lacks the capture of its success ${markKey(success)}`);
     }
+    const [{ seq: last }] = await all("DB", CAPTURE_SQL);
+    if (last !== start.after)
+      problems.push(`the starting export's capture ends at seq ${last}, not ${start.after}`);
     const {
       problems: differ,
       after,
       through,
-    } = mismatched(snapshot, await all("DB", SNAPSHOT_SQL), await all("END", SNAPSHOT_SQL), held);
+      held,
+    } = mismatched(snapshot, await all("END", SNAPSHOT_SQL), start);
     problems.push(...differ);
     if (problems.length > 0) return { problems };
     const response = await mf.dispatchFetch("http://replay/", {
@@ -409,7 +437,7 @@ async function replayExports(startFile, endFile, holdFile, snapshotFile) {
     const result = await response.json();
     // Readings up to the hold were delivered live: replayed for their prices, never released.
     const replayed = result.replayed
-      .filter(([, , , seq]) => seq > held)
+      .filter(([, , , seq]) => seq > held && seq <= through)
       .map(([store, region, at]) => [store, region, at]);
     const keys = new Set(replayed.map((reading) => JSON.stringify(reading)));
     const drops = result.drops.filter(({ store, region, observed_at }) =>
@@ -418,7 +446,7 @@ async function replayExports(startFile, endFile, holdFile, snapshotFile) {
     return {
       problems: [],
       statements: releaseStatements({ replayed, drops }),
-      summary: `replayed ${result.readings} readings (${result.applied} applied) with seq ${after + 1} to ${through} on ${git("rev-parse", "HEAD")}, releasing ${drops.length} drops from seq ${held + 1}`,
+      summary: `replayed ${result.readings} readings (${result.applied} applied) with seq ${after + 1} to ${through} on ${git("rev-parse", "HEAD")}, releasing ${drops.length} drops from seq ${held + 1} to ${through} under hold ${rowsOf(snapshot)[0].token}`,
     };
   } finally {
     await mf?.dispose();
@@ -434,21 +462,20 @@ async function main() {
     for (const problem of problems) console.error(problem);
     if (problems.length > 0) process.exit(1);
   };
-  if (mode === "hold" && args.length === 1 && args[0] !== "") {
-    console.log(`${holdStatement(args[0])};`);
-    sql(HELD_AFTER_SQL);
+  if (mode === "hold" && args.length === 2 && args[0] !== "") {
+    console.log(`${holdStatement(args[0], startOf(readFileSync(args[1], "utf8")))};`);
   } else if (mode === "marks" && args.length === 0) {
     sql(MARKS_SQL);
   } else if (mode === "snapshot" && args.length === 0) {
     sql(SNAPSHOT_SQL);
   } else if (mode === "end" && args.length === 0) {
-    console.log("DELETE FROM price_alert_hold;");
+    sql(LIFT_SQL);
     sql(SNAPSHOT_SQL);
   } else if (mode === "drained" && args.length === 2) {
     const found = uncaptured(read(args[0]), read(args[1]));
     refuse(found.map((mark) => `not captured: ${markKey(mark)}`));
     console.log("No success outside the capture since the earlier listing.");
-  } else if (mode === "release" && args.length === 4) {
+  } else if (mode === "release" && args.length === 3) {
     const { problems, statements, summary } = await replayExports(...args);
     refuse(problems);
     console.log(`-- ${summary}`);
@@ -456,8 +483,8 @@ async function main() {
     console.error(summary);
   } else {
     console.error(
-      "usage: alert-recovery.mjs hold <reason> | marks | snapshot | end | drained <earlier> <later> |\n" +
-        "  release <starting export> <ending export> <hold> <snapshot>",
+      "usage: alert-recovery.mjs hold <reason> <starting export> | marks | snapshot | end |\n" +
+        "  drained <earlier> <later> | release <starting export> <ending export> <snapshot>",
     );
     process.exit(2);
   }

@@ -5,10 +5,12 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   CAPTURE_ROWS as RECOVERY_ROWS,
   holdStatement,
+  LIFT_SQL,
   MARKS_SQL,
   mismatched,
   releaseStatements,
   SNAPSHOT_SQL,
+  startOf,
   uncaptured,
 } from "../scripts/alert-recovery.mjs";
 import { replayCapture } from "../scripts/alert-replay-worker";
@@ -462,11 +464,7 @@ it.each([
     const start = Date.now() + 1000;
     for (const product of ["a", "b", "c"]) await both(product, 2000, start);
     const after = await seq();
-    await env.DB.prepare(
-      "INSERT INTO price_alert_hold (id, since, reason) VALUES (1, ?, 'recovery')",
-    )
-      .bind(start)
-      .run();
+    await env.DB.prepare(holdStatement("recovery", { sha: "start", after })).run();
     await observe(isolated, id("a"), 1100, start + 10, true, adapter);
     await observe(isolated, id("b"), 2000, start + 10, true, adapter);
     await observe(isolated, id("c"), 1040, start + 10, true, adapter);
@@ -522,7 +520,10 @@ it.each([
     await observe(isolated, id("g"), 2000, start + 20, true, adapter);
     await observe(isolated, id("g"), 1100, start + 30, true, adapter);
     const last = await seq();
-    await env.DB.prepare("DELETE FROM price_alert_hold").run();
+    await env.DB.prepare(LIFT_SQL).run();
+    expect(
+      await env.DB.prepare("SELECT lifted_through FROM price_alert_hold").first("lifted_through"),
+    ).toBe(last);
     const { replayed: later, drops: raised } = await replayCapture(
       { ...replica, END: env.DB },
       through,
@@ -603,44 +604,62 @@ it.each([
       "UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'price_input_capture'",
     ).run();
     await observe(isolated, id(99_999), 2000, at + 1, true, adapter);
+    // a hold whose starting export held no capture lists every row
+    const empty = startOf("");
+    await env.DB.prepare(holdStatement("whole capture", empty)).run();
     const listing = (
       await env.DB.prepare(SNAPSHOT_SQL).all<{
         seq: number;
         fetched_at: number;
         part: number;
-        parts: number | null;
+        reading: string;
       }>()
     ).results;
     expect(
-      listing.filter((row) => row.fetched_at === at).map((row) => [row.part, row.parts]),
+      listing
+        .filter((row) => row.fetched_at === at)
+        .map((row) => [row.part, JSON.parse(row.reading).parts]),
     ).toEqual(
       store === "steam"
         ? [
             [0, 3],
-            [1, null],
-            [2, null],
+            [1, undefined],
+            [2, undefined],
           ]
         : [
             [0, 2],
-            [1, null],
+            [1, undefined],
           ],
     );
     expect(listing.some((row, index) => index > 0 && row.seq > listing[index - 1].seq + 1)).toBe(
       true,
     );
-    expect(mismatched(listing, [], listing, 0).problems).toEqual([]);
+    expect(mismatched(listing, listing, empty).problems).toEqual([]);
     const tail = listing.find((row) => row.fetched_at === at && row.part === 1);
     const cut = listing.filter((row) => row !== tail);
-    expect(mismatched(listing, [], cut, 0).problems).toEqual([
+    expect(mismatched(listing, cut, empty).problems).toEqual([
       `the ending export lacks seq ${tail!.seq}, which the snapshot holds`,
     ]);
-    expect(mismatched(cut, [], cut, 0).problems).toEqual([
+    expect(mismatched(cut, cut, empty).problems).toEqual([
       expect.stringMatching(/has parts \[0(,2)?\] of/),
     ]);
+    // the tail part's offers changed, same length
+    const changed = listing.map((row) =>
+      row === tail
+        ? { ...row, reading: row.reading.replace('"finalMinor":1200', '"finalMinor":1100') }
+        : row,
+    );
+    expect(changed.find((row) => row.seq === tail!.seq)!.reading).toHaveLength(
+      tail!.reading.length,
+    );
+    expect(mismatched(listing, changed, empty).problems).toEqual([
+      `seq ${tail!.seq} differs between the snapshot and the ending export`,
+    ]);
+    await env.DB.prepare(LIFT_SQL).run();
   },
 );
 
-it("refuses a hold once the capture is at its cap", async () => {
+it("refuses a hold at the cap, during a hold, or past production's capture, and replaces a lifted one", async () => {
   const db = env.UNMIGRATED_DB;
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
   expect(RECOVERY_ROWS).toBe(CAPTURE_ROWS);
@@ -648,14 +667,30 @@ it("refuses a hold once the capture is at its cap", async () => {
     db.prepare(`INSERT INTO price_input_capture (seq, store, region, check_key, fetched_at, body_hash, part, reading)
     VALUES (?1, 'steam', 'us', 'cap', ?1, 'cap', 0, '{"private":true}')`);
   await filler.bind(CAPTURE_ROWS - 1).run();
-  await db.prepare(holdStatement("below the cap")).run();
-  expect(await db.prepare("SELECT reason FROM price_alert_hold").first("reason")).toBe(
-    "below the cap",
-  );
-  await db.prepare("DELETE FROM price_alert_hold").run();
-  await filler.bind(CAPTURE_ROWS).run();
-  await expect(db.prepare(holdStatement("at the cap")).run()).rejects.toThrow(
+  const start = { sha: "start", after: CAPTURE_ROWS - 1 };
+  const reasons = async () =>
+    (await db.prepare("SELECT reason, held_after, lifted_through FROM price_alert_hold").all())
+      .results;
+  await expect(
+    db
+      .prepare(holdStatement("export past production", { sha: "start", after: CAPTURE_ROWS }))
+      .run(),
+  ).rejects.toThrow(/CHECK constraint failed/);
+  await db.prepare(holdStatement("below the cap", start)).run();
+  await expect(db.prepare(holdStatement("during a hold", start)).run()).rejects.toThrow(
     /CHECK constraint failed/,
   );
-  expect(await db.prepare("SELECT COUNT(*) AS n FROM price_alert_hold").first("n")).toBe(0);
+  await db.prepare(LIFT_SQL).run();
+  await db.prepare(holdStatement("after a lift", start)).run();
+  expect(await reasons()).toEqual([
+    { reason: "after a lift", held_after: CAPTURE_ROWS - 1, lifted_through: null },
+  ]);
+  await db.prepare(LIFT_SQL).run();
+  await filler.bind(CAPTURE_ROWS).run();
+  await expect(db.prepare(holdStatement("at the cap", start)).run()).rejects.toThrow(
+    /CHECK constraint failed/,
+  );
+  expect(await reasons()).toEqual([
+    { reason: "after a lift", held_after: CAPTURE_ROWS - 1, lifted_through: CAPTURE_ROWS - 1 },
+  ]);
 });

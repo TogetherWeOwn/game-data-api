@@ -4,11 +4,27 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CAPTURE_ROWS, mismatched, releaseStatements } from "./alert-recovery.mjs";
+import { CAPTURE_ROWS, mismatched, releaseStatements, startOf } from "./alert-recovery.mjs";
 
-// capture rows as SNAPSHOT_SQL lists them: a reading's key fields, each part's length and, on part 0, its part count
-const reading = (key, seqs, at = 1) =>
+// a starting export as wrangler writes it, holding capture seq 1 to 5
+const exported = [1, 2, 3, 4, 5]
+  .map(
+    (seq) =>
+      `INSERT INTO "price_input_capture" ("seq","store","reading") VALUES(${seq},'steam','{}');`,
+  )
+  .join("\n");
+const start = startOf(exported);
+const hold = {
+  token: "a1",
+  start_sha: start.sha,
+  start_after: 5,
+  held_after: 6,
+  lifted_through: null,
+};
+// capture rows as SNAPSHOT_SQL lists them, each with its hold
+const reading = (key, seqs, finalMinor = 1100, at = 1) =>
   seqs.map((seq, part) => ({
+    ...hold,
     seq,
     store: key.startsWith("x") ? "xbox" : "steam",
     region: "us",
@@ -16,89 +32,90 @@ const reading = (key, seqs, at = 1) =>
     fetched_at: at,
     body_hash: key,
     part,
-    size: 100 + part,
-    parts: part === 0 ? seqs.length : null,
+    reading: JSON.stringify(
+      part === 0 ? { parts: seqs.length, offers: [{ finalMinor }] } : { offers: [{ finalMinor }] },
+    ),
   }));
 const wrangler = (rows) => [{ results: rows, success: true }];
-// a Steam 3-part reading and an Xbox 2-part one in the starting export, then a private one and a reading after a gap
-const start = [...reading("s1", [1, 2, 3]), ...reading("x1", [4, 5])];
-const snapshot = [...start, ...reading("p1", [6]), ...reading("s2", [12, 13])];
-// the hold began right after the starting export unless a test says otherwise
-const problems = (taken, starting, ending, held = Math.max(0, ...starting.map(({ seq }) => seq))) =>
-  mismatched(taken, starting, ending, held).problems;
+// a private reading before the hold, then a Steam 3-part reading and, after a gap, an Xbox 2-part one under it
+const snapshot = [...reading("p1", [6]), ...reading("s1", [7, 8, 9]), ...reading("x1", [14, 15])];
+const problems = (taken, ending, starting = start) => mismatched(taken, ending, starting).problems;
 
-test("exports that match the snapshot pass, with a gap and readings that arrived after it", () => {
-  const later = [...snapshot, ...reading("x2", [14, 15])];
-  assert.deepEqual(mismatched(wrangler(snapshot), start, later, 6), {
+test("an ending export that matches the snapshot passes, with a gap and readings that arrived after it", () => {
+  const later = [...snapshot, ...reading("x2", [16])];
+  assert.deepEqual(mismatched(wrangler(snapshot), later, start), {
     problems: [],
     after: 5,
-    through: 13,
+    through: 15,
+    held: 6,
   });
-  assert.deepEqual(mismatched([], [], [], 0), { problems: [], after: 0, through: 0 });
+  // lifted: the replay ends where the hold did, whatever came after
+  const lifted = [...snapshot, ...reading("x2", [16])].map((row) => ({
+    ...row,
+    lifted_through: 15,
+  }));
+  assert.equal(mismatched(lifted, lifted, start).through, 15);
 });
 
-test("an export that does not hold exactly the snapshot's rows is refused", () => {
-  const last = snapshot.at(-1);
-  // Engineering's cases: rows renumbered into the gap, a repeated seq, a substituted reading, a missing reading
-  const renumbered = snapshot.map((row) => (row.seq > 6 ? { ...row, seq: row.seq - 5 } : row));
-  assert.match(problems(snapshot, start, renumbered).join("\n"), /lacks seq 12.*\n.*lacks seq 13/);
-  assert.deepEqual(problems([...snapshot, { ...last, part: 2 }], start, snapshot), [
-    "the snapshot repeats seq 13",
-  ]);
-  const substituted = snapshot.map((row) => (row.seq === 13 ? { ...row, check_key: "z" } : row));
-  assert.match(problems(snapshot, start, substituted).join(), /seq 13 differs/);
-  const longer = snapshot.map((row) => (row.seq === 13 ? { ...row, size: 999 } : row));
-  assert.match(problems(snapshot, start, longer).join(), /seq 13 differs/);
-  assert.deepEqual(problems(snapshot, start, snapshot.slice(0, -2)), [
-    "the ending export lacks seq 12, which the snapshot holds",
-    "the ending export lacks seq 13, which the snapshot holds",
-  ]);
-});
-
-test("a starting export that is not the ending export's prefix is refused", () => {
-  assert.deepEqual(
-    problems(
-      snapshot,
-      start.filter(({ seq }) => seq !== 2),
-      snapshot,
-    ),
-    ["the starting export lacks seq 2, which the ending export holds"],
+test("a reading changed at equal length, in any part, is refused", () => {
+  // Engineering's case: finalMinor 1100 became 1000, same length, same identity
+  const cheaper = snapshot.map((row) =>
+    row.seq === 8 ? { ...row, reading: row.reading.replace("1100", "1000") } : row,
   );
-  assert.match(problems(snapshot.slice(0, 5), snapshot, snapshot).join(), /past the snapshot's 5/);
-  assert.deepEqual(problems(snapshot, start.slice(0, 4), snapshot), [
-    'reading ["xbox","us","x1",1,"x1"] is split by the starting export\'s last seq 4',
+  assert.equal(cheaper[2].reading.length, snapshot[2].reading.length);
+  assert.deepEqual(problems(snapshot, cheaper), [
+    "seq 8 differs between the snapshot and the ending export",
+  ]);
+  const renumbered = snapshot.map((row) => (row.seq > 9 ? { ...row, seq: row.seq - 4 } : row));
+  assert.match(problems(snapshot, renumbered).join("\n"), /lacks seq 14.*\n.*lacks seq 15/);
+  assert.deepEqual(problems([...snapshot, snapshot.at(-1)], snapshot), [
+    "the snapshot repeats seq 15",
+  ]);
+  assert.deepEqual(problems(snapshot, snapshot.slice(0, -2)), [
+    "the ending export lacks seq 14, which the snapshot holds",
+    "the ending export lacks seq 15, which the snapshot holds",
   ]);
 });
 
-test("a starting export must come before the hold, and the snapshot after it", () => {
-  // a reading between the hold and the starting export would be held and never replayed
-  assert.deepEqual(problems(snapshot, start, snapshot, 4), [
-    "the starting export reaches seq 5, past seq 4 where the hold began",
-  ]);
-  assert.deepEqual(problems(snapshot.slice(0, 6), start, snapshot, 12), [
-    "the snapshot ends at seq 6, before the hold began",
-  ]);
-  assert.deepEqual(problems(snapshot, start, snapshot, null), ["the hold output needs held_after"]);
+test("evidence from another hold, another run or another state of the hold is refused", () => {
+  // the two genuine holds swapped: same counters, different hold
+  const other = snapshot.map((row) => ({ ...row, token: "b2" }));
+  assert.match(
+    problems(snapshot, other).join(),
+    /taken under hold .*"b2".*the snapshot under .*"a1"/,
+  );
+  // an ending export from before the hold was lifted, with the last snapshot from after
+  const lifted = snapshot.map((row) => ({ ...row, lifted_through: 15 }));
+  assert.match(problems(lifted, snapshot).join(), /taken under hold/);
+  assert.equal(problems(snapshot, [])[0], "the ending export holds no hold");
+  assert.deepEqual(problems([], snapshot), ["the snapshot lists no hold"]);
+  // a starting export changed at equal length, or another one with the same last seq
+  for (const text of [exported.replace("'{}'", "'[]'"), exported.replace("steam", "xbox")])
+    assert.match(
+      problems(snapshot, snapshot, startOf(text)).join(),
+      /is not the one hold a1 records/,
+    );
 });
 
 test("a reading missing or repeating a part is refused", () => {
-  const withoutTail = snapshot.filter(({ seq }) => seq !== 2);
-  assert.match(problems(withoutTail, [], withoutTail).join(), /"s1".* has parts \[0,2\] of 3/);
-  const withoutHead = snapshot.filter(({ seq }) => seq !== 4);
+  const withoutTail = snapshot.filter(({ seq }) => seq !== 8);
+  assert.match(problems(withoutTail, withoutTail).join(), /"s1".* has parts \[0,2\] of 3/);
+  const withoutHead = snapshot.filter(({ seq }) => seq !== 14);
   assert.match(
-    problems(withoutHead, [], withoutHead).join(),
+    problems(withoutHead, withoutHead).join(),
     /"x1".* has parts \[1\] of an unknown count/,
   );
-  const repeated = [...snapshot, { ...snapshot[1], seq: 20 }];
-  assert.match(problems(repeated, [], repeated).join(), /"s1".* has parts \[0,1,1,2\] of 3/);
+  const repeated = [...snapshot, { ...snapshot[2], seq: 20 }];
+  assert.match(problems(repeated, repeated).join(), /"s1".* has parts \[0,1,1,2\] of 3/);
 });
 
 test("capture at its cap is refused, as K20 found it at 20008", () => {
   const capped = [...snapshot, ...reading("s3", [19_999, 20_008])];
-  assert.deepEqual(problems(capped, start, capped), [
+  assert.deepEqual(problems(capped, capped), [
     "capture is at its cap: seq 20008 >= 20000, so later readings were not captured",
   ]);
-  assert.deepEqual(problems(reading("s3", [CAPTURE_ROWS - 1]), [], reading("s3", [19_999])), []);
+  const under = reading("s3", [CAPTURE_ROWS - 1]);
+  assert.deepEqual(problems(under, under), []);
 });
 
 test("release SQL covers only the replayed readings and refuses a drop from any other", () => {
@@ -125,7 +142,7 @@ test("release SQL covers only the replayed readings and refuses a drop from any 
   assert.deepEqual(releaseStatements({ replayed: [], drops: [] }), []);
 });
 
-test("release takes exports, never a written replay result", () => {
+test("release takes exports and a snapshot, never a written replay result or a hold output", () => {
   const dir = mkdtempSync(join(tmpdir(), "alert-recovery-"));
   const file = (name, value) => {
     writeFileSync(join(dir, name), JSON.stringify(value));
@@ -134,12 +151,12 @@ test("release takes exports, never a written replay result", () => {
   const script = join(import.meta.dirname, "alert-recovery.mjs");
   const replay = file("replay.json", { after: 0, through: 13, drops: [] });
   const taken = file("snapshot.json", wrangler(snapshot));
-  const hold = file("hold.json", [wrangler([]), ...wrangler([{ held_after: 5 }])]);
+  const held = file("hold.json", [wrangler([]), ...wrangler([{ held_after: 5 }])]);
   for (const args of [
-    ["release", replay, file("parts.json", wrangler(snapshot)), hold, taken],
-    ["release", replay, file("parts.json", wrangler(snapshot)), taken],
-    ["complete", file("parts.json", wrangler(snapshot)), taken],
-    ["parts"],
+    ["release", replay, taken, held, taken],
+    ["release", replay, taken],
+    ["hold", "no starting export"],
+    ["complete", taken, taken],
   ]) {
     const run = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
     assert.notEqual(run.status, 0, run.stdout);
