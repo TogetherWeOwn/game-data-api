@@ -5,6 +5,7 @@
 //   run.mjs hosted precheck|proof|finish  the site half in the Test site deploy job, around its deploy and delete steps
 //   run.mjs build <candidate tree> <bundle dir>       the candidate's own build, in a container, no site or secret
 //   run.mjs verify <input> <candidate tree> <out dir>  the candidate half: three verifier passes, no site or secret
+//   run.mjs ledger <candidate tree> <out dir>          the ledger's own regression cases (ledger.test.ts) on the candidate
 //   run.mjs totals <ledger>               write charges per run and for the key, from the ledger
 //   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
 //   run.mjs check <bundle dir> [site url]  compare a bundle's bytes, and a site's commit, with pins.json
@@ -112,14 +113,46 @@ function install(dir) {
   if (run.status !== 0) throw new Error(`npm ci exited ${run.status}: ${run.text.slice(-500)}`);
   return `${dir}/node_modules`;
 }
-const isPinnedCheckout = (src) => {
-  const git = (...args) =>
-    spawnSync("git", ["-C", src, ...args], { encoding: "utf8" }).stdout?.trim();
-  return (
-    git("rev-parse", "HEAD") === pins.commit &&
-    git("status", "--porcelain", "--untracked-files=no") === ""
-  );
-};
+// Why src may not run as the pinned candidate: it is not the clean pinned commit, or pins.json does not describe that
+// commit. The record names the commit's tree, the base and source it merges, in that order, and the hash of every
+// migration it holds (frozen: those it adds over base), so a record carried over from another build is refused.
+function pinnedCheckoutProblems(src) {
+  const git = (...args) => spawnSync("git", ["-C", src, ...args], { maxBuffer: 1 << 30 });
+  const text = (...args) =>
+    git(...args)
+      .stdout?.toString()
+      .trim();
+  if (
+    text("rev-parse", "HEAD") !== pins.commit ||
+    text("status", "--porcelain", "--untracked-files=no") !== ""
+  )
+    return [`${src} is not the clean pinned commit ${pins.commit}`];
+  const header = text("cat-file", "commit", pins.commit).split("\n\n")[0].split("\n");
+  const field = (name) =>
+    header.filter((l) => l.startsWith(`${name} `)).map((l) => l.slice(name.length + 1));
+  const problems = [];
+  if (field("tree")[0] !== pins.tree)
+    problems.push(`tree ${pins.tree} is not the commit's ${field("tree")[0]}`);
+  if (field("parent").join() !== `${pins.base},${pins.source}`)
+    problems.push(
+      `base ${pins.base} and source ${pins.source} are not the commit's parents ${field("parent")}`,
+    );
+  if ("patches" in pins)
+    problems.push("patches are listed, but the pinned commit is built as it is");
+  const migrations = {};
+  for (const line of text("ls-tree", pins.commit, "migrations/").split("\n").filter(Boolean)) {
+    const [meta, path] = line.split("\t");
+    migrations[path.slice("migrations/".length)] = sha256(
+      git("cat-file", "blob", meta.split(" ")[2]).stdout,
+    );
+  }
+  for (const [file, hash] of Object.entries(migrations))
+    if (pins.bundle[`migrations/${file}`] !== hash)
+      problems.push(`bundle migrations/${file} is not the commit's`);
+  for (const [file, hash] of Object.entries(pins.frozen ?? {}))
+    if (migrations[file] !== hash) problems.push(`frozen ${file} is not the commit's`);
+  return problems;
+}
 const scratch = () => mkdtempSync(`${tmpdir()}/alert-shadow-`);
 const discard = (dir) => {
   try {
@@ -129,8 +162,9 @@ const discard = (dir) => {
 
 // build: the candidate's own test-site build, as Deploy preview runs it, writing only into <bundle dir>
 function build(src, bundle) {
-  if (!isPinnedCheckout(src)) {
-    console.log(`REFUSED ${src} is not the clean pinned commit ${pins.commit}`);
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    console.log(`REFUSED ${problems.join("; ")}`);
     return 3;
   }
   const work = scratch();
@@ -158,21 +192,20 @@ function build(src, bundle) {
 }
 if (MODE === "build") process.exit(build(ARG, REST[0]));
 
-// One verifier pass per container, on a fresh copy of the pinned candidate with ledger.ts, on the readings the site
-// half exported. Nothing here reaches the site, a secret or the ledger. A candidate file in the way is refused, never
-// replaced.
-function verifier(src, nodeModules, work, out, name, input) {
-  const dir = copyTracked(src, `${work}/pass-${name}`);
+// A fresh copy of the pinned candidate with ledger.ts as test/zz-ledger.ts, one test file and a CANDIDATE_DB binding,
+// run in its own container. A candidate file in the way is refused, never replaced.
+function inCandidate(src, nodeModules, dir, test, text) {
+  copyTracked(src, dir);
   const cfg = `${dir}/vitest.config.ts`;
   const is = (path, kind) => lstatSync(path, { throwIfNoEntry: false })?.[kind]() === true;
-  const added = ["test/zz-ledger.ts", "test/zz-verify.test.ts"];
+  const added = ["test/zz-ledger.ts", test];
   if (
     !is(cfg, "isFile") ||
     !is(`${dir}/test`, "isDirectory") ||
     added.some((f) => lstatSync(`${dir}/${f}`, { throwIfNoEntry: false }))
   )
     throw new Error(
-      `verifier ${name}: the candidate has its own ${added.join(" or ")}, or links its test files`,
+      `${dir}: the candidate has its own ${added.join(" or ")}, or links its test files`,
     );
   writeFileSync(
     cfg,
@@ -182,18 +215,26 @@ function verifier(src, nodeModules, work, out, name, input) {
     ),
   );
   cpSync(`${HERE}/ledger.ts`, `${dir}/test/zz-ledger.ts`);
-  writeFileSync(
-    `${dir}/test/zz-verify.test.ts`,
-    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
-      JSON.stringify(input),
-    ),
-  );
-  const run = sandbox(
+  writeFileSync(`${dir}/${test}`, text);
+  return sandbox(
     dir,
-    ["npx", "--no-install", "vitest", "run", "test/zz-verify.test.ts", "--silent=false"].concat(
+    ["npx", "--no-install", "vitest", "run", test, "--silent=false"].concat(
       ["--configLoader", "runner"], // node_modules is read-only: load the config without writing a bundle into it
     ),
     { volumes: [`${nodeModules}:/w/node_modules:ro`] },
+  );
+}
+// One verifier pass per container on the readings the site half exported. Nothing here reaches the site, a secret or
+// the ledger.
+function verifier(src, nodeModules, work, out, name, input) {
+  const run = inCandidate(
+    src,
+    nodeModules,
+    `${work}/pass-${name}`,
+    "test/zz-verify.test.ts",
+    readFileSync(`${HERE}/verify.test.ts`, "utf8").replace("__INPUT__", () =>
+      JSON.stringify(input),
+    ),
   );
   writeFileSync(`${out}/verifier-${name}.log`, run.text);
   const verdict = JSON.parse(run.text.match(/^VERIFY (.*)$/m)?.[1] ?? "null");
@@ -212,8 +253,9 @@ function verify(file, src, out) {
     console.log(line);
     appendFileSync(`${out}/results.jsonl`, line + "\n");
   };
-  if (!isPinnedCheckout(src)) {
-    say("REFUSED", { reason: `${src} is not the clean pinned commit ${pins.commit}` });
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    say("REFUSED", { reason: problems.join("; ") });
     return 3;
   }
   let input = null;
@@ -293,6 +335,35 @@ function verify(file, src, out) {
   return 0;
 }
 if (MODE === "verify") process.exit(verify(ARG, REST[0], REST[1]));
+
+// The ledger's regression cases on the pinned candidate, as a verifier pass runs: on both stores, a missing or repeated
+// part stops a replay before anything is applied, and the gate refuses a pass behind live or a capture at its cap,
+// while whole multipart, retried and gapped captures verify.
+function ledgerCases(src, out) {
+  mkdirSync(out, { recursive: true });
+  const problems = pinnedCheckoutProblems(src);
+  if (problems.length) {
+    console.log(`REFUSED ${problems.join("; ")}`);
+    return 3;
+  }
+  const work = scratch();
+  try {
+    const nodeModules = install(copyTracked(src, `${work}/install`));
+    const run = inCandidate(
+      src,
+      nodeModules,
+      `${work}/cases`,
+      "test/zz-ledger.test.ts",
+      readFileSync(`${HERE}/ledger.test.ts`, "utf8"),
+    );
+    writeFileSync(`${out}/ledger-cases.log`, run.text);
+    console.log(run.status === 0 ? "PASSED" : `FAILED vitest exited ${run.status}`);
+    return run.status === 0 ? 0 : 1;
+  } finally {
+    discard(work);
+  }
+}
+if (MODE === "ledger") process.exit(ledgerCases(ARG, REST[0]));
 
 if (MODE === "totals" || MODE === "check") {
   if (MODE === "totals") {

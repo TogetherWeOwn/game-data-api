@@ -1,58 +1,18 @@
 {
-  "note": "The proposed build: c7c5d9aa plus the pinned patches. bundle is every byte the site runs: test-site-build.sh output and the test-site wrapper.",
-  "commit": "c936e943e7eddf36d685ba8fcfc2192575ec146b",
-  "tree": "02fa543b82c90a455d856f7df1faa00a7955ff4d",
-  "source": "c7c5d9aa1d5b4169227623437e18ac5240ad9d6d",
-  "base": "ce0534bc8ed8d1b4104adb0e609df32f765fe4af",
-  "patches": [
-    {
-      "name": "race-fix.patch",
-      "sha256": "2caa2d74cd4fb2853b5e9a6963d68f03220391a724fabd2959bfb7a760b1cd2d"
-    },
-    {
-      "name": "capture-head.patch",
-      "sha256": "d6ade86954be25343365fcb5eb59d91959ceaa35ce17a88fdc7ba9333a0a9eaa"
-    },
-    {
-      "name": "stale-fix.patch",
-      "sha256": "b86bae9c55a88579df724f1f8f0cba0a51744a5d715c2a3e7843df7ba4da657d"
-    },
-    {
-      "name": "private-only.patch",
-      "sha256": "e906be257e858568174f48f8d918d4cbbdd8e1a37eb92e495327d1328df3343f"
-    },
-    {
-      "name": "alert-hold.patch",
-      "sha256": "dd578c2643697453c76a92a5ff3d9931c7430fad63c57f8b74fcc1f68e441e85"
-    },
-    {
-      "name": "listing-capture.patch",
-      "sha256": "5995061d1fdd002ff96c425293661b674d0c595695b8d6b0817a7d3f8394073e"
-    },
-    {
-      "name": "ledger-guard.patch",
-      "sha256": "19e988c19573567accc73bdafb484f9e3b195e0b9888a51d379c2d0b55625cb5"
-    },
-    {
-      "name": "alert-hold-row.patch",
-      "sha256": "3b731a37ee6eff21f6da67a590b40d83d915d544e1d1aa3effb33f8a680d50a4"
-    },
-    {
-      "name": "alert-release.patch",
-      "sha256": "b8a66d64e3137d4a171b7143841917895179c7691b0c66b00e2d6d27dfcae048"
-    },
-    {
-      "name": "verify-not-hold.patch",
-      "sha256": "e8b5a84805d8b085e29e84525ad10b294178bd013e1e77530bb9ccfc8d66d80d"
-    }
-  ],
+  "note": "The proposed build: the merge of base (main) and source (the candidate), built as it is. bundle is every byte the site runs: test-site-build.sh output and the test-site wrapper. frozen is the hash of each migration the build adds over base.",
+  "commit": "d4b9064a06bdac1186d5d2580358d516e9e879c3",
+  "tree": "869da0d780731b7b79a8e73fc7dc41770df24b2c",
+  "base": "d24210843846cab5d595f325a6a53d303d4ea704",
+  "source": "ce135ed3e1e1e50386623297f5f646fd5ef37b22",
   "frozen": {
     "0052_price_input_capture.sql": "fc54f6a8dc58597cf3f897fa40a372606d688fb7e0894a1a0e682c071cab2ff9",
     "0053_late_price_readings.sql": "8b3f4c197579567944595f7bd971215563e90a4e46d925b3c82d6611bd22f1c8",
-    "0054_price_alert_hold.sql": "701ff386e465f9fa64f2356550db16f91e8504d78eb3598a42b5075ed60ef2da",
+    "0054_price_alert_hold.sql": "a01dd37bc9a72b8336bcbd6d4353012bfa2cfe11773e9fbf65b3541fae1f61d4",
     "0055_price_alert_release.sql": "d4a603efed7734b9d80283f5d2ccfaa4e40f088cbe801c2d13b11f2695f7edc0"
   },
   "bundle": {
+    "worker/index.js": "d0653defa670beecd522b57157dd3280ae8391c6d2eb28913e853f2497d8c07c",
+    "worker/test-site-worker.mjs": "0853f176ab1c7d84ecec252e2731b6fc3671480a0688906e734b1214042bc8bf",
     "migrations/0001_schema_version.sql": "314379806389ee28654abbe7f3578a81dd0970fc646aa09998e4fc637fc42ed4",
     "migrations/0002_accounts.sql": "af8d814f4dea5346f60d55bb30cf31af9f7e158658391f15bb7d5593e7617506",
     "migrations/0003_prices.sql": "4fe514c4fd9860d72da9542a69a5a081f663a4304bfc3a3c8671d8ceb79a3c8e",
@@ -105,10 +65,8 @@
     "migrations/0051_sale_window_region_count.sql": "bd1f918fbb1854cb810c1e06eeb6b98008e848d21e497477393e87b63234bf99",
     "migrations/0052_price_input_capture.sql": "fc54f6a8dc58597cf3f897fa40a372606d688fb7e0894a1a0e682c071cab2ff9",
     "migrations/0053_late_price_readings.sql": "8b3f4c197579567944595f7bd971215563e90a4e46d925b3c82d6611bd22f1c8",
-    "migrations/0054_price_alert_hold.sql": "701ff386e465f9fa64f2356550db16f91e8504d78eb3598a42b5075ed60ef2da",
+    "migrations/0054_price_alert_hold.sql": "a01dd37bc9a72b8336bcbd6d4353012bfa2cfe11773e9fbf65b3541fae1f61d4",
     "migrations/0055_price_alert_release.sql": "d4a603efed7734b9d80283f5d2ccfaa4e40f088cbe801c2d13b11f2695f7edc0",
-    "migrations/9000_product_relationships_fixture.sql": "52b7281fa84fbbf9726650c8936a1512c67ca4cae0fcdadf8522ebab1fd94d2b",
-    "worker/index.js": "d7fbac2fe049419f464e7f8c2f6082935172004e340a03b103f683de627bed71",
-    "worker/test-site-worker.mjs": "0853f176ab1c7d84ecec252e2731b6fc3671480a0688906e734b1214042bc8bf"
+    "migrations/9000_product_relationships_fixture.sql": "52b7281fa84fbbf9726650c8936a1512c67ca4cae0fcdadf8522ebab1fd94d2b"
   }
 }
