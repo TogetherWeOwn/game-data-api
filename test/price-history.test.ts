@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { DAY_MS } from "../src/prices/engine";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -127,6 +127,40 @@ it("exposes plan depths and enforces them across pages, regardless of earlier cu
   for (const suffix of ["&before=-1", "&limit=1001"])
     expect((await call(path + suffix, { key: keys.free })).status).toBe(400);
   expect((await call(productPath("1234999", "history"), { key: keys.free })).status).toBe(404);
+});
+
+it("drops a cached point when it leaves the plan window, like a fresh read", async () => {
+  const leaves = daysAgo(7) + 5_000;
+  const point = (productId: string) =>
+    env.DB.prepare(`INSERT INTO price_point (store, product_id, region, observed_at, check_key, state_key, status,
+      currency, initial_minor, final_minor, discount_percent, source_ref, source_route, fetch_step, api_sellable,
+      conflict) VALUES ('steam', ?1, 'us', ?2, 'hot', 'point', 'priced', 'USD', 1000, 700, 30, 'synthetic/raw',
+      'store_api', 'direct', 1, 0)`).bind(productId, leaves);
+  await env.DB.batch([snapshot("1234811", 1 / 24, 900), point("1234811"), point("1234812")]);
+  vi.useFakeTimers({ toFake: ["Date"], now });
+  try {
+    const read = async (productId: string, origin: string) => {
+      const response = await call(productPath(productId, "history"), { key: keys.free, origin });
+      const { points } = await response.json<{ points?: { observedAt: string }[] }>();
+      return { status: response.status, points };
+    };
+    for (const productId of ["1234811", "1234812"]) {
+      vi.setSystemTime(now);
+      const warm = `https://warm-${productId}.test`;
+      expect((await read(productId, warm)).points).toHaveLength(1);
+      for (const at of [now + 4_000, now + 10_000]) {
+        vi.setSystemTime(at);
+        expect(await read(productId, warm)).toEqual(
+          await read(productId, `https://cold-${at}.test`),
+        );
+      }
+      expect(await read(productId, warm)).toMatchObject({
+        status: productId === "1234811" ? 200 : 404,
+      });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("serves attributed lows by store and currency, including mapped aliases and sale windows", async () => {

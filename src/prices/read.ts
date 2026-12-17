@@ -3,8 +3,8 @@ import { errorResponse, HttpError, json } from "../http";
 import { PLANS } from "../plans";
 import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext, RouteContext } from "../routes";
-import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
-import { steamCheckKeys } from "./heat";
+import { adapterFor, DAY_MS, STALE_AFTER_MS } from "./engine";
+import { productCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
@@ -53,6 +53,25 @@ interface StoredCurrentRow extends CurrentRow {
 
 interface SnapshotRow extends CurrentRow {
   observed_at: number;
+}
+
+// A current row a private reader wrote before 0052, and a check such a reader recorded, stay private.
+const CURRENT_PUBLIC = "c.api_sellable = 1 AND c.source_route != 'affiliate_feed'";
+const CHECK_PUBLIC = "api_sellable IS NOT 0 AND source_route IS NOT 'affiliate_feed'";
+
+// A point without a recorded sellability or route is only stored for a price already public.
+const POINT_PUBLIC = "g.api_sellable IS NOT 0 AND g.source_route IS NOT 'affiliate_feed'";
+
+/** A point keeps NULL where its read recorded no source, route, fetch step or sellability. */
+interface PointRow extends Omit<
+  SnapshotRow,
+  "source_ref" | "source_route" | "fetch_step" | "api_sellable"
+> {
+  source_ref: string | null;
+  source_route: SnapshotRow["source_route"] | null;
+  fetch_step: SnapshotRow["fetch_step"] | null;
+  api_sellable: number | null;
+  conflict: number;
 }
 
 interface PairHistoryRow {
@@ -216,12 +235,6 @@ function bucketChecks(adapter: StoreAdapter): string {
     : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
 }
 
-function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
-  return adapter.store === "steam"
-    ? steamCheckKeys(productId)
-    : [bucketCheckKey(bucketOf(productId))];
-}
-
 function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
   return (
     adapter.mode !== "batch" ||
@@ -270,10 +283,9 @@ export function currentPricesRead(
     const wanted = new Set(ids);
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
-  const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
-  const historyStatus = sellableOnly
-    ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END"
-    : "g.status";
+  // A private or affiliate-feed price is never a current offer, a low or a period of one, and does not
+  // interrupt one: the windows read public snapshots alone.
+  const sellable = `AND ${CURRENT_PUBLIC}`;
   const firstUnsellable = sellableOnly
     ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
@@ -290,15 +302,17 @@ export function currentPricesRead(
          SELECT c.product_id, c.region, COALESCE((
            SELECT h.observed_at FROM game_price_snapshot h
            WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
+             AND h.api_sellable = 1 AND h.source_route != 'affiliate_feed'
            ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
          FROM price_current c
          WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
        SELECT b.product_id, b.region, (
          SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
          FROM (
-           SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor
+           SELECT g.observed_at, g.status, g.currency, g.final_minor
            FROM game_price_snapshot g
            WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
+             AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
            ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
          )
        ) AS points
@@ -343,7 +357,7 @@ export function currentPricesRead(
       ? env.DB.prepare(
           `SELECT region, check_key, confirmed FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
-             AND ${bucketChecks(adapter)}`,
+             AND ${bucketChecks(adapter)} AND ${CHECK_PUBLIC}`,
         ).bind(
           adapter.store,
           regionList,
@@ -532,18 +546,34 @@ async function getProductHistory(
   }
   const days = PLANS[principal.plan].priceHistoryDays;
   const earliest = days === null ? 0 : now - days * DAY_MS;
+  const publicRows = (from: string, isPublic: string, order: string) =>
+    `SELECT g.*, s.slug AS product_slug FROM ${from}
+       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
+       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at >= ?4 AND g.observed_at < ?5
+         AND ${isPublic}
+       ORDER BY ${order}`;
   const result = await db
     .prepare(
-      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g INDEXED BY game_price_snapshot_public_history
-       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
-       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3
-         AND g.observed_at >= ?4 AND g.observed_at < ?5 AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
-       ORDER BY g.observed_at DESC LIMIT ?6`,
+      `${publicRows(
+        "game_price_snapshot g INDEXED BY game_price_snapshot_public_history",
+        "g.api_sellable = 1 AND g.source_route != 'affiliate_feed'",
+        "g.observed_at DESC",
+      )} LIMIT ?6`,
     )
     .bind(adapter.store, productId, region, earliest, before, limit + 1)
     .all<SnapshotRow>();
+  const page = result.results.slice(0, limit);
+  const next = result.results.length > limit ? page[limit - 1].observed_at : null;
+  // Each page carries the points inside the period its changes cover, so pages never repeat one.
+  const pointRows = await db
+    .prepare(
+      publicRows("price_point g", POINT_PUBLIC, "g.observed_at DESC, g.check_key, g.state_key"),
+    )
+    .bind(adapter.store, productId, region, next ?? earliest, before)
+    .all<PointRow>();
   if (
     result.results.length === 0 &&
+    pointRows.results.length === 0 &&
     beforeParam === null &&
     !(await hasPublicHistory(db, adapter.store, productId, region))
   ) {
@@ -553,28 +583,51 @@ async function getProductHistory(
       `No ${adapter.store} prices are tracked for ${productId} in ${region}`,
     );
   }
-  const page = result.results.slice(0, limit);
-  const oldest = result.results.at(-1)?.observed_at;
+  // The response changes when its oldest snapshot (the lookahead row included) or point leaves the window.
+  const oldest = Math.min(
+    result.results.at(-1)?.observed_at ?? Infinity,
+    pointRows.results.at(-1)?.observed_at ?? Infinity,
+  );
+  const observation = (row: SnapshotRow | PointRow) => ({
+    observedAt: iso(row.observed_at),
+    status: row.status,
+    price: money(row),
+    saleEndsAt: iso(row.sale_ends_at),
+  });
   return {
     body: {
       store: adapter.store,
       productId,
       region,
       changes: page.map((row) => {
-        const observedAt = iso(row.observed_at);
+        const { observedAt, ...rest } = observation(row);
         return {
           observedAt,
           fetched_at: observedAt,
           checked_ago_seconds: checkedAgoSeconds(row.observed_at, now),
-          status: row.status,
-          price: money(row),
-          saleEndsAt: iso(row.sale_ends_at),
+          ...rest,
           provenance: provenance(adapter, row, observedAt),
         };
       }),
-      next: result.results.length > limit ? page[limit - 1].observed_at : null,
+      points: pointRows.results.map((row) => {
+        const point = observation(row);
+        return {
+          ...point,
+          conflict: row.conflict === 1,
+          provenance: {
+            store: adapter.store,
+            storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
+            route: row.source_route,
+            fetchStep: row.fetch_step,
+            fetchedAt: point.observedAt,
+            apiSellable: row.api_sellable === null ? null : row.api_sellable === 1,
+            sourceRef: row.source_ref,
+          },
+        };
+      }),
+      next,
     },
-    expiresAt: days === null || oldest === undefined ? undefined : oldest + days * DAY_MS + 1,
+    expiresAt: days === null || oldest === Infinity ? undefined : oldest + days * DAY_MS + 1,
   };
 }
 
@@ -722,8 +775,8 @@ async function listPrices(
   }
   const page = await db
     .prepare(
-      `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
-       ORDER BY product_id LIMIT ?4`,
+      `SELECT product_id FROM price_current c WHERE c.store = ?1 AND c.region = ?2 AND c.product_id > ?3
+       AND ${CURRENT_PUBLIC} ORDER BY c.product_id LIMIT ?4`,
     )
     .bind(adapter.store, region, after, limit)
     .all<{ product_id: string }>();
@@ -740,7 +793,7 @@ async function listPrices(
            c.discount_percent, c.changed_at, c.sale_ends_at, s.slug AS product_slug
            FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
-           WHERE c.store = ?1 AND c.region = ?2
+           WHERE c.store = ?1 AND c.region = ?2 AND ${CURRENT_PUBLIC}
            AND c.product_id IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id`,
       )
       .bind(adapter.store, region, idList),
@@ -749,7 +802,7 @@ async function listPrices(
           .prepare(
             `SELECT check_key, confirmed FROM price_check
              WHERE store = ?1 AND region = ?2
-             AND ${bucketChecks(adapter)}`,
+             AND ${bucketChecks(adapter)} AND ${CHECK_PUBLIC}`,
           )
           .bind(
             adapter.store,

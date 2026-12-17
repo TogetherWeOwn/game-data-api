@@ -203,7 +203,7 @@ it("keeps back-off independent between the direct listing and the exact price AP
   ).toBe("unchanged");
 });
 
-it("keeps a newer direct confirmation when an older exact ticket is relayed late", async () => {
+it("records an older exact ticket relayed late without displacing a newer direct confirmation", async () => {
   const sweep = now + 2 * eshopAdapter.sweepEveryMs;
   const single = { nsuid_txt: [product], price_regular_f: 39.99 };
   await listing(gb, "all", sweep, [group, single], sweep);
@@ -230,14 +230,24 @@ it("keeps a newer direct confirmation when an older exact ticket is relayed late
     },
     sweep + 4,
   );
-  expect(late).toMatchObject({ result: "unchanged", changes: 0 });
+  expect(late).toMatchObject({ result: "written", changes: 2 });
   expect(
     await env.DB.prepare(
-      "SELECT final_minor, fetch_step FROM price_current WHERE store = 'eshop' AND region = 'gb' AND product_id = ?",
+      "SELECT final_minor, fetch_step, changed_at FROM price_current WHERE store = 'eshop' AND region = 'gb' AND product_id = ?",
     )
       .bind(product)
       .first(),
-  ).toEqual({ final_minor: 3999, fetch_step: "direct" });
+  ).toEqual({ final_minor: 3999, fetch_step: "direct", changed_at: sweep + 3 });
+  const { results: history } = await env.DB.prepare(
+    "SELECT observed_at, final_minor, fetch_step FROM game_price_snapshot WHERE store = 'eshop' AND region = 'gb' AND product_id = ? AND observed_at >= ? ORDER BY observed_at",
+  )
+    .bind(product, sweep)
+    .all();
+  expect(history).toEqual([
+    { observed_at: sweep, final_minor: 3999, fetch_step: "direct" },
+    { observed_at: sweep + 2, final_minor: 2999, fetch_step: "home_proxy" },
+    { observed_at: sweep + 3, final_minor: 3999, fetch_step: "direct" },
+  ]);
 });
 
 it("keeps a previously confirmed requested ID when a later Nintendo response omits it", async () => {
