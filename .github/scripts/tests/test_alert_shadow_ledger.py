@@ -122,6 +122,23 @@ class Ledger(unittest.TestCase):
         self.assertEqual((code, out[0]["closed"], out[0]["total"], out[0]["charge"]), (5, "uncertain", 0, 1193))
         self.assertEqual(seen, ["Bearer test-only-not-a-cloudflare-token"])
 
+    def test_a_local_recovery_refuses_what_it_could_not_finish_before_starting_anything(self):
+        run = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "run"
+        run.mkdir()
+        (run / "run-id").write_text("run-1")
+        path = run.parent / "writes-alertrecovery.jsonl"
+        path.write_text(json.dumps({"t": "open", "run": "run-1", "key": "alertrecovery"}) + "\n")
+        before = path.read_text()
+        for args, env, reason in [
+            (["apply"], {"REPLAY_RESULT": "success", "FETCHED": "true"}, "missing <replay dir>"),
+            (["apply", str(run)], {}, "missing REPLAY_RESULT, FETCHED"),
+            (["site"], {"COUNTS": "delayed"}, "COUNTS=delayed cannot count a recovery run"),
+        ]:
+            code, out = self.node("recovery", str(run), *args, **env)
+            self.assertEqual(code, 3, out)
+            self.assertIn(reason, out[-1]["reason"])
+            self.assertEqual(path.read_text(), before)  # the run stays open for the corrected command
+
     def test_an_append_the_process_died_in_is_dropped(self):
         path = self.ledger({"t": "close", "run": "gh-1-1", "code": "uncertain"})
         path.write_text(path.read_text() + '{"t": "observed", "run": "gh-1-1", "ro')
@@ -288,8 +305,9 @@ class Sandbox(unittest.TestCase):
         given.mkdir()
         for name in ("start.sql", "stale.sql", "end.sql", "final.json"):
             (given / name).write_text("")
-        for mode, want in [("clean", 0), ("failed", 1), ("stale-output", 1), ("stale-missing", 1)]:
-            out = self.tmp / f"out-{mode}"
+        out = self.tmp / "out"  # one directory: each replay follows a clean one there
+        for mode, want in [("clean", 0), ("failed", 1), ("clean", 0), ("stale-output", 1), ("clean", 0),
+                           ("stale-missing", 1)]:
             code, text, calls = self.run_mjs("replay", str(self.src), str(given), str(out),
                                              CLOUDFLARE_API_TOKEN="", FAKE_REPLAY=mode)
             self.assertEqual(code, want, (mode, text))
@@ -318,11 +336,11 @@ class Sandbox(unittest.TestCase):
 
 CHECK_RELEASE = """
 import { checkRelease, releaseStatements } from %s;
-const { commit, token, hold, readings, products, falls, extra } = JSON.parse(process.argv[1]);
+const { commit, token, hold, readings, products, falls, extra, said } = JSON.parse(process.argv[1]);
 const rows = falls.map(([previous_minor, final_minor, observed_at]) => ({
   id: `release:${JSON.stringify(["steam", "us", "USD", "990001", observed_at])}`, store: "steam", region: "us",
   product_id: "990001", currency: "USD", previous_minor, final_minor, observed_at }));
-const head = `-- replayed 3 readings (3 applied) with seq 2 to 4 on ${commit}, releasing what production's alerts cover of ${rows.length} price falls from seq 3 to 4 under hold ${token}\\n`;
+const head = `-- replayed ${said[0]} readings (${said[1]} applied) with seq 2 to 4 on ${commit}, releasing what production's alerts cover of ${rows.length} price falls from seq 3 to 4 under hold ${token}\\n`;
 const file = head + releaseStatements([["steam", "us", 200], ["steam", "us", 300]], rows).map((s) => `${s};\\n`).join("") + extra;
 const { problems, falls: released } = checkRelease(file, { hold, readings, commit: "c".repeat(40), products });
 console.log(JSON.stringify({ problems, released: released?.length ?? 0 }));
@@ -334,11 +352,11 @@ class Recovery(unittest.TestCase):
 
     def check(self, **change):
         token = "a" * 32
-        case = {"commit": "c" * 40, "token": token, "products": ["990001"], "extra": "",
+        case = {"commit": "c" * 40, "token": token, "products": ["990001"], "extra": "", "said": [3, 3],
                 "falls": [[1800, 1500, 200], [1500, 1200, 300]],
                 "hold": {"token": token, "start_after": 1, "held_after": 2, "lifted_through": 4},
-                "readings": [{"seq": s, "store": "steam", "region": "us", "fetched_at": a, "part": 0}
-                             for s, a in ((2, 100), (3, 200), (4, 300))]}
+                "readings": [{"seq": s, "store": "steam", "region": "us", "check_key": "990001", "fetched_at": a,
+                              "body_hash": f"h{s}", "part": 0, "reading": "{}"} for s, a in ((2, 100), (3, 200), (4, 300))]}
         case.update(change)
         module = json.dumps((RUN.parent / "recovery-sql.mjs").as_uri())
         p = subprocess.run(["node", "--input-type=module", "-e", CHECK_RELEASE % module, json.dumps(case)],
@@ -357,6 +375,8 @@ class Recovery(unittest.TestCase):
             ({"products": ["990002"]}, "not a fall the rehearsal can release"),
             ({"falls": [[1500, 1800, 200], [1500, 1200, 300]]}, "not a fall the rehearsal can release"),
             ({"extra": "DELETE FROM accounts;\n"}, "not exactly the reviewed statements"),
+            ({"said": [0, 0]}, "says it replayed 0 readings (0 applied), not the site's 3 (3 not private)"),
+            ({"said": [3, 2]}, "not the site's 3 (3 not private)"),
         ]:
             result = self.check(**change)
             self.assertEqual(result["released"], 0, change)
@@ -440,10 +460,14 @@ class ReplayGate(unittest.TestCase):
         run = step("Fetch the site half's").split("run: |\n")[1]
         script = "\n".join(line[10:] for line in run.splitlines())
         self.assertIn("if: ${{ !cancelled() }}", step("Apply the release"))
+        before_apply = apply.split("\n      - name: Apply the release")[0].split("\n    steps:\n")[1]
+        self.assertEqual(before_apply.count("\n      - "), 3)  # checkout, setup-node, fetch
+        for s in before_apply.split("\n      - ")[1:]:
+            self.assertIn("if: always()\n", s)  # a cancelled run still brings the ledger to finish
         self.assertIn("FETCHED: ${{ steps.fetch.outputs.fetched }}", step("Apply the release"))
         site, inp, rep = "alert-recovery-site-k-1", "alert-recovery-input-42", "alert-recovery-replay-42"
-        files = {site: ["site.json", "writes-k.jsonl"], inp: ["start.sql", "stale.sql", "end.sql", "final.json"],
-                 rep: ["replay.json", "release.sql"]}
+        files = {site: ["site.json", "writes-k.jsonl", "tables-after-setup.json"],
+                 inp: ["start.sql", "stale.sql", "end.sql", "final.json"], rep: ["replay.json", "release.sql"]}
         # gh as the step calls it: the run's artifact listing, or one artifact's zip; FAIL names artifacts whose download
         # breaks after the bytes before it were written, BAD those whose zip holds a name the unpacker refuses
         gh = """gh() { case "$2" in

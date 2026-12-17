@@ -167,12 +167,29 @@ export function checkRelease(file, { hold, readings, commit, products }) {
     return { problems: ["the site's hold is not lifted"] };
   const head = SUMMARY.exec(file);
   if (!head) return { problems: ["the release file does not start with the tool's summary"] };
-  const [, , , from, through, built, falls, heldFrom, heldThrough, token] = head;
+  const [, count, applied, from, through, built, falls, heldFrom, heldThrough, token] = head;
   if (built !== commit) problems.push(`replayed on ${built}, not ${commit}`);
   if (token !== hold.token) problems.push(`names hold ${token}, not the site's ${hold.token}`);
   if (Number(from) !== hold.start_after + 1 || Number(through) !== hold.lifted_through)
     problems.push(
       `replayed seq ${from} to ${through}, not ${hold.start_after + 1} to ${hold.lifted_through}`,
+    );
+  // the replay worker's counts: each whole reading the hold's span holds, and those it applied (all but private ones)
+  const span = new Map(
+    readings
+      .filter((r) => r.seq > hold.start_after && r.seq <= hold.lifted_through)
+      .map((r) => [JSON.stringify([r.store, r.region, r.check_key, r.fetched_at, r.body_hash]), r]),
+  );
+  let open = 0;
+  for (const r of span.values())
+    try {
+      if (!JSON.parse(r.reading).private) open += 1;
+    } catch {
+      open = NaN;
+    }
+  if (Number(count) !== span.size || Number(applied) !== open)
+    problems.push(
+      `says it replayed ${count} readings (${applied} applied), not the site's ${span.size} (${open} not private)`,
     );
   if (Number(heldFrom) !== hold.held_after + 1 || Number(heldThrough) !== hold.lifted_through)
     problems.push(

@@ -10,7 +10,10 @@
 //   run.mjs observe <ledger> <run> <rows> [final]   record a late D1 total for a run (never adds, never lowers)
 //   run.mjs check <bundle dir> [site url]  compare a bundle's bytes, and a site's commit, with pins.json
 // The price-alert recovery rehearsal is a separate run on its own fresh site, key, ledger and plan (recovery.json):
-//   run.mjs recovery <run dir> site|apply <replay dir>   both site halves offline, as the jobs below run them
+//   run.mjs recovery <run dir> site                      the deploy job's half offline
+//   REPLAY_RESULT=success|failure FETCHED=true run.mjs recovery <run dir> apply <replay dir>
+//                                                        the apply job's half offline: the replay's outcome and whether
+//                                                        its files arrived whole, as the workflow passes them
 //   run.mjs hosted recovery-precheck|recovery-site       in the deploy job: checks, then hold, readings and exports
 //   run.mjs replay <candidate tree> <exports> <out dir>  the candidate's recovery tool, in a container, no site or secret
 //   run.mjs hosted recovery-apply|recovery-finish        in the apply job: the checked release, rollback, the total
@@ -419,6 +422,8 @@ const CREDENTIALS = [
 ];
 function replay(src, input, out) {
   mkdirSync(out, { recursive: true });
+  // an earlier replay's pass into this directory never stands for this one
+  for (const f of ["replay.json", "release.sql"]) rmSync(`${out}/${f}`, { force: true });
   const say = (kind, data) => {
     const line = `${kind} ${JSON.stringify(data)}`;
     console.log(line);
@@ -628,6 +633,23 @@ if (MODE === "observe") {
   process.exit(r.state === "conflict" || r.charge > r.held ? 5 : 0);
 }
 
+// A local apply without its replay dir or the two values the workflow passes cannot confirm or release: refuse it
+// before the site starts or the ledger changes, so the corrected command still finds the run open.
+if (MODE === "recovery" && REST[0] === "apply") {
+  const missing = [
+    ...(REST[1] && lstatSync(REST[1], { throwIfNoEntry: false })?.isDirectory()
+      ? []
+      : ["<replay dir>"]),
+    ...["REPLAY_RESULT", "FETCHED"].filter((k) => !process.env[k]),
+  ];
+  if (missing.length) {
+    say("REFUSED", {
+      reason: `usage: REPLAY_RESULT=success|failure FETCHED=true run.mjs recovery <run dir> apply <replay dir>; missing ${missing.join(", ")}`,
+      stateTouched: false,
+    });
+    process.exit(3);
+  }
+}
 const RUN_ID = HOSTED
   ? `gh-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`
   : MODE === "recovery" && REST[0] === "apply" // the site half's run, as the hosted apply job continues the deploy job's
@@ -663,6 +685,14 @@ const HOST = HOSTED
 const HOOK = `ts-game-data-api-${KEY}-hook.shadow-proof.workers.dev`;
 const APP = "990001";
 const COUNTS = HOSTED ? "analytics" : (process.env.COUNTS ?? "immediate");
+// A recovery run's two halves are two processes, each counting from zero: only per-step counts add up across them.
+if (RECOVERY && !HOSTED && COUNTS !== "immediate") {
+  say("REFUSED", {
+    reason: `COUNTS=${COUNTS} cannot count a recovery run split across its site and apply processes`,
+    stateCreated: false,
+  });
+  process.exit(3);
+}
 class Check extends Error {}
 class SafeStop extends Error {}
 const check = (ok, message) => {
@@ -986,8 +1016,18 @@ async function precheck() {
       return 3;
     }
   }
+  const awaiting = new Set(
+    ledger()
+      .filter((e) => e.t === "awaiting")
+      .map((e) => e.run),
+  );
   for (const [run, r] of runs(ledger())) {
     if (run === RUN_ID || r.closed || !r.open) continue;
+    // A recovery site half that passed waits for its apply: left as it is, its holds still charged.
+    if (awaiting.has(run)) {
+      say("AWAITING", { run, charge: r.charge });
+      continue;
+    }
     // A dead local run. Its fsynced ledger shows which steps started: the rest are released and its state removed.
     let removed = false;
     if (existsSync(r.open.state)) {
@@ -1473,6 +1513,26 @@ async function proof() {
   writeFileSync(`${RUN}/verifier-input.json`, JSON.stringify(input));
 }
 
+// Why a rollback baseline cannot return this site to its state after setup: unreadable, another table layout, or
+// another migration history than the live site's.
+const shapeOf = (tables) => JSON.stringify(Object.entries(tables).map(([t, v]) => [t, v?.keys]));
+function baselineProblems(clean, now) {
+  if (!clean || typeof clean !== "object" || Array.isArray(clean))
+    return ["the rollback baseline (tables-after-setup.json) is unreadable"];
+  if (shapeOf(clean) !== shapeOf(now))
+    return ["the rollback baseline's tables are not this site's"];
+  if (JSON.stringify(clean.d1_migrations?.rows) !== JSON.stringify(now.d1_migrations?.rows))
+    return ["the rollback baseline's migrations are not this site's"];
+  return [];
+}
+const readBaseline = () => {
+  try {
+    return JSON.parse(readFileSync(`${RUN}/tables-after-setup.json`, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
 // Rollback and cleanup always run once anything was set up, from the holds the plan placed before setup.
 async function rollbackAndCleanup() {
   await step("rollback", async () => {
@@ -1481,10 +1541,13 @@ async function rollbackAndCleanup() {
       (log) => log.filter((e) => e.kind === "refused").map((e) => e.data),
       () => "unreadable",
     );
-    if (!existsSync(`${RUN}/tables-after-setup.json`))
+    // the site half writes no baseline only when it failed before setup; the apply half always follows a setup
+    if (PHASE !== "recovery-apply" && !existsSync(`${RUN}/tables-after-setup.json`))
       return { reset: 0, note: "no migrated state to return to" };
-    const clean = JSON.parse(readFileSync(`${RUN}/tables-after-setup.json`, "utf8"));
+    const clean = readBaseline();
     const now = await snapshot();
+    const unusable = baselineProblems(clean, now);
+    check(!unusable.length, `rollback unverified, nothing deleted: ${unusable.join("; ")}`);
     const extra = Object.entries(now).flatMap(([t, { keys, rows }]) =>
       Object.keys(rows)
         .filter((k) => !(k in (clean[t]?.rows ?? {})))
@@ -1564,8 +1627,6 @@ async function finish(code) {
 // The apply half applies only the release statements checkRelease renders itself from that file, once the candidate's
 // statement texts equal this checkout's and the live hold is the one the file names.
 const INPUT = `${RUN}/recovery-input`;
-const QUIET = (HOSTED ? 20 : 3) * 1000; // how long nothing must arrive after a drain wake
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the site's own tables, which the candidate's migrations do not make: never part of an export the replay reads
 const SITE_ONLY =
   /^(CREATE TABLE test_site_shadow_(state|log) |INSERT INTO "test_site_shadow_(state|log)" |INSERT INTO "sqlite_sequence" \("name","seq"\) VALUES\('test_site_shadow_log',\d+\);$)/;
@@ -1650,11 +1711,21 @@ async function deliveredCount(n, what) {
     150,
   );
 }
+// Nothing more is delivered: the drain this asks for has run on the state the step left, and the alert consumer
+// acknowledged it (a wait alone could end before a retried drain runs), with no delivery made or pending.
 async function quiet(n, what) {
-  await shadow("drain", {});
-  await sleep(QUIET);
+  const { proof } = await shadow("drain", {});
+  await until(
+    `the drain after ${what}`,
+    async () => (await shadow("log")).some((e) => e.kind === "drained" && e.data.proof === proof),
+    150,
+  );
   const events = await delivered();
-  check(events.length === n, `${what}: ${events.length} deliveries, expected ${n}`);
+  const [{ rows }] = await read("SELECT COUNT(*) AS rows FROM price_alert_deliveries");
+  check(
+    events.length === n && rows === n,
+    `${what}: ${events.length} deliveries, ${rows} delivery rows, expected ${n}`,
+  );
 }
 const drops = () =>
   read(
@@ -1797,9 +1868,12 @@ async function recoveryApply(dir) {
     `${dir}/replay.json`,
     `${dir}/release.sql`,
     ...REPLAY_INPUT.map((f) => `${INPUT}/${f}`),
+    `${RUN}/tables-after-setup.json`,
   ];
   for (const f of files) if (!has(f)) problems.push(`missing ${basename(f)}`);
   if (problems.length) throw new Check(`release refused before any write: ${problems.join("; ")}`);
+  // a release is applied only where its rollback can be checked
+  problems.push(...baselineProblems(readBaseline(), await snapshot()));
   let replayed = null;
   try {
     replayed = JSON.parse(readFileSync(`${dir}/replay.json`, "utf8"));
@@ -1924,6 +1998,7 @@ try {
       if (PHASE === "recovery-site") {
         await recoverySite();
         keep = true;
+        append(LEDGER, { t: "awaiting", run: RUN_ID });
       }
       if (PHASE === "recovery-apply") {
         if (!HOSTED) await site.start();
@@ -1951,7 +2026,8 @@ try {
     }
   }
   if (!HOSTED && !keep && confirmed && !site.up()) rmSync(STATE, { recursive: true, force: true });
-  if (!HOSTED && !keep && mine()?.open) {
+  // an unconfirmed local apply wrote nothing and keeps the run open, so a corrected command can still finish it
+  if (!HOSTED && !keep && confirmed && mine()?.open) {
     const finished = await finish(code);
     code ||= finished;
   }

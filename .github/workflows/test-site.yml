@@ -541,10 +541,13 @@ jobs:
       SITE_KEY: ${{ format('{0}r{1}', inputs.key, github.run_id) }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      # checkout, setup and fetch run on a cancelled run too, so finish closes the site half's ledger; apply does not
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: always()
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: always()
         with:
           node-version: 24
           package-manager-cache: false
@@ -552,6 +555,7 @@ jobs:
         # Each artifact is fetched on its own and a missing or broken one fails nothing here, so the apply step still
         # confirms, rolls back and deletes the site. Only fetched=true, set when all three arrived whole, lets it release.
         id: fetch
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           REPLAY_RESULT: ${{ needs.recovery-replay.result }}

@@ -15,7 +15,7 @@
   },
   "bundle": {
     "worker/index.js": "d0653defa670beecd522b57157dd3280ae8391c6d2eb28913e853f2497d8c07c",
-    "worker/test-site-worker.mjs": "7497940c5da074c46b66e2b975bfe18bd6463366f3491dbf4455b639e38a2744",
+    "worker/test-site-worker.mjs": "0f1f85eac9fa3b9dbfcce9087d619c92c651a42f9f74249d23f54a5d076ee163",
     "migrations/0001_schema_version.sql": "314379806389ee28654abbe7f3578a81dd0970fc646aa09998e4fc637fc42ed4",
     "migrations/0002_accounts.sql": "af8d814f4dea5346f60d55bb30cf31af9f7e158658391f15bb7d5593e7617506",
     "migrations/0003_prices.sql": "4fe514c4fd9860d72da9542a69a5a081f663a4304bfc3a3c8671d8ceb79a3c8e",
