@@ -146,10 +146,10 @@ test("test-site.yml runs the pinned alert shadow candidate only in bare jobs, ne
     /needs\.deploy\.result/,
     "a deploy job failed on late counts would drop the verifier",
   );
-  // a delete or sweep waits for a proof on the key it targets, whatever its shadow switch says
+  // a delete or sweep waits for a proof on the key it targets, whatever its shadow or recovery switch says
   assert.match(
     text,
-    /^ {2}group: deploy-ts-\$\{\{ inputs\.operation == 'deploy' && inputs\.verify_alert_shadow && format\('\{0\}r\{1\}', inputs\.key, github\.run_id\) \|\| inputs\.key \}\}$/m,
+    /^ {2}group: deploy-ts-\$\{\{ inputs\.operation == 'deploy' && \(inputs\.verify_alert_shadow \|\| inputs\.verify_alert_recovery\) && format\('\{0\}r\{1\}', inputs\.key, github\.run_id\) \|\| inputs\.key \}\}$/m,
   );
   // the deploy job holds the staging environment: it takes the bundle from shadow-build and never touches the candidate
   assert.match(header(deploy), /^ {4}needs: shadow-build\n/m);

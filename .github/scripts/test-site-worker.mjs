@@ -143,6 +143,13 @@ async function shadowApi(request, env, path) {
       results.map((r) => ({ results: r.results, rowsWritten: r.meta.rows_written })),
     );
   }
+  if (path === "drain") {
+    // the alert drain's own wake, as a reading's drop or the cron sends it (test sites run no cron); the queue logs
+    // "drained" with its proof once the alert consumer has run and acknowledged it
+    const proof = crypto.randomUUID();
+    await (env.PRICE_ALERT_QUEUE ?? env.REFRESH_QUEUE).send({ kind: "price.alert.drain", proof });
+    return Response.json({ sent: Date.now(), proof });
+  }
   if (path === "refresh") {
     if (typeof body.productId !== "string" || !/^[1-9][0-9]{0,9}$/.test(body.productId))
       return new Response(null, { status: 400 });
@@ -169,11 +176,29 @@ export default {
   },
   async queue(batch, env, ctx) {
     if (shadowOn(env)) globalThis.fetch = shadowFetch(env);
-    const messages = batch.messages.filter((message) => {
-      if (allowed(batch.queue, message.body, env)) return true;
-      message.ack();
-      return false;
-    });
+    const drained = [];
+    const messages = batch.messages
+      .filter((message) => {
+        if (allowed(batch.queue, message.body, env)) return true;
+        message.ack();
+        return false;
+      })
+      .map((message) =>
+        shadowOn(env) && batch.queue.endsWith("-alerts") && typeof message.body?.proof === "string"
+          ? {
+              id: message.id,
+              timestamp: message.timestamp,
+              body: message.body,
+              attempts: message.attempts,
+              ack: () => {
+                drained.push(message.body.proof);
+                message.ack();
+              },
+              retry: (options) => message.retry(options),
+            }
+          : message,
+      );
     if (messages.length) await worker.queue({ queue: batch.queue, messages }, env, ctx);
+    for (const proof of drained) await log(env, "drained", { proof });
   },
 };
