@@ -1,9 +1,13 @@
 {
   "cap": 2500,
-  "note": "Rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup with scripts/ci-d1-row-budget.mjs.",
+  "note": "Rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup with scripts/ci-d1-row-budget.mjs. pre-setup reserves what the hosted deploy writes beyond the measured migrations (811 against 798 on two runs, unattributed): it is held, never proven.",
   "steps": {
     "migrations": {
       "rows": 0,
+      "tries": 1
+    },
+    "pre-setup": {
+      "rows": 50,
       "tries": 1
     },
     "shadow-setup": {
