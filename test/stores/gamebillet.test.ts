@@ -282,12 +282,21 @@ describe("gamebillet product page", () => {
       const add =
         "AjaxCart.addproducttocart_details('/addproducttocart/details/123/1', '#product-details-form');";
       const active = control(`onclick="${add}return false;"`, "$37.99");
-      if (layout === "summary") {
-        const otherRegion = activation.replace("United States", "Canada");
-        expect(
-          parse(control("disabled", "$12.34") + activation + active, otherRegion),
-        ).toMatchObject([{ status: "unavailable" }]);
+      const canada = activation.replace("United States", "Canada").replace("IN US", "IN CANADA");
+      const disabled = control("disabled", "$12.34");
+      for (const first of [activation, canada]) {
+        expect(parse(disabled + first + active, canada)).toMatchObject([{ status: "unavailable" }]);
+        expect(parse(disabled + first + active, activation)).toMatchObject([
+          { status: "priced", finalMinor: 3799 },
+        ]);
       }
+      expect(parse(disabled + activation + active, "")).toEqual([]);
+      expect(parse(active + disabled, activation)).toEqual([]);
+      expect(parse(active + activation + disabled, canada)).toMatchObject([
+        { status: "priced", finalMinor: 3799 },
+      ]);
+      expect(parse(active, activation + canada)).toEqual([]);
+      expect(parse(active, canada + activation)).toEqual([]);
       for (const decoy of [
         control('style="display: none"', "$12.34"),
         control("style='visibility: hidden !important'", "$12.34"),
@@ -306,6 +315,19 @@ describe("gamebillet product page", () => {
       }
     },
   );
+
+  it("only uses unambiguous page-wide legacy activation before the buy block", () => {
+    const usRegion = '<span class="activate-product">ACTIVATES IN US</span>';
+    const canada = usRegion.replace("IN US", "IN CANADA");
+    const buy =
+      '<div class="buy-block"><a id="add-to-cart-button-123">Add to cart</a><span>$37.99</span></div>';
+    const parse = (body: string) =>
+      parseGamebilletProduct("<title>Example</title>" + body, us, hack).offers;
+    expect(parse(usRegion + buy)).toMatchObject([{ status: "priced", finalMinor: 3799 }]);
+    expect(parse(usRegion + canada + buy)).toEqual([]);
+    expect(parse(usRegion + buy.replace("</div>", canada + "</div>"))).toEqual([]);
+    expect(parse(buy + '<div class="buy-block">' + usRegion + "</div>")).toEqual([]);
+  });
 
   it("rejects a disabled product even when its label still says Add to cart", () => {
     const disabled = soldOut.replace("Sold Out", "Add to cart");
