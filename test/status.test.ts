@@ -551,6 +551,16 @@ it.each([
       }),
     "Invalid status latency aggregate",
   ],
+  ...[null, undefined, "", " ", "NaN", "Infinity", [], true].map(
+    (durationP95Ms): [string, () => Promise<Response>, string] => [
+      `an unmeasured duration (${JSON.stringify(durationP95Ms)})`,
+      async () =>
+        Response.json({
+          data: [{ method: "GET", route: "/v1/deals", requests: 1, durationP95Ms }],
+        }),
+      "Invalid status latency aggregate",
+    ],
+  ),
   [
     "a duplicate route",
     async () =>
