@@ -150,9 +150,10 @@ export function parseGamebilletListing(
 }
 
 const TITLE = /<title>([^<]*)<\/title>/;
-const ACTIVATES = /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/i;
+const ACTIVATES =
+  /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/gi;
 const ACTIVATION_STATUS =
-  /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/i;
+  /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/gi;
 const BUY_BUTTON =
   /<a(\s[^<>]*)>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/gi;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
@@ -304,21 +305,29 @@ export function parseGamebilletProduct(
   const buttons = [...block.matchAll(BUY_BUTTON)];
   const index = buttons.findIndex((button) => enabledPurchaseLink(button[1]));
   const button = buttons[index];
-  // Keep the selected control's price and activation together when a disabled copy precedes it.
-  const offerBlock = button ? block.slice(button.index, buttons[index + 1]?.index) : block;
-  const summary = PRICE_SUMMARY.exec(offerBlock);
-  const activates = summary ? ACTIVATION_STATUS.exec(offerBlock) : ACTIVATES.exec(html);
-  if (
-    activates !== null &&
-    (summary ? activates[1].trim() !== "United States" : !/\bUS\b/.test(activates[1]))
-  )
-    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (/Sold\s*Out|Out of stock/i.test(block))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (!button) return fail("no enabled add-to-cart link");
+
+  const offerBlock = block.slice(button.index, buttons[index + 1]?.index);
+  const summary = PRICE_SUMMARY.exec(offerBlock);
+  const regions = new Set<string>();
+  for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
+    regions.add(match[1].trim());
+  if (!summary) {
+    // Legacy pages can declare activation before the buy block. A region attached
+    // to another button or a later product is never a page-wide declaration.
+    if (!regions.size && block.search(ACTIVATES) !== -1) return fail("no activation region");
+    for (const match of html.slice(0, blockStart).matchAll(ACTIVATES)) regions.add(match[1].trim());
+  }
+  if (regions.size > 1) return fail("ambiguous activation region");
+  const [activation] = regions;
+  if (!activation) return fail("no activation region");
+  if (summary ? activation !== "United States" : !/\bUS\b/.test(activation))
+    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+
   const amount = summary?.[1] ?? button[3];
   if (amount === undefined) return fail("no add-to-cart price");
-  if (activates === null) return fail("no activation region");
   const now = gamebilletAmount(amount, region.currency);
   if (now === null) return fail(`price ${JSON.stringify(amount)}`);
   const was = summary ? summary[2] : WAS.exec(offerBlock)?.[1];
