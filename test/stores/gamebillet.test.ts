@@ -222,6 +222,37 @@ describe("gamebillet product page", () => {
     expect(offers(`title='example ${id}'`)).toEqual([]);
   });
 
+  it.each(["summary", "legacy"])("ignores inert purchase markup on the %s layout", (layout) => {
+    const link = '<a id="add-to-cart-button-123">Add to cart</a>';
+    const purchase = layout === "legacy" ? link + "<span>$37.99</span>" : link;
+    const context =
+      layout === "legacy"
+        ? '<span class="activate-product">ACTIVATES IN US</span>'
+        : `<div class="product-price-summary"><span class="current-price">$37.99</span></div>
+        <div class="product-activation__status"><span class="product-activation__indicator">✓</span>
+        <span>Activates in United States</span></div>`;
+    const parse = (controls: string) =>
+      parseGamebilletProduct(
+        `<title>Example</title><div class="buy-block">${controls}${context}</div>`,
+        us,
+        gamebilletDetailEntry("example", us),
+      ).offers;
+    for (const inert of [
+      `<!-- ${purchase} -->`,
+      `<template data-name="cart">${purchase}</template>`,
+      `<template><template></template>${purchase}</template>`,
+      `<script>const cart = '${purchase}'</script>`,
+      `<textarea>${purchase}</textarea>`,
+      `<span title='${purchase}'></span>`,
+    ]) {
+      expect(parse(inert), inert).toEqual([]);
+      const decoy = inert.replace("<a ", "<a disabled ");
+      expect(parse(decoy + purchase), inert).toMatchObject([
+        { status: "priced", finalMinor: 3799 },
+      ]);
+    }
+  });
+
   it("rejects a disabled product even when its label still says Add to cart", () => {
     const disabled = soldOut.replace("Sold Out", "Add to cart");
     expect(parseGamebilletProduct(disabled, us, hack).offers).toEqual([]);
