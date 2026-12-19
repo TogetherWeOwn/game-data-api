@@ -728,7 +728,7 @@ export async function refreshBucket(
       outcome.storeCalls += 1;
       const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
       const read = isKeyedSteamWebApi(url)
-        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
+        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now() }
         : await readConditionalGet(
             env.DATA,
             adapter.store,
@@ -738,12 +738,12 @@ export async function refreshBucket(
             (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
             (response) => readStoreJson(response, limit, url),
             now,
+            () => (notModifiedReads += 1),
           );
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
       budget -= read.body.length;
       fetched.push({ url, body: read.body });
       lastFetchedAt = read.fetchedAt;
-      notModifiedReads += read.notModifiedReads;
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -755,7 +755,7 @@ export async function refreshBucket(
       adapter.store,
       region.code,
       checkKey,
-      outcome,
+      { ...outcome, notModifiedReads },
       error.signal,
       at,
       error.blocked,
@@ -797,7 +797,7 @@ export async function refreshBucket(
       adapter.store,
       region.code,
       checkKey,
-      outcome,
+      { ...outcome, notModifiedReads },
       signal,
       fetchedAt,
       true,
@@ -860,7 +860,7 @@ export async function recordFailure(
   store: string,
   region: string,
   checkKey: string | null,
-  outcome: Pick<RefreshOutcome, "storeCalls" | "rejected">,
+  outcome: Pick<DayCounters, "storeCalls" | "rejected" | "notModifiedReads">,
   signal: string,
   at: number,
   blocked = false,
@@ -880,6 +880,7 @@ export async function recordFailure(
     failures: 1,
     priceRowsWritten: 0,
     bookkeepingBatches: 1,
+    notModifiedReads: outcome.notModifiedReads,
   });
   if (!blocked) console.warn({ event: "price_refresh_failed", store, region, checkKey, signal });
 }

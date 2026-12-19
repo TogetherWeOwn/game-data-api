@@ -20,14 +20,15 @@ export async function readConditionalGet<T extends string | null>(
   get: (conditional?: Validators) => Promise<Response>,
   read: (response: Response) => Promise<T>,
   now: () => number,
-): Promise<{ body: T; fetchedAt: number; notModifiedReads: number }> {
+  onNotModified: () => void,
+): Promise<{ body: T; fetchedAt: number }> {
   if (
     ["authorization", "cookie", "range", "if-none-match", "if-modified-since"].some((name) =>
       headers.has(name),
     )
   ) {
     const body = await read(await get());
-    return { body, fetchedAt: now(), notModifiedReads: 0 };
+    return { body, fetchedAt: now() };
   }
   const key = `raw/validators/v1/${store}/${await sha256Hex(JSON.stringify([region, url, [...headers]]))}`;
   const cached = await bucket.get(key).catch(() => null);
@@ -47,9 +48,11 @@ export async function readConditionalGet<T extends string | null>(
   }
   const fetchedAt = now();
   if (response.status === 304 && cached && sent) {
+    // Counted before the stored body is read, which can fail.
+    onNotModified();
     const body = await read(new Response(cached.body));
     console.log({ event: "price_get_not_modified", store, region, bodyBytes: cached.size });
-    return { body, fetchedAt, notModifiedReads: 1 };
+    return { body, fetchedAt };
   }
   await cached?.body.cancel().catch(() => undefined);
   if (response.status === 304) throw new FetchFailure("unexpected_not_modified", false);
@@ -62,7 +65,7 @@ export async function readConditionalGet<T extends string | null>(
     /(?:^|,)\s*(?:private|no-store)\b/i.test(response.headers.get("Cache-Control") ?? "") ||
     /(?:^|,)\s*(?:\*|authorization|cookie)\s*(?:,|$)/i.test(response.headers.get("Vary") ?? "")
   ) {
-    return { body, fetchedAt, notModifiedReads: 0 };
+    return { body, fetchedAt };
   }
 
   const next = validators(response.headers.get("ETag"), response.headers.get("Last-Modified"));
@@ -73,7 +76,7 @@ export async function readConditionalGet<T extends string | null>(
       current["If-None-Match"] === next["If-None-Match"] &&
       current["If-Modified-Since"] === next["If-Modified-Since"]
     ) {
-      return { body, fetchedAt, notModifiedReads: 0 };
+      return { body, fetchedAt };
     }
     await bucket
       .put(key, body, {
@@ -87,5 +90,5 @@ export async function readConditionalGet<T extends string | null>(
       })
       .catch(() => null);
   }
-  return { body, fetchedAt, notModifiedReads: 0 };
+  return { body, fetchedAt };
 }
