@@ -895,10 +895,51 @@ A confirmation holds only the first read of each scope each UTC day, and that re
 24 hour forced full read, so its `notModifiedReads` under-reports. Steam shows 0 of 100 sampled
 confirmations with a 304, yet its validator objects have a median age of 10.1 h (p90 19.1 h), so
 reads kept revalidating for hours. A record from before the field existed reads as unknown, not
-zero. Migration 0048 adds a per-day `not_modified_reads` counter to `price_refresh_day`, reported as
+zero. Migration 0049 adds a per-day `not_modified_reads` counter to `price_refresh_day`, reported as
 `notModifiedReads` next to `storeCalls` in `/v1/prices/status`. It rides the existing counter upsert,
-so it adds no D1 rows written. The share and the bytes avoided (cached body size per avoided read) are
-reported from it. Days before the deploy have no counter and stay unknown.
+so it adds no D1 rows written. A failed refresh can lose 304s even when it records the failure.
+
+Every count in the readout is a lower bound, in `atLeast`. An attempt that ends before its counter write,
+on a D1 outage or an unexpected parser error, records neither its calls, its 304s nor a failure. D1 and R2
+can then hold exactly what a clean day leaves. The readout therefore gives no total, share, full-read
+count, bytes avoided or zero: those fields are null and `worstThree` is empty.
+
+An exact zero needs a record of every attempt, made before its request and kept outside D1, with the
+outcome of each, for the whole day. Nothing stored today gives one. The `price_get_not_modified` line in
+Workers Logs can add a 304 that D1 lost, but it is missing when the stored body cannot be read, so its
+absence proves nothing.
+
+The migration gave every older row a 0, which the status file cannot tell from a recorded zero. Production
+and staging both started counting during December 5, so December 6 is the first full day (`first304Day` in
+the report). Before it, a 0 in the status file is ignored, and only a 304 it recorded counts. A 0 in
+`atLeast` means that the counters or the sampled first reads recorded none, not that there was none. To set
+the day for another environment, use its deploy log, not the commit date: find when the migration was
+applied and the new Worker passed its health check, take the next UTC day, and check that no later deploy
+or rollback removed the counter.
+
+`counters` says what is known about the day's counters. Save the status file after the day is archived.
+`uncountedChanges` decides it:
+
+- `0` is `reconciled`: every archived price change was counted.
+- `null` also covers a day that was never compared. It is `no_gap_recorded` only if a `freshness` time in
+  the file is later than the archive marker, and the marker holds no more changes than the file counted.
+- An absent field was not compared. Save the file again from a current deployment.
+- Any other value is a known loss.
+
+Stores with a known loss, or whose confirmations show more than their counters, are labeled
+`counters_incomplete`. Stores that were not compared are `counters_unverified`. These two labels come before
+any other. The rest are `304_count_unknown` unless a label below applies.
+`failures` shows the recorded failures, and 0 does not prove that none happened.
+
+The report lists only stores that have history in R2, from any day. A store that is only in the status file is
+in neither `stores` nor `notRanked`. `storesNote` names the ones with a status row for that day.
+
+`notRanked` lists every store in the report with no 304 on record. Any of them may have had one.
+`meetsMinReads` is true when the recorded reads reach `--min-reads`, and otherwise null, because unrecorded
+reads could reach it. `no_reads_recorded` does not prove that there were no reads.
+`home_line_no_conditional_get` means every listed confirmation was read and came from the home line.
+`no_validators_returned` means the bucket holds no validators now, which does not prove that it held none that
+day. A known 304 overrides both of the last two labels.
 
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 
@@ -912,13 +953,12 @@ reported from it. Days before the deploy have no counter and stay unknown.
 | 2game      |             384 | none                                  | `307`, `private, no-store`                                                     | no                                                                       |
 | planetplay |             167 | 173 (`ETag`), median 590 KB           | weak `ETag` that changes between identical-size reads (array order varies)     | works on back-to-back reads; validators are rewritten at every 3 h sweep |
 
-The three stores with the most full-body reads and zero 304s are **ea, xbox and gog**. None is
-blocked by a `Vary` or `Cache-Control` rule we can honour. Xbox and GOG send no validators, and EA
-answers every conditional request with a 200. The 24 hour forced full read is not the cause for
-any of them, so no store change is made. PlanetPlay is the largest byte loss (about 590 KB per page,
-173 pages every 3 h) and cannot be fixed on our side. The Xbox `ms-documentversions` header is a
-possible change signal for a later design. Re-run the readout with a status file once the counter
-has a full UTC day.
+The sample shows no 304 for **ea, xbox and gog**, and none of them has a validator in R2. It is not a
+ranking or a full count. None is blocked by a `Vary` or `Cache-Control` rule we can honour. Xbox and GOG
+send no validators, and EA answers every conditional request with a 200. The 24 hour forced full read is
+not the cause for any of them, so no store change is made. PlanetPlay reads large pages (about 590 KB per page,
+173 pages every 3 h) and this cannot be fixed on our side. The Xbox `ms-documentversions` header is a
+possible change signal for a later design.
 
 ## Workers Logs and Traces volume (OBS-LOGS-TRACES-LIVE-VOLUME, 2026-12-05)
 
