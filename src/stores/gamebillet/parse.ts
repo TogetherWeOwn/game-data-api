@@ -154,7 +154,7 @@ const ACTIVATES = /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([
 const ACTIVATION_STATUS =
   /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/i;
 const BUY_BUTTON =
-  /<a(\s[^<>]*)>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
+  /<a(\s[^<>]*)>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/gi;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
 const SALE_END =
   /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
@@ -201,8 +201,7 @@ function productMarkup(html: string): string {
       if (name === skipped) depth += closing ? -1 : 1;
       continue;
     }
-    const bare = tag[0].replace(/"[^"]*"|'[^']*'/g, '""');
-    if (!closing && (name === "template" || /\s(?:inert|hidden)(?=[\s=/>])/i.test(bare))) {
+    if (!closing && (name === "template" || hiddenElement(tag[0], name))) {
       if (!VOID_ELEMENT.test(name)) {
         skipped = name;
         depth = 1;
@@ -215,24 +214,46 @@ function productMarkup(html: string): string {
   return parts.join("");
 }
 
-function enabledPurchaseLink(attributes: string): boolean {
+function readAttributes(attributes: string): Map<string, string> | null {
   // Consume whole attributes so an id inside a title or a data-id cannot identify the link.
   const attribute = /\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/y;
-  let hasId = false;
+  const values = new Map<string, string>();
   while (attribute.lastIndex < attributes.length) {
     const match = attribute.exec(attributes);
-    if (!match) return false;
+    if (!match) return null;
     const name = match[1].toLowerCase();
-    const value = decodeXmlText(match[2] ?? match[3] ?? match[4] ?? "");
-    if (name === "id") {
-      if (hasId || !/^add-to-cart-button-[0-9]+$/.test(value)) return false;
-      hasId = true;
-    }
-    if (name === "disabled") return false;
-    if (name === "aria-disabled" && value.trim().toLowerCase() === "true") return false;
-    if (name === "class" && /(?:^|\s)disabled(?:\s|$)/i.test(value)) return false;
+    if (values.has(name)) return null;
+    values.set(name, decodeXmlText(match[2] ?? match[3] ?? match[4] ?? ""));
   }
-  return hasId;
+  return values;
+}
+
+function hiddenElement(tag: string, name: string): boolean {
+  if (!/\s(?:inert|hidden|style)(?=[\s=/>])/i.test(tag)) return false;
+  const attrs = readAttributes(tag.slice(name.length + 1, -1).trimEnd());
+  if (!attrs || attrs.has("inert") || attrs.has("hidden")) return true;
+  const style = attrs.get("style") ?? "";
+  return /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i.test(
+    style,
+  );
+}
+
+// The store cancels navigation after adding the product. A handler that cancels first
+// cannot make a purchase. Match the supported calls as text without running page code.
+const CART_ACTION =
+  /^AjaxCart\.addproducttocart_details\(\s*(?:this|'\/addproducttocart\/details\/([0-9]+)\/1'\s*,\s*'#product-details-form')\s*\)\s*(?:;\s*return\s+false\s*)?;?$/;
+
+function enabledPurchaseLink(attributes: string): boolean {
+  const attrs = readAttributes(attributes.trimEnd());
+  if (!attrs || attrs.has("disabled")) return false;
+  if (attrs.get("aria-disabled")?.trim().toLowerCase() === "true") return false;
+  if (/(?:^|\s)disabled(?:\s|$)/i.test(attrs.get("class") ?? "")) return false;
+  const id = /^add-to-cart-button-([0-9]+)$/.exec(attrs.get("id") ?? "");
+  if (!id) return false;
+  const handler = attrs.get("onclick");
+  if (handler === undefined) return true;
+  const action = CART_ACTION.exec(handler.trim());
+  return action !== null && (action[1] === undefined || action[1] === id[1]);
 }
 
 function divEnd(html: string, start: number): number | null {
@@ -280,8 +301,13 @@ export function parseGamebilletProduct(
   const blockEnd = divEnd(html, blockStart);
   if (blockEnd === null) return fail("unclosed buy block");
   const block = html.slice(blockStart, blockEnd);
-  const summary = PRICE_SUMMARY.exec(block);
-  const activates = summary ? ACTIVATION_STATUS.exec(block) : ACTIVATES.exec(html);
+  const buttons = [...block.matchAll(BUY_BUTTON)];
+  const index = buttons.findIndex((button) => enabledPurchaseLink(button[1]));
+  const button = buttons[index];
+  // Keep the selected control's price and activation together when a disabled copy precedes it.
+  const offerBlock = button ? block.slice(button.index, buttons[index + 1]?.index) : block;
+  const summary = PRICE_SUMMARY.exec(offerBlock);
+  const activates = summary ? ACTIVATION_STATUS.exec(offerBlock) : ACTIVATES.exec(html);
   if (
     activates !== null &&
     (summary ? activates[1].trim() !== "United States" : !/\bUS\b/.test(activates[1]))
@@ -289,15 +315,13 @@ export function parseGamebilletProduct(
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (/Sold\s*Out|Out of stock/i.test(block))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  const button = BUY_BUTTON.exec(block);
-  if (!button || !enabledPurchaseLink(button[1].trimEnd()))
-    return fail("no enabled add-to-cart link");
+  if (!button) return fail("no enabled add-to-cart link");
   const amount = summary?.[1] ?? button[3];
   if (amount === undefined) return fail("no add-to-cart price");
   if (activates === null) return fail("no activation region");
   const now = gamebilletAmount(amount, region.currency);
   if (now === null) return fail(`price ${JSON.stringify(amount)}`);
-  const was = summary ? summary[2] : WAS.exec(block)?.[1];
+  const was = summary ? summary[2] : WAS.exec(offerBlock)?.[1];
   const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
   if (Number(button[2]) > 0 && was === undefined) return fail("discount without a regular price");
@@ -305,8 +329,8 @@ export function parseGamebilletProduct(
     /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
       html.slice(blockEnd),
     );
-  const endsAt = gamebilletSaleEnd(block) ?? gamebilletSaleEnd(script?.[1] ?? "");
-  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(block))
+  const endsAt = gamebilletSaleEnd(offerBlock) ?? gamebilletSaleEnd(script?.[1] ?? "");
+  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(offerBlock))
     return fail("countdown without a readable end");
   const priced = pricedOffer(
     productId,

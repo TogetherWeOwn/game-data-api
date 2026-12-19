@@ -273,21 +273,29 @@ describe("gamebillet product page", () => {
           ? `<div class="product-activation__status"><span class="product-activation__indicator">✓</span>
          <span>Activates in United States</span></div>`
           : '<span class="activate-product">ACTIVATES IN US</span>';
-      const parse = (controls: string) =>
+      const parse = (controls: string, region = activation) =>
         parseGamebilletProduct(
-          `<title>Example</title><div class="buy-block">${controls}${activation}</div>`,
+          `<title>Example</title><div class="buy-block">${controls}${region}</div>`,
           us,
           gamebilletDetailEntry("example", us),
         ).offers;
       const add =
         "AjaxCart.addproducttocart_details('/addproducttocart/details/123/1', '#product-details-form');";
       const active = control(`onclick="${add}return false;"`, "$37.99");
+      if (layout === "summary") {
+        const otherRegion = activation.replace("United States", "Canada");
+        expect(
+          parse(control("disabled", "$12.34") + activation + active, otherRegion),
+        ).toMatchObject([{ status: "unavailable" }]);
+      }
       for (const decoy of [
         control('style="display: none"', "$12.34"),
         control("style='visibility: hidden !important'", "$12.34"),
         `<div style="color: red; DISPLAY: NONE !important;">${control("", "$12.34")}</div>`,
         control(`onclick="return false; ${add}"`, "$12.34"),
         control('onclick="return false;"', "$12.34"),
+        control(`onclick="${add.replace("/123/", "/456/")}"`, "$12.34"),
+        control('onclick="if (false) AjaxCart.addproducttocart_details(this);"', "$12.34"),
         control("disabled", "$12.34"),
         `<template>${control("", "$12.34")}</template>`,
       ]) {
