@@ -63,6 +63,48 @@ describe("gamebillet plan", () => {
 });
 
 describe("gamebillet listing", () => {
+  it("uses the price summary as a signal and verifies the US product before publishing a discount", () => {
+    const summary = `<div class="product-price-summary">
+      <span class="current-price">$37.99</span>
+      <del class="previous-price">$59.99</del>
+      <span class="discount-badge">-37%</span>
+    </div>`;
+    const card = `<div class="total-pages">1 / 361</div>
+      <div class="grid-item grid-item--card clearfix">
+        <a href="/example" title="Show details for Example"></a>
+        ${summary}
+        <a onclick="AjaxCart.addproducttocart_catalog('/addproducttocart/catalog/123/1/1');"><i></i><span>Add</span></a>
+      </div>`;
+    expect(parseGamebilletListing(card, us, full1).offers).toMatchObject([
+      { status: "priced", initialMinor: 3799, finalMinor: 3799, discountPercent: 37 },
+    ]);
+    expect(
+      parseGamebilletListing(card.replace(">Add<", ">Sold Out<"), us, full1).offers,
+    ).toMatchObject([{ status: "unavailable" }]);
+    const entry = gamebilletDetailEntry("example", us);
+    const detail = `<title>Example</title><div class="buy-block is-timer">
+      <a id="add-to-cart-button-123">Add to cart</a>
+      ${summary}
+      <div class="product-activation__status">
+        <span class="product-activation__indicator" aria-hidden="true">✓</span>
+        <span>Activates in United States</span>
+      </div>
+    </div>`;
+    const parse = (html: string) => parseGamebilletProduct(html, us, entry).offers;
+    expect(parse(detail)).toMatchObject([
+      { status: "priced", initialMinor: 5999, finalMinor: 3799 },
+    ]);
+    expect(parse(detail.replace("United States", "Canada"))).toMatchObject([
+      { status: "unavailable" },
+    ]);
+    expect(parse(detail.replace("Activates in United States", ""))).toEqual([]);
+    expect(parse(detail.replace('<del class="previous-price">$59.99</del>', ""))).toEqual([]);
+    expect(parse(detail.replace("$37.99", "€37.99"))).toEqual([]);
+    expect(parseGamebilletListing(card.replace("$37.99", "$37,99"), us, full1).offers).toEqual([]);
+    expect(parse(detail.replace("$37.99", "$37,99").replace("$59.99", "$5,999.00"))).toEqual([]);
+    expect(parse(detail.replace("$59.99", "$59,99"))).toEqual([]);
+  });
+
   it("reads change signals and plans every page from the pager", () => {
     const parsed = parseGamebilletListing(listing, us, full1);
     expect(parsed.rejected).toEqual([]);
@@ -135,9 +177,17 @@ describe("gamebillet listing", () => {
   });
 
   it("reads amounts", () => {
+    expect(gamebilletAmount("$37.99", "USD")).toBe(37.99);
+    expect(gamebilletAmount("$1,234.56", "USD")).toBe(1234.56);
     expect(gamebilletAmount("$4.21", "USD")).toBe(4.21);
     expect(gamebilletAmount("$1,299.00", "USD")).toBe(1299);
     expect(gamebilletAmount("€4.21", "USD")).toBeNull();
+  });
+
+  it("rejects malformed USD grouping before interpreting the amount", () => {
+    for (const price of ["$37,99", "$1,,234", "$,123", "$123,", "$1,23,456", "$1,2 34"]) {
+      expect(gamebilletAmount(price, "USD"), price).toBeNull();
+    }
   });
 });
 

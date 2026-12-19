@@ -17,22 +17,12 @@ import {
   gamebilletPageOf,
 } from "./plan";
 
-/*
- * Listing page (`/allproducts?orderby=5&pagenumber=N`, nopCommerce), as the home line's browser
- * renders it:
- *   <div class="total-pages">1 / 361</div>
- *   <div class="grid-item grid-item--card clearfix">
- *     <a href="/<slug>" title="Show details for <title>" …>
- *     … <a href="#" class="btn …" onclick="AjaxCart.addproducttocart_catalog('/addproducttocart/catalog/<id>/1/1');…">Sale 92%</a> <span>$4.21</span>
- * A card shows the price now and the discount percent ("Sold Out" instead when it cannot be bought),
- * never the regular price or the sale end, so the listing is a change signal only. The product page
- * (`/<slug>`) has both:
- *   <span class="activate-product">…ACTIVATES IN US</span>
- *   <div class="buy-block …"> … id="add-to-cart-button-<id>" …>Add to cart <ins>-92%</ins></a> <span>$4.21</span>
- *     … <del class="buy-timer-sale">$49.99</del>
- *   <script> ConvertUTCTimeToLocalTime('12/03/2026 18:00:00 UTC'); …   (a timed sale's end, in UTC)
- */
-
+// Current listings and product pages share a price summary. A listing is only a change
+// signal, even when it includes a previous price. Only the product confirms activation.
+const PRICE_SUMMARY =
+  /<div class="product-price-summary">\s*<span class="current-price">([^<]+)<\/span>\s*(?:<del class="previous-price">([^<]+)<\/del>\s*<span class="discount-badge">-([0-9]{1,3})%<\/span>\s*)?<\/div>/;
+const CARD_ACTION =
+  /addproducttocart\/catalog\/[0-9]+\/[^>]*>\s*<i[^>]*><\/i>\s*<span>(Add|Sold Out)<\/span>/;
 const CARD_START = /<div class="grid-item grid-item--card[^"]*">/g;
 const CARD_LINK = /<a href="\/([^"/?#]{1,600})" title="Show details for ([^"]*)"/;
 const CARD_BUY =
@@ -57,11 +47,12 @@ export function gamebilletMeta(title: string, slug?: string): OfferMeta {
 }
 
 export function gamebilletAmount(text: string, currency: string): number | null {
-  const decoded = decodeXmlText(text).replace(/\s+/g, "");
+  const decoded = decodeXmlText(text).trim();
   const symbol = SYMBOLS[currency];
   if (symbol === undefined || !decoded.startsWith(symbol)) return null;
-  const amount = decoded.slice(symbol.length).replaceAll(",", "");
-  return /^[0-9]{1,6}(?:\.[0-9]{1,2})?$/.test(amount) ? Number(amount) : null;
+  const amount = decoded.slice(symbol.length).trimStart();
+  if (!/^(?:[0-9]{1,6}|[1-9][0-9]{0,2},[0-9]{3})(?:\.[0-9]{1,2})?$/.test(amount)) return null;
+  return Number(amount.replace(",", ""));
 }
 
 function parseCard(card: string, region: Region): Offer | { productId: string; reason: string } {
@@ -72,24 +63,36 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   const title = decodeXmlText(link[2]).trim();
   if (title === "") return { productId, reason: "missing_title" };
   const meta = gamebilletMeta(title, productId);
-  const buy = CARD_BUY.exec(card);
-  if (buy === null) return { productId, status: "no_price", meta };
-  const label = decodeXmlText(buy[1]).trim();
-  if (SOLD_OUT.test(label)) return { productId, status: "unavailable", meta };
-  const sale = SALE.exec(label);
-  if (sale === null && !BUY_NOW.test(label))
-    return { productId, reason: `label_${label.slice(0, 40)}` };
-  if (buy[2] === undefined) return { productId, status: "no_price", meta };
-  const now = gamebilletAmount(buy[2], region.currency);
+  const summary = PRICE_SUMMARY.exec(card);
+  let amount: string;
+  let discountPercent: number;
+  const action = CARD_ACTION.exec(card);
+  if (action?.[1] === "Sold Out") return { productId, status: "unavailable", meta };
+  if (summary && action) {
+    amount = summary[1];
+    discountPercent = Number(summary[3] ?? 0);
+  } else {
+    const buy = CARD_BUY.exec(card);
+    if (buy === null) return { productId, status: "no_price", meta };
+    const label = decodeXmlText(buy[1]).trim();
+    if (SOLD_OUT.test(label)) return { productId, status: "unavailable", meta };
+    const sale = SALE.exec(label);
+    if (sale === null && !BUY_NOW.test(label))
+      return { productId, reason: `label_${label.slice(0, 40)}` };
+    if (buy[2] === undefined) return { productId, status: "no_price", meta };
+    amount = buy[2];
+    discountPercent = sale === null ? 0 : Number(sale[1]);
+  }
+  const now = gamebilletAmount(amount, region.currency);
   const finalMinor = now === null ? null : majorToMinor(now, region.currency);
-  if (finalMinor === null) return { productId, reason: `price_${buy[2]}` };
+  if (finalMinor === null) return { productId, reason: `price_${amount}` };
   return {
     productId,
     status: "priced",
     currency: region.currency,
     initialMinor: finalMinor,
     finalMinor,
-    discountPercent: sale === null ? 0 : Number(sale[1]),
+    discountPercent,
     meta,
   };
 }
@@ -148,6 +151,9 @@ export function parseGamebilletListing(
 
 const TITLE = /<title>([^<]*)<\/title>/;
 const ACTIVATES = /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/i;
+const ACTIVATION_STATUS =
+  /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/i;
+const ADD_BUTTON = /id="add-to-cart-button-[0-9]+"[^>]*>\s*Add to cart\s*<\/a>/i;
 const BUY_BUTTON =
   /id="add-to-cart-button-[0-9]+"[^>]*>([^<]*?)(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>)?\s*<\/a>\s*<span>\s*([^<]*?)\s*<\/span>/;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
@@ -198,26 +204,25 @@ export function parseGamebilletProduct(
   const blockEnd = divEnd(html, blockStart);
   if (blockEnd === null) return fail("unclosed buy block");
   const block = html.slice(blockStart, blockEnd);
-  const activates = ACTIVATES.exec(html);
-  if (activates !== null && !/\bUS\b/.test(activates[1]))
+  const summary = PRICE_SUMMARY.exec(block);
+  const activates = summary ? ACTIVATION_STATUS.exec(block) : ACTIVATES.exec(html);
+  if (
+    activates !== null &&
+    (summary ? activates[1].trim() !== "United States" : !/\bUS\b/.test(activates[1]))
+  )
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  const button = BUY_BUTTON.exec(block);
-  if (button === null) {
-    return /Sold\s*Out|Out of stock/i.test(block)
-      ? { offers: [{ productId, status: "unavailable", meta }], rejected: [] }
-      : fail("no add-to-cart price");
-  }
-  // A product that cannot be bought keeps its button, disabled and labelled "Sold Out".
-  if (/Sold\s*Out/i.test(button[1]))
+  const button = summary ? null : BUY_BUTTON.exec(block);
+  if (/Sold\s*Out|Out of stock/i.test(block))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  const amount = summary ? (ADD_BUTTON.test(block) ? summary[1] : undefined) : button?.[3];
+  if (amount === undefined) return fail("no add-to-cart price");
   if (activates === null) return fail("no activation region");
-  const now = gamebilletAmount(button[3], region.currency);
-  if (now === null) return fail(`price ${JSON.stringify(button[3])}`);
-  const was = WAS.exec(block);
-  const regular = was === null ? now : gamebilletAmount(was[1], region.currency);
-  if (regular === null) return fail(`regular price ${JSON.stringify(was?.[1])}`);
-  if (button[2] !== undefined && Number(button[2]) > 0 && was === null)
-    return fail("discount without a regular price");
+  const now = gamebilletAmount(amount, region.currency);
+  if (now === null) return fail(`price ${JSON.stringify(amount)}`);
+  const was = summary ? summary[2] : WAS.exec(block)?.[1];
+  const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
+  if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
+  if (Number(button?.[2]) > 0 && was === undefined) return fail("discount without a regular price");
   const script =
     /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
       html.slice(blockEnd),
