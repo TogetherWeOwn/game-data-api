@@ -347,7 +347,8 @@ describe("gamebillet product page", () => {
     ]) {
       const other = hidden + price.replace("$37.99", "$12.34");
       expect(parse(link + price + other + region)).toEqual([]);
-      expect(parse(link + other + region)).toEqual([]);
+      expect(parse(link + region + other)).toEqual([]);
+      expect(parse(other + region)).toEqual([]);
       expect(parse(valid + other + canada)).toMatchObject(expected);
       expect(parse(valid + other + timer)).toMatchObject(expected);
       expect(parse(valid + other, timer)).toMatchObject(expected);

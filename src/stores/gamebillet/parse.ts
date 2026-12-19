@@ -155,7 +155,7 @@ const ACTIVATES =
 const ACTIVATION_STATUS =
   /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/gi;
 const BUY_BUTTON =
-  /<a(\s[^<>]*)>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/gi;
+  /^<a\s[^<>]*>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
 const SALE_END =
   /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
@@ -165,18 +165,19 @@ const VOID_ELEMENT = /^(area|base|br|col|embed|hr|img|input|link|meta|param|sour
 
 // Filter before finding the buy block: a template can contain a complete copy of it.
 // Consume quoted attributes and raw text as units so their contents cannot introduce tags.
-function productMarkup(html: string): string {
+function productMarkup(html: string) {
   const tags = /<!--|<(\/?)([a-z][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
-  const parts: string[] = [];
+  let markup = "";
+  const controls: { start: number; enabled: boolean }[] = [];
   let cursor = 0;
   let skipped = "";
   let depth = 0;
   for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
-    if (!depth) parts.push(html.slice(cursor, tag.index));
+    if (!depth) markup += html.slice(cursor, tag.index);
     cursor = tags.lastIndex;
     if (tag[0] === "<!--") {
       const end = html.indexOf("-->", cursor);
-      if (end < 0) return parts.join("");
+      if (end < 0) return { html: markup, controls };
       cursor = tags.lastIndex = end + 3;
       continue;
     }
@@ -186,33 +187,46 @@ function productMarkup(html: string): string {
       const close = new RegExp(`</${name}\\s*>`, "gi");
       close.lastIndex = cursor;
       const end = close.exec(html);
-      if (!end) return parts.join("");
+      if (!end) return { html: markup, controls };
       if (!depth && name === "title") {
-        parts.push("<title>", html.slice(cursor, end.index).replaceAll("<", "&lt;"), "</title>");
+        markup += "<title>" + html.slice(cursor, end.index).replaceAll("<", "&lt;") + "</title>";
       }
       if (!depth && name === "script") {
         // Only the sale countdown is data. Never match a button in a JavaScript string.
         const timer = SALE_END.exec(html.slice(cursor, end.index));
-        parts.push(`<script>${timer?.[0] ?? ""}</script>`);
+        markup += `<script>${timer?.[0] ?? ""}</script>`;
       }
       cursor = tags.lastIndex = close.lastIndex;
       continue;
     }
+    // A hidden link still starts a new offer. Record its boundary before discarding
+    // the link, since its price and activation can be visible siblings.
+    const hidden = depth > 0 || (!closing && (name === "template" || hiddenElement(tag[0], name)));
+    if (!closing && name === "a" && skipped !== "template") {
+      const attrs = readAttributes(tag[0].slice(2, -1).trimEnd());
+      const id = /^add-to-cart-button-([0-9]+)$/.exec(attrs?.get("id") ?? "");
+      if (attrs && id)
+        controls.push({
+          start: markup.length,
+          enabled: !hidden && enabledPurchaseLink(attrs, id[1]),
+        });
+    }
     if (depth) {
       if (name === skipped) depth += closing ? -1 : 1;
+      if (!depth) skipped = "";
       continue;
     }
-    if (!closing && (name === "template" || hiddenElement(tag[0], name))) {
+    if (hidden) {
       if (!VOID_ELEMENT.test(name)) {
         skipped = name;
         depth = 1;
       }
       continue;
     }
-    parts.push("<" + tag[0].slice(1).replaceAll("<", "&lt;"));
+    markup += "<" + tag[0].slice(1).replaceAll("<", "&lt;");
   }
-  if (!depth) parts.push(html.slice(cursor));
-  return parts.join("");
+  if (!depth) markup += html.slice(cursor);
+  return { html: markup, controls };
 }
 
 function readAttributes(attributes: string): Map<string, string> | null {
@@ -244,17 +258,14 @@ function hiddenElement(tag: string, name: string): boolean {
 const CART_ACTION =
   /^AjaxCart\.addproducttocart_details\(\s*(?:this|'\/addproducttocart\/details\/([0-9]+)\/1'\s*,\s*'#product-details-form')\s*\)\s*(?:;\s*return\s+false\s*)?;?$/;
 
-function enabledPurchaseLink(attributes: string): boolean {
-  const attrs = readAttributes(attributes.trimEnd());
-  if (!attrs || attrs.has("disabled")) return false;
+function enabledPurchaseLink(attrs: Map<string, string>, id: string): boolean {
+  if (attrs.has("disabled")) return false;
   if (attrs.get("aria-disabled")?.trim().toLowerCase() === "true") return false;
   if (/(?:^|\s)disabled(?:\s|$)/i.test(attrs.get("class") ?? "")) return false;
-  const id = /^add-to-cart-button-([0-9]+)$/.exec(attrs.get("id") ?? "");
-  if (!id) return false;
   const handler = attrs.get("onclick");
   if (handler === undefined) return true;
   const action = CART_ACTION.exec(handler.trim());
-  return action !== null && (action[1] === undefined || action[1] === id[1]);
+  return action !== null && (action[1] === undefined || action[1] === id);
 }
 
 function divEnd(html: string, start: number): number | null {
@@ -291,7 +302,7 @@ export function parseGamebilletProduct(
 ): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
-  const html = productMarkup(body);
+  const { html, controls } = productMarkup(body);
   const title = TITLE.exec(html);
   if (title === null || decodeXmlText(title[1]).trim() === "") return fail("missing_title");
   const meta = gamebilletMeta(decodeXmlText(title[1]).trim(), productId);
@@ -302,14 +313,18 @@ export function parseGamebilletProduct(
   const blockEnd = divEnd(html, blockStart);
   if (blockEnd === null) return fail("unclosed buy block");
   const block = html.slice(blockStart, blockEnd);
-  const buttons = [...block.matchAll(BUY_BUTTON)];
-  const index = buttons.findIndex((button) => enabledPurchaseLink(button[1]));
-  const button = buttons[index];
-  if (/Sold\s*Out|Out of stock/i.test(block))
+  const buttons = controls.filter(({ start }) => start > blockStart && start < blockEnd);
+  const offers = buttons.map(({ start, enabled }, index) => {
+    const offerBlock = html.slice(start, buttons[index + 1]?.start ?? blockEnd);
+    return { offerBlock, button: enabled ? BUY_BUTTON.exec(offerBlock) : null };
+  });
+  const selected = offers.find(({ button }) => button);
+  const availability = buttons.length === 1 ? block : (selected?.offerBlock ?? block);
+  if (/Sold\s*Out|Out of stock/i.test(availability))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  if (!button) return fail("no enabled add-to-cart link");
+  if (!selected?.button) return fail("no enabled add-to-cart link");
 
-  const offerBlock = block.slice(button.index, buttons[index + 1]?.index);
+  const { offerBlock, button } = selected;
   const summary = PRICE_SUMMARY.exec(offerBlock);
   const regions = new Set<string>();
   for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
@@ -326,19 +341,21 @@ export function parseGamebilletProduct(
   if (summary ? activation !== "United States" : !/\bUS\b/.test(activation))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
 
-  const amount = summary?.[1] ?? button[3];
+  const amount = summary?.[1] ?? button[2];
   if (amount === undefined) return fail("no add-to-cart price");
   const now = gamebilletAmount(amount, region.currency);
   if (now === null) return fail(`price ${JSON.stringify(amount)}`);
   const was = summary ? summary[2] : WAS.exec(offerBlock)?.[1];
   const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
-  if (Number(button[2]) > 0 && was === undefined) return fail("discount without a regular price");
+  if (Number(button[1]) > 0 && was === undefined) return fail("discount without a regular price");
   const script =
     /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
       html.slice(blockEnd),
     );
-  const endsAt = gamebilletSaleEnd(offerBlock) ?? gamebilletSaleEnd(script?.[1] ?? "");
+  const endsAt =
+    gamebilletSaleEnd(offerBlock) ??
+    (buttons.length === 1 ? gamebilletSaleEnd(script?.[1] ?? "") : null);
   if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(offerBlock))
     return fail("countdown without a readable end");
   const priced = pricedOffer(
