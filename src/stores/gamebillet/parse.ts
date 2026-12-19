@@ -172,8 +172,10 @@ function productMarkup(html: string) {
   let cursor = 0;
   let skipped = "";
   let depth = 0;
+  let templateDepth = 0;
   for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
-    if (!depth) markup += html.slice(cursor, tag.index);
+    const visible = !depth && !templateDepth;
+    if (visible) markup += html.slice(cursor, tag.index);
     cursor = tags.lastIndex;
     if (tag[0] === "<!--") {
       const end = html.indexOf("-->", cursor);
@@ -188,10 +190,10 @@ function productMarkup(html: string) {
       close.lastIndex = cursor;
       const end = close.exec(html);
       if (!end) return { html: markup, controls };
-      if (!depth && name === "title") {
+      if (visible && name === "title") {
         markup += "<title>" + html.slice(cursor, end.index).replaceAll("<", "&lt;") + "</title>";
       }
-      if (!depth && name === "script") {
+      if (visible && name === "script") {
         // Only the sale countdown is data. Never match a button in a JavaScript string.
         const timer = SALE_END.exec(html.slice(cursor, end.index));
         markup += `<script>${timer?.[0] ?? ""}</script>`;
@@ -199,10 +201,16 @@ function productMarkup(html: string) {
       cursor = tags.lastIndex = close.lastIndex;
       continue;
     }
+    // Template contents never belong to the offer, even inside a hidden container.
+    if (name === "template") {
+      templateDepth = Math.max(0, templateDepth + (closing ? -1 : 1));
+      continue;
+    }
+    if (templateDepth) continue;
     // A hidden link still starts a new offer. Record its boundary before discarding
     // the link, since its price and activation can be visible siblings.
-    const hidden = depth > 0 || (!closing && (name === "template" || hiddenElement(tag[0], name)));
-    if (!closing && name === "a" && skipped !== "template") {
+    const hidden = depth > 0 || (!closing && hiddenElement(tag[0], name));
+    if (!closing && name === "a") {
       const attrs = readAttributes(tag[0].slice(2, -1).trimEnd());
       const id = /^add-to-cart-button-([0-9]+)$/.exec(attrs?.get("id") ?? "");
       if (attrs && id)
@@ -225,7 +233,7 @@ function productMarkup(html: string) {
     }
     markup += "<" + tag[0].slice(1).replaceAll("<", "&lt;");
   }
-  if (!depth) markup += html.slice(cursor);
+  if (!depth && !templateDepth) markup += html.slice(cursor);
   return { html: markup, controls };
 }
 
