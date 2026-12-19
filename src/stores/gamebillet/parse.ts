@@ -328,8 +328,12 @@ export function parseGamebilletProduct(
   const block = html.slice(blockStart, blockEnd);
   const buttons = controls.filter(({ start }) => start > blockStart && start < blockEnd);
   const offers = buttons.map(({ start, enabled }, index) => {
-    const offerBlock = html.slice(start, buttons[index + 1]?.start ?? blockEnd);
-    return { offerBlock, button: enabled ? BUY_BUTTON.exec(offerBlock) : null };
+    const end = buttons[index + 1]?.start ?? blockEnd;
+    const offerBlock = html.slice(start, end);
+    // Only the first control owns a countdown before the links, even if that
+    // control is hidden or disabled. Price and activation still start at the link.
+    const countdownBlock = index === 0 ? html.slice(blockStart, end) : offerBlock;
+    return { offerBlock, countdownBlock, button: enabled ? BUY_BUTTON.exec(offerBlock) : null };
   });
   const selected = offers.find(({ button }) => button);
   const purchaseBlock = buttons.length === 1 ? block : (selected?.offerBlock ?? block);
@@ -337,7 +341,7 @@ export function parseGamebilletProduct(
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (!selected?.button) return fail("no enabled add-to-cart link");
 
-  const { offerBlock, button } = selected;
+  const { offerBlock, countdownBlock, button } = selected;
   const summary = PRICE_SUMMARY.exec(offerBlock);
   const regions = new Set<string>();
   for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
@@ -362,12 +366,10 @@ export function parseGamebilletProduct(
   const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
   if (Number(button[1]) > 0 && was === undefined) return fail("discount without a regular price");
-  // A single offer's countdown can precede its link or use the script just after
-  // the buy block. With multiple controls only the selected offer owns a timer.
   const marker = /\sclass\s*=\s*(?:["'](?:[^"']*\s)?)?countdown-timer(?=[\s"'>])/i.exec(
-    purchaseBlock,
+    countdownBlock,
   );
-  const timing = marker ? purchaseBlock.slice(marker.index) : offerBlock;
+  const timing = marker ? countdownBlock.slice(marker.index) : offerBlock;
   const inline = /<script>([^<]+)<\/script>/i.exec(timing);
   const adjacent =
     marker && buttons.length === 1
