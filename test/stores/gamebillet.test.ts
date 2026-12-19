@@ -316,6 +316,47 @@ describe("gamebillet product page", () => {
     },
   );
 
+  it.each(["summary", "legacy"])("keeps hidden offers separate on the %s layout", (layout) => {
+    const link = '<a id="add-to-cart-button-123">Add to cart</a>';
+    const price =
+      layout === "legacy"
+        ? "<span>$37.99</span><del>$59.99</del>"
+        : `<div class="product-price-summary"><span class="current-price">$37.99</span>
+         <del class="previous-price">$59.99</del><span class="discount-badge">-37%</span></div>`;
+    const region =
+      layout === "legacy"
+        ? '<span class="activate-product">ACTIVATES IN US</span>'
+        : `<div class="product-activation__status"><span class="product-activation__indicator">✓</span>
+         <span>Activates in United States</span></div>`;
+    const canada = region.replace("United States", "Canada").replace("IN US", "IN CANADA");
+    const timer = "<script>ConvertUTCTimeToLocalTime('12/03/2026 18:00:00 UTC')</script>";
+    const parse = (offers: string, after = "") =>
+      parseGamebilletProduct(
+        `<title>Example</title><div class="buy-block">${offers}</div>${after}`,
+        us,
+        hack,
+      ).offers;
+    const second = link.replace("123", "456");
+    const valid = link + price + region;
+    const expected = [{ status: "priced", initialMinor: 5999, finalMinor: 3799, saleEndsAt: null }];
+    expect(parse(valid)).toMatchObject(expected);
+    for (const hidden of [
+      second.replace("<a ", "<a hidden "),
+      second.replace("<a ", '<a style="display:none" '),
+      `<div inert>${second}</div>`,
+    ]) {
+      const other = hidden + price.replace("$37.99", "$12.34");
+      expect(parse(link + price + other + region)).toEqual([]);
+      expect(parse(link + other + region)).toEqual([]);
+      expect(parse(valid + other + canada)).toMatchObject(expected);
+      expect(parse(valid + other + timer)).toMatchObject(expected);
+      expect(parse(valid + other, timer)).toMatchObject(expected);
+      expect(parse(valid + timer + other + canada)).toMatchObject([
+        { saleEndsAt: Date.parse("2026-12-03T18:00:00Z") },
+      ]);
+    }
+  });
+
   it("only uses unambiguous page-wide legacy activation before the buy block", () => {
     const usRegion = '<span class="activate-product">ACTIVATES IN US</span>';
     const canada = usRegion.replace("IN US", "IN CANADA");
