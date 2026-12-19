@@ -371,6 +371,7 @@ describe("gamebillet product page", () => {
     expect(parse(link + price + `<div hidden>${template}${second}</div>` + region)).toEqual([]);
     for (const hidden of [
       second.replace("<a ", "<a disabled "),
+      second.replace("<a ", '<a aria-disabled="true" '),
       second.replace("<a ", "<a hidden "),
       second.replace("<a ", '<a style="display:none" '),
       `<div inert>${second}</div>`,
@@ -380,6 +381,10 @@ describe("gamebillet product page", () => {
       expect(parse(link + region + other)).toEqual([]);
       expect(parse(other + region)).toEqual([]);
       expect(parse(valid + other + canada)).toMatchObject(expected);
+      expect(parse(marker + timer + valid + other + canada)).toMatchObject(timed);
+      expect(parse(marker + valid + other + canada + timer)).toEqual([]);
+      expect(parse(marker + timer.replace("18:00", "25:00") + valid + other + canada)).toEqual([]);
+      expect(parse(marker + timer + other + canada + valid)).toMatchObject(expected);
       expect(parse(valid + other + timer)).toMatchObject(expected);
       expect(parse(valid + marker + other + timer)).toEqual([]);
       expect(parse(other + marker + timer + valid)).toMatchObject(expected);
@@ -388,6 +393,9 @@ describe("gamebillet product page", () => {
         { saleEndsAt: Date.parse("2026-12-03T18:00:00Z") },
       ]);
     }
+    const hiddenOffer = `<div hidden>${second}${price}${canada}</div>`;
+    expect(parse(marker + timer + valid + hiddenOffer)).toMatchObject(timed);
+    expect(parse(marker + valid + hiddenOffer, timer)).toEqual([]);
   });
 
   it("only uses unambiguous page-wide legacy activation before the buy block", () => {
