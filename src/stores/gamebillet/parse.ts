@@ -159,6 +159,62 @@ const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
 const SALE_END =
   /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
 
+const RAW_TEXT = /^(script|style|noscript|textarea|title|iframe|xmp|noembed|noframes)$/;
+const VOID_ELEMENT = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+
+// Filter before finding the buy block: a template can contain a complete copy of it.
+// Consume quoted attributes and raw text as units so their contents cannot introduce tags.
+function productMarkup(html: string): string {
+  const tags = /<!--|<(\/?)([a-z][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const parts: string[] = [];
+  let cursor = 0;
+  let skipped = "";
+  let depth = 0;
+  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
+    if (!depth) parts.push(html.slice(cursor, tag.index));
+    cursor = tags.lastIndex;
+    if (tag[0] === "<!--") {
+      const end = html.indexOf("-->", cursor);
+      if (end < 0) return parts.join("");
+      cursor = tags.lastIndex = end + 3;
+      continue;
+    }
+    const name = tag[2].toLowerCase();
+    const closing = tag[1] === "/";
+    if (!closing && RAW_TEXT.test(name)) {
+      const close = new RegExp(`</${name}\\s*>`, "gi");
+      close.lastIndex = cursor;
+      const end = close.exec(html);
+      if (!end) return parts.join("");
+      if (!depth && name === "title") {
+        parts.push("<title>", html.slice(cursor, end.index).replaceAll("<", "&lt;"), "</title>");
+      }
+      if (!depth && name === "script") {
+        // Only the sale countdown is data. Never match a button in a JavaScript string.
+        const timer = SALE_END.exec(html.slice(cursor, end.index));
+        parts.push(`<script>${timer?.[0] ?? ""}</script>`);
+      }
+      cursor = tags.lastIndex = close.lastIndex;
+      continue;
+    }
+    if (depth) {
+      if (name === skipped) depth += closing ? -1 : 1;
+      continue;
+    }
+    const bare = tag[0].replace(/"[^"]*"|'[^']*'/g, '""');
+    if (!closing && (name === "template" || /\s(?:inert|hidden)(?=[\s=/>])/i.test(bare))) {
+      if (!VOID_ELEMENT.test(name)) {
+        skipped = name;
+        depth = 1;
+      }
+      continue;
+    }
+    parts.push("<" + tag[0].slice(1).replaceAll("<", "&lt;"));
+  }
+  if (!depth) parts.push(html.slice(cursor));
+  return parts.join("");
+}
+
 function enabledPurchaseLink(attributes: string): boolean {
   // Consume whole attributes so an id inside a title or a data-id cannot identify the link.
   const attribute = /\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/y;
@@ -207,12 +263,13 @@ export function gamebilletSaleEnd(block: string): number | null {
 }
 
 export function parseGamebilletProduct(
-  html: string,
+  body: string,
   region: Region,
   entry: PlanEntry,
 ): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
+  const html = productMarkup(body);
   const title = TITLE.exec(html);
   if (title === null || decodeXmlText(title[1]).trim() === "") return fail("missing_title");
   const meta = gamebilletMeta(decodeXmlText(title[1]).trim(), productId);

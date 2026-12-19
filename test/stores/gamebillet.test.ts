@@ -243,6 +243,9 @@ describe("gamebillet product page", () => {
       `<template><template></template>${purchase}</template>`,
       `<script>const cart = '${purchase}'</script>`,
       `<textarea>${purchase}</textarea>`,
+      `<div inert><div></div>${purchase}</div>`,
+      `<section hidden="">${purchase}</section>`,
+      purchase.replace("<a ", "<a inert "),
       `<span title='${purchase}'></span>`,
     ]) {
       expect(parse(inert), inert).toEqual([]);
