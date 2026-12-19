@@ -702,6 +702,63 @@ describe("refreshBucket", () => {
     ).toEqual({ last_success_at: midnight + DAY_MS, checked_at: blockedAt });
     await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
   });
+
+  it("counts each 304 once when a later request, the parse or the stored body fails", async () => {
+    const at = Date.parse("2026-11-05T01:00:00Z");
+    const products = Array.from({ length: 150 }, (_, index) => String(7_600_001 + index));
+    const work = message(products, "br", 941);
+    const priced = structuredClone(us["620"]);
+    priced.data.price_overview.currency = "BRL";
+    const isFirst = (url: string) => new URL(url).searchParams.get("appids")!.includes(products[0]);
+    const answer = (url: string, entry: unknown = priced) =>
+      Object.fromEntries(
+        new URL(url).searchParams
+          .get("appids")!
+          .split(",")
+          .map((id) => [id, entry]),
+      );
+    const refresh = (minute: number, second: (url: string) => Response) =>
+      refreshBucket(
+        env,
+        steamAdapter,
+        work,
+        async (url, conditional) => {
+          if (!isFirst(url)) return second(url);
+          return conditional
+            ? new Response(null, { status: 304 })
+            : Response.json(answer(url), { headers: { ETag: '"first"' } });
+        },
+        () => at + minute * 60_000,
+      );
+    const counted = () =>
+      env.DB.prepare(
+        "SELECT store_calls, not_modified_reads, failures FROM price_refresh_day WHERE store = 'steam' AND region = 'br' AND day = '2026-11-05'",
+      ).first();
+    const valid = (url: string) => Response.json(answer(url));
+
+    await refresh(0, valid);
+    expect(await counted()).toEqual({ store_calls: 2, not_modified_reads: 0, failures: 0 });
+    await expect(refresh(10, () => new Response(null, { status: 404 }))).rejects.toThrow(
+      "http_404",
+    );
+    expect(await counted()).toEqual({ store_calls: 4, not_modified_reads: 1, failures: 1 });
+    expect(await refresh(12, valid)).toMatchObject({ result: "unchanged" });
+    expect(await counted()).toEqual({ store_calls: 6, not_modified_reads: 2, failures: 1 });
+
+    const unpriced = (url: string) => Response.json(answer(url, { success: true, data: {} }));
+    expect(await refresh(20, unpriced)).toMatchObject({ result: "blocked" });
+    expect(await counted()).toEqual({ store_calls: 8, not_modified_reads: 3, failures: 2 });
+    await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
+
+    const { objects } = await env.DATA.list({ prefix: "raw/validators/v1/steam/" });
+    for (const { key } of objects) {
+      const { customMetadata } = (await env.DATA.head(key))!;
+      await env.DATA.put(key, "not json", { customMetadata });
+    }
+    expect(await refresh(30, valid)).toMatchObject({ result: "blocked", storeCalls: 1 });
+    expect(await counted()).toEqual({ store_calls: 9, not_modified_reads: 4, failures: 3 });
+    await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
+  });
 });
 
 describe("store health", () => {

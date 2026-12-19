@@ -897,7 +897,10 @@ confirmations with a 304, yet its validator objects have a median age of 10.1 h 
 reads kept revalidating for hours. A record from before the field existed reads as unknown, not
 zero. Migration 0049 adds a per-day `not_modified_reads` counter to `price_refresh_day`, reported as
 `notModifiedReads` next to `storeCalls` in `/v1/prices/status`. It rides the existing counter upsert,
-so it adds no D1 rows written. A failed refresh can lose 304s even when it records the failure.
+so it adds no D1 rows written. A failed refresh also adds the 304s that answered its
+validators, but only when that counter write records the failure. When an attempt stops on an unexpected
+error, or the counter write at the end of the queue batch fails, its calls, 304s and failure are all lost.
+A product page read that a newer read has replaced adds nothing either.
 
 Every count in the readout is a lower bound, in `atLeast`. An attempt that ends before its counter write,
 on a D1 outage or an unexpected parser error, records neither its calls, its 304s nor a failure. D1 and R2

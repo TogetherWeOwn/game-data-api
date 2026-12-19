@@ -199,6 +199,7 @@ export async function refreshListingEntry(
     return { ...outcome, result: "skipped_backoff" };
   }
 
+  let notModifiedReads = 0;
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
     await recordFailure(
@@ -206,7 +207,7 @@ export async function refreshListingEntry(
       adapter.store,
       region.code,
       checkKey,
-      outcome,
+      { ...outcome, notModifiedReads },
       error.signal,
       at,
       error.blocked,
@@ -235,7 +236,7 @@ export async function refreshListingEntry(
   const psnDetail = adapter.store === "psn" && message.kind === "price.detail";
   const legacyDeadline =
     resolveLegacyDetail === undefined ? undefined : AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
+  let observed: { body: string | null; fetchedAt: number };
   let observedEntry = entry;
   const readPrerequisite: EntryReader = (request) => {
     legacyDeadline?.throwIfAborted();
@@ -290,13 +291,13 @@ export async function refreshListingEntry(
             ),
           readResponse,
           now,
+          () => (notModifiedReads += 1),
         )
       : {
           body: await readResponse(
             await fetchStoreResponse(() => fetchEntry(request, legacyDeadline)),
           ),
           fetchedAt: now(),
-          notModifiedReads: 0,
         };
   };
   try {
@@ -525,7 +526,7 @@ export async function refreshListingEntry(
     conditionalArchive: psnDetail,
     crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,
     observationFetchStep: entryFetchStep(adapter, entry),
-    notModifiedReads: observed.notModifiedReads,
+    notModifiedReads,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,
@@ -545,7 +546,7 @@ export async function refreshListingEntry(
     priceRowsWritten: outcome.priceRowsWritten,
     checkRowsWritten: applied.checkRowsWritten,
     bookkeepingBatches: 1,
-    notModifiedReads: observed.notModifiedReads,
+    notModifiedReads,
   });
 
   if (fullListing && isStoreLinkedProvider(adapter.store)) {

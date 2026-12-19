@@ -937,6 +937,35 @@ describe("refreshListingEntry with classify and detail reads", () => {
     ]);
   });
 
+  it("counts the 304 of every retry when the stored page still fails to parse", async () => {
+    const { env: queued } = capturingEnv();
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [priced("e", 999)],
+      next: Array.from({ length: 1001 }, (_, index) => ({ key: `n${index}`, url: "https://n" })),
+    });
+    const at = t0 + 4 * DAY_MS;
+    const read = (minute: number) =>
+      refreshListingEntry(
+        queued,
+        fakeAdapter,
+        fakeMessage(),
+        async (entry) =>
+          entry.init?.headers?.["If-None-Match"]
+            ? new Response(null, { status: 304 })
+            : new Response(page, { headers: { ETag: '"page"' } }),
+        () => at + minute * 60_000,
+      );
+    for (const minute of [0, 2, 6]) expect((await read(minute)).result).toBe("broken");
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls, not_modified_reads, failures FROM price_refresh_day WHERE store = 'fake' AND day = ?",
+      )
+        .bind(new Date(at).toISOString().slice(0, 10))
+        .first(),
+    ).toEqual({ store_calls: 3, not_modified_reads: 2, failures: 3 });
+  });
+
   it("treats a block page too large to read as a block", async () => {
     const { env: queued } = capturingEnv();
     const huge = "x".repeat(MAX_BODY_BYTES + 1);
