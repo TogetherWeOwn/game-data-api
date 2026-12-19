@@ -53,6 +53,8 @@ cron, queue, and Durable Object handlers. Staging uses the same sampling setting
   `null` means no gap was recorded, which includes days that were never compared. The
   `price_refresh_day_flush_failed` line lists the counters that write held. D1 does not say
   whether a failed write was applied, so check the day's totals before adding them back.
+  An attempt that stops on an unexpected error before it adds its counters, with no price change,
+  leaves no gap and no failure, so the counters are minimums on every day.
 - OBS-ALERTS reads Cloudflare GraphQL analytics for failed requests, latency, queue
   backlog and lag, and failed crons. Its inputs and thresholds are independent of
   Workers Logs and Traces. Customer request IDs, RUM, and query-string redaction
