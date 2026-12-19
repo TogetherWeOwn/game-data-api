@@ -216,11 +216,12 @@ export function storeRow(
   let label = "304_count_unknown";
   const seen304 = atLeast.notModifiedReads > 0;
   const homeLine = listed > 0 && confirmations.fetchSteps.home_proxy === listed;
-  if (atLeast.reads === 0 && counters !== "incomplete") label = "no_reads_recorded";
+  // What is wrong with the counters comes first, so no other fact about the store can hide it.
+  if (counters === "incomplete") label = "counters_incomplete";
+  else if (UNVERIFIED.has(counters)) label = "counters_unverified";
+  else if (atLeast.reads === 0) label = "no_reads_recorded";
   else if (homeLine && !seen304) label = "home_line_no_conditional_get";
   else if (validators.objects === 0 && !seen304) label = "no_validators_returned";
-  else if (counters === "incomplete") label = "counters_incomplete";
-  else if (UNVERIFIED.has(counters)) label = "counters_unverified";
   return {
     day,
     store,
@@ -304,6 +305,10 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
   const stores = prefixes
     .map((prefix) => prefix.slice("history/".length, -1))
     .filter((store) => store && !store.startsWith("_"));
+  const statusOnly = (status?.days ?? [])
+    .filter((entry) => entry.day === day && !stores.includes(entry.store))
+    .map((entry) => entry.store);
+  const unlisted = status === null ? "unknown, no status file" : statusOnly.join(", ") || "none";
   const dayPath = day.replaceAll("-", "/");
   const rows = [];
   for (const store of stores) {
@@ -351,6 +356,7 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
     readsNote: rows.some((row) => row.readsSource === "status")
       ? "reads and 304s from status, as lower bounds in atLeast: an attempt can fail without a trace, so no total, share or ranking is given"
       : "no status counters for this day: atLeast.reads counts first-read confirmations, the 304 count is unknown and no store can be ranked",
+    storesNote: `only stores with history in R2 are listed, here and in notRanked. Stores with a status row for this day that are not listed: ${unlisted}`,
     stores: rows,
     worstThree: [],
     notRanked: unrankedStores(rows),

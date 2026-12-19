@@ -349,6 +349,135 @@ test("the home-line and no-validator labels need every record and give way to a 
   assert.deepEqual(unrankedStores([unusable]), []);
 });
 
+test("a known loss or an unchecked comparison is the label, whatever else the row shows", () => {
+  const none = summarizeValidators([], now);
+  const home = summarizeConfirmations([
+    confirmation({ fetchStep: "home_proxy", notModifiedReads: 0 }),
+  ]);
+  const gaps = [
+    [{ uncountedChanges: 8 }, null, "counters_incomplete"],
+    [{ uncountedChanges: null }, 4, "counters_incomplete"],
+    [{}, null, "counters_unverified"],
+    [{ uncountedChanges: null }, null, "counters_unverified"],
+    [{ uncountedChanges: 0 }, null, null],
+    [{ uncountedChanges: null }, 3, null],
+  ];
+  for (const [store, storeCalls, confirmations, validators, structural] of [
+    ["no-validators", 40, firstReads(1), none, "no_validators_returned"],
+    ["all-home", 40, home, etag(), "home_line_no_conditional_get"],
+    ["no-reads", 0, firstReads(0), etag(), "no_reads_recorded"],
+    ["no-reads-or-validators", 0, firstReads(0), none, "no_reads_recorded"],
+  ])
+    for (const [gap, archivedChanges, warning] of gaps) {
+      const row = (notModifiedReads) =>
+        storeRow(
+          DAY,
+          store,
+          confirmations,
+          validators,
+          { storeCalls, notModifiedReads, changes: 3, failures: 0, ...gap },
+          20,
+          archivedChanges,
+          FIRST_304_DAY,
+        );
+      const name = `${store} ${JSON.stringify(gap)} ${archivedChanges}`;
+      const unseen = row(0);
+      assert.equal(unseen.label, warning ?? structural, name);
+      assert.deepEqual(
+        unrankedStores([unseen]).map(({ label }) => label),
+        [warning ?? structural],
+        name,
+      );
+      if (storeCalls === 0) continue;
+      const seen = row(5);
+      assert.equal(seen.label, warning ?? "304_count_unknown", name);
+      assert.deepEqual(unrankedStores([seen]), [], name);
+    }
+});
+
+test("lists only stores with history in R2, and names the others in the status file without reading them", async () => {
+  const prefixes = [];
+  const request = async (url) => {
+    const prefix = new URL(url).searchParams.get("prefix");
+    prefixes.push(prefix);
+    return Response.json({
+      success: true,
+      result: [],
+      result_info: { delimited: prefix === "history/" ? ["history/steam/"] : [] },
+    });
+  };
+  const day = (store, extra) => ({
+    day: DAY,
+    store,
+    storeCalls: 30,
+    uncountedChanges: 0,
+    ...extra,
+  });
+  const read = (...days) =>
+    readChangeDetect(["production", DAY, "--status", "status.json"], env, request, async () =>
+      JSON.stringify({ days }),
+    );
+  const report = await read(
+    day("steam"),
+    day("status-only", { uncountedChanges: null }),
+    day("other-day", { day: "2026-12-06" }),
+  );
+  const listed = ({ store }) => store;
+  assert.deepEqual(
+    [report.stores.map(listed), report.notRanked.map(listed)],
+    [["steam"], ["steam"]],
+  );
+  assert.match(report.storesNote, /not listed: status-only$/);
+  const withStatusOnly = prefixes.splice(0);
+  assert.match((await read(day("steam"))).storesNote, /not listed: none$/);
+  assert.deepEqual(withStatusOnly, prefixes);
+});
+
+test("an unreadable archive marker stops the report, and a missing or malformed one proves nothing", async () => {
+  const marker = "history/steam/2026/12/07/_complete.json";
+  const read = (list, body) =>
+    readChangeDetect(
+      ["production", DAY, "--status", "status.json"],
+      env,
+      async (url) => {
+        const { pathname, searchParams } = new URL(url);
+        if (!pathname.endsWith("/objects")) return body();
+        const prefix = searchParams.get("prefix");
+        if (prefix === marker) return list();
+        return Response.json({
+          success: true,
+          result: [],
+          result_info: { delimited: prefix === "history/" ? ["history/steam/"] : [] },
+        });
+      },
+      async () =>
+        JSON.stringify({
+          days: [{ day: DAY, store: "steam", storeCalls: 30, changes: 3, uncountedChanges: null }],
+          freshness: [{ newestSuccess: "2026-12-08T01:01:00.000Z" }],
+        }),
+    );
+  const found =
+    (...result) =>
+    () =>
+      Response.json({ success: true, result });
+  const archived = found({ key: marker, last_modified: "2026-12-08T01:00:00.000Z" });
+  const denied = () => new Response(null, { status: 403 });
+  await assert.rejects(read(denied, denied), /R2 HTTP 403/);
+  await assert.rejects(
+    read(() => Response.json({ success: false }), denied),
+    /R2 list failed/,
+  );
+  await assert.rejects(read(archived, denied), /R2 HTTP 403/);
+  for (const [list, rows] of [
+    [found(), 3],
+    [archived, undefined],
+    [archived, "3"],
+  ]) {
+    const { stores } = await read(list, () => Response.json({ rows }));
+    assert.equal(stores[0].label, "counters_unverified");
+  }
+});
+
 test("only a day that counted 304s from start to end shows that none was recorded", () => {
   const evidence = [
     [{ uncountedChanges: 0 }, {}],

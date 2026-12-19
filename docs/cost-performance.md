@@ -926,15 +926,20 @@ or rollback removed the counter.
 - An absent field was not compared. Save the file again from a current deployment.
 - Any other value is a known loss.
 
-Stores that were not compared are labeled `counters_unverified`. Stores with a known loss, or whose
-confirmations show more than their counters, are `counters_incomplete`. The rest are `304_count_unknown`.
+Stores with a known loss, or whose confirmations show more than their counters, are labeled
+`counters_incomplete`. Stores that were not compared are `counters_unverified`. These two labels come before
+any other. The rest are `304_count_unknown` unless a label below applies.
 `failures` shows the recorded failures, and 0 does not prove that none happened.
 
-`notRanked` lists every store with no 304 on record. Any of them may have had one. `meetsMinReads` is true
-when the recorded reads reach `--min-reads`, and otherwise null, because unrecorded reads could reach it.
-`no_reads_recorded` does not prove that there were no reads. `home_line_no_conditional_get` means every
-listed confirmation was read and came from the home line. `no_validators_returned` means the bucket holds
-no validators now, which does not prove that it held none that day. A known 304 overrides both labels.
+The report lists only stores that have history in R2, from any day. A store that is only in the status file is
+in neither `stores` nor `notRanked`. `storesNote` names the ones with a status row for that day.
+
+`notRanked` lists every store in the report with no 304 on record. Any of them may have had one.
+`meetsMinReads` is true when the recorded reads reach `--min-reads`, and otherwise null, because unrecorded
+reads could reach it. `no_reads_recorded` does not prove that there were no reads.
+`home_line_no_conditional_get` means every listed confirmation was read and came from the home line.
+`no_validators_returned` means the bucket holds no validators now, which does not prove that it held none that
+day. A known 304 overrides both of the last two labels.
 
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 
