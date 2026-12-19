@@ -126,6 +126,19 @@ export async function archiveConfirmation(
     console.log({ event: "price_heartbeat", store, region, products: productIds.length });
 }
 
+/**
+ * A counter write or the invocation can fail after the prices committed, which loses the counters.
+ * This keeps the day's exact count instead of the difference: counters may still arrive after it, on
+ * a retry or past the archive marker, and a stored difference would then count those changes twice.
+ */
+const STORED_CHANGES_SQL = `INSERT INTO price_refresh_day (day, store, region, stored_changes)
+  SELECT ?1, ?2, stored.key, stored.value
+  FROM json_each(?3) AS stored LEFT JOIN price_refresh_day AS counted
+    ON counted.day = ?1 AND counted.store = ?2 AND counted.region = stored.key
+  WHERE stored.value > COALESCE(counted.changes, 0)
+  ON CONFLICT (day, store, region) DO UPDATE SET stored_changes = excluded.stored_changes
+  WHERE price_refresh_day.stored_changes IS NOT excluded.stored_changes`;
+
 export async function archiveDay(
   env: WorkerEnv,
   store: string,
@@ -145,6 +158,7 @@ export async function archiveDay(
   let cursor: [string, string, number] = ["", "", 0];
   let parts = 0;
   let rows = 0;
+  const changes: Record<string, number> = {};
   for (;;) {
     const page = await env.DB.prepare(
       `SELECT * FROM game_price_snapshot
@@ -162,6 +176,7 @@ export async function archiveDay(
       );
       parts += 1;
       rows += page.results.length;
+      for (const { region } of page.results) changes[region] = (changes[region] ?? 0) + 1;
     }
     if (page.results.length < PAGE) {
       break;
@@ -169,6 +184,7 @@ export async function archiveDay(
     const last = page.results[page.results.length - 1];
     cursor = [last.product_id, last.region, last.observed_at];
   }
+  await env.DB.prepare(STORED_CHANGES_SQL).bind(day, store, JSON.stringify(changes)).run();
   const marker = JSON.stringify({ store, day, parts, rows });
   await env.DATA.put(legacyArchiveMarkerKey(store, day), marker, JSON_METADATA);
   await env.DATA.put(archiveMarkerKey(store, day), marker, JSON_METADATA);

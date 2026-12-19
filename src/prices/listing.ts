@@ -533,6 +533,20 @@ export async function refreshListingEntry(
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
+  // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
+  const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
+  await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
+    storeCalls: outcome.storeCalls,
+    productsChecked: outcome.productsChecked,
+    unchangedBodies: 0,
+    changes: outcome.changes,
+    rejected: outcome.rejected,
+    failures: 0,
+    priceRowsWritten: outcome.priceRowsWritten,
+    checkRowsWritten: applied.checkRowsWritten,
+    bookkeepingBatches: 1,
+    notModifiedReads: observed.notModifiedReads,
+  });
 
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
@@ -646,19 +660,6 @@ export async function refreshListingEntry(
   }
 
   await recordRecovery(db, health, observed.fetchedAt);
-  const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
-  await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
-    storeCalls: outcome.storeCalls,
-    productsChecked: outcome.productsChecked,
-    unchangedBodies: 0,
-    changes: outcome.changes,
-    rejected: outcome.rejected,
-    failures: 0,
-    priceRowsWritten: outcome.priceRowsWritten,
-    checkRowsWritten: applied.checkRowsWritten,
-    bookkeepingBatches: 1,
-    notModifiedReads: observed.notModifiedReads,
-  });
   return outcome;
 }
 

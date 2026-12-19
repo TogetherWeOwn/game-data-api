@@ -214,7 +214,7 @@ describe("PSN T0 round-3 blockers", () => {
     expect(res.offers).toEqual([]);
   });
 
-  it("accepts a legitimate low-price discount whose percentage only rounds to the shown one", () => {
+  it("accepts a low-price discount shown a little off its amounts, and derives the percentage", () => {
     const res = product((c) =>
       Object.assign(buy(c), {
         basePriceValue: 25,
@@ -227,7 +227,7 @@ describe("PSN T0 round-3 blockers", () => {
     expect(priced(res.offers)[0]).toMatchObject({
       initialMinor: 25,
       finalMinor: 12,
-      discountPercent: 50,
+      discountPercent: 52,
     });
   });
 });

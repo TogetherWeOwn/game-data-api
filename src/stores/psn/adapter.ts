@@ -23,6 +23,7 @@ import {
   psnRegion,
 } from "./plan";
 import { isValidMinor } from "../money";
+import { discountPercent } from "../shared";
 
 export const PSN_ADAPTER_REGIONS: readonly Region[] = [
   { code: "us", currency: "USD" },
@@ -125,7 +126,13 @@ function toCore(
       rejected.push({ productId: n.storeProductId, reason: "invalid_amount" });
       continue;
     }
-    offers.push(offer);
+    // The grid rounds the shown percentage down and the product page rounds it to nearest. It is part
+    // of the change key, so each read would store the same sale again without its end.
+    offers.push(
+      offer.status === "priced"
+        ? { ...offer, discountPercent: discountPercent(offer.initialMinor, offer.finalMinor) }
+        : offer,
+    );
     if (!fromProduct && offer.status === "priced" && n.memberUpsell !== "none")
       memberCheckIds.add(n.storeProductId);
   }

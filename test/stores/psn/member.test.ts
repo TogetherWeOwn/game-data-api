@@ -1,9 +1,9 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HOUR_MS, stateKey } from "../../../src/prices/engine";
 import { applyOffers } from "../../../src/prices/refresh";
-import type { PricedOffer } from "../../../src/prices/types";
+import type { Offer, PricedOffer } from "../../../src/prices/types";
 import { psnAdapter } from "../../../src/stores/psn/adapter";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
@@ -21,10 +21,10 @@ const base: PricedOffer = {
   discountPercent: 0,
 };
 
-function apply(offer: PricedOffer, fetchedAt: number) {
+function apply(offer: Offer, fetchedAt: number, checkKey = "psn:test") {
   return applyOffers(env, psnAdapter, {
     region: "us",
-    checkKey: "psn:test",
+    checkKey,
     offers: [offer],
     unconfirmedIds: [],
     rawResponses: [],
@@ -75,6 +75,124 @@ describe("PS Plus member price in the change key", () => {
       .bind(base.productId)
       .first("n");
     expect(history).toBe(3);
+  });
+});
+
+describe("one sale read from the grid and the product page", () => {
+  const us = { code: "us", currency: "USD" };
+  const end = t0 + 48 * HOUR_MS;
+  const usd = (minor: number) => `$${(minor / 100).toFixed(2)}`;
+  // 1379 to 676 is 50.98% off: the grid shows 50 and the product page 51.
+  const grid = (id: string, now = 676) => {
+    const price = {
+      basePrice: "$13.79",
+      discountedPrice: usd(now),
+      discountText: `-${Math.floor((1 - now / 1379) * 100)}%`,
+      isFree: false,
+      upsellText: "Save 70%",
+      upsellServiceBranding: ["PS_PLUS"],
+    };
+    const products = [{ id, name: "Test Game", storeDisplayClassification: "FULL_GAME", price }];
+    const pageInfo = { offset: 0, size: 1000, totalCount: 1, isLast: true };
+    return psnAdapter.parseListing(
+      JSON.stringify({ data: { categoryGridRetrieve: { pageInfo, products } } }),
+      us,
+      psnAdapter.listingPlan(us)[0],
+    ).offers[0];
+  };
+  const page = (id: string) => {
+    const cta = (type: string, now: number, percent: number, brand: string) => ({
+      type,
+      price: {
+        basePrice: "$13.79",
+        basePriceValue: 1379,
+        discountedPrice: usd(now),
+        discountedValue: now,
+        discountText: `-${percent}%`,
+        currencyCode: "USD",
+        endTime: String(end),
+        isFree: false,
+        serviceBranding: [brand],
+      },
+    });
+    const webctas = [
+      cta("UPSELL_PS_PLUS_DISCOUNT", 414, 70, "PS_PLUS"),
+      cta("ADD_TO_CART", 676, 51, "NONE"),
+    ];
+    return psnAdapter.parseDetail(
+      JSON.stringify({ data: { productRetrieve: { id, name: "Test Game", webctas } } }),
+      us,
+      psnAdapter.detailRequest(id, us),
+    ).offers[0];
+  };
+  const changes = async (reads: [Offer, number][]) => {
+    const counts: number[] = [];
+    for (const [offer, at] of reads) counts.push((await apply(offer, at, offer.productId)).changes);
+    return counts;
+  };
+  const endOf = (id: string) =>
+    env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE product_id = ?")
+      .bind(id)
+      .first("sale_ends_at");
+
+  // The product page's member end is judged against the real clock.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: t0 });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
+  it("writes one state for two roundings of the same amounts, in either order", async () => {
+    const pageFirst = "UP0001-PPSA00001_00-TESTROUNDING0001";
+    expect(
+      await changes([
+        [page(pageFirst), t0],
+        [grid(pageFirst), t0 + 3 * HOUR_MS],
+        [page(pageFirst), t0 + 4 * HOUR_MS],
+        [grid(pageFirst), t0 + 6 * HOUR_MS],
+      ]),
+    ).toEqual([1, 0, 0, 0]);
+    expect(await endOf(pageFirst)).toBe(end);
+
+    // The page adds the sale end and the member price, so it is a second state.
+    const gridFirst = "UP0001-PPSA00001_00-TESTROUNDING0002";
+    expect(
+      await changes([
+        [grid(gridFirst), t0],
+        [page(gridFirst), t0 + HOUR_MS],
+        [grid(gridFirst), t0 + 3 * HOUR_MS],
+      ]),
+    ).toEqual([1, 1, 0]);
+  });
+
+  it("keeps the end of a stored sale when a read corrects only its percentage", async () => {
+    const id = "UP0001-PPSA00001_00-TESTROUNDING0004";
+    const stored = { ...(page(id) as PricedOffer), discountPercent: 50 };
+    const steps: [Offer, number, number, number | null][] = [
+      [stored, t0, 1, end],
+      [grid(id), t0 + HOUR_MS, 1, end],
+      [page(id), t0 + 2 * HOUR_MS, 0, end],
+      [grid(id), end - 1, 0, end],
+      [grid(id), end, 1, null],
+    ];
+    for (const [offer, at, written, endsAt] of steps) {
+      expect([await changes([[offer, at]]), await endOf(id)]).toEqual([[written], endsAt]);
+    }
+  });
+
+  it("still writes a one-cent cut and the passing of the sale end", async () => {
+    const id = "UP0001-PPSA00001_00-TESTROUNDING0003";
+    expect(
+      await changes([
+        [page(id), t0],
+        [grid(id, 675), t0 + HOUR_MS],
+        [page(id), t0 + 2 * HOUR_MS],
+        [grid(id), end + HOUR_MS],
+        [grid(id), end + 4 * HOUR_MS],
+      ]),
+    ).toEqual([1, 1, 1, 1, 0]);
+    expect(await endOf(id)).toBeNull();
   });
 });
 
