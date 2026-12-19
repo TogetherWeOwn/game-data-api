@@ -340,6 +340,15 @@ describe("gamebillet product page", () => {
     const valid = link + price + region;
     const expected = [{ status: "priced", initialMinor: 5999, finalMinor: 3799, saleEndsAt: null }];
     expect(parse(valid)).toMatchObject(expected);
+    const template = `<template>${second}</template>`;
+    for (const inert of [
+      template,
+      `<div hidden>${template}</div>`,
+      `<section inert><template>${template}${second}</template></section>`,
+    ]) {
+      expect(parse(link + price + inert + region)).toMatchObject(expected);
+    }
+    expect(parse(link + price + `<div hidden>${template}${second}</div>` + region)).toEqual([]);
     for (const hidden of [
       second.replace("<a ", "<a hidden "),
       second.replace("<a ", '<a style="display:none" '),
