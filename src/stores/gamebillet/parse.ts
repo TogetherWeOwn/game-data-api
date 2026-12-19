@@ -158,7 +158,7 @@ const BUY_BUTTON =
   /^<a\s[^<>]*>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
 const SALE_END =
-  /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
+  /^\s*ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)(?=\s*(?:;|$))/;
 
 const RAW_TEXT = /^(script|style|noscript|textarea|title|iframe|xmp|noembed|noframes)$/;
 const VOID_ELEMENT = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
@@ -194,8 +194,13 @@ function productMarkup(html: string) {
         markup += "<title>" + html.slice(cursor, end.index).replaceAll("<", "&lt;") + "</title>";
       }
       if (visible && name === "script") {
-        // Only the sale countdown is data. Never match a button in a JavaScript string.
-        const timer = SALE_END.exec(html.slice(cursor, end.index));
+        // Keep only the store's direct timer call, never strings or data scripts.
+        const attrs = readAttributes(tag[0].slice(7, -1).trimEnd());
+        const type = attrs?.get("type")?.trim() ?? "";
+        const timer =
+          attrs && !attrs.has("src") && (!type || /^(?:text|application)\/javascript$/i.test(type))
+            ? SALE_END.exec(html.slice(cursor, end.index))
+            : null;
         markup += `<script>${timer?.[0] ?? ""}</script>`;
       }
       cursor = tags.lastIndex = close.lastIndex;
@@ -327,8 +332,8 @@ export function parseGamebilletProduct(
     return { offerBlock, button: enabled ? BUY_BUTTON.exec(offerBlock) : null };
   });
   const selected = offers.find(({ button }) => button);
-  const availability = buttons.length === 1 ? block : (selected?.offerBlock ?? block);
-  if (/Sold\s*Out|Out of stock/i.test(availability))
+  const purchaseBlock = buttons.length === 1 ? block : (selected?.offerBlock ?? block);
+  if (/Sold\s*Out|Out of stock/i.test(purchaseBlock))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (!selected?.button) return fail("no enabled add-to-cart link");
 
@@ -357,15 +362,19 @@ export function parseGamebilletProduct(
   const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
   if (Number(button[1]) > 0 && was === undefined) return fail("discount without a regular price");
-  const script =
-    /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
-      html.slice(blockEnd),
-    );
-  const endsAt =
-    gamebilletSaleEnd(offerBlock) ??
-    (buttons.length === 1 ? gamebilletSaleEnd(script?.[1] ?? "") : null);
-  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(offerBlock))
-    return fail("countdown without a readable end");
+  // A single offer's countdown can precede its link or use the script just after
+  // the buy block. With multiple controls only the selected offer owns a timer.
+  const marker = /\sclass\s*=\s*(?:["'](?:[^"']*\s)?)?countdown-timer(?=[\s"'>])/i.exec(
+    purchaseBlock,
+  );
+  const timing = marker ? purchaseBlock.slice(marker.index) : offerBlock;
+  const inline = /<script>([^<]+)<\/script>/.exec(timing);
+  const adjacent =
+    marker && buttons.length === 1
+      ? /^\s*<script>([^<]*)<\/script>/.exec(html.slice(blockEnd))
+      : null;
+  const endsAt = gamebilletSaleEnd(inline?.[1] ?? adjacent?.[1] ?? "");
+  if (regular !== now && marker && endsAt === null) return fail("countdown without a readable end");
   const priced = pricedOffer(
     productId,
     region.currency,

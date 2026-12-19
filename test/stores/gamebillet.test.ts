@@ -348,12 +348,16 @@ describe("gamebillet product page", () => {
     for (const unreadable of [
       "",
       timer.replace("18:00", "25:00"),
+      timer.replace("<script>", '<script type="application/json">'),
       `<template>${timer}</template>`,
       `<script>const text = "ConvertUTCTimeToLocalTime('12/03/2026 18:00:00 UTC')"</script>`,
     ]) {
       expect(parse(marker + unreadable + valid)).toEqual([]);
       expect(parse(valid + marker + unreadable)).toEqual([]);
     }
+    expect(parse(marker + valid, "<script>unrelated()</script>" + timer)).toEqual([]);
+    expect(parse(timer + valid + marker)).toEqual([]);
+    expect(parse(timer.replace("18:00", "21:00") + valid + marker + timer)).toMatchObject(timed);
     expect(parse(timer + valid)).toMatchObject(expected);
     expect(parse(valid, timer)).toMatchObject(expected);
     const template = `<template>${second}</template>`;
