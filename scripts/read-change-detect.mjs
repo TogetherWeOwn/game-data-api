@@ -3,6 +3,12 @@ const BUCKETS = {
   production: "game-data-api-production-data",
   staging: "game-data-api-staging-data",
 };
+/**
+ * The first UTC day each environment counted 304s from start to end. Migration 0049 gave every older row
+ * a 0, so earlier days are unknown. Deploy run 47561716079 applied it and verified the counting Worker on
+ * both on 2026-12-05 (staging 19:57, production 20:03 UTC). Every deployment up to 2026-12-19 contains it.
+ */
+const FIRST_304_DAY = { production: "2026-12-06", staging: "2026-12-06" };
 const PAGE = 1000;
 const CONCURRENCY = 4;
 const DEFAULT_MIN_READS = 20;
@@ -139,12 +145,13 @@ export function summarizeValidators(objects, now = Date.now()) {
 }
 
 /**
- * What the day's counters can prove. A failed counter write loses reads and 304s together, so the
- * counters are only lower bounds until the archived price changes were compared with them.
- * - A gap of 0 is that comparison.
+ * What is known about the day's counters. A failed counter write loses reads and 304s together.
+ * - A gap of 0 means the archived price changes were compared and all counted.
  * - A null gap also means "never compared", so it needs the archive's own change count.
- * - A file without the field proves nothing.
+ * - A file without the field was not compared.
  * A confirmation's reads are always counted too, so confirmations that show more are also a loss.
+ * No state proves that every attempt was counted: one that fails before its counter write and changes
+ * no price leaves nothing in D1 or R2.
  */
 function counterState(statusRow, listed, sampleNotModified, archivedChanges) {
   if (!count(statusRow?.storeCalls)) return "missing";
@@ -161,8 +168,15 @@ function counterState(statusRow, listed, sampleNotModified, archivedChanges) {
   return archivedChanges > changes ? "incomplete" : "no_gap_recorded";
 }
 
-const COMPLETE = new Set(["reconciled", "no_gap_recorded"]);
 const UNVERIFIED = new Set(["gap_not_reported", "not_compared"]);
+/** Exact figures need a record of every attempt, which nothing stored gives. The keys stay for readers. */
+const WITHHELD = {
+  reads: null,
+  notModifiedReads: null,
+  notModifiedShare: null,
+  fullBodyReads: null,
+  estimatedBytesAvoided: null,
+};
 
 export function storeRow(
   day,
@@ -172,58 +186,51 @@ export function storeRow(
   statusRow,
   minReads,
   archivedChanges = null,
+  first304Day = null,
 ) {
   const { known, unknown } = confirmations;
   const sampleNotModified = known > 0 ? confirmations.notModified : null;
   const listed = confirmations.listed ?? confirmations.confirmations;
-  const counters = counterState(statusRow, listed, sampleNotModified, archivedChanges);
-  const complete = COMPLETE.has(counters);
+  const counted304s = first304Day !== null && day >= first304Day;
+  const counters = counterState(
+    statusRow,
+    listed,
+    counted304s ? sampleNotModified : null,
+    archivedChanges,
+  );
   const storeCalls = counters === "missing" ? null : statusRow.storeCalls;
   const counted =
     storeCalls !== null &&
     count(statusRow.notModifiedReads) &&
-    statusRow.notModifiedReads <= storeCalls
+    statusRow.notModifiedReads <= storeCalls &&
+    (counted304s || statusRow.notModifiedReads > 0)
       ? statusRow.notModifiedReads
       : null;
-  const reads = complete ? storeCalls : null;
-  const notModifiedReads = complete ? counted : null;
-  const measured = notModifiedReads !== null;
-  const knownReads = Math.max(storeCalls ?? 0, listed);
-  const atLeast = measured
-    ? null
-    : {
-        reads: knownReads,
-        notModifiedReads:
-          counted === null && sampleNotModified === null
-            ? null
-            : Math.max(counted ?? 0, sampleNotModified ?? 0),
-      };
-  let label = "measured";
-  const seen304 = (notModifiedReads ?? atLeast?.notModifiedReads ?? 0) > 0;
+  const atLeast = {
+    reads: Math.max(storeCalls ?? 0, listed),
+    notModifiedReads:
+      counted === null && sampleNotModified === null
+        ? null
+        : Math.max(counted ?? 0, sampleNotModified ?? 0),
+  };
+  let label = "304_count_unknown";
+  const seen304 = atLeast.notModifiedReads > 0;
   const homeLine = listed > 0 && confirmations.fetchSteps.home_proxy === listed;
-  if (knownReads === 0 && (complete || counters === "missing")) label = "no_direct_reads";
+  if (atLeast.reads === 0 && counters !== "incomplete") label = "no_reads_recorded";
   else if (homeLine && !seen304) label = "home_line_no_conditional_get";
   else if (validators.objects === 0 && !seen304) label = "no_validators_returned";
   else if (counters === "incomplete") label = "counters_incomplete";
   else if (UNVERIFIED.has(counters)) label = "counters_unverified";
-  else if (!measured) label = "304_count_unknown";
-  else if (notModifiedReads === 0) label = "zero_304";
   return {
     day,
     store,
     label,
     counters,
-    reads,
+    failures: count(statusRow?.failures) ? statusRow.failures : null,
     readsSource: storeCalls === null ? "confirmations" : "status",
-    notModifiedReads,
-    notModifiedShare: measured && reads > 0 ? notModifiedReads / reads : null,
-    fullBodyReads: measured ? reads - notModifiedReads : null,
+    ...WITHHELD,
     atLeast,
-    meetsMinReads: knownReads >= minReads ? true : complete ? false : null,
-    estimatedBytesAvoided:
-      measured && validators.medianBodyBytes !== null
-        ? notModifiedReads * validators.medianBodyBytes
-        : null,
+    meetsMinReads: atLeast.reads >= minReads ? true : null,
     firstReadSample: {
       confirmations: confirmations.confirmations,
       listed,
@@ -237,30 +244,17 @@ export function storeRow(
   };
 }
 
-/**
- * Only complete counters can show that a store got no 304. Confirmations cannot, even when all were
- * read: they miss later reads of a scope, product pages and failed confirmation writes. An empty
- * validator listing describes the bucket now, not that day.
- */
-export function worstStores(rows, limit = 3) {
-  return rows
-    .filter((row) => row.meetsMinReads && row.notModifiedReads === 0)
-    .map(({ store, label, counters, fullBodyReads }) => ({ store, label, counters, fullBodyReads }))
-    .toSorted((a, b) => b.fullBodyReads - a.fullBodyReads || a.store.localeCompare(b.store))
-    .slice(0, limit);
-}
-
-/** Stores that could belong among the worst, but whose counts cannot show it. */
+/** Stores with no 304 on record. Any of them may have had one, so the list is not a ranking. */
 export function unrankedStores(rows) {
   return rows
-    .filter(
-      (row) =>
-        row.label !== "no_direct_reads" &&
-        row.meetsMinReads !== false &&
-        row.notModifiedReads === null &&
-        !(row.atLeast?.notModifiedReads > 0),
-    )
-    .map(({ store, label, counters, atLeast }) => ({ store, label, counters, atLeast }));
+    .filter((row) => !(row.atLeast.notModifiedReads > 0))
+    .map(({ store, label, counters, meetsMinReads, atLeast }) => ({
+      store,
+      label,
+      counters,
+      meetsMinReads,
+      atLeast,
+    }));
 }
 
 function statusRowFor(status, day, store) {
@@ -345,18 +339,20 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
         statusRow,
         minReads,
         archivedChanges,
+        FIRST_304_DAY[target],
       ),
     );
   }
   return {
     day,
     target,
+    first304Day: FIRST_304_DAY[target],
     minReads,
     readsNote: rows.some((row) => row.readsSource === "status")
-      ? "reads and 304s from status; atLeast holds lower bounds where the counters are not proven complete"
+      ? "reads and 304s from status, as lower bounds in atLeast: an attempt can fail without a trace, so no total, share or ranking is given"
       : "no status counters for this day: atLeast.reads counts first-read confirmations, the 304 count is unknown and no store can be ranked",
     stores: rows,
-    worstThree: worstStores(rows),
+    worstThree: [],
     notRanked: unrankedStores(rows),
   };
 }
