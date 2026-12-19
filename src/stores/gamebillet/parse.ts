@@ -368,10 +368,10 @@ export function parseGamebilletProduct(
     purchaseBlock,
   );
   const timing = marker ? purchaseBlock.slice(marker.index) : offerBlock;
-  const inline = /<script>([^<]+)<\/script>/.exec(timing);
+  const inline = /<script>([^<]+)<\/script>/i.exec(timing);
   const adjacent =
     marker && buttons.length === 1
-      ? /^\s*<script>([^<]*)<\/script>/.exec(html.slice(blockEnd))
+      ? /^\s*<script>([^<]*)<\/script>/i.exec(html.slice(blockEnd))
       : null;
   const endsAt = gamebilletSaleEnd(inline?.[1] ?? adjacent?.[1] ?? "");
   if (regular !== now && marker && endsAt === null) return fail("countdown without a readable end");
