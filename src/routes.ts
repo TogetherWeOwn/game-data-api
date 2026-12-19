@@ -3,7 +3,7 @@ import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { recordAuthGateDenial } from "./auth-gate-log";
 import { billingConfig, checkoutEnabled } from "./billing";
-import { isD1BusyError } from "./d1-errors";
+import { isD1BusyError, isD1SchemaLagError } from "./d1-errors";
 import { logD1Serve, observeD1Serves, sampleD1Serve, type D1ServeObserver } from "./d1-serve";
 import { statusEnabled, type D1Reader, type WorkerEnv } from "./env";
 import { trackFirstCall } from "./funnel";
@@ -604,10 +604,21 @@ export class Router {
     let observer: D1ServeObserver | undefined;
     const handlerStarted = performance.now();
     try {
-      // D1 carries the bookmark between queries in this session.
-      const session = route.replicaRead ? env.DB.withSession("first-unconstrained") : env.DB;
-      observer = route.replicaRead && sampleD1Serve() ? observeD1Serves(session) : undefined;
-      response = await route.handler({ ...base, principal, db: observer?.db ?? session });
+      if (!route.replicaRead) response = await route.handler({ ...base, principal, db: env.DB });
+      else {
+        // D1 carries the bookmark between queries in this session.
+        const session = env.DB.withSession("first-unconstrained");
+        observer = sampleD1Serve() ? observeD1Serves(session) : undefined;
+        // A body for the reread, since the first attempt may have consumed the original.
+        const spare = base.request.clone() as Request;
+        try {
+          response = await route.handler({ ...base, principal, db: observer?.db ?? session });
+        } catch (error) {
+          if (!isD1SchemaLagError(error)) throw error;
+          const db = env.DB.withSession("first-primary");
+          response = await route.handler({ ...base, request: spare, principal, db });
+        }
+      }
     } catch (error) {
       response = toErrorResponse(
         error,

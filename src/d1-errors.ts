@@ -11,3 +11,8 @@ export function isD1BusyError(error: unknown): boolean {
     (error.cause instanceof Error && transient.test(error.cause.message))
   );
 }
+
+// A read replica can lag a migration the deployed code already reads. The primary has it.
+export function isD1SchemaLagError(error: unknown): boolean {
+  return error instanceof Error && /^D1_ERROR:.*\bno such (?:table|column)\b/is.test(error.message);
+}

@@ -1026,7 +1026,8 @@ describe("applyOffers", () => {
     };
     const result = await applyOffers({ ...env, DB: db }, steamAdapter, input);
     expect(result.changedProductIds).toEqual(offers.map((offer) => offer.productId));
-    expect(statementsPerBatch).toEqual([6]);
+    // Two price groups and the check, as before, plus the rollout capture of the read.
+    expect(statementsPerBatch).toEqual([7]);
     expect(
       await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1")
         .bind(offers[0].productId)

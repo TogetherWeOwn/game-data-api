@@ -1124,6 +1124,63 @@ describe("hot path", () => {
     expect(probe.points).toHaveLength(200);
   });
 
+  it("rereads the primary once when a replica lags a migration, and nothing else", async () => {
+    const account = await createAccount();
+    const { Router } = await import("../src/routes");
+    let failure = "";
+    const local = new Router([
+      {
+        method: "POST",
+        pattern: "/v1/test/replica",
+        auth: "key",
+        replicaRead: true,
+        handler: async ({ db, request }) => {
+          const { echo } = await request.json<{ echo: string }>();
+          await db.prepare("SELECT 1").first();
+          const thrown = failure;
+          failure = "";
+          if (thrown) throw new Error(thrown);
+          return Response.json({ echo });
+        },
+      },
+    ]);
+    for (const [error, status, constraints] of [
+      [
+        "D1_ERROR: no such column: api_sellable: SQLITE_ERROR",
+        200,
+        ["first-unconstrained", "first-primary"],
+      ],
+      [
+        "D1_ERROR: no such table: price_point: SQLITE_ERROR",
+        200,
+        ["first-unconstrained", "first-primary"],
+      ],
+      ["D1_ERROR: UNIQUE constraint failed: SQLITE_CONSTRAINT", 500, ["first-unconstrained"]],
+      ["no such table: price_point", 500, ["first-unconstrained"]],
+    ] as const) {
+      const probe = instrumentedEnv();
+      failure = error;
+      const response = await local.handle(
+        new Request(`${BASE}/v1/test/replica`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${account.key}` },
+          body: JSON.stringify({ echo: "body read twice" }),
+        }),
+        probe.env,
+        createExecutionContext(),
+      );
+      expect(response.status, error).toBe(status);
+      if (status === 200) expect(await response.json()).toEqual({ echo: "body read twice" });
+      expect(
+        probe.sessions
+          .map(({ constraint }) => constraint)
+          .filter((c, i) => i > 0 || c !== "first-primary"),
+        error,
+      ).toEqual(constraints);
+      expect(probe.points, error).toHaveLength(1);
+    }
+  });
+
   it("measures gateway overhead: p95 under 2 ms with warm leases", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
     const probe = instrumentedEnv();

@@ -1,11 +1,17 @@
 import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
+import { captureStatements } from "./capture";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
+import {
+  isSteamOpeningRefresh,
+  productCheckKeys,
+  STEAM_OPENING_BUCKET,
+  steamCheckKeys,
+} from "./heat";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -173,7 +179,8 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-const SNAPSHOT_SQL = `WITH incoming AS (
+// One group of offers read at ?4 by check ?9. ?14, when set, lists product IDs handled as late readings.
+const INCOMING = `incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -184,8 +191,61 @@ const SNAPSHOT_SQL = `WITH incoming AS (
   FROM json_each(CASE WHEN EXISTS (
     SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4
   ) THEN '[]' ELSE ?1 END)
-), eligible AS (
-  SELECT i.*, c.state_key AS previous_key, c.sale_ends_at AS previous_sale_end,
+  WHERE ?14 IS NULL OR value->>'productId' NOT IN (SELECT value FROM json_each(?14))
+)`;
+
+// Public prices: the only ones in price_current, lows, alerts and public history. A private or affiliate-feed
+// reading is kept as a private point (PRIVATE_POINT_SQL) and never orders or confirms a public one.
+const isPublic = (alias: string) =>
+  `${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
+// The newest public snapshot of the offer `i` at or before (<=) or after (>) ?4.
+const publicAt = (
+  op: "<=" | ">",
+  pick: "MAX" | "MIN",
+) => `(SELECT ${pick}(observed_at) FROM game_price_snapshot g
+      WHERE g.store = ?2 AND g.region = ?3 AND g.product_id = i.product_id AND g.observed_at ${op} ?4
+        AND ${isPublic("g")})`;
+
+// Other readers' checks that succeeded at or after ?4: the keys an offer names, or with ?15 every non-bucket key.
+// Their source and previous success are unknown (NULL) unless written by the read that set last_success_at.
+const known = (column: string) =>
+  `CASE WHEN source_read_at = last_success_at THEN ${column} END AS ${column}`;
+const LATER_CHECKS = `later_checks AS MATERIALIZED (
+  SELECT check_key, confirmed, last_success_at, ${["previous_success_at", "previous_read", "source_ref", "source_route", "fetch_step", "api_sellable"].map(known).join(", ")}
+  FROM price_check
+  WHERE store = ?2 AND region = ?3 AND check_key != ?9 AND last_success_at >= ?4
+    AND api_sellable IS NOT 0 AND source_route IS NOT 'affiliate_feed'
+    AND (check_key IN (SELECT value FROM json_each(?11)) OR (?15 AND check_key NOT LIKE 'bucket:%'))
+)`;
+
+const otherReader = (
+  offer: string,
+) => `(later.check_key IN (SELECT value FROM json_each(${offer}.other_check_keys))
+    OR (?15 AND later.check_key NOT LIKE 'bucket:%'))`;
+
+const confirmedAt = (map: string, offer: string) =>
+  `json_extract(${map}, '$."' || ${offer}.product_id || '"')`;
+const previousAt = (offer: string) =>
+  confirmedAt("json_extract(later.previous_read, '$.confirmed')", offer);
+// Another reader confirmed the product at or after ?4, in its last read or the read before it.
+const confirmedSince = (offer: string) =>
+  `(${confirmedAt("later.confirmed", offer)} >= ?4 OR ${previousAt(offer)} >= ?4)`;
+// The recorded source of the other reader's read at `at`: its last read or the one before, else NULL.
+const readSource = (at: string) =>
+  [
+    ["sourceRef", "source_ref"],
+    ["route", "source_route"],
+    ["fetchStep", "fetch_step"],
+    ["apiSellable", "api_sellable"],
+  ]
+    .map(
+      ([field, column]) => `CASE WHEN later.last_success_at = ${at} THEN later.${column}
+        WHEN later.previous_success_at = ${at} THEN later.previous_read ->> '${field}' END AS ${column}`,
+    )
+    .join(", ");
+
+// The price in effect before the reading is `c`: the state an offer is compared with and inherits from.
+const PRIOR_STATE = `c.state_key AS previous_key, c.sale_ends_at AS previous_sale_end,
     c.member_program AS previous_member_program, c.member_price_minor AS previous_member_minor,
     c.member_price_ends_at AS previous_member_ends,
     i.keep_sale_end AND c.status = 'priced' AND c.currency = i.currency
@@ -194,12 +254,11 @@ const SNAPSHOT_SQL = `WITH incoming AS (
       AND c.sale_ends_at IS NOT NULL AND (c.sale_ends_at > ?4 OR ?13) AS inherit_sale_end,
     i.keep_member AND c.status = 'priced' AND c.currency = i.currency AND c.member_program IS NOT NULL
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
-      AND c.member_price_minor < i.final_minor AS inherit_member
-  FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-  WHERE c.changed_at IS NULL OR c.changed_at < ?4
-), resolved AS (
+      AND c.member_price_minor < i.final_minor AS inherit_member`;
+
+const resolvedState = (carried: string) => `resolved AS (
   SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
-    other_check_keys,
+    other_check_keys, ${carried},
     CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
     CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
     CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
@@ -209,41 +268,149 @@ const SNAPSHOT_SQL = `WITH incoming AS (
   SELECT *, base_key || COALESCE(sale_ends_at, '') || CASE WHEN member_program IS NULL THEN '' ELSE
     '|member:' || member_program || ':' || member_price_minor || ':' || COALESCE(member_price_ends_at, '') END AS state_key
   FROM resolved
-), changed AS (
-  SELECT * FROM keyed i
-  WHERE CASE WHEN previous_key IS state_key THEN false ELSE
-    (i.other_check_keys IS NULL OR NOT EXISTS (
-      SELECT 1 FROM json_each(?11) AS key
-      CROSS JOIN price_check AS checks
-      WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
-        AND checks.last_success_at >= ?4
-    ) OR NOT EXISTS (
-      SELECT 1 FROM json_each(i.other_check_keys) AS key
-      CROSS JOIN price_check AS checks
-      WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
-        AND checks.last_success_at >= ?4
-        AND json_extract(checks.confirmed, '$."' || i.product_id || '"') >= ?4
-    ))
-    AND (?10 IS NULL OR NOT EXISTS (
+)`;
+
+const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
         AND (read_at > ?10 OR (
           ?12 IS NOT NULL AND signal_key GLOB 'uuid:*' AND signal_key NOT GLOB ('uuid:' || ?12 || '|*')
         ))
-    )) END
+    ))`;
+
+// A reading is late when the stored price changed after it or at its instant from another source, or another
+// reader confirmed the product at or after its instant. A late change aborts the batch (json() of a non-JSON
+// value raises) so applyOffers can record it in time order or as a point; a late reading that matches the
+// price in effect writes nothing. A second reading of one instant from the same source is the first one again.
+const SNAPSHOT_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, eligible AS (
+  SELECT i.*, ${PRIOR_STATE}, c.changed_at > ?4 AS late_order, c.changed_at = ?4 AS same_instant,
+    NOT (${isPublic("c")}) AS private_current
+  FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
+  WHERE c.changed_at IS NULL OR c.changed_at != ?4 OR c.source_ref IS NOT ?8
+), ${resolvedState("late_order, same_instant, private_current")}, changed AS (
+  SELECT *, CASE WHEN late_order OR same_instant OR private_current THEN 1 WHEN previous_key IS state_key THEN 0
+    ELSE EXISTS (
+      SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
+    ) END AS late
+  FROM keyed i
+  WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${PAGE_GUARD}
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   member_program, member_price_minor, member_price_ends_at)
 SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
-  state_key, ?5, ?6, ?7, ?8, member_program, member_price_minor, member_price_ends_at
+  CASE WHEN late THEN json('late_price_reading') ELSE state_key END, ?5, ?6, ?7, ?8, member_program,
+  member_price_minor, member_price_ends_at
 FROM changed
 RETURNING product_id`;
+
+// A private or affiliate-feed reading, bound like SNAPSHOT_SQL up to ?14: kept as a point of its reader ?9
+// when it differs from that reader's private point in effect at ?4. Points are keyed by reader, so a public
+// snapshot of the same instant never collides with it. It never touches price_current, lows, alerts or
+// public history, and a replay or an unchanged private price writes nothing.
+const PRIVATE_POINT_SQL = `WITH ${INCOMING}, eligible AS (
+  SELECT i.*, ${PRIOR_STATE}
+  FROM incoming i LEFT JOIN price_point c
+    ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id AND c.check_key = ?9
+    AND c.observed_at = (SELECT MAX(p.observed_at) FROM price_point p
+      WHERE p.store = ?2 AND p.region = ?3 AND p.product_id = i.product_id AND p.check_key = ?9
+        AND p.observed_at <= ?4 AND NOT (${isPublic("p")}))
+    AND NOT (${isPublic("c")})
+), ${resolvedState("0 AS late")}
+INSERT INTO price_point (store, region, product_id, observed_at, status, currency, initial_minor, final_minor,
+  discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref, check_key,
+  conflict, member_program, member_price_minor, member_price_ends_at)
+SELECT ?2, ?3, product_id, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
+  state_key, ?5, ?6, ?7, ?8, ?9, 0, member_program, member_price_minor, member_price_ends_at
+FROM keyed i
+WHERE previous_key IS NOT state_key AND ${PAGE_GUARD}
+ON CONFLICT DO NOTHING
+RETURNING product_id`;
+
+// The late readings of one group, bound like SNAPSHOT_SQL: each offer against the snapshot in effect at ?4,
+// the next snapshot after it, the earliest later confirmation by another reader before that, and whether
+// another reader confirmed the product at ?4 itself.
+const LATE_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, around AS (
+  SELECT i.product_id,
+    ${publicAt("<=", "MAX")} AS prior_at, ${publicAt(">", "MIN")} AS next_at
+  FROM incoming i
+), eligible AS (
+  SELECT i.*, ${PRIOR_STATE}, a.prior_at, a.next_at, cur.changed_at AS current_at,
+    cur.state_key AS current_key, cur.changed_at > ?4 AS late_order,
+    NOT (${isPublic("cur")}) OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.region = ?3
+      AND g.product_id = i.product_id AND g.observed_at = ?4 AND NOT (${isPublic("g")})) AS private_current
+  FROM incoming i JOIN around a USING (product_id)
+  LEFT JOIN game_price_snapshot c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
+    AND c.observed_at = a.prior_at
+  LEFT JOIN price_current cur ON cur.store = ?2 AND cur.region = ?3 AND cur.product_id = i.product_id
+  WHERE cur.changed_at IS NULL OR cur.changed_at != ?4 OR cur.source_ref IS NOT ?8
+), ${resolvedState("prior_at, next_at, current_at, current_key, late_order, private_current")},
+-- Each other reader's first confirmation after ?4: from the read before its last when that read confirmed the
+-- product after ?4, else from its last read. It is complete when that read set the confirmation and the read
+-- before it predates ?4 (or never confirmed the product after ?4), so no earlier confirmation was lost.
+firsts AS (
+  SELECT later.product_id, CASE WHEN pa > ?4 THEN pa ELSE la END AS at, ${readSource("CASE WHEN pa > ?4 THEN pa ELSE la END")},
+    COALESCE(CASE WHEN pa > ?4 THEN later.previous_success_at = pa AND later.previous_read ->> 'previousSuccessAt' < ?4
+      ELSE later.last_success_at = la AND (later.previous_success_at < ?4 OR (later.previous_read IS NOT NULL
+        AND (pa IS NULL OR pa <= ?4))) END, 0) AS complete
+  FROM (SELECT i.product_id, later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
+    FROM keyed i JOIN later_checks AS later ON ${otherReader("i")}) AS later
+  WHERE la > ?4 OR pa > ?4
+)
+SELECT i.product_id, i.status, i.currency, i.initial_minor, i.final_minor, i.discount_percent, i.sale_ends_at,
+  i.state_key, i.member_program, i.member_price_minor, i.member_price_ends_at, i.previous_key, i.prior_at,
+  i.next_at, i.current_at, i.current_key, i.late_order,
+  i.private_current,
+  (SELECT state_key FROM game_price_snapshot
+    WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND observed_at = i.next_at) AS next_key,
+  (SELECT json_object('at', at, 'sourceRef', source_ref, 'route', source_route, 'fetchStep', fetch_step,
+      'apiSellable', api_sellable)
+    FROM firsts AS f WHERE f.product_id = i.product_id AND f.complete
+      AND (i.next_at IS NULL OR f.at < i.next_at) ORDER BY f.at LIMIT 1) AS confirmation,
+  (SELECT json_group_array(json_object('checkKey', check_key, 'sourceRef', source_ref, 'route', source_route,
+      'fetchStep', fetch_step, 'apiSellable', api_sellable))
+    FROM (SELECT later.check_key, ${readSource("?4")}
+      FROM later_checks AS later WHERE ${otherReader("i")}
+        AND (${confirmedAt("later.confirmed", "i")} = ?4 OR ${previousAt("i")} = ?4))) AS same_instant,
+  EXISTS (SELECT 1 FROM firsts AS f WHERE f.product_id = i.product_id AND NOT f.complete) AS reread
+FROM keyed i
+WHERE ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
+  SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
+))`;
 
 const NEW_PRICED = "excluded.status = 'priced'";
 const LOW_RESET =
   "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
+
+// What a private reading stored before this code: its current row is rebuilt from the newest public snapshot
+// (the price_current_public_dates trigger of 0052 then dates its low and first sighting from public snapshots),
+// and its snapshots move unchanged to price_point (no reader was recorded, so the check key is empty). Only a
+// public reading that meets such a row, or such a snapshot at its own instant, runs these, before its own
+// statements.
+const PRIVATE_SNAPSHOTS_SQL = `INSERT INTO price_point (store, region, product_id, observed_at, status, currency,
+  initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable,
+  source_ref, check_key, conflict, member_program, member_price_minor, member_price_ends_at)
+SELECT store, region, product_id, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+  sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref, '', 0, member_program,
+  member_price_minor, member_price_ends_at
+FROM game_price_snapshot g WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND NOT (${isPublic("g")})
+ON CONFLICT DO NOTHING`;
+const DROP_PRIVATE_SNAPSHOTS_SQL = `DELETE FROM game_price_snapshot
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND NOT (${isPublic("game_price_snapshot")})`;
+const PUBLIC_CURRENT_SQL = `UPDATE price_current SET (changed_at, status, currency, initial_minor, final_minor,
+  discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref, member_program,
+  member_price_minor, member_price_ends_at) = (SELECT observed_at, status, currency, initial_minor, final_minor,
+    discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref, member_program,
+    member_price_minor, member_price_ends_at FROM game_price_snapshot g
+    WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND ${isPublic("g")}
+    ORDER BY g.observed_at DESC LIMIT 1)
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND NOT (${isPublic("price_current")})
+  AND EXISTS (SELECT 1 FROM game_price_snapshot g
+    WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND ${isPublic("g")})`;
+// With no public price at all, the public reading is the product's first.
+const PRIVATE_CURRENT_SQL = `DELETE FROM price_current
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND NOT (${isPublic("price_current")})`;
 
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -296,11 +463,26 @@ WITH fresh(id) AS (
   }
 )
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
-  confirmed_count, last_error)
+  confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
+  source_read_at)
 VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(id, CAST(?4 AS INTEGER)) FROM fresh),
-  ${matchSignals ? "(SELECT COUNT(*) FROM fresh)" : "json_array_length(?6)"}, NULL)
+  ${matchSignals ? "(SELECT COUNT(*) FROM fresh)" : "json_array_length(?6)"}, NULL, ?9, ?10, ?11, ?12, 0, ?4)
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
+  source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
+  previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
+  previous_read = json_object('confirmed', json(price_check.confirmed), ${[
+    ["sourceRef", "source_ref"],
+    ["route", "source_route"],
+    ["fetchStep", "fetch_step"],
+    ["apiSellable", "api_sellable"],
+    ["previousSuccessAt", "previous_success_at"],
+  ]
+    .map(
+      ([field, column]) =>
+        `'${field}', CASE WHEN price_check.source_read_at = price_check.last_success_at THEN price_check.${column} END`,
+    )
+    .join(", ")}),
   ${hasRejections ? MERGE_REJECTED_CONFIRMATIONS : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
   last_error = CASE WHEN price_check.checked_at > ?4 THEN price_check.last_error ELSE NULL END
 WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4
@@ -435,7 +617,7 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
+function snapshotOffer(offer: Offer, otherCheckKeys: string[]) {
   const priced = offer.status === "priced" ? offer : null;
   return {
     productId: offer.productId,
@@ -471,6 +653,165 @@ function priceGroups(offers: readonly Offer[]): Offer[][] {
   if (group.size > 0) groups.push([...group.values()]);
   return groups;
 }
+
+interface LateRow {
+  product_id: string;
+  status: Offer["status"];
+  currency: string | null;
+  initial_minor: number | null;
+  final_minor: number | null;
+  discount_percent: number | null;
+  sale_ends_at: number | null;
+  state_key: string;
+  member_program: string | null;
+  member_price_minor: number | null;
+  member_price_ends_at: number | null;
+  previous_key: string | null;
+  prior_at: number | null;
+  next_at: number | null;
+  next_key: string | null;
+  current_at: number | null;
+  current_key: string | null;
+  late_order: number | null;
+  private_current: number | null;
+  confirmation: string | null;
+  same_instant: string;
+  reread: number;
+}
+
+/** Another reader's confirmation at the reading's instant, with the source of that read when recorded. */
+interface SameInstant {
+  checkKey: string;
+  sourceRef: string | null;
+  route: string | null;
+  fetchStep: string | null;
+  apiSellable: number | null;
+}
+
+interface Confirmation {
+  at: number;
+  sourceRef: string | null;
+  route: string | null;
+  fetchStep: string | null;
+  apiSellable: number | null;
+}
+
+/**
+ * What a late reading changes. `skip`: nothing, it matches the price in effect. `point`: it is kept
+ * at its own time without a duration. Another reader read the product at the same instant and the
+ * recorded price there differs (a conflict, kept with that reader's unchanged confirmations of the
+ * instant in `sameInstant`), or the reading cannot be ordered against a newer one: the newer reader
+ * has read too often since to know its first confirmation after the reading, or that confirmation has
+ * no recorded source. `contrary`: it is recorded at its time and the later confirmation is written
+ * back from then on. `earlier`: the next change already records it, so that change moves to this
+ * reading. `between`: it is recorded between two changes.
+ */
+type LateReading =
+  | { kind: "skip"; row: LateRow }
+  | { kind: "point"; row: LateRow; conflict: boolean; sameInstant: readonly SameInstant[] }
+  | { kind: "contrary"; row: LateRow; confirmation: Confirmation }
+  | { kind: "earlier"; row: LateRow; nextAt: number }
+  | { kind: "between"; row: LateRow };
+
+function lateReading(row: LateRow, readAt: number): LateReading {
+  if (row.previous_key === row.state_key) return { kind: "skip", row };
+  // A change recorded at the instant is already exported; only unchanged confirmations need a point.
+  const sameInstant =
+    row.prior_at === readAt ? [] : (JSON.parse(row.same_instant) as SameInstant[]);
+  if (row.prior_at === readAt || sameInstant.length > 0)
+    return { kind: "point", row, conflict: true, sameInstant };
+  const unordered = { kind: "point", row, conflict: false, sameInstant: [] } as const;
+  if (row.reread) return unordered;
+  const confirmation =
+    row.confirmation === null ? null : (JSON.parse(row.confirmation) as Confirmation);
+  if (confirmation !== null) {
+    const recorded = row.prior_at !== null && confirmation.sourceRef !== null;
+    return recorded ? { kind: "contrary", row, confirmation } : unordered;
+  }
+  if (row.next_at === null) return unordered;
+  return row.next_key === row.state_key
+    ? { kind: "earlier", row, nextAt: row.next_at }
+    : { kind: "between", row };
+}
+
+const LATE_GUARD_SQL = `SELECT json('late_price_race') WHERE NOT EXISTS (
+  SELECT 1 FROM (SELECT ?4 AS at, ?5 AS state_key) AS expected
+  LEFT JOIN price_current c ON c.store = ?1 AND c.region = ?2 AND c.product_id = ?3 AND ${isPublic("c")}
+  WHERE c.changed_at IS expected.at AND c.state_key IS expected.state_key
+) OR (SELECT MAX(observed_at) FROM game_price_snapshot g
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at <= ?6 AND ${isPublic("g")}) IS NOT ?7
+OR (SELECT MIN(observed_at) FROM game_price_snapshot g
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at > ?6 AND ${isPublic("g")}) IS NOT ?8`;
+
+const SNAPSHOT_ROW_SQL = `INSERT INTO game_price_snapshot (store, region, product_id, observed_at, status,
+  currency, initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step,
+  api_sellable, source_ref, member_program, member_price_minor, member_price_ends_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`;
+
+const CONFIRMED_ROW_SQL = `INSERT INTO game_price_snapshot (store, region, product_id, observed_at, status,
+  currency, initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step,
+  api_sellable, source_ref, member_program, member_price_minor, member_price_ends_at)
+SELECT store, region, product_id, ?5, status, currency, initial_minor, final_minor, discount_percent,
+  sale_ends_at, state_key, ?6, ?7, ?8, ?9, member_program, member_price_minor, member_price_ends_at
+FROM game_price_snapshot WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND observed_at = ?4`;
+
+const POINT_SQL = `INSERT INTO price_point (store, region, product_id, observed_at, status, currency,
+  initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable,
+  source_ref, check_key, conflict)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+ON CONFLICT DO NOTHING`;
+
+// Reader ?5's unchanged confirmation at ?4 of the price in effect then (snapshot ?10), with the source of
+// that read when recorded. Without a recorded sellability it is kept only for a price already public. A
+// reader whose reading of the instant is itself a point confirmed that reading, not this price.
+const SAME_INSTANT_SQL = `INSERT INTO price_point (store, region, product_id, observed_at, status, currency,
+  initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable,
+  source_ref, check_key, conflict)
+SELECT store, region, product_id, ?4, status, currency, initial_minor, final_minor, discount_percent,
+  sale_ends_at, state_key, ?6, ?7, ?8, ?9, ?5, 1
+FROM game_price_snapshot c
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND observed_at = ?10
+  AND (?8 IS NOT NULL OR (c.api_sellable = 1 AND c.source_route != 'affiliate_feed'))
+  AND NOT EXISTS (SELECT 1 FROM price_point p WHERE p.store = ?1 AND p.region = ?2 AND p.product_id = ?3
+    AND p.observed_at = ?4 AND p.check_key = ?5)
+ON CONFLICT DO NOTHING`;
+
+const FIRST_SEEN_SQL = `UPDATE price_current SET first_seen_at = ?4
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND first_seen_at > ?4`;
+
+// The low CURRENT_SQL keeps for public snapshots written in time order, read from those snapshots: the lowest
+// price since the newest public price's currency last changed, from the latest snapshot of that price whose
+// previous public snapshot had another price. A reading recorded behind newer ones can sit on either side of a
+// currency change, so it dates the low again from the whole history (0052's trigger uses the same rule).
+const offer = (alias: string) =>
+  `${alias}.store = ?1 AND ${alias}.region = ?2 AND ${alias}.product_id = ?3 AND ${isPublic(alias)}`;
+const PUBLIC_LOW = `(SELECT s.currency, s.final_minor, (
+    SELECT MAX(g.observed_at) FROM game_price_snapshot g
+    WHERE ${offer("g")} AND g.status = 'priced' AND g.currency = s.currency AND g.final_minor = s.final_minor
+      AND g.observed_at > s.after
+      AND (SELECT p.status = 'priced' AND p.currency = g.currency AND p.final_minor = g.final_minor
+        FROM game_price_snapshot p WHERE ${offer("p")} AND p.observed_at < g.observed_at
+        ORDER BY p.observed_at DESC LIMIT 1) IS NOT 1)
+  FROM (SELECT n.currency, n.after, (SELECT MIN(g.final_minor) FROM game_price_snapshot g
+      WHERE ${offer("g")} AND g.status = 'priced' AND g.currency = n.currency AND g.observed_at > n.after) AS final_minor
+    FROM (SELECT g.currency, COALESCE((SELECT MAX(h.observed_at) FROM game_price_snapshot h
+        WHERE ${offer("h")} AND h.status = 'priced' AND h.currency != g.currency), -1) AS after
+      FROM game_price_snapshot g WHERE ${offer("g")} AND g.status = 'priced'
+      ORDER BY g.observed_at DESC LIMIT 1) AS n) AS s)`;
+const PUBLIC_LOW_SQL = `UPDATE price_current SET (low_currency, low_minor, low_since) = ${PUBLIC_LOW}
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND (low_currency, low_minor, low_since) IS NOT ${PUBLIC_LOW}`;
+
+// Moves the current price's start from ?9 to ?4, in the same write as the low it dates, after the snapshots
+// moved: PUBLIC_LOW_SQL then finds nothing to change.
+const CURRENT_START_SQL = `UPDATE price_current SET changed_at = ?4, source_ref = ?5, source_route = ?6,
+  fetch_step = ?7, api_sellable = ?8, first_seen_at = MIN(first_seen_at, ?4),
+  (low_currency, low_minor, low_since) = ${PUBLIC_LOW}
+WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND changed_at = ?9`;
+
+const DELETE_AT = (table: string) =>
+  `DELETE FROM ${table} WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND observed_at = ?4`;
+
+const LATE_ATTEMPTS = 4;
 
 export interface ApplyInput {
   region: string;
@@ -534,7 +875,6 @@ export async function applyOffers(
   const { offers } = input;
   const before = input.before ?? [];
   const after = input.after ?? [];
-  const statements: D1PreparedStatement[] = [...before];
   const groups = priceGroups(offers);
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
   const ensureSource = async () => {
@@ -550,107 +890,298 @@ export async function applyOffers(
       });
     }
   };
-  if (groups.length > 0) {
-    await ensureSource();
-    const snapshot = db.prepare(SNAPSHOT_SQL);
-    const upsert = db.prepare(CURRENT_SQL);
-    // A batch can still echo the HOT discount after its published end without reporting a new end.
-    const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
-    for (const group of groups) {
-      const incoming = group.map((offer) =>
-        snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)),
-      );
-      const otherCheckKeys = [...new Set(incoming.flatMap((offer) => offer.otherCheckKeys ?? []))];
-      statements.push(
-        snapshot.bind(
-          JSON.stringify(incoming),
-          adapter.store,
-          input.region,
-          input.fetchedAt,
-          adapter.route,
-          adapter.priceFetchStep ?? adapter.fetchStep,
-          adapter.apiSellable ? 1 : 0,
-          sourceRef,
-          input.checkKey,
-          input.pageReadAt ?? null,
-          JSON.stringify(otherCheckKeys),
-          input.pageProductUuid ?? null,
-          keepExpiredSaleEnd ? 1 : 0,
-        ),
-        upsert.bind(
-          JSON.stringify(group.map((offer) => offer.productId)),
-          adapter.store,
-          input.region,
-          input.fetchedAt,
-          sourceRef,
-        ),
-      );
-    }
-  }
+  if (groups.length > 0) await ensureSource();
+  const reader = [
+    adapter.route,
+    adapter.priceFetchStep ?? adapter.fetchStep,
+    adapter.apiSellable ? 1 : 0,
+  ] as const;
+  // A batch can still echo the HOT discount after its published end without reporting a new end.
+  const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
+  // Without named keys, every other listing read of the store and region can confirm a product.
+  const scanListingKeys =
+    input.crossCheckKeys === undefined &&
+    (adapter.mode !== "batch" || adapter.hotListingPlan !== undefined);
+  const otherCheckKeys = (productId: string) =>
+    input.crossCheckKeys?.(productId) ??
+    (adapter.mode === "batch"
+      ? productCheckKeys(adapter, productId).filter((key) => key !== input.checkKey)
+      : []);
+  const groupBindings = groups.map((group) => {
+    const incoming = group.map((offer) => snapshotOffer(offer, otherCheckKeys(offer.productId)));
+    return (late: readonly string[]) => [
+      JSON.stringify(incoming),
+      adapter.store,
+      input.region,
+      input.fetchedAt,
+      ...reader,
+      sourceRef,
+      input.checkKey,
+      input.pageReadAt ?? null,
+      JSON.stringify([...new Set(incoming.flatMap((offer) => offer.otherCheckKeys))]),
+      input.pageProductUuid ?? null,
+      keepExpiredSaleEnd ? 1 : 0,
+      late.length === 0 ? null : JSON.stringify(late),
+      scanListingKeys ? 1 : 0,
+    ];
+  });
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
   const hasRejections = input.unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
-  const rejectedBindings =
-    hasRejections || matchSignals ? [JSON.stringify(input.unconfirmedIds)] : [];
-  if (recordCheck)
-    statements.push(
-      db
-        .prepare(checkSuccessSql(hasRejections, matchSignals))
-        .bind(
-          adapter.store,
-          input.region,
-          input.checkKey,
-          input.fetchedAt,
-          input.bodyHash,
-          JSON.stringify(confirmedIds),
-          ...rejectedBindings,
-          ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
-        ),
-    );
-  const checkIndex = recordCheck ? statements.length - 1 : -1;
-  statements.push(...after);
-  const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
-  if (alertIndex !== -1)
-    statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
-  if (statements.length === 0)
-    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
-  if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
-  let results: D1Result<{ product_id: string; confirmed: string }>[];
-  try {
-    results = await db.batch(statements);
-  } catch (error) {
-    if (
-      gated &&
-      !(await db
-        .prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL")
-        .bind(adapter.store)
-        .first())
-    ) {
-      throw new CanaryGateClosed(adapter.store);
+  const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
+
+  function lateStatements(reading: LateReading): D1PreparedStatement[] {
+    const { row } = reading;
+    const key = [adapter.store, input.region, row.product_id] as const;
+    const guard = db
+      .prepare(LATE_GUARD_SQL)
+      .bind(...key, row.current_at, row.current_key, input.fetchedAt, row.prior_at, row.next_at);
+    if (reading.kind === "skip") return [guard];
+    const observed = [
+      ...key,
+      input.fetchedAt,
+      row.status,
+      row.currency,
+      row.initial_minor,
+      row.final_minor,
+      row.discount_percent,
+      row.sale_ends_at,
+      row.state_key,
+      ...reader,
+      sourceRef,
+    ] as const;
+    if (reading.kind === "point")
+      return [
+        guard,
+        db.prepare(POINT_SQL).bind(...observed, input.checkKey, reading.conflict ? 1 : 0),
+        ...reading.sameInstant.map((other) =>
+          db
+            .prepare(SAME_INSTANT_SQL)
+            .bind(
+              ...key,
+              input.fetchedAt,
+              other.checkKey,
+              other.route,
+              other.fetchStep,
+              other.apiSellable,
+              other.sourceRef,
+              row.prior_at,
+            ),
+        ),
+      ];
+    const recorded = db
+      .prepare(SNAPSHOT_ROW_SQL)
+      .bind(...observed, row.member_program, row.member_price_minor, row.member_price_ends_at);
+    const firstSeen =
+      row.prior_at === null ? [db.prepare(FIRST_SEEN_SQL).bind(...key, input.fetchedAt)] : [];
+    const low = db.prepare(PUBLIC_LOW_SQL).bind(...key);
+    if (reading.kind === "earlier") {
+      const moved = (table: string) => db.prepare(DELETE_AT(table)).bind(...key, reading.nextAt);
+      return [
+        guard,
+        moved("price_history_minimum"),
+        moved("price_history_candidate"),
+        moved("game_price_snapshot"),
+        recorded,
+        db
+          .prepare(CURRENT_START_SQL)
+          .bind(...key, input.fetchedAt, sourceRef, ...reader, reading.nextAt),
+        low,
+        ...firstSeen,
+      ];
     }
-    throw error;
+    if (reading.kind === "between") return [guard, recorded, low, ...firstSeen];
+    const { confirmation } = reading;
+    const confirmedSource = [
+      confirmation.sourceRef,
+      confirmation.route,
+      confirmation.fetchStep,
+      confirmation.apiSellable,
+    ] as const;
+    return [
+      guard,
+      recorded,
+      db
+        .prepare(CONFIRMED_ROW_SQL)
+        .bind(
+          ...key,
+          row.prior_at,
+          confirmation.at,
+          confirmation.route,
+          confirmation.fetchStep,
+          confirmation.apiSellable,
+          confirmation.sourceRef,
+        ),
+      ...(row.next_at === null
+        ? [
+            db
+              .prepare(CURRENT_START_SQL)
+              .bind(...key, confirmation.at, ...confirmedSource, row.current_at),
+          ]
+        : []),
+      low,
+    ];
   }
-  const check = checkIndex === -1 ? undefined : results[checkIndex + (gated ? 1 : 0)];
+
+  function build(late: ReadonlyMap<string, LateReading>) {
+    const statements: D1PreparedStatement[] = [...before];
+    const groupIndex: { late: [number, number]; snapshot: number; current: number }[] = [];
+    if (groups.length > 0 && !publicReader) {
+      const snapshot = db.prepare(PRIVATE_POINT_SQL);
+      for (const bindings of groupBindings) {
+        const index = statements.length;
+        statements.push(snapshot.bind(...bindings([]).slice(0, 14)));
+        groupIndex.push({ late: [index, index], snapshot: index, current: -1 });
+      }
+    } else if (groups.length > 0) {
+      const snapshot = db.prepare(SNAPSHOT_SQL);
+      const upsert = db.prepare(CURRENT_SQL);
+      for (const [index, group] of groups.entries()) {
+        const handled = group
+          .map((offer) => late.get(offer.productId))
+          .filter((reading) => reading !== undefined);
+        const lateStart = statements.length;
+        for (const reading of handled) statements.push(...lateStatements(reading));
+        const lateEnd = statements.length;
+        statements.push(
+          snapshot.bind(...groupBindings[index](handled.map((reading) => reading.row.product_id))),
+          upsert.bind(
+            JSON.stringify(group.map((offer) => offer.productId)),
+            adapter.store,
+            input.region,
+            input.fetchedAt,
+            sourceRef,
+          ),
+        );
+        groupIndex.push({ late: [lateStart, lateEnd], snapshot: lateEnd, current: lateEnd + 1 });
+      }
+    }
+    if (recordCheck)
+      statements.push(
+        db
+          .prepare(checkSuccessSql(hasRejections, matchSignals))
+          .bind(
+            adapter.store,
+            input.region,
+            input.checkKey,
+            input.fetchedAt,
+            input.bodyHash,
+            JSON.stringify(confirmedIds),
+            JSON.stringify(input.unconfirmedIds),
+            matchSignals ? JSON.stringify(input.confirmedSignalKeys) : null,
+            groups.length > 0 ? sourceRef : null,
+            ...reader,
+          ),
+      );
+    const checkIndex = recordCheck ? statements.length - 1 : -1;
+    statements.push(...after);
+    const alertIndex = groups.length > 0 && publicReader ? statements.length : -1;
+    if (alertIndex !== -1)
+      statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
+    if (statements.length > 0) statements.push(...captureStatements(db, adapter, input));
+    const offset = gated ? 1 : 0;
+    if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
+    const shift = (index: number) => (index === -1 ? -1 : index + offset);
+    return {
+      statements,
+      checkIndex: shift(checkIndex),
+      alertIndex: shift(alertIndex),
+      groupIndex: groupIndex.map(({ late: [start, end], snapshot, current }) => ({
+        late: [start + offset, end + offset] as const,
+        snapshot: snapshot + offset,
+        current: current === -1 ? -1 : current + offset,
+      })),
+    };
+  }
+
+  async function classify() {
+    const late = new Map<string, LateReading>();
+    const privateCurrent: string[] = [];
+    const statement = db.prepare(LATE_SQL);
+    const results = await db.batch<LateRow>(
+      groupBindings.map((bindings) => statement.bind(...bindings([]))),
+    );
+    for (const { results: rows } of results)
+      for (const row of rows)
+        if (row.private_current) privateCurrent.push(row.product_id);
+        else late.set(row.product_id, lateReading(row, input.fetchedAt));
+    return { late, privateCurrent };
+  }
+
+  let late = new Map<string, LateReading>();
+  let built = build(late);
+  if (built.statements.length === 0)
+    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+  let results: D1Result<{ product_id: string; confirmed: string }>[];
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      results = await db.batch(built.statements);
+      break;
+    } catch (error) {
+      if (
+        gated &&
+        !(await db
+          .prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL")
+          .bind(adapter.store)
+          .first())
+      ) {
+        throw new CanaryGateClosed(adapter.store);
+      }
+      if (attempt === LATE_ATTEMPTS || groups.length === 0 || !publicReader) throw error;
+      const found = await classify();
+      if (found.privateCurrent.length > 0) {
+        // What a private reader stored before 0052: made private first, then the reading is retried.
+        await db.batch(
+          found.privateCurrent.flatMap((productId) =>
+            [
+              PUBLIC_CURRENT_SQL,
+              PRIVATE_CURRENT_SQL,
+              PRIVATE_SNAPSHOTS_SQL,
+              DROP_PRIVATE_SNAPSHOTS_SQL,
+            ].map((sql) => db.prepare(sql).bind(adapter.store, input.region, productId)),
+          ),
+        );
+        continue;
+      }
+      if (found.late.size === 0 && late.size === 0) throw error;
+      late = found.late;
+      built = build(late);
+    }
+  }
+  const check = built.checkIndex === -1 ? undefined : results[built.checkIndex];
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
     checkRowsWritten: check?.meta.rows_written ?? 0,
     changedProductIds: [],
   };
-  const priceStart = before.length + (gated ? 1 : 0);
-  for (let index = 0; index < groups.length; index += 1) {
-    const snapshot = results[priceStart + index * 2];
-    const current = results[priceStart + index * 2 + 1];
-    result.priceRowsWritten += (snapshot.meta.rows_written ?? 0) + (current.meta.rows_written ?? 0);
-    const changed = new Set(snapshot.results.map((row) => row.product_id));
-    result.changes += changed.size;
+  for (const [
+    index,
+    {
+      late: [start, end],
+      snapshot,
+      current,
+    },
+  ] of built.groupIndex.entries()) {
+    for (const statement of results.slice(start, end))
+      result.priceRowsWritten += statement.meta.rows_written ?? 0;
+    result.priceRowsWritten +=
+      (results[snapshot].meta.rows_written ?? 0) +
+      (current === -1 ? 0 : (results[current].meta.rows_written ?? 0));
+    const changed = new Set(results[snapshot].results.map((row) => row.product_id));
     for (const offer of groups[index]) {
-      if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
+      const reading = late.get(offer.productId);
+      const transitions =
+        reading === undefined
+          ? Number(changed.has(offer.productId))
+          : { skip: 0, point: 0, earlier: 0, between: 1, contrary: 2 }[reading.kind];
+      result.changes += transitions;
+      if (transitions > 0) result.changedProductIds.push(offer.productId);
     }
   }
-  if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0)
+  if (built.alertIndex !== -1 && results[built.alertIndex].results.length > 0)
     await notifyPriceDrop(env);
   const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
   const archivedIds =

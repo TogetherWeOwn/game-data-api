@@ -31,7 +31,7 @@ export async function notifyPriceDrop(env: WorkerEnv): Promise<void> {
 
 export async function schedulePriceAlerts(env: WorkerEnv, now: number): Promise<void> {
   const [work] = await env.DB.batch([
-    env.DB.prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM price_alert_drops)
+    env.DB.prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM price_alert_drops WHERE held = 0)
       OR EXISTS (SELECT 1 FROM price_alert_deliveries WHERE state = 'pending' AND dispatch_at <= ?)`).bind(
       now,
     ),

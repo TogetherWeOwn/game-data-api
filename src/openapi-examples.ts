@@ -974,10 +974,36 @@ const examples: Record<string, Example> = {
           provenance,
         },
       ],
+      points: [],
       next: Date.parse(at),
     },
     additionalResponses: {
-      noChangesInWindow: { ...product, region, changes: [], next: null },
+      noChangesInWindow: { ...product, region, changes: [], points: [], next: null },
+      readingWithoutDuration: {
+        ...product,
+        region,
+        changes: [
+          {
+            observedAt: at,
+            ...priceAge,
+            status: current.status,
+            price,
+            saleEndsAt: null,
+            provenance,
+          },
+        ],
+        points: [
+          {
+            observedAt: at,
+            status: current.status,
+            price,
+            saleEndsAt: null,
+            conflict: true,
+            provenance,
+          },
+        ],
+        next: null,
+      },
       unavailable: {
         ...product,
         region,
@@ -991,6 +1017,7 @@ const examples: Record<string, Example> = {
             provenance,
           },
         ],
+        points: [],
         next: null,
       },
     },
