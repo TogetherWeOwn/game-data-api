@@ -256,6 +256,49 @@ describe("gamebillet product page", () => {
     }
   });
 
+  it.each(["summary", "legacy"])(
+    "uses the visible working cart link on the %s layout",
+    (layout) => {
+      const control = (attrs: string, price: string) => {
+        const link = `<a id="add-to-cart-button-123" ${attrs}>Add to cart</a>`;
+        return (
+          link +
+          (layout === "summary"
+            ? `<div class="product-price-summary"><span class="current-price">${price}</span></div>`
+            : `<span>${price}</span>`)
+        );
+      };
+      const activation =
+        layout === "summary"
+          ? `<div class="product-activation__status"><span class="product-activation__indicator">✓</span>
+         <span>Activates in United States</span></div>`
+          : '<span class="activate-product">ACTIVATES IN US</span>';
+      const parse = (controls: string) =>
+        parseGamebilletProduct(
+          `<title>Example</title><div class="buy-block">${controls}${activation}</div>`,
+          us,
+          gamebilletDetailEntry("example", us),
+        ).offers;
+      const add =
+        "AjaxCart.addproducttocart_details('/addproducttocart/details/123/1', '#product-details-form');";
+      const active = control(`onclick="${add}return false;"`, "$37.99");
+      for (const decoy of [
+        control('style="display: none"', "$12.34"),
+        control("style='visibility: hidden !important'", "$12.34"),
+        `<div style="color: red; DISPLAY: NONE !important;">${control("", "$12.34")}</div>`,
+        control(`onclick="return false; ${add}"`, "$12.34"),
+        control('onclick="return false;"', "$12.34"),
+        control("disabled", "$12.34"),
+        `<template>${control("", "$12.34")}</template>`,
+      ]) {
+        expect(parse(decoy), decoy).toEqual([]);
+        expect(parse(decoy + active), decoy).toMatchObject([
+          { status: "priced", finalMinor: 3799 },
+        ]);
+      }
+    },
+  );
+
   it("rejects a disabled product even when its label still says Add to cart", () => {
     const disabled = soldOut.replace("Sold Out", "Add to cart");
     expect(parseGamebilletProduct(disabled, us, hack).offers).toEqual([]);
