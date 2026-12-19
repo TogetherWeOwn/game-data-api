@@ -153,12 +153,31 @@ const TITLE = /<title>([^<]*)<\/title>/;
 const ACTIVATES = /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/i;
 const ACTIVATION_STATUS =
   /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/i;
-const ADD_BUTTON = /id="add-to-cart-button-[0-9]+"[^>]*>\s*Add to cart\s*<\/a>/i;
 const BUY_BUTTON =
-  /id="add-to-cart-button-[0-9]+"[^>]*>([^<]*?)(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>)?\s*<\/a>\s*<span>\s*([^<]*?)\s*<\/span>/;
+  /<a(\s[^<>]*)>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
 const SALE_END =
   /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
+
+function enabledPurchaseLink(attributes: string): boolean {
+  // Consume whole attributes so an id inside a title or a data-id cannot identify the link.
+  const attribute = /\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/y;
+  let hasId = false;
+  while (attribute.lastIndex < attributes.length) {
+    const match = attribute.exec(attributes);
+    if (!match) return false;
+    const name = match[1].toLowerCase();
+    const value = decodeXmlText(match[2] ?? match[3] ?? match[4] ?? "");
+    if (name === "id") {
+      if (hasId || !/^add-to-cart-button-[0-9]+$/.test(value)) return false;
+      hasId = true;
+    }
+    if (name === "disabled") return false;
+    if (name === "aria-disabled" && value.trim().toLowerCase() === "true") return false;
+    if (name === "class" && /(?:^|\s)disabled(?:\s|$)/i.test(value)) return false;
+  }
+  return hasId;
+}
 
 function divEnd(html: string, start: number): number | null {
   const tags = /<div\b|<\/div>/g;
@@ -211,10 +230,12 @@ export function parseGamebilletProduct(
     (summary ? activates[1].trim() !== "United States" : !/\bUS\b/.test(activates[1]))
   )
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  const button = summary ? null : BUY_BUTTON.exec(block);
   if (/Sold\s*Out|Out of stock/i.test(block))
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  const amount = summary ? (ADD_BUTTON.test(block) ? summary[1] : undefined) : button?.[3];
+  const button = BUY_BUTTON.exec(block);
+  if (!button || !enabledPurchaseLink(button[1].trimEnd()))
+    return fail("no enabled add-to-cart link");
+  const amount = summary?.[1] ?? button[3];
   if (amount === undefined) return fail("no add-to-cart price");
   if (activates === null) return fail("no activation region");
   const now = gamebilletAmount(amount, region.currency);
@@ -222,7 +243,7 @@ export function parseGamebilletProduct(
   const was = summary ? summary[2] : WAS.exec(block)?.[1];
   const regular = was === undefined ? now : gamebilletAmount(was, region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was)}`);
-  if (Number(button?.[2]) > 0 && was === undefined) return fail("discount without a regular price");
+  if (Number(button[2]) > 0 && was === undefined) return fail("discount without a regular price");
   const script =
     /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
       html.slice(blockEnd),
