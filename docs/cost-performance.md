@@ -900,6 +900,19 @@ zero. Migration 0048 adds a per-day `not_modified_reads` counter to `price_refre
 so it adds no D1 rows written. The share and the bytes avoided (cached body size per avoided read) are
 reported from it. Days before the deploy have no counter and stay unknown.
 
+A failed counter write loses calls and 304s together, so the readout reports totals, a share, bytes
+avoided or `zero_304` only when no loss is known. A store whose day has an `uncountedChanges` gap, or
+whose confirmations show more than its counters, is `counters_incomplete`. A store whose day is not
+archived yet is `counters_not_archived`, because the archive is what finds a gap. Both show only lower
+bounds, in `atLeast`. `worstThree` ranks complete counters, and `notRanked` lists the stores that might
+belong there. Without any counters it ranks first reads, and only for stores that cannot answer a
+conditional GET.
+
+Save the status file after the day is archived, since an older file cannot show the gap. Three losses
+stay invisible: a lost write with no price change (unless the confirmations reveal it), a day archived
+before migration 0056, and a status file without `uncountedChanges`. `counters` says which check each
+store had.
+
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 
 | Store      | Confirmed units | Validators in R2                      | What the store sends                                                           | 304 possible                                                             |
@@ -917,8 +930,8 @@ blocked by a `Vary` or `Cache-Control` rule we can honour. Xbox and GOG send no 
 answers every conditional request with a 200. The 24 hour forced full read is not the cause for
 any of them, so no store change is made. PlanetPlay is the largest byte loss (about 590 KB per page,
 173 pages every 3 h) and cannot be fixed on our side. The Xbox `ms-documentversions` header is a
-possible change signal for a later design. Re-run the readout with a status file once the counter
-has a full UTC day.
+possible change signal for a later design. Re-run the readout with a status file once a full UTC day
+with the counter is archived.
 
 ## Workers Logs and Traces volume (OBS-LOGS-TRACES-LIVE-VOLUME, 2026-12-05)
 

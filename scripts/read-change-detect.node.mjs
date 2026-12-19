@@ -6,6 +6,7 @@ import {
   storeRow,
   summarizeConfirmations,
   summarizeValidators,
+  unrankedStores,
   worstStores,
 } from "./read-change-detect.mjs";
 
@@ -33,7 +34,11 @@ test("a confirmation without notModifiedReads is unknown, not zero", () => {
     confirmation({ notModifiedReads: 2 }),
   ]);
   assert.deepEqual(
-    { known: summary.known, unknown: summary.unknown, notModified: summary.notModified },
+    {
+      known: summary.known,
+      unknown: summary.unknown,
+      notModified: summary.notModified,
+    },
     { known: 2, unknown: 1, notModified: 2 },
   );
   const old = storeRow(
@@ -75,7 +80,14 @@ test("only the status counters measure the 304 share and bytes avoided", () => {
       label: row.label,
       source: row.readsSource,
     },
-    { reads: 40, share: 0.25, full: 30, bytes: 2000, label: "measured", source: "status" },
+    {
+      reads: 40,
+      share: 0.25,
+      full: 30,
+      bytes: 2000,
+      label: "measured",
+      source: "status",
+    },
   );
   for (const statusRow of [
     { storeCalls: 40 },
@@ -159,6 +171,150 @@ test("ranks the stores with the most full-body reads and no 304, ignoring thin s
   );
 });
 
+const etag = () => summarizeValidators([validatorObject(1000, { etag: 'W/"x"' })], now);
+const firstReads = (total, notModifiedReads = 0) =>
+  summarizeConfirmations(
+    Array.from({ length: total }, (_, index) =>
+      confirmation({ notModifiedReads: index === 0 ? notModifiedReads : 0 }),
+    ),
+  );
+const counted = (store, statusRow, { confirmations = firstReads(0), archived } = {}) =>
+  storeRow("d", store, confirmations, etag(), statusRow, 20, archived);
+
+test("lost or unchecked counters give lower bounds, never totals, shares, savings or a zero-304 claim", () => {
+  const status = (storeCalls, notModifiedReads, uncountedChanges) => ({
+    storeCalls,
+    notModifiedReads,
+    uncountedChanges,
+  });
+  for (const [name, statusRow, options, label, atLeast, meetsMinReads] of [
+    ["every counter lost", status(0, 0, 8), {}, "incomplete", [0, 0], null],
+    ["some lost, no 304 seen", status(40, 0, 8), {}, "incomplete", [40, 0], true],
+    ["some lost, 304s seen", status(40, 5, 8), {}, "incomplete", [40, 5], true],
+    ["counters still arriving", status(60, 4, 5), {}, "incomplete", [60, 4], true],
+    ["unreadable gap", status(40, 0, "8"), {}, "incomplete", [40, 0], true],
+    [
+      "more first reads than calls",
+      status(5, 0, null),
+      { confirmations: firstReads(30) },
+      "incomplete",
+      [30, 0],
+      true,
+    ],
+    [
+      "more first-read 304s than counted",
+      status(40, 0, 0),
+      { confirmations: firstReads(9, 2) },
+      "incomplete",
+      [40, 2],
+      true,
+    ],
+    ["day not archived", status(40, 0, null), { archived: false }, "not_archived", [40, 0], true],
+  ]) {
+    const row = counted("epic", statusRow, options);
+    assert.deepEqual(
+      [row.label, row.atLeast, row.meetsMinReads],
+      [`counters_${label}`, { reads: atLeast[0], notModifiedReads: atLeast[1] }, meetsMinReads],
+      name,
+    );
+    for (const field of [
+      "reads",
+      "notModifiedReads",
+      "notModifiedShare",
+      "fullBodyReads",
+      "estimatedBytesAvoided",
+    ])
+      assert.equal(row[field], null, `${name}: ${field}`);
+    assert.deepEqual(worstStores([row]), [], name);
+  }
+});
+
+test("counters with no known loss keep their totals and say what checked them", () => {
+  for (const [gap, counters] of [
+    [{ uncountedChanges: 0 }, "reconciled"],
+    [{ uncountedChanges: null }, "no_gap_recorded"],
+    [{}, "gap_not_reported"],
+  ]) {
+    const hits = counted("gmg", {
+      storeCalls: 60,
+      notModifiedReads: 15,
+      ...gap,
+    });
+    assert.deepEqual(
+      [hits.label, hits.counters, hits.reads, hits.notModifiedShare, hits.estimatedBytesAvoided],
+      ["measured", counters, 60, 0.25, 15_000],
+    );
+    const none = counted("steam", {
+      storeCalls: 60,
+      notModifiedReads: 0,
+      ...gap,
+    });
+    assert.deepEqual([none.label, none.fullBodyReads, none.atLeast], ["zero_304", 60, null]);
+  }
+});
+
+test("a mixed report ranks only complete counters and lists the stores it cannot place", () => {
+  const rows = [
+    counted("steam", {
+      storeCalls: 30,
+      notModifiedReads: 0,
+      uncountedChanges: null,
+    }),
+    counted("fanatical", {
+      storeCalls: 80,
+      notModifiedReads: 0,
+      uncountedChanges: 0,
+    }),
+    counted(
+      "planetplay",
+      { storeCalls: 400, notModifiedReads: 0, uncountedChanges: 8 },
+      { confirmations: firstReads(50) },
+    ),
+    counted("humble", {
+      storeCalls: 400,
+      notModifiedReads: 5,
+      uncountedChanges: 8,
+    }),
+    counted("ea", null, { confirmations: firstReads(70) }),
+  ];
+  assert.deepEqual(
+    worstStores(rows).map(({ store, rankBasis, fullBodyReads }) => [
+      store,
+      rankBasis,
+      fullBodyReads,
+    ]),
+    [
+      ["fanatical", "status", 80],
+      ["steam", "status", 30],
+    ],
+  );
+  assert.deepEqual(
+    unrankedStores(rows).map(({ store }) => store),
+    ["planetplay", "ea"],
+  );
+});
+
+test("without counters, first reads rank only stores that cannot answer a conditional GET", () => {
+  const none = summarizeValidators([], now);
+  const rows = [
+    storeRow("d", "ea", firstReads(70), none, null, 20),
+    storeRow("d", "xbox", firstReads(90), none, null, 20),
+    counted("steam", null, { confirmations: firstReads(80) }),
+    counted("gmg", null, { confirmations: firstReads(85, 1) }),
+  ];
+  assert.deepEqual(
+    worstStores(rows).map((row) => [row.store, row.rankBasis, row.firstReads, row.fullBodyReads]),
+    [
+      ["xbox", "first_read_sample", 90, undefined],
+      ["ea", "first_read_sample", 70, undefined],
+    ],
+  );
+  assert.deepEqual(
+    unrankedStores(rows).map(({ store }) => store),
+    ["steam"],
+  );
+});
+
 test("reads the day's confirmations and validators from R2 with paging, without writing", async () => {
   const keys = [
     "history/steam/2026/12/05/confirmations/us/a.json",
@@ -169,6 +325,7 @@ test("reads the day's confirmations and validators from R2 with paging, without 
     [keys[1], confirmation()],
   ]);
   const seen = [];
+  let archived = false;
   const request = async (url, options) => {
     assert.equal(options.redirect, "error");
     assert.equal(options.method, undefined);
@@ -196,6 +353,11 @@ test("reads the day's confirmations and validators from R2 with paging, without 
               result_info: { is_truncated: false },
             });
       }
+      if (prefix === "history/steam/2026/12/05/_complete.json")
+        return Response.json({
+          success: true,
+          result: archived ? [{ key: prefix }] : [],
+        });
       assert.equal(prefix, "raw/validators/v1/steam/");
       return Response.json({
         success: true,
@@ -229,6 +391,26 @@ test("reads the day's confirmations and validators from R2 with paging, without 
     { confirmations: 2, known: 1, unknown: 1 },
   );
   assert.equal(steam.validators.withLastModified, 1);
+  const withStatus = () =>
+    readChangeDetect(
+      ["production", "2026-12-05", "--status", "status.json"],
+      env,
+      request,
+      async () =>
+        JSON.stringify({
+          days: [
+            {
+              day: "2026-12-05",
+              store: "steam",
+              storeCalls: 40,
+              notModifiedReads: 4,
+            },
+          ],
+        }),
+    );
+  assert.equal((await withStatus()).stores[0].label, "counters_not_archived");
+  archived = true;
+  assert.equal((await withStatus()).stores[0].label, "measured");
   assert.ok(seen.every((url) => url.startsWith(base)));
 });
 
