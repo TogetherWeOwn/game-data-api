@@ -192,6 +192,41 @@ describe("gamebillet listing", () => {
 });
 
 describe("gamebillet product page", () => {
+  it.each(["summary", "legacy"])("requires an enabled purchase link on the %s layout", (layout) => {
+    const id = 'id="add-to-cart-button-123"';
+    const prices =
+      layout === "summary"
+        ? `<div class="product-price-summary"><span class="current-price">$37.99</span></div>
+        <div class="product-activation__status"><span class="product-activation__indicator">✓</span>
+        <span>Activates in United States</span></div>`
+        : '<span>$37.99</span><span class="activate-product">ACTIVATES IN US</span>';
+    const offers = (attributes: string) =>
+      parseGamebilletProduct(
+        `<title>Example</title><div class="buy-block"><a ${attributes}>Add to cart</a>${prices}</div>`,
+        us,
+        gamebilletDetailEntry("example", us),
+      ).offers;
+    expect(offers(`aria-disabled="false" ${id} class="btn" data-disabled="true"`)).toMatchObject([
+      { status: "priced", finalMinor: 3799 },
+    ]);
+    for (const attr of [
+      "disabled",
+      'disabled=""',
+      'aria-disabled="true"',
+      "class='btn disabled'",
+    ]) {
+      expect(offers(`${attr} ${id}`), attr).toEqual([]);
+      expect(offers(`${id} ${attr}`), attr).toEqual([]);
+    }
+    expect(offers(`data-${id}`)).toEqual([]);
+    expect(offers(`title='example ${id}'`)).toEqual([]);
+  });
+
+  it("rejects a disabled product even when its label still says Add to cart", () => {
+    const disabled = soldOut.replace("Sold Out", "Add to cart");
+    expect(parseGamebilletProduct(disabled, us, hack).offers).toEqual([]);
+  });
+
   it("reads the countdown script whatever its attributes, and rejects a countdown it cannot read", () => {
     const typed = parseGamebilletProduct(
       product.replace(
