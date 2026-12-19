@@ -121,7 +121,7 @@ test("labels a store with no validators, a home-line store and a zero-304 store"
   const home = storeRow(
     "d",
     "gog",
-    summarizeConfirmations([confirmation({ fetchStep: "home", notModifiedReads: 0 })]),
+    summarizeConfirmations([confirmation({ fetchStep: "home_proxy", notModifiedReads: 0 })]),
     summarizeValidators([], now),
     null,
     1,
@@ -282,14 +282,10 @@ test("a mixed report ranks only complete counters and lists the stores it cannot
     counted("ea", null, { confirmations: firstReads(70) }),
   ];
   assert.deepEqual(
-    worstStores(rows).map(({ store, rankBasis, fullBodyReads }) => [
-      store,
-      rankBasis,
-      fullBodyReads,
-    ]),
+    worstStores(rows).map(({ store, fullBodyReads }) => [store, fullBodyReads]),
     [
-      ["fanatical", "status", 80],
-      ["steam", "status", 30],
+      ["fanatical", 80],
+      ["steam", 30],
     ],
   );
   assert.deepEqual(
@@ -298,25 +294,63 @@ test("a mixed report ranks only complete counters and lists the stores it cannot
   );
 });
 
-test("without counters, first reads rank only stores that cannot answer a conditional GET", () => {
+test("first reads and an empty validator listing never rank a store, but a 304 they show counts", () => {
   const none = summarizeValidators([], now);
+  const home = summarizeConfirmations(
+    Array.from({ length: 90 }, () =>
+      confirmation({ fetchStep: "home_proxy", notModifiedReads: 0 }),
+    ),
+  );
   const rows = [
     storeRow("d", "ea", firstReads(70), none, null, 20),
-    storeRow("d", "xbox", firstReads(90), none, null, 20),
+    counted("epic", null, { confirmations: home }),
     counted("steam", null, { confirmations: firstReads(80) }),
     counted("gmg", null, { confirmations: firstReads(85, 1) }),
   ];
+  assert.deepEqual(worstStores(rows), []);
   assert.deepEqual(
-    worstStores(rows).map((row) => [row.store, row.rankBasis, row.firstReads, row.fullBodyReads]),
+    unrankedStores(rows).map(({ store, label }) => [store, label]),
     [
-      ["xbox", "first_read_sample", 90, undefined],
-      ["ea", "first_read_sample", 70, undefined],
+      ["ea", "no_validators_returned"],
+      ["epic", "home_line_no_conditional_get"],
+      ["steam", "304_count_unknown"],
     ],
   );
-  assert.deepEqual(
-    unrankedStores(rows).map(({ store }) => store),
-    ["steam"],
+});
+
+test("the home-line and no-validator labels need every record and give way to a 304", () => {
+  const none = summarizeValidators([], now);
+  const home = (extra) => confirmation({ fetchStep: "home_proxy", notModifiedReads: 0, ...extra });
+  const label = (records, { listed = records.length, validators = etag(), status = null } = {}) =>
+    storeRow("d", "epic", { ...summarizeConfirmations(records), listed }, validators, status, 1)
+      .label;
+  const hits = { storeCalls: 60, notModifiedReads: 15, uncountedChanges: 0 };
+  for (const [name, actual, expected] of [
+    ["every record on the home line", label([home(), home()]), "home_line_no_conditional_get"],
+    [
+      "a home-line record without a 304 count",
+      label([home(), home({ notModifiedReads: undefined })]),
+      "home_line_no_conditional_get",
+    ],
+    ["a partial sample", label([home()], { listed: 2 }), "304_count_unknown"],
+    ["an unknown step", label([home(), home({ fetchStep: undefined })]), "304_count_unknown"],
+    ["mixed steps", label([home(), home({ fetchStep: "direct" })]), "304_count_unknown"],
+    ["home line, 304s counted", label([home()], { status: hits }), "measured"],
+    ["no validators now, 304s counted", label([], { validators: none, status: hits }), "measured"],
+    [
+      "no validators now, a 304 in a first read",
+      label([home({ fetchStep: "direct", notModifiedReads: 1 })], { validators: none }),
+      "304_count_unknown",
+    ],
+  ])
+    assert.equal(actual, expected, name);
+  const unusable = counted(
+    "gmg",
+    { storeCalls: 60, notModifiedReads: 61, uncountedChanges: 0 },
+    { confirmations: firstReads(30, 1) },
   );
+  assert.deepEqual(unusable.atLeast, { reads: 60, notModifiedReads: 1 });
+  assert.deepEqual(unrankedStores([unusable]), []);
 });
 
 test("reads the day's confirmations and validators from R2 with paging, without writing", async () => {

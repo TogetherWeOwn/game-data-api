@@ -163,7 +163,6 @@ function counterState(statusRow, listed, sampleNotModified, archivedChanges) {
 
 const COMPLETE = new Set(["reconciled", "no_gap_recorded"]);
 const UNVERIFIED = new Set(["gap_not_reported", "not_compared"]);
-const CANNOT_304 = new Set(["home_line_no_conditional_get", "no_validators_returned"]);
 
 export function storeRow(
   day,
@@ -190,7 +189,7 @@ export function storeRow(
   const notModifiedReads = complete ? counted : null;
   const measured = notModifiedReads !== null;
   const knownReads = Math.max(storeCalls ?? 0, listed);
-  const atLeast = complete
+  const atLeast = measured
     ? null
     : {
         reads: knownReads,
@@ -200,10 +199,11 @@ export function storeRow(
             : Math.max(counted ?? 0, sampleNotModified ?? 0),
       };
   let label = "measured";
-  const homeLine = confirmations.confirmations > 0 && !confirmations.fetchSteps.direct;
+  const seen304 = (notModifiedReads ?? atLeast?.notModifiedReads ?? 0) > 0;
+  const homeLine = listed > 0 && confirmations.fetchSteps.home_proxy === listed;
   if (knownReads === 0 && (complete || counters === "missing")) label = "no_direct_reads";
-  else if (homeLine) label = "home_line_no_conditional_get";
-  else if (validators.objects === 0) label = "no_validators_returned";
+  else if (homeLine && !seen304) label = "home_line_no_conditional_get";
+  else if (validators.objects === 0 && !seen304) label = "no_validators_returned";
   else if (counters === "incomplete") label = "counters_incomplete";
   else if (UNVERIFIED.has(counters)) label = "counters_unverified";
   else if (!measured) label = "304_count_unknown";
@@ -237,52 +237,30 @@ export function storeRow(
   };
 }
 
-/** First-read counts are not totals, so they rank stores only when no store has status counters. */
-const rankBasis = (rows) =>
-  rows.some((row) => row.readsSource === "status") ? "status" : "first_read_sample";
-
 /**
- * Whether the store got no 304 that day, or null when the evidence cannot say. First reads miss most
- * 304s, so without counters only a store that cannot answer a conditional GET is known to have none.
+ * Only complete counters can show that a store got no 304. Confirmations cannot, even when all were
+ * read: they miss later reads of a scope, product pages and failed confirmation writes. An empty
+ * validator listing describes the bucket now, not that day.
  */
-function hadNo304(row, basis) {
-  if (row.notModifiedReads !== null) return row.notModifiedReads === 0;
-  if (row.atLeast?.notModifiedReads > 0) return false;
-  return basis === "first_read_sample" && CANNOT_304.has(row.label) ? true : null;
-}
-
 export function worstStores(rows, limit = 3) {
-  const basis = rankBasis(rows);
-  const size = basis === "status" ? "fullBodyReads" : "firstReads";
   return rows
-    .filter((row) => row.meetsMinReads && hadNo304(row, basis))
-    .map((row) => ({
-      store: row.store,
-      label: row.label,
-      counters: row.counters,
-      rankBasis: basis,
-      [size]: basis === "status" ? row.fullBodyReads : row.firstReadSample.listed,
-    }))
-    .toSorted((a, b) => b[size] - a[size] || a.store.localeCompare(b.store))
+    .filter((row) => row.meetsMinReads && row.notModifiedReads === 0)
+    .map(({ store, label, counters, fullBodyReads }) => ({ store, label, counters, fullBodyReads }))
+    .toSorted((a, b) => b.fullBodyReads - a.fullBodyReads || a.store.localeCompare(b.store))
     .slice(0, limit);
 }
 
 /** Stores that could belong among the worst, but whose counts cannot show it. */
 export function unrankedStores(rows) {
-  const basis = rankBasis(rows);
   return rows
     .filter(
       (row) =>
         row.label !== "no_direct_reads" &&
         row.meetsMinReads !== false &&
-        hadNo304(row, basis) === null,
+        row.notModifiedReads === null &&
+        !(row.atLeast?.notModifiedReads > 0),
     )
-    .map(({ store, label, counters, atLeast }) => ({
-      store,
-      label,
-      counters,
-      atLeast,
-    }));
+    .map(({ store, label, counters, atLeast }) => ({ store, label, counters, atLeast }));
 }
 
 function statusRowFor(status, day, store) {
@@ -376,7 +354,7 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
     minReads,
     readsNote: rows.some((row) => row.readsSource === "status")
       ? "reads and 304s from status; atLeast holds lower bounds where the counters are not proven complete"
-      : "no status counters for this day: atLeast.reads counts first-read confirmations and the 304 count is unknown",
+      : "no status counters for this day: atLeast.reads counts first-read confirmations, the 304 count is unknown and no store can be ranked",
     stores: rows,
     worstThree: worstStores(rows),
     notRanked: unrankedStores(rows),

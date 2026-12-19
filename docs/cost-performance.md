@@ -911,10 +911,15 @@ the file after the day is archived. `uncountedChanges` decides it:
 - Any other value is a known loss.
 
 Unproven stores are `counters_unverified`. Stores with a known loss, or whose confirmations show more
-than their counters, are `counters_incomplete`. Both show only lower bounds, in `atLeast`, and
-`notRanked` lists those that might belong in `worstThree`. Without any counters, `worstThree` ranks
-first reads, and only for stores that cannot answer a conditional GET. A lost write with no price change
-stays invisible unless the confirmations reveal it.
+than their counters, are `counters_incomplete`. Both show only lower bounds, in `atLeast`. A lost write
+with no price change stays invisible unless the confirmations reveal it.
+
+`worstThree` ranks only stores whose matching counters show no 304, so without a status file it is empty.
+`notRanked` lists the stores that might belong there. Confirmations cannot prove a zero, even with
+`--sample` raised to read them all: later reads of a scope, product pages and failed confirmation writes
+leave no record. `home_line_no_conditional_get` means every listed confirmation was read and came from
+the home line. `no_validators_returned` means the bucket holds no validators now, which does not prove
+that it held none that day. A known 304 overrides both labels.
 
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 
