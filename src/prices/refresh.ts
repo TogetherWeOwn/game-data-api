@@ -190,7 +190,7 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     c.member_price_ends_at AS previous_member_ends,
     i.keep_sale_end AND c.status = 'priced' AND c.currency = i.currency
       AND c.initial_minor = i.initial_minor AND c.final_minor = i.final_minor
-      AND c.discount_percent = i.discount_percent AND c.final_minor < c.initial_minor
+      AND c.final_minor < c.initial_minor
       AND c.sale_ends_at IS NOT NULL AND (c.sale_ends_at > ?4 OR ?13) AS inherit_sale_end,
     i.keep_member AND c.status = 'priced' AND c.currency = i.currency AND c.member_program IS NOT NULL
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)

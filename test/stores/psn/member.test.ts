@@ -166,6 +166,21 @@ describe("one sale read from the grid and the product page", () => {
     ).toEqual([1, 1, 0]);
   });
 
+  it("keeps the end of a stored sale when a read corrects only its percentage", async () => {
+    const id = "UP0001-PPSA00001_00-TESTROUNDING0004";
+    const stored = { ...(page(id) as PricedOffer), discountPercent: 50 };
+    const steps: [Offer, number, number, number | null][] = [
+      [stored, t0, 1, end],
+      [grid(id), t0 + HOUR_MS, 1, end],
+      [page(id), t0 + 2 * HOUR_MS, 0, end],
+      [grid(id), end - 1, 0, end],
+      [grid(id), end, 1, null],
+    ];
+    for (const [offer, at, written, endsAt] of steps) {
+      expect([await changes([[offer, at]]), await endOf(id)]).toEqual([[written], endsAt]);
+    }
+  });
+
   it("still writes a one-cent cut and the passing of the sale end", async () => {
     const id = "UP0001-PPSA00001_00-TESTROUNDING0003";
     expect(
