@@ -316,7 +316,7 @@ describe("gamebillet product page", () => {
     },
   );
 
-  it.each(["summary", "legacy"])("keeps hidden offers separate on the %s layout", (layout) => {
+  it.each(["summary", "legacy"])("keeps offers separate on the %s layout", (layout) => {
     const link = '<a id="add-to-cart-button-123">Add to cart</a>';
     const price =
       layout === "legacy"
@@ -340,6 +340,22 @@ describe("gamebillet product page", () => {
     const valid = link + price + region;
     const expected = [{ status: "priced", initialMinor: 5999, finalMinor: 3799, saleEndsAt: null }];
     expect(parse(valid)).toMatchObject(expected);
+    const marker = '<span class="countdown-timer"></span>';
+    const timed = [{ ...expected[0], saleEndsAt: Date.parse("2026-12-03T18:00:00Z") }];
+    expect(parse(marker + timer + valid)).toMatchObject(timed);
+    expect(parse(valid + marker + timer)).toMatchObject(timed);
+    expect(parse(marker + valid, timer)).toMatchObject(timed);
+    for (const unreadable of [
+      "",
+      timer.replace("18:00", "25:00"),
+      `<template>${timer}</template>`,
+      `<script>const text = "ConvertUTCTimeToLocalTime('12/03/2026 18:00:00 UTC')"</script>`,
+    ]) {
+      expect(parse(marker + unreadable + valid)).toEqual([]);
+      expect(parse(valid + marker + unreadable)).toEqual([]);
+    }
+    expect(parse(timer + valid)).toMatchObject(expected);
+    expect(parse(valid, timer)).toMatchObject(expected);
     const template = `<template>${second}</template>`;
     for (const inert of [
       template,
@@ -350,6 +366,7 @@ describe("gamebillet product page", () => {
     }
     expect(parse(link + price + `<div hidden>${template}${second}</div>` + region)).toEqual([]);
     for (const hidden of [
+      second.replace("<a ", "<a disabled "),
       second.replace("<a ", "<a hidden "),
       second.replace("<a ", '<a style="display:none" '),
       `<div inert>${second}</div>`,
@@ -360,6 +377,8 @@ describe("gamebillet product page", () => {
       expect(parse(other + region)).toEqual([]);
       expect(parse(valid + other + canada)).toMatchObject(expected);
       expect(parse(valid + other + timer)).toMatchObject(expected);
+      expect(parse(valid + marker + other + timer)).toEqual([]);
+      expect(parse(other + marker + timer + valid)).toMatchObject(expected);
       expect(parse(valid + other, timer)).toMatchObject(expected);
       expect(parse(valid + timer + other + canada)).toMatchObject([
         { saleEndsAt: Date.parse("2026-12-03T18:00:00Z") },
