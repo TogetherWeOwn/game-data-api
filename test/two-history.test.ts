@@ -1,11 +1,12 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildExport } from "../src/exports/storage";
 import type { WorkerEnv } from "../src/index";
 import { snapshotBlend } from "../src/global/blend";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { call, createAccount, migrate } from "./helpers";
 import examples from "./fixtures/two/examples.json";
+import players from "./fixtures/two/players.json";
 
 const ms = (iso: string) => Date.parse(iso);
 const iso = (at: number) => new Date(at).toISOString();
@@ -61,7 +62,7 @@ describe("Drift Vale price history rebuilt from an export", () => {
     env.DB.prepare(
       `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
          final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref)
-       VALUES (?1, ?2, ?3, ?4, 'priced', ?5, ?6, ?7, ?8, ?9, ?10, 'store_api', 'direct', 1, 'two-a4')`,
+       VALUES (?1, ?2, ?3, ?4, 'priced', ?5, ?6, ?7, ?8, ?9, ?10, 'store_api', 'direct', 1, 'two-history')`,
     ).bind(
       r.store,
       r.productId,
@@ -120,7 +121,7 @@ describe("Drift Vale price history rebuilt from an export", () => {
           store: history.store,
           route: "store_api",
           fetchedAt: change.observedAt,
-          sourceRef: "two-a4",
+          sourceRef: "two-history",
         });
         expect(change.status).toBe("priced");
         return {
@@ -222,15 +223,21 @@ describe("Drift Vale price history rebuilt from an export", () => {
 });
 
 describe("Global ranks rebuilt from an export over two equal periods", () => {
-  const titles = [
-    { gameId: "a4000000-0000-4000-8000-000000000001", slug: "tern-hollow", appid: 4400001 },
-    { gameId: "a4000000-0000-4000-8000-000000000002", slug: "ash-meridian", appid: 4400002 },
-  ];
-  const [tern, ash] = titles;
-  const second = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const firstAt = second - DAY_MS;
-  /** Distinct sample players per title and 24 h period; the API ranks them as each period's peak. */
-  const counts = { [firstAt]: [12, 8], [second]: [7, 9] };
+  const [tern, ash] = players.titles;
+  const [first, second] = players.periods.map((p) => ({
+    start: ms(p.start),
+    end: ms(p.end),
+  }));
+  type Period = typeof first;
+  const inPeriod = (period: Period) =>
+    players.rows.filter((r) => ms(r.at) >= period.start && ms(r.at) < period.end);
+  const sightings = (period: Period) =>
+    players.titles.map((title) =>
+      inPeriod(period)
+        .filter((row) => row.title === title.slug)
+        .map((row) => row.player),
+    );
+  const distinctPlayers = (period: Period) => sightings(period).map((ids) => new Set(ids).size);
 
   interface RankRow {
     rank: number;
@@ -243,17 +250,19 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     score_change_7d: number | null;
   }
 
-  async function observePeriod(at: number) {
+  // Only this test supplies distinct player counts as the ranking input.
+  async function observePeriod(period: Period) {
+    const counts = distinctPlayers(period);
     await env.DB.batch(
-      titles.map((t, i) =>
+      players.titles.map((t, i) =>
         env.DB.prepare(
           `INSERT INTO global_app (appid, sampled_at, peak_24h, players) VALUES (?1, ?2, ?3, ?3)
            ON CONFLICT (appid) DO UPDATE SET sampled_at = excluded.sampled_at, peak_24h = excluded.peak_24h,
-             players = excluded.players`,
-        ).bind(t.appid, at, counts[at][i]),
+             players = excluded.players WHERE excluded.sampled_at > global_app.sampled_at`,
+        ).bind(t.steamAppId, period.end, counts[i]),
       ),
     );
-    await snapshotBlend(env.DB, () => at + 60_000, at, {});
+    await snapshotBlend(env.DB, () => period.end + 60_000, period.end, {});
   }
 
   async function exportRanks() {
@@ -274,12 +283,10 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     };
   }
 
-  /**
-   * The developer's reading: a leader change needs the current period and the one 24 h before it.
-   * The export names the current period; `compared_to` from the trending chart names the earlier one.
-   */
+  // The export supplies ranks and changes. The chart dates the earlier snapshot.
+  // Only the fixture tells us what the counts represent.
   function explain(exported: Awaited<ReturnType<typeof exportRanks>>, comparedTo: string | null) {
-    const rows = exported.rows.filter((r) => titles.some((t) => t.gameId === r.game_id));
+    const rows = exported.rows.filter((r) => players.titles.some((t) => t.gameId === r.game_id));
     const now = rows.find((r) => r.rank === Math.min(...rows.map((r) => r.rank)));
     if (exported.status !== 200 || !now || comparedTo === null) {
       return { comparison: null, reason: "the period to compare is not observed" };
@@ -294,31 +301,59 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
         previousLeader: before.game_id,
         period: { from: comparedTo, to: exported.as_of },
       },
-      reason: `Global rank ${now.rank + now.rank_change_24h!} to ${now.rank} from Steam sampled players`,
+      reason: `Global rank ${now.rank + now.rank_change_24h!} to ${now.rank}`,
+      basis: "distinct players in synthetic sightings",
     };
   }
 
+  let firstRanks: Awaited<ReturnType<typeof exportRanks>>;
+
   beforeAll(async () => {
     await env.DB.batch([
-      ...titles.map((t) =>
+      ...players.titles.map((t) =>
         env.DB.prepare(
           `INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
            VALUES (?1, ?2, ?2, ?2, 'igdb', '{}')`,
         ).bind(t.gameId, t.slug),
       ),
-      ...titles.map((t) =>
+      ...players.titles.map((t) =>
         env.DB.prepare(
           "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?1, ?2)",
-        ).bind(String(t.appid), t.gameId),
+        ).bind(String(t.steamAppId), t.gameId),
       ),
     ]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(first.end + 60_000);
+    await observePeriod(first);
+    expect(await buildExport(env as WorkerEnv, "ranks", first.end + 60_000)).toMatchObject({
+      result: "published",
+    });
+    firstRanks = await exportRanks();
+  });
+
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
+  it("derives 12/8 then 7/9 distinct players from dated rows with repeat sightings", () => {
+    expect(first.end - first.start).toBe(DAY_MS);
+    expect(second.start).toBe(first.end);
+    expect(second.end - second.start).toBe(DAY_MS);
+    expect(players.rows).toHaveLength(45);
+    expect(inPeriod(first).some((r) => ms(r.at) === first.end)).toBe(false);
+    expect(inPeriod(second).filter((r) => ms(r.at) === second.start)).toEqual([
+      { at: iso(second.start), title: tern.slug, player: "v01" },
+    ]);
+
+    // Counting every sighting would put Ash Meridian first in both periods.
+    expect(sightings(first).map((ids) => ids.length)).toEqual([13, 14]);
+    expect(sightings(second).map((ids) => ids.length)).toEqual([7, 9]);
+    expect(distinctPlayers(first)).toEqual([12, 8]);
+    expect(distinctPlayers(second)).toEqual([7, 9]);
   });
 
   it("suppresses the comparison while the second period is missing", async () => {
-    await observePeriod(firstAt);
-    expect(await buildExport(env as WorkerEnv, "ranks", firstAt + 60_000)).toMatchObject({
-      result: "published",
-    });
+    vi.setSystemTime(second.end + 5 * 60_000);
     expect(await buildExport(env as WorkerEnv, "ranks", Date.now())).toEqual({
       result: "no_new_ranks",
     });
@@ -332,13 +367,20 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     });
   });
 
-  it("changes the leader from 12 to 8 in the first period to 7 to 9 in the second", async () => {
+  it("changes the leader between the two periods in the exported ranks", async () => {
+    expect(firstRanks.as_of).toBe(iso(first.end));
+    expect(firstRanks.rows.map((r) => [r.game_id, r.rank])).toEqual([
+      [tern.gameId, 1],
+      [ash.gameId, 2],
+    ]);
+    vi.setSystemTime(second.end + 60_000);
     await observePeriod(second);
+    vi.setSystemTime(second.end + 5 * 60_000);
     expect(await buildExport(env as WorkerEnv, "ranks", Date.now())).toMatchObject({
       result: "published",
     });
     const exported = await exportRanks();
-    expect(exported.as_of).toBe(iso(second));
+    expect(exported.as_of).toBe(iso(second.end));
     expect(
       exported.rows.map((r) => [r.game_id, r.rank, r.rank_change_24h, r.rank_change_7d]),
     ).toEqual([
@@ -348,16 +390,20 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     const trending = await read<{ data: { as_of: string; compared_to: string | null } }>(
       "/v1/charts/global-trending",
     );
-    expect(trending.body.data).toMatchObject({ as_of: iso(second), compared_to: iso(firstAt) });
+    expect(trending.body.data).toMatchObject({
+      as_of: iso(second.end),
+      compared_to: iso(first.end),
+    });
 
     const explanation = explain(exported, trending.body.data.compared_to);
     expect(explanation).toEqual({
       comparison: {
         leader: ash.gameId,
         previousLeader: tern.gameId,
-        period: { from: iso(firstAt), to: iso(second) },
+        period: { from: iso(second.start), to: iso(second.end) },
       },
-      reason: "Global rank 2 to 1 from Steam sampled players",
+      reason: "Global rank 2 to 1",
+      basis: "distinct players in synthetic sightings",
     });
     for (const entry of exported.rows) {
       expect(Object.keys(entry).sort()).toEqual([
