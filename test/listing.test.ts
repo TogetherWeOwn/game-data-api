@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
-import { MAX_BODY_BYTES } from "../src/prices/refresh";
+import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
 import {
   CANARY_GATE_RUNS,
   canaryGateOpen,
@@ -1121,6 +1121,10 @@ describe("follow-up dispatch", () => {
         sent.push(...batch.map((m) => m.body));
       },
     };
+    const counted: DayCounters[] = [];
+    const recordDay: RecordRefreshDay = async (_day, _store, _region, counters) => {
+      counted.push(counters);
+    };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     const page = JSON.stringify({
       rejected: [],
@@ -1128,7 +1132,9 @@ describe("follow-up dispatch", () => {
       next: [{ key: "fake:us:2", url: "https://store.test/list?page=2" }],
     });
     await expect(
-      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0),
+      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0, {
+        recordDay,
+      }),
     ).rejects.toThrow("queue unavailable");
     fail = false;
     const retry = await refreshListingEntry(
@@ -1137,7 +1143,13 @@ describe("follow-up dispatch", () => {
       fakeMessage(),
       status(200, page),
       () => t0 + 60_000,
+      { recordDay },
     );
+    // The first attempt committed both prices, so it is the one that counts them.
+    expect(counted.map(({ storeCalls, changes }) => [storeCalls, changes])).toEqual([
+      [1, 2],
+      [1, 0],
+    ]);
     expect(retry).toMatchObject({ result: "unchanged", next: [{ key: "fake:us:2" }] });
     expect(retry.details).toHaveLength(2);
     expect(sent.map((m) => m.kind)).toEqual(["price.listing", "price.detail", "price.detail"]);

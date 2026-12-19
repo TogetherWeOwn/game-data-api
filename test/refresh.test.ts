@@ -14,6 +14,7 @@ import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
 import {
+  addRefreshDay,
   applyOffers,
   collectRefreshDays,
   KeyedSteamWebApiRead,
@@ -1332,6 +1333,84 @@ describe("queue dispatch", () => {
       check_rows_written: 3,
     });
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
+  });
+
+  it("reports changes a lost counter flush missed, and corrects the gap when counters arrive late", async () => {
+    const day = "2026-11-10";
+    const at = Date.parse(`${day}T04:05:00Z`);
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)",
+    )
+      .bind(at)
+      .run();
+    const failing = <T extends object>(target: T, overrides: Partial<T>) =>
+      new Proxy(target, {
+        get(_, property) {
+          if (property in overrides) return overrides[property as keyof T];
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    let flushing = false;
+    const overloaded = failing(env.DB, {
+      prepare: (sql: string) => {
+        flushing ||= sql.includes("INTO price_refresh_day");
+        return env.DB.prepare(sql);
+      },
+      batch: (<T>(statements: D1PreparedStatement[]) =>
+        flushing
+          ? Promise.reject(new Error("D1_ERROR: D1 DB is overloaded."))
+          : env.DB.batch<T>(statements)) as D1Database["batch"],
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { batch, acked } = batchOf(message(["8800901", "8800902"], "us", 1901));
+    await handleQueue(
+      batch,
+      { ...env, DB: overloaded },
+      {
+        fetcher: fetcherFor({ "8800901": us["620"], "8800902": us["620"] }),
+        now: () => at,
+      },
+    );
+    expect(acked).toEqual([0]);
+    const [lost] = logged.mock.calls[0][0].unconfirmed;
+    expect(lost).toMatchObject({ day, store: "steam", region: "us", counters: { changes: 2 } });
+    logged.mockRestore();
+
+    const gap = async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: at });
+      const url = new URL("https://game-data-api.test/v1/prices/status?days=1");
+      const response = await priceHandlers.status({
+        request: new Request(url),
+        env,
+        ctx: {} as ExecutionContext,
+        url,
+        params: {},
+        requestId: "test",
+      });
+      vi.useRealTimers();
+      const { days } = await response.json<{
+        days: { day: string; store: string; changes: number; uncountedChanges: number | null }[];
+      }>();
+      const row = days.find((entry) => entry.day === day && entry.store === "steam");
+      return row && [row.changes, row.uncountedChanges];
+    };
+    const markerDown = failing(env.DATA, {
+      put: ((key: string, value: string) =>
+        key.endsWith("_complete.json")
+          ? Promise.reject(new Error("marker failed"))
+          : env.DATA.put(key, value)) as R2Bucket["put"],
+    });
+    await expect(archiveDay({ ...env, DATA: markerDown }, "steam", day)).rejects.toThrow(
+      "marker failed",
+    );
+    expect(await gap()).toEqual([0, 2]);
+    const late = { ...lost.counters, changes: 1 };
+    await addRefreshDay(env.DB, day, "steam", "us", late);
+    expect((await archiveDay(env, "steam", day)).rows).toBe(2);
+    expect(await gap()).toEqual([1, 1]);
+    await addRefreshDay(env.DB, day, "steam", "us", late);
+    expect(await gap()).toEqual([2, 0]);
   });
 
   it("samples unchanged first deliveries while retaining changes, redeliveries and skips", async () => {

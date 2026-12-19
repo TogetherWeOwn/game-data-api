@@ -397,6 +397,8 @@ export function collectRefreshDays(db: D1Database) {
   };
   return {
     record,
+    pending: () => [...pending.values()],
+    /** Never retried: these upserts add, and D1 does not say whether a failed batch was applied. */
     async flush() {
       if (pending.size === 0) return;
       await db.batch(
@@ -836,7 +838,6 @@ export async function refreshBucket(
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
-  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
@@ -850,6 +851,7 @@ export async function refreshBucket(
     bookkeepingBatches: 1,
     notModifiedReads,
   });
+  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
   return outcome;
 }
 
