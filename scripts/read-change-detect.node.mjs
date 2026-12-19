@@ -68,7 +68,7 @@ test("only the status counters measure the 304 share and bytes avoided", () => {
     "planetplay",
     summarizeConfirmations([confirmation({ notModifiedReads: 0 })]),
     validators,
-    { storeCalls: 40, notModifiedReads: 10 },
+    { storeCalls: 40, notModifiedReads: 10, uncountedChanges: 0 },
     20,
   );
   assert.deepEqual(
@@ -90,9 +90,9 @@ test("only the status counters measure the 304 share and bytes avoided", () => {
     },
   );
   for (const statusRow of [
-    { storeCalls: 40 },
-    { storeCalls: 40, notModifiedReads: null },
-    { storeCalls: 4, notModifiedReads: 9 },
+    { storeCalls: 40, uncountedChanges: 0 },
+    { storeCalls: 40, notModifiedReads: null, uncountedChanges: 0 },
+    { storeCalls: 4, notModifiedReads: 9, uncountedChanges: 0 },
   ]) {
     const unknown = storeRow(
       "2026-12-05",
@@ -114,7 +114,7 @@ test("labels a store with no validators, a home-line store and a zero-304 store"
     "xbox",
     summarizeConfirmations([confirmation({ notModifiedReads: 0 })]),
     summarizeValidators([], now),
-    { storeCalls: 50, notModifiedReads: 0 },
+    { storeCalls: 50, notModifiedReads: 0, uncountedChanges: 0 },
     20,
   );
   assert.equal(none.label, "no_validators_returned");
@@ -132,7 +132,7 @@ test("labels a store with no validators, a home-line store and a zero-304 store"
     "planetplay",
     summarizeConfirmations([]),
     summarizeValidators([validatorObject(5, { etag: 'W/"x"' })], now),
-    { storeCalls: 50, notModifiedReads: 0 },
+    { storeCalls: 50, notModifiedReads: 0, uncountedChanges: 0 },
     20,
   );
   assert.equal(zero.label, "zero_304");
@@ -150,7 +150,7 @@ test("ranks the stores with the most full-body reads and no 304, ignoring thin s
       store,
       summarizeConfirmations([]),
       validators,
-      { storeCalls, notModifiedReads },
+      { storeCalls, notModifiedReads, uncountedChanges: 0 },
       20,
     );
   const ranked = worstStores([
@@ -178,13 +178,14 @@ const firstReads = (total, notModifiedReads = 0) =>
       confirmation({ notModifiedReads: index === 0 ? notModifiedReads : 0 }),
     ),
   );
-const counted = (store, statusRow, { confirmations = firstReads(0), archived } = {}) =>
-  storeRow("d", store, confirmations, etag(), statusRow, 20, archived);
+const counted = (store, statusRow, { confirmations = firstReads(0), archivedChanges } = {}) =>
+  storeRow("d", store, confirmations, etag(), statusRow, 20, archivedChanges);
 
-test("lost or unchecked counters give lower bounds, never totals, shares, savings or a zero-304 claim", () => {
+test("lost or unproven counters give lower bounds, never totals, shares, savings or a zero-304 claim", () => {
   const status = (storeCalls, notModifiedReads, uncountedChanges) => ({
     storeCalls,
     notModifiedReads,
+    changes: 2,
     uncountedChanges,
   });
   for (const [name, statusRow, options, label, atLeast, meetsMinReads] of [
@@ -209,7 +210,16 @@ test("lost or unchecked counters give lower bounds, never totals, shares, saving
       [40, 2],
       true,
     ],
-    ["day not archived", status(40, 0, null), { archived: false }, "not_archived", [40, 0], true],
+    ["null, not shown compared", status(40, 0, null), {}, "unverified", [40, 0], true],
+    [
+      "null, more changes archived than counted",
+      status(40, 0, null),
+      { archivedChanges: 10 },
+      "incomplete",
+      [40, 0],
+      true,
+    ],
+    ["field absent", status(40, 0), { archivedChanges: 2 }, "unverified", [40, 0], true],
   ]) {
     const row = counted("epic", statusRow, options);
     assert.deepEqual(
@@ -229,37 +239,31 @@ test("lost or unchecked counters give lower bounds, never totals, shares, saving
   }
 });
 
-test("counters with no known loss keep their totals and say what checked them", () => {
-  for (const [gap, counters] of [
-    [{ uncountedChanges: 0 }, "reconciled"],
-    [{ uncountedChanges: null }, "no_gap_recorded"],
-    [{}, "gap_not_reported"],
+test("counters that match the archive keep their totals and say what showed it", () => {
+  for (const [uncountedChanges, archivedChanges, counters] of [
+    [0, null, "reconciled"],
+    [null, 3, "no_gap_recorded"],
   ]) {
-    const hits = counted("gmg", {
-      storeCalls: 60,
-      notModifiedReads: 15,
-      ...gap,
-    });
+    const status = { storeCalls: 60, changes: 3, uncountedChanges };
+    const hits = counted("gmg", { ...status, notModifiedReads: 15 }, { archivedChanges });
     assert.deepEqual(
       [hits.label, hits.counters, hits.reads, hits.notModifiedShare, hits.estimatedBytesAvoided],
       ["measured", counters, 60, 0.25, 15_000],
     );
-    const none = counted("steam", {
-      storeCalls: 60,
-      notModifiedReads: 0,
-      ...gap,
-    });
+    const none = counted("steam", { ...status, notModifiedReads: 0 }, { archivedChanges });
     assert.deepEqual([none.label, none.fullBodyReads, none.atLeast], ["zero_304", 60, null]);
   }
 });
 
 test("a mixed report ranks only complete counters and lists the stores it cannot place", () => {
   const rows = [
-    counted("steam", {
-      storeCalls: 30,
-      notModifiedReads: 0,
-      uncountedChanges: null,
-    }),
+    counted(
+      "steam",
+      { storeCalls: 30, notModifiedReads: 0, changes: 3, uncountedChanges: null },
+      { archivedChanges: 3 },
+    ),
+    counted("zoom", { storeCalls: 900, notModifiedReads: 0, changes: 3, uncountedChanges: null }),
+    counted("gmg", { storeCalls: 900, notModifiedReads: 0, changes: 3 }),
     counted("fanatical", {
       storeCalls: 80,
       notModifiedReads: 0,
@@ -290,7 +294,7 @@ test("a mixed report ranks only complete counters and lists the stores it cannot
   );
   assert.deepEqual(
     unrankedStores(rows).map(({ store }) => store),
-    ["planetplay", "ea"],
+    ["zoom", "gmg", "planetplay", "ea"],
   );
 });
 
@@ -325,7 +329,8 @@ test("reads the day's confirmations and validators from R2 with paging, without 
     [keys[1], confirmation()],
   ]);
   const seen = [];
-  let archived = false;
+  const marker = "history/steam/2026/12/05/_complete.json";
+  bodies.set(marker, { store: "steam", day: "2026-12-05", parts: 1, rows: 3 });
   const request = async (url, options) => {
     assert.equal(options.redirect, "error");
     assert.equal(options.method, undefined);
@@ -353,10 +358,10 @@ test("reads the day's confirmations and validators from R2 with paging, without 
               result_info: { is_truncated: false },
             });
       }
-      if (prefix === "history/steam/2026/12/05/_complete.json")
+      if (prefix === marker)
         return Response.json({
           success: true,
-          result: archived ? [{ key: prefix }] : [],
+          result: [{ key: marker, last_modified: "2026-12-06T01:00:00.000Z" }],
         });
       assert.equal(prefix, "raw/validators/v1/steam/");
       return Response.json({
@@ -391,26 +396,31 @@ test("reads the day's confirmations and validators from R2 with paging, without 
     { confirmations: 2, known: 1, unknown: 1 },
   );
   assert.equal(steam.validators.withLastModified, 1);
-  const withStatus = () =>
-    readChangeDetect(
+  const labelWith = async (newestSuccess, counters) => {
+    const row = { day: "2026-12-05", store: "steam", storeCalls: 40, notModifiedReads: 4 };
+    const { stores } = await readChangeDetect(
       ["production", "2026-12-05", "--status", "status.json"],
       env,
       request,
       async () =>
         JSON.stringify({
-          days: [
-            {
-              day: "2026-12-05",
-              store: "steam",
-              storeCalls: 40,
-              notModifiedReads: 4,
-            },
-          ],
+          days: [{ ...row, changes: 3, ...counters }],
+          freshness: [{ newestSuccess }],
         }),
     );
-  assert.equal((await withStatus()).stores[0].label, "counters_not_archived");
-  archived = true;
-  assert.equal((await withStatus()).stores[0].label, "measured");
+    return stores[0].label;
+  };
+  const before = "2026-12-06T00:59:00.000Z";
+  const after = "2026-12-06T01:01:00.000Z";
+  for (const [newestSuccess, counters, label] of [
+    [before, { uncountedChanges: null }, "counters_unverified"],
+    [null, { uncountedChanges: null }, "counters_unverified"],
+    [after, {}, "counters_unverified"],
+    [after, { uncountedChanges: null, changes: 2 }, "counters_incomplete"],
+    [after, { uncountedChanges: null }, "measured"],
+    [null, { uncountedChanges: 0 }, "measured"],
+  ])
+    assert.equal(await labelWith(newestSuccess, counters), label);
   assert.ok(seen.every((url) => url.startsWith(base)));
 });
 

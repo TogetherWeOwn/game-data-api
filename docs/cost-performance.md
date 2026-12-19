@@ -901,17 +901,20 @@ so it adds no D1 rows written. The share and the bytes avoided (cached body size
 reported from it. Days before the deploy have no counter and stay unknown.
 
 A failed counter write loses calls and 304s together, so the readout reports totals, a share, bytes
-avoided or `zero_304` only when no loss is known. A store whose day has an `uncountedChanges` gap, or
-whose confirmations show more than its counters, is `counters_incomplete`. A store whose day is not
-archived yet is `counters_not_archived`, because the archive is what finds a gap. Both show only lower
-bounds, in `atLeast`. `worstThree` ranks complete counters, and `notRanked` lists the stores that might
-belong there. Without any counters it ranks first reads, and only for stores that cannot answer a
-conditional GET.
+avoided or `zero_304` only when the status file shows that the day's counters match the archive. Save
+the file after the day is archived. `uncountedChanges` decides it:
 
-Save the status file after the day is archived, since an older file cannot show the gap. Three losses
-stay invisible: a lost write with no price change (unless the confirmations reveal it), a day archived
-before migration 0056, and a status file without `uncountedChanges`. `counters` says which check each
-store had.
+- `0` proves the match.
+- `null` also covers a day that was never compared. It counts only if a `freshness` time in the file is
+  later than the archive marker, and the marker holds no more changes than the file counted.
+- An absent field proves nothing. Save the file again from a current deployment.
+- Any other value is a known loss.
+
+Unproven stores are `counters_unverified`. Stores with a known loss, or whose confirmations show more
+than their counters, are `counters_incomplete`. Both show only lower bounds, in `atLeast`, and
+`notRanked` lists those that might belong in `worstThree`. Without any counters, `worstThree` ranks
+first reads, and only for stores that cannot answer a conditional GET. A lost write with no price change
+stays invisible unless the confirmations reveal it.
 
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 

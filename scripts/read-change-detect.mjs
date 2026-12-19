@@ -139,13 +139,16 @@ export function summarizeValidators(objects, now = Date.now()) {
 }
 
 /**
- * What the day's counters can prove. A failed counter write loses reads and 304s together, so after
- * one they are only lower bounds. The archive job is what looks for lost counters. A confirmation's
- * reads are always counted too, so confirmations that show more than the counters also mean a loss.
+ * What the day's counters can prove. A failed counter write loses reads and 304s together, so the
+ * counters are only lower bounds until the archived price changes were compared with them.
+ * - A gap of 0 is that comparison.
+ * - A null gap also means "never compared", so it needs the archive's own change count.
+ * - A file without the field proves nothing.
+ * A confirmation's reads are always counted too, so confirmations that show more are also a loss.
  */
-function counterState(statusRow, listed, sampleNotModified, archived) {
+function counterState(statusRow, listed, sampleNotModified, archivedChanges) {
   if (!count(statusRow?.storeCalls)) return "missing";
-  const { storeCalls, notModifiedReads, uncountedChanges: gap } = statusRow;
+  const { storeCalls, notModifiedReads, changes, uncountedChanges: gap } = statusRow;
   if (
     (gap !== undefined && gap !== null && gap !== 0) ||
     listed > storeCalls ||
@@ -153,11 +156,13 @@ function counterState(statusRow, listed, sampleNotModified, archived) {
   )
     return "incomplete";
   if (gap === 0) return "reconciled";
-  if (!archived) return "not_archived";
-  return gap === null ? "no_gap_recorded" : "gap_not_reported";
+  if (gap === undefined) return "gap_not_reported";
+  if (archivedChanges === null || !count(changes)) return "not_compared";
+  return archivedChanges > changes ? "incomplete" : "no_gap_recorded";
 }
 
-const COMPLETE = new Set(["reconciled", "no_gap_recorded", "gap_not_reported"]);
+const COMPLETE = new Set(["reconciled", "no_gap_recorded"]);
+const UNVERIFIED = new Set(["gap_not_reported", "not_compared"]);
 const CANNOT_304 = new Set(["home_line_no_conditional_get", "no_validators_returned"]);
 
 export function storeRow(
@@ -167,12 +172,12 @@ export function storeRow(
   validators,
   statusRow,
   minReads,
-  archived = true,
+  archivedChanges = null,
 ) {
   const { known, unknown } = confirmations;
   const sampleNotModified = known > 0 ? confirmations.notModified : null;
   const listed = confirmations.listed ?? confirmations.confirmations;
-  const counters = counterState(statusRow, listed, sampleNotModified, archived);
+  const counters = counterState(statusRow, listed, sampleNotModified, archivedChanges);
   const complete = COMPLETE.has(counters);
   const storeCalls = counters === "missing" ? null : statusRow.storeCalls;
   const counted =
@@ -199,7 +204,8 @@ export function storeRow(
   if (knownReads === 0 && (complete || counters === "missing")) label = "no_direct_reads";
   else if (homeLine) label = "home_line_no_conditional_get";
   else if (validators.objects === 0) label = "no_validators_returned";
-  else if (counters === "incomplete" || counters === "not_archived") label = `counters_${counters}`;
+  else if (counters === "incomplete") label = "counters_incomplete";
+  else if (UNVERIFIED.has(counters)) label = "counters_unverified";
   else if (!measured) label = "304_count_unknown";
   else if (notModifiedReads === 0) label = "zero_304";
   return {
@@ -283,6 +289,22 @@ function statusRowFor(status, day, store) {
   return status?.days?.find((entry) => entry.day === day && entry.store === store) ?? null;
 }
 
+/** The newest store success in the file. The file was saved at or after it, whatever its own date. */
+const savedAfter = (status) =>
+  Math.max(
+    ...(status?.freshness ?? [])
+      .map(({ newestSuccess }) => Date.parse(newestSuccess))
+      .filter(Number.isFinite),
+  );
+
+/** The price changes the archive stored that day, or null unless the status file is newer than it. */
+async function readArchivedChanges(request, base, token, key, status) {
+  const { objects } = await listObjects(request, base, token, key);
+  if (!(Date.parse(objects[0]?.last_modified) < savedAfter(status))) return null;
+  const { rows } = await readJson(request, `${base}/objects/${key}`, token);
+  return count(rows) ? rows : null;
+}
+
 export async function readChangeDetect(args, env, request = fetch, readFile) {
   const [target, day, ...rest] = args;
   let minReads = DEFAULT_MIN_READS;
@@ -325,21 +347,26 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
       return readJson(request, url, token);
     });
     const validators = await listObjects(request, base, token, `raw/validators/v1/${store}/`);
-    const marker = await listObjects(
-      request,
-      base,
-      token,
-      `history/${store}/${dayPath}/_complete.json`,
-    );
+    const statusRow = statusRowFor(status, day, store);
+    const archivedChanges =
+      statusRow?.uncountedChanges === null
+        ? await readArchivedChanges(
+            request,
+            base,
+            token,
+            `history/${store}/${dayPath}/_complete.json`,
+            status,
+          )
+        : null;
     rows.push(
       storeRow(
         day,
         store,
         { ...summarizeConfirmations(records), listed: objects.length },
         summarizeValidators(validators.objects),
-        statusRowFor(status, day, store),
+        statusRow,
         minReads,
-        marker.objects.length > 0,
+        archivedChanges,
       ),
     );
   }
@@ -348,7 +375,7 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
     target,
     minReads,
     readsNote: rows.some((row) => row.readsSource === "status")
-      ? "reads and 304s from status; atLeast holds lower bounds where the counters are not complete"
+      ? "reads and 304s from status; atLeast holds lower bounds where the counters are not proven complete"
       : "no status counters for this day: atLeast.reads counts first-read confirmations and the 304 count is unknown",
     stores: rows,
     worstThree: worstStores(rows),
