@@ -32,12 +32,15 @@ import { handleQueue } from "../src/queue";
 import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
 import { pageEntry as dreamgamePage } from "../src/stores/dreamgame/plan";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
+import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
+import { gamersgatePageEntry } from "../src/stores/gamersgate/plan";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { twoGameShardEntry } from "../src/stores/twogame/plan";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
+import gamersgateGames from "./fixtures/gamersgate/games_p1.json";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 import psnProduct from "./fixtures/psn/product-en-us-sale.json";
 import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
@@ -463,6 +466,49 @@ it("keeps a DreamGame sweep healthy when a previously priced page is past the ne
       "last_success_at",
     ),
   ).toBe(later.sweepAt);
+});
+
+it("stores exact GamersGate cents and never a discount from a misgrouped regular price", async () => {
+  const page = structuredClone(gamersgateGames);
+  const price = (index: number, raw_price: string, shown: string, baseprice: string) =>
+    Object.assign(page.catalog[index], { raw_price, price: shown, baseprice });
+  price(0, "37.99", "$37.99", "$37,99");
+  price(1, "37.99", "$37.99", "$37.99");
+  price(2, "3799.00", "$3,799.00", "$3,799.00");
+  price(3, "37.99", "$37.99", "$3,799.00");
+  price(4, "3799", "$37,99", "$3,799.00");
+  const outcome = await refreshListingEntry(
+    env,
+    gamersgateAdapter,
+    {
+      kind: "price.listing",
+      store: "gamersgate",
+      region: us.code,
+      sweep: "full",
+      sweepAt: t0,
+      first: true,
+      entry: gamersgatePageEntry(us, "full", 1),
+    },
+    respond({ "*": page }),
+    () => t0,
+  );
+  expect(outcome).toMatchObject({ result: "written", productsChecked: 11, rejected: 2 });
+  const { results } = await env.DB.prepare(
+    "SELECT product_id, initial_minor, final_minor, discount_percent FROM price_current WHERE store = 'gamersgate'",
+  ).all();
+  const stored = new Map(results.map(({ product_id, ...row }) => [product_id, row]));
+  const row = (initial_minor: number, final_minor: number, discount_percent: number) => ({
+    initial_minor,
+    final_minor,
+    discount_percent,
+  });
+  const id = (index: number) => String(page.catalog[index].id);
+  expect(stored.size).toBe(9);
+  expect(stored.has(id(0))).toBe(false);
+  expect(stored.get(id(1))).toEqual(row(3799, 3799, 0));
+  expect(stored.get(id(2))).toEqual(row(379900, 379900, 0));
+  expect(stored.get(id(3))).toEqual(row(379900, 3799, 99));
+  expect(stored.has(id(4))).toBe(false);
 });
 
 describe("canary gate", () => {

@@ -19,7 +19,8 @@ const mockFetch = `
   });
   globalThis.fetch = async (url, init) => {
     if (new URL(url).pathname.endsWith("/graphql")) {
-      return Response.json({ data: { viewer: { accounts: [{ workersInvocationsAdaptive: [] }] } } });
+      const invocations = JSON.parse(process.env.CRON_TIMINGS_TEST_INVOCATIONS ?? "[]");
+      return Response.json({ data: { viewer: { accounts: [{ workersInvocationsAdaptive: invocations }] } } });
     }
     const requestDetails = url + " " + init.headers.Authorization;
     switch (process.env.CRON_TIMINGS_TEST_CASE) {
@@ -54,20 +55,27 @@ const mockFetch = `
         } }));
         return Response.json({ success: true, result: { events: { count: 2, events } } });
       }
+      case "uncounted": return Response.json({ success: true, result: { events: { events: [
+        summary(7, [["prices", "fulfilled"]]),
+      ] } } });
       default: return Response.json({ success: true, result: { events: { count: 0, events: [] } } });
     }
   };
 `;
 const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
 
-function run(mode) {
+function run(mode, invocations = []) {
   return spawnSync(
     process.execPath,
     ["--import", preload, script, "game-data-api-staging", "2026-12-01"],
     {
       encoding: "utf8",
       timeout: 10_000,
-      env: { ...env, CRON_TIMINGS_TEST_CASE: mode },
+      env: {
+        ...env,
+        CRON_TIMINGS_TEST_CASE: mode,
+        CRON_TIMINGS_TEST_INVOCATIONS: JSON.stringify(invocations),
+      },
     },
   );
 }
@@ -158,4 +166,29 @@ test("keeps historical mapping reads without inventing write counts", () => {
   assert.equal(report.jobs[0].d1_rows_read.p95, 42);
   assert.equal(report.jobs[0].d1_rows_written.samples, 0);
   assert.equal(report.d1_rows_reported_by_every_job, false);
+});
+
+test("cron timings separates measured zero invocations from unmeasured ones", () => {
+  const quantiles = { wallTimeP50: 1_000, wallTimeP95: 2_000 };
+  const measured = (requests) => run("success", [{ sum: { requests }, quantiles }]);
+  assert.equal(JSON.parse(run("success").stdout).invocation_wall_ms.requests, null);
+  assert.deepEqual(JSON.parse(measured(0).stdout).invocation_wall_ms, {
+    requests: 0,
+    p50: 1,
+    p95: 2,
+  });
+  assert.equal(JSON.parse(measured(24).stdout).invocation_wall_ms.requests, 24);
+  for (const invalid of [null, undefined, -1, 1.5, "24"]) {
+    const result = measured(invalid);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Invalid cron invocation analytics\n");
+  }
+});
+
+test("cron timings refuses a log result that does not say how many events matched", () => {
+  const result = run("uncounted");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Incomplete Workers Logs or Analytics result\n");
 });

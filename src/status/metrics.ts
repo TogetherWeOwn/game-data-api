@@ -1,5 +1,5 @@
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled, type WorkerEnv } from "../env";
-import { routeLatencyQuery } from "../metering";
+import { analyticsNumber, routeLatencyQuery } from "../metering";
 import { openApiDocument } from "../openapi";
 import type { Route } from "../routes";
 import { customerOperations } from "../site/docs";
@@ -141,20 +141,13 @@ async function readRouteLatencies(
   if (!Array.isArray(body.data)) throw new Error("Status latency query failed");
   const latencies = new Map<string, number>();
   for (const row of body.data) {
-    const requests = Number(row.requests);
-    const p95 = Number(row.durationP95Ms);
+    const requests = analyticsNumber(row.requests);
+    const p95 = analyticsNumber(row.durationP95Ms);
     const key =
       typeof row.method === "string" && typeof row.route === "string"
         ? routeKey(row.method, braces(row.route))
         : "";
-    if (
-      !key ||
-      !Number.isFinite(requests) ||
-      requests <= 0 ||
-      !Number.isFinite(p95) ||
-      p95 < 0 ||
-      latencies.has(key)
-    ) {
+    if (!key || !requests || p95 === null || latencies.has(key)) {
       throw new Error("Invalid status latency aggregate");
     }
     latencies.set(key, p95);

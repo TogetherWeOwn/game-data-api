@@ -89,6 +89,7 @@ const landedLines = [
   "Durable Objects Compute Requests",
 ];
 
+const isQuantity = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const dayStart = (value) => {
   const ms = Date.parse(`${value}T00:00:00.000Z`);
@@ -118,8 +119,8 @@ export function indexBilling(receipts, days) {
         row.BillingCurrency !== "USD" ||
         row.ChargeCategory !== "Usage" ||
         row.ResourceId ||
-        !(row.BilledCost >= 0) ||
-        !(row.ConsumedQuantity >= 0) ||
+        !isQuantity(row.BilledCost) ||
+        !isQuantity(row.ConsumedQuantity) ||
         typeof row.ServiceName !== "string"
       ) {
         throw new Error(`Unsupported billing row on ${charged}: ${row.ServiceName}`);
@@ -148,7 +149,7 @@ export const landed = (rows) =>
 function share(row, measured, convert) {
   const billed = convert ? row.ConsumedQuantity * gbMonthBytes : row.ConsumedQuantity;
   const { production, account } = measured;
-  if (!(production >= 0 && account >= production))
+  if (!isQuantity(production) || !isQuantity(account) || account < production)
     return { usd: null, reason: "invalid_measurement" };
   if (row.BilledCost === 0) return { usd: 0, reason: "billed_zero" };
   if (!(account > 0)) return { usd: null, reason: "no_account_usage_measured" };
@@ -374,6 +375,9 @@ async function graph(account, token, request, name, fields, from, to, extra = ""
   return rows;
 }
 
+// Adding null would count an unmeasured sum as 0. NaN carries through to an invalid_measurement gap.
+const quantityOrNaN = (value) => (isQuantity(value) ? value : NaN);
+
 export function normalizeUsage(days, raw, production) {
   const usage = Object.fromEntries(
     days.map((charged) => [
@@ -388,12 +392,13 @@ export function normalizeUsage(days, raw, production) {
   );
   const add = (charged, metric, value, isProduction) => {
     if (!usage[charged]) return;
-    usage[charged][metric].account += value;
-    if (isProduction) usage[charged][metric].production += value;
+    const quantity = quantityOrNaN(value);
+    usage[charged][metric].account += quantity;
+    if (isProduction) usage[charged][metric].production += quantity;
   };
   for (const row of raw.workers) {
     const { date, eventType, scriptName } = row.dimensions;
-    add(date, "workerCpuMs", row.sum.cpuTimeUs / 1000, scriptName === worker);
+    add(date, "workerCpuMs", quantityOrNaN(row.sum.cpuTimeUs) / 1000, scriptName === worker);
     if (eventType !== "tail") add(date, "workerRequests", row.sum.requests, scriptName === worker);
   }
   for (const row of raw.d1) {
@@ -422,14 +427,18 @@ export function normalizeUsage(days, raw, production) {
           : r2ClassB.has(actionType) && (actionStatus === "success" || actionStatus === "userError")
             ? "r2ClassB"
             : null;
-      if (metric) usage[date][metric][isProduction ? "production" : "account"] += row.sum.requests;
+      if (metric)
+        usage[date][metric][isProduction ? "production" : "account"] += quantityOrNaN(
+          row.sum.requests,
+        );
     }
   }
   // Billed R2 storage matches the sum of each bucket's daily peak of timestamped payload-plus-metadata samples.
   const peaks = new Map();
   for (const row of raw.r2Storage) {
     const key = `${row.dimensions.datetime.slice(0, 10)}|${row.dimensions.bucketName}`;
-    peaks.set(key, Math.max(peaks.get(key) ?? 0, row.max.payloadSize + row.max.metadataSize));
+    const bytes = quantityOrNaN(row.max.payloadSize) + quantityOrNaN(row.max.metadataSize);
+    peaks.set(key, Math.max(peaks.get(key) ?? 0, bytes));
   }
   for (const [key, bytes] of peaks) {
     const [charged, bucketName] = key.split("|");

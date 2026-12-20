@@ -415,3 +415,87 @@ test("a paid line whose account analytics disagree with the bill is a gap even w
     ["account_usage_differs_from_billed"],
   );
 });
+
+test("a missing or nonfinite charge is refused instead of published as free", () => {
+  for (const field of ["BilledCost", "ConsumedQuantity"]) {
+    for (const invalid of [null, undefined, NaN, Infinity, -1, "", "17"]) {
+      const input = clone();
+      const rows = input.billing[1].result.find((item) =>
+        item.ServiceName.startsWith("D1 - Rows Written"),
+      );
+      rows[field] = invalid;
+      assert.throws(
+        () => reconcileCost(input),
+        /Unsupported billing row on 2026-12-04: D1 - Rows Written/,
+        `${field} ${invalid}`,
+      );
+    }
+  }
+});
+
+test("missing or nonfinite usage on a paid line is a gap, not a free line", () => {
+  const { account } = fixture.usage["2026-12-04"].d1RowsWritten;
+  for (const invalid of [null, undefined, NaN, Infinity, -1, "5"]) {
+    for (const measured of [
+      { production: invalid, account },
+      { production: 0, account: invalid },
+    ]) {
+      const input = clone();
+      input.usage["2026-12-04"].d1RowsWritten = measured;
+      const { scorecard, summary } = reconcileCost(input);
+      assert.equal(scorecard.infrastructure, null);
+      assert.equal(summary.monthlyRunRateUsdCents, null);
+      assert.deepEqual(
+        summary.gaps.map((gap) => gap.reason),
+        ["invalid_measurement"],
+      );
+    }
+  }
+});
+
+test("a null analytics sum stays unmeasured when usage is normalized", () => {
+  const date = "2026-12-05";
+  const d1 = (databaseId, rowsRead) => ({
+    dimensions: { date, databaseId },
+    sum: { rowsRead, rowsWritten: 1 },
+  });
+  const operations = (requests) => ({
+    dimensions: {
+      date,
+      actionType: "PutObject",
+      actionStatus: "success",
+      storageClass: "Standard",
+    },
+    sum: { requests },
+  });
+  const storage = (payloadSize) => ({
+    dimensions: { datetime: `${date}T00:00:00Z`, bucketName: bucket },
+    max: { payloadSize, metadataSize: 1 },
+  });
+  const day = normalizeUsage(
+    [date],
+    {
+      workers: [
+        {
+          dimensions: { date, scriptName: "game-data-api-production", eventType: "fetch" },
+          sum: { requests: 10, cpuTimeUs: 0 },
+        },
+      ],
+      d1: [d1(productionDatabase, null), d1("other", 5)],
+      d1Storage: [],
+      r2Operations: [operations(9)],
+      r2OperationsProduction: [operations(null)],
+      r2Storage: [storage(null), storage(50)],
+      queues: [],
+      doInvocations: [],
+      doPeriodic: [],
+      doSql: [],
+      ai: [],
+    },
+    { queues: [], namespaces: [] },
+  )[date];
+  assert.deepEqual(day.workerCpuMs, { production: 0, account: 0 });
+  assert.deepEqual(day.d1RowsRead, { production: NaN, account: NaN });
+  assert.deepEqual(day.r2ClassA, { production: NaN, account: 9 });
+  assert.deepEqual(day.r2Storage, { production: NaN, account: NaN });
+});

@@ -121,12 +121,15 @@ export async function checkSignups(environment, { token, url }, request = fetch)
   });
   const failures = [];
   const opening = body?.saleSignupCohort?.openingHours;
+  const attempts = opening?.signupAttempts;
+  const counted = Number.isSafeInteger(attempts) && attempts >= 0;
   if (status !== 200) failures.push(`funnel_http_${status}`);
   else if (opening?.from !== SIGNUP_OPENING.from || opening?.to !== SIGNUP_OPENING.to)
     failures.push("opening_window_mismatch");
   else if (opening.status === "unavailable") failures.push("signup_tracking_unavailable");
   else if (opening.status !== "pending" && opening.status !== "reported")
     failures.push(`signup_status_${opening.status}`);
+  else if (opening.status === "reported" && !counted) failures.push("signup_count_invalid");
   return {
     check: "signups",
     environment,
@@ -134,7 +137,7 @@ export async function checkSignups(environment, { token, url }, request = fetch)
     failures,
     pending: [],
     openingStatus: opening?.status ?? null,
-    signupAttempts: opening?.signupAttempts ?? null,
+    signupAttempts: counted ? attempts : null,
   };
 }
 

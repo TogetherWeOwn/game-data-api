@@ -118,6 +118,27 @@ describe("gamersgate parse", () => {
     expect(displayAmount("&#36; 1,299.00", "$")).toBe(1299);
     expect(displayAmount("&#8364; 9.99", "$")).toBeNull();
     expect(displayAmount("$ 9.999", "$")).toBeNull();
+    expect(displayAmount("$37.99", "$")).toBe(37.99);
+    expect(displayAmount("$3,799.00", "$")).toBe(3799);
+    expect(displayAmount("$123,456.78", "$")).toBe(123456.78);
+    expect(displayAmount("$0.00", "$")).toBe(0);
+    for (const malformed of [
+      "$37,99",
+      "$3,79",
+      "$1,23.45",
+      "$12,34,567.00",
+      "$1,,299.00",
+      "$,299.00",
+      "$0,299.00",
+      "$1299,000.00",
+      "$1,299,",
+      "$1.299,00",
+      "$",
+      "$NaN",
+      "$Infinity",
+      "$-9.99",
+    ])
+      expect(displayAmount(malformed, "$"), malformed).toBeNull();
   });
 
   it("throws on a body that is not a catalog page, or an absurd page count", () => {
