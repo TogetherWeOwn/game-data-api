@@ -430,3 +430,20 @@ it("keeps a newer exact price when an older listing read commits late", async ()
   await deliver(gb, "deals", at + 2, [doc(id, 10)]);
   expect(await storedPrice(gb, id)).toBe(2000);
 });
+
+it("does not price a product from two documents of one page that disagree", async () => {
+  const id = "70010000210001";
+  const rest = Array.from({ length: 10 }, (_, i) =>
+    doc(`700100002200${String(i).padStart(2, "0")}`),
+  );
+  for (const region of [gb, de]) {
+    const at = now + 12 * eshopAdapter.sweepEveryMs;
+    await deliver(region, "all", at, [doc(id), ...rest]);
+    for (const read of [1, 2, 3]) {
+      await deliver(region, "all", at + read, [doc(id, 10), doc(id), ...rest]);
+      expect(await storedPrice(region, id)).toBe(2000);
+    }
+    await deliver(region, "all", at + 4, [doc(id, 10), doc(id, 10), ...rest]);
+    expect(await storedPrice(region, id)).toBe(1000);
+  }
+});
