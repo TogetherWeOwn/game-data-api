@@ -195,6 +195,7 @@ function parseElement(
     return { reject: "display_mismatch" };
   }
   if (
+    finalMinor === 0 &&
     typeof total.discount === "number" &&
     total.discount !== total.originalPrice - total.discountPrice
   ) {
