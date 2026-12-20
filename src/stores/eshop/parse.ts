@@ -167,6 +167,8 @@ export interface SolrPage extends ParseResult {
   total?: number;
   rawDocs: number;
   deferred: string[];
+  /** Nsuids in `offers` that the page lists at two prices, so neither price is known to be right. */
+  disputed: string[];
 }
 
 /**
@@ -183,7 +185,7 @@ export function parseSolrPage(
   region: EshopRegion,
   expected?: { start: number; rows: number },
 ): SolrPage {
-  const page: SolrPage = { offers: [], rejected: [], deferred: [], rawDocs: 0 };
+  const page: SolrPage = { offers: [], rejected: [], deferred: [], disputed: [], rawDocs: 0 };
   const json = parseJson(body);
   const response = isRecord(json) ? json.response : undefined;
   if (
@@ -203,8 +205,8 @@ export function parseSolrPage(
       throw new FetchFailure("short_page", false);
     }
   }
-  // Null once two documents give one nsuid different prices: neither is known to be right.
-  const offers = new Map<string, Offer | null>();
+  const first = new Map<string, Offer>();
+  const disputed = new Set<string>();
   for (const doc of response.docs) {
     if (!isRecord(doc)) {
       page.rejected.push({ productId: "?", reason: "malformed_doc" });
@@ -225,14 +227,12 @@ export function parseSolrPage(
       page.rejected.push({ productId: nsuid, reason: outcome });
       continue;
     }
-    const earlier = offers.get(nsuid);
-    if (earlier === undefined) offers.set(nsuid, outcome);
-    else if (earlier !== null && !samePrice(earlier, outcome)) offers.set(nsuid, null);
+    page.offers.push(outcome);
+    const earlier = first.get(nsuid);
+    if (earlier === undefined) first.set(nsuid, outcome);
+    else if (!samePrice(earlier, outcome)) disputed.add(nsuid);
   }
-  for (const [productId, offer] of offers) {
-    if (offer === null) page.rejected.push({ productId, reason: "duplicate_id" });
-    else page.offers.push(offer);
-  }
+  page.disputed = [...disputed];
   return page;
 }
 
