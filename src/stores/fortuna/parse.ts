@@ -32,12 +32,16 @@ const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = {
 export function fortunaShownMinor(amount: number, currency: string): number | null {
   const exponent = currencyExponent(currency);
   if (exponent === null || !Number.isFinite(amount) || amount < 0) return null;
-  if (exponent === 0) return Math.floor(amount + 1e-6);
+  if (exponent === 0) {
+    const minor = Math.floor(amount + 1e-6);
+    return amount > 0 && minor === 0 ? null : minor;
+  }
   const decimal = /^(\d+)(?:\.(\d+))?$/.exec(String(amount));
   if (decimal === null) return null;
   const fraction = (decimal[2] ?? "").padEnd(exponent + 1, "0");
   const minor = Number(decimal[1]) * 10 ** exponent + Number(fraction.slice(0, exponent));
-  return Number(fraction[exponent]) >= 5 ? minor + 1 : minor;
+  const rounded = Number(fraction[exponent]) >= 5 ? minor + 1 : minor;
+  return amount > 0 && rounded === 0 ? null : rounded;
 }
 
 function shownMajor(amount: number, currency: string): number | null {
@@ -135,11 +139,12 @@ export function fortunaOffer(
     typeof record.base_srp === "number" ? shownMajor(record.base_srp, region.currency) : null;
   if (base === null || base <= 0) return "missing base price";
   const discounted = record.discounted_srp;
-  const onSale =
-    typeof record.discount_rate === "number" &&
-    record.discount_rate > 0 &&
-    typeof discounted === "number";
-  const sale = onSale ? shownMajor(discounted, region.currency) : null;
+  const rate = record.discount_rate;
+  const onSale = typeof rate === "number" && rate > 0;
+  if (onSale && (!Number.isFinite(rate) || rate > 100 || typeof discounted !== "number")) {
+    return "unreadable sale price";
+  }
+  const sale = onSale ? shownMajor(discounted as number, region.currency) : null;
   if (onSale && sale === null) return "unreadable sale price";
   // The batch names no sale end; the engine keeps one another read recorded.
   return pricedOffer(
@@ -148,6 +153,7 @@ export function fortunaOffer(
     base,
     sale === null ? null : { major: sale },
     meta(product),
+    { allowFree: rate === 100 },
   );
 }
 

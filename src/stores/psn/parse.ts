@@ -131,12 +131,20 @@ function parseDiscountText(t: string | null | undefined): number | undefined {
  * amount: there is no rescaling, so a foreign or contradicting display
  * ("R$0.13" beside USD 1299) rejects the amount.
  */
+const PSN_ZERO_WORD = /^(?:free|included|gratis|kostenlos|gratuit|無料|무료)$/i;
+
 export function valueToMinor(
   value: unknown,
   display: string | null | undefined,
   currency: string,
 ): number | null {
   if (!isValidMinor(value)) return null;
+  if (value === 0) {
+    if (typeof display !== "string") return null;
+    const trimmed = display.trim();
+    if (trimmed.length === 0) return null;
+    return PSN_ZERO_WORD.test(trimmed) || displayIn(trimmed, currency) === 0 ? 0 : null;
+  }
   if (!display || !/\d/.test(display)) return value;
   return displayIn(display, currency) === value ? value : null;
 }
@@ -239,6 +247,12 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   const base = isFree ? 0 : displayIn(price.basePrice, r.currency);
   const now = isFree ? 0 : displayIn(price.discountedPrice, r.currency);
   if (base === null || now === null || now > base) return null;
+  const statedPct = parseDiscountText(price.discountText);
+  if (!isFree) {
+    if (base === 0 && now === 0) return null;
+    if (now === 0 && base > 0 && statedPct !== 100) return null;
+    if (now > 0 && statedPct === 100) return null;
+  }
   const offer: NormalizedOffer = {
     store: "psn",
     storeProductId: p.id,
@@ -496,6 +510,12 @@ export function parseProduct(
         : amount(p.discountedValue, p.discountedPrice, currency);
   if (base === null || now === null || currency !== r.currency || now > base)
     return reject("invalid_amount");
+  const statedPct = parseDiscountText(p.discountText);
+  if (p.isFree !== true) {
+    if (base === 0 && now === 0) return reject("unconfirmed_free_price");
+    if (now === 0 && base > 0 && statedPct !== 100) return reject("unconfirmed_free_price");
+    if (now > 0 && statedPct === 100) return reject("invalid_amount");
+  }
   const kind = hint.kind ?? "other";
 
   const offer: NormalizedOffer = {
@@ -550,7 +570,10 @@ export function parseProduct(
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
     if (!service) continue;
     const cp = c.price;
-    if (cp.isTiedToSubscription && amount(cp.discountedValue, cp.discountedPrice, currency) === 0) {
+    if (
+      cp.isTiedToSubscription &&
+      (cp.discountedValue === 0 || amount(cp.discountedValue, cp.discountedPrice, currency) === 0)
+    ) {
       const label = subscriptionLabel(service, cp.upsellText);
       if (label) subs.add(label);
     }

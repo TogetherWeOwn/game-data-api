@@ -7,7 +7,7 @@ import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent } from "./money";
+import { currencyExponent, isValidMinorAmount } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -87,9 +87,18 @@ function money(
   if (row.currency === null) {
     return null;
   }
+  const exponent = currencyExponent(row.currency);
+  if (
+    exponent === null ||
+    !isValidMinorAmount(row.initial_minor) ||
+    !isValidMinorAmount(row.final_minor) ||
+    row.final_minor > row.initial_minor
+  ) {
+    return null;
+  }
   return {
     currency: row.currency,
-    exponent: currencyExponent(row.currency),
+    exponent,
     initialMinor: row.initial_minor,
     finalMinor: row.final_minor,
     discountPercent: row.discount_percent,
@@ -105,10 +114,16 @@ function currentPrice(adapter: StoreAdapter, row: DisplayPriceRow, confirmed: nu
   const expiresAt = staleAt(adapter, row, confirmedAt);
   const stale = expiresAt <= now;
   const changedAt = iso(row.changed_at);
+  const amount = stale ? null : money(row);
+  const status = stale
+    ? "stale"
+    : row.status === "priced" && amount === null
+      ? "no_price"
+      : row.status;
   return {
     [priceExpiry]: expiresAt,
-    status: stale ? "stale" : row.status,
-    price: stale ? null : money(row),
+    status,
+    price: amount,
     changedAt,
     checkedAt: confirmedAt === row.changed_at ? changedAt : iso(confirmedAt),
     fetched_at: changedAt,

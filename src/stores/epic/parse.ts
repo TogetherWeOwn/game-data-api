@@ -22,6 +22,7 @@ const EXPONENT: Readonly<Record<string, number>> = {
 interface EpicTotalPrice {
   discountPrice: number;
   originalPrice: number;
+  discount?: number;
   currencyCode: string;
   currencyInfo?: { decimals?: number } | null;
   fmtPrice?: { originalPrice?: string; discountPrice?: string } | null;
@@ -183,11 +184,31 @@ function parseElement(
   }
   if (finalMinor > initialMinor) return { reject: "final_above_base" };
   const shown = total.fmtPrice?.discountPrice;
+  const shownBase = total.fmtPrice?.originalPrice;
+  if (finalMinor === 0 && (typeof shown !== "string" || typeof shownBase !== "string")) {
+    return { reject: "display_mismatch" };
+  }
   if (shown !== undefined && displayToMinor(shown, total.currencyCode) !== finalMinor) {
     return { reject: "display_mismatch" };
   }
+  if (shownBase !== undefined && displayToMinor(shownBase, total.currencyCode) !== initialMinor) {
+    return { reject: "display_mismatch" };
+  }
+  if (
+    typeof total.discount === "number" &&
+    total.discount !== total.originalPrice - total.discountPrice
+  ) {
+    return { reject: "discount_mismatch" };
+  }
+  if (finalMinor === 0 && initialMinor > 0 && typeof total.discount !== "number") {
+    return { reject: "unconfirmed_free_price" };
+  }
   const discountPercent =
-    initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+    initialMinor === 0 || finalMinor === initialMinor
+      ? 0
+      : finalMinor === 0
+        ? 100
+        : Math.min(99, Math.max(1, Math.round(((initialMinor - finalMinor) * 100) / initialMinor)));
   return {
     productId: e.id,
     status: "priced",

@@ -9,7 +9,10 @@ export function discountPercent(initialMinor: number, finalMinor: number): numbe
   if (finalMinor >= initialMinor || initialMinor === 0) {
     return 0;
   }
-  return Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100));
+  if (finalMinor === 0) {
+    return 100;
+  }
+  return Math.min(99, Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100)));
 }
 
 export function pricedOffer(
@@ -18,6 +21,7 @@ export function pricedOffer(
   regularMajor: number,
   sale: { major: number; endsAt?: number | null } | null,
   meta: OfferMeta,
+  options?: { allowFree?: boolean },
 ): PricedOffer | string {
   const initialMinor = majorToMinor(regularMajor, currency);
   const saleMinor = sale === null ? initialMinor : majorToMinor(sale.major, currency);
@@ -26,6 +30,9 @@ export function pricedOffer(
   }
   if (saleMinor > initialMinor) {
     return "inconsistent_discount";
+  }
+  if (initialMinor <= 0 || (saleMinor <= 0 && options?.allowFree !== true)) {
+    return "unconfirmed_free_price";
   }
   const discounted = saleMinor < initialMinor;
   const offer: PricedOffer = {

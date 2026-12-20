@@ -104,7 +104,12 @@ function priceOffer(
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
-  const computed = Math.round((1 - finalMinor / initialMinor) * 100);
+  const computed =
+    finalMinor === initialMinor
+      ? 0
+      : finalMinor === 0
+        ? 100
+        : Math.min(99, Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100)));
   const tolerance = finalMinor === 0 ? 0 : DISCOUNT_TOLERANCE;
   if (Math.abs(p.discountPercentage - (finalMinor === 0 ? 100 : computed)) > tolerance) {
     return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };

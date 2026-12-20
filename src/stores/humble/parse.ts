@@ -68,6 +68,8 @@ function priceOffer(
   if (displayPrice.isSale === true && current === base)
     return { productId, reason: "sale_without_list_price" };
   if (base === 0) return { productId, status: "no_price", meta };
+  if (current === 0 && displayPrice.isSale !== true)
+    return { productId, reason: "unconfirmed_free_price" };
   const discounted = current < base;
   const until =
     typeof displayPrice.validUntil === "string" ? Date.parse(displayPrice.validUntil) : NaN;

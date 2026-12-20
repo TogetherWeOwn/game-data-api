@@ -83,6 +83,8 @@ function parseHit(hit: Hit, region: Region): Offer | { productId: string; reason
   if (initialMinor === null || finalMinor === null) return { productId, reason: "inexact_amount" };
   if (finalMinor > initialMinor) return { productId, reason: "final_above_full" };
   if (initialMinor === 0) return { productId, status: "no_price", meta };
+  if (finalMinor === 0 && hit.on_sale !== true)
+    return { productId, reason: "unconfirmed_free_price" };
 
   const discounted = finalMinor < initialMinor;
   // Each index record is one price window; a discounted record's window end is the sale end.

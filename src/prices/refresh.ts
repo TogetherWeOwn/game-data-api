@@ -6,6 +6,7 @@ import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
+import { isValidPricedOffer } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -531,7 +532,20 @@ export async function applyOffers(
     throw new KeyedSteamWebApiRead(adapter.store);
   }
   const db = env.DB;
-  const { offers } = input;
+  const offers: Offer[] = [];
+  const invalidIds: string[] = [];
+  for (const offer of input.offers) {
+    if (offer.status === "priced" && !isValidPricedOffer(offer)) {
+      invalidIds.push(offer.productId);
+    } else {
+      offers.push(offer);
+    }
+  }
+  const invalidSet = invalidIds.length > 0 ? new Set(invalidIds) : null;
+  const unconfirmedIds =
+    invalidIds.length > 0
+      ? [...new Set([...input.unconfirmedIds, ...invalidIds])]
+      : input.unconfirmedIds;
   const before = input.before ?? [];
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
@@ -587,12 +601,13 @@ export async function applyOffers(
       );
     }
   }
-  const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const rawConfirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const confirmedIds =
+    invalidSet === null ? rawConfirmedIds : rawConfirmedIds.filter((id) => !invalidSet.has(id));
   const recordCheck = input.recordCheck !== false;
-  const hasRejections = input.unconfirmedIds.length > 0;
+  const hasRejections = unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
-  const rejectedBindings =
-    hasRejections || matchSignals ? [JSON.stringify(input.unconfirmedIds)] : [];
+  const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
   if (recordCheck)
     statements.push(
       db

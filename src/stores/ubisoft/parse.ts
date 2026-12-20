@@ -141,10 +141,29 @@ function toOffer(
   if (finalMinor === null) {
     return { productId, reason: `bad_price:${String(finalRaw)}` };
   }
-  if (finalMinor === 0) {
-    return { productId, status: "no_price", meta };
-  }
   const baseRaw = isRecord(hit.default_price) ? hit.default_price[currency] : undefined;
+  if (finalMinor === 0) {
+    if (baseRaw === undefined || baseRaw === null || baseRaw === 0) {
+      return { productId, status: "no_price", meta };
+    }
+    const baseMinor = typeof baseRaw === "number" ? majorToMinor(baseRaw, currency) : null;
+    if (baseMinor === null) {
+      return { productId, reason: `bad_base_price:${String(baseRaw)}` };
+    }
+    if (hit.promotion_percentage === 100) {
+      return {
+        productId,
+        status: "priced",
+        currency,
+        initialMinor: baseMinor,
+        finalMinor: 0,
+        discountPercent: 100,
+        saleEndsAt: null,
+        meta,
+      };
+    }
+    return { productId, reason: "unconfirmed_free_price" };
+  }
   const initialMinor =
     baseRaw === undefined || baseRaw === null
       ? finalMinor
@@ -157,7 +176,10 @@ function toOffer(
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
-  const computed = Math.round((1 - finalMinor / initialMinor) * 100);
+  const computed =
+    finalMinor === initialMinor
+      ? 0
+      : Math.min(99, Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100)));
   const stated = hit.promotion_percentage;
   if (typeof stated === "number" && Math.abs(stated - computed) > DISCOUNT_TOLERANCE) {
     return { productId, reason: `discount_mismatch:${stated}/${computed}` };

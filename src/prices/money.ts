@@ -1,3 +1,7 @@
+import type { PricedOffer } from "./types";
+
+export const MAX_MINOR = 10_000_000_000;
+
 export const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
   USD: 2,
   GBP: 2,
@@ -36,6 +40,17 @@ export const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
   CRC: 2,
 };
 
+const DISPLAY_DECIMALS = /^(.+)([.,])(\d{1,3}|--)$/;
+
+const CURRENCY_MARK =
+  /^(?:\p{Sc}|(?:US|CA|AU|NZ|HK|NT|CDN|Mex|Arg|CLP|COL|[ACRSU])\$|S\/\.?|B\/\.?|Bs\.?|Gs\.?|R[Mp]\.?|S?Fr\.?|kr\.?|zł\.?|Kč|Ft|lei|лв\.?|руб\.?|р\.?|TL|원|円|元)$/u;
+
+export function isCurrencyAffix(affix: string, currency: string): boolean {
+  const trimmed = affix.trim();
+  if (trimmed === "") return true;
+  return trimmed === currency.toUpperCase() || CURRENCY_MARK.test(trimmed);
+}
+
 export function currencyExponent(currency: string): number | null {
   return Object.hasOwn(CURRENCY_EXPONENT, currency) ? CURRENCY_EXPONENT[currency] : null;
 }
@@ -47,7 +62,11 @@ export function hundredthsToMinor(hundredths: number, currency: string): number 
     return null;
   }
   const divisor = 10 ** (2 - exponent);
-  return hundredths % divisor === 0 ? hundredths / divisor : null;
+  if (hundredths % divisor !== 0) {
+    return null;
+  }
+  const minor = hundredths / divisor;
+  return minor <= MAX_MINOR ? minor : null;
 }
 
 export function majorToMinor(amount: number, currency: string): number | null {
@@ -58,32 +77,59 @@ export function majorToMinor(amount: number, currency: string): number | null {
   const scaled = amount * 10 ** exponent;
   const minor = Math.round(scaled);
   // Binary floats put 19.99 * 100 at 1998.9999999999998; anything further off has extra decimals.
-  return Math.abs(scaled - minor) < 1e-6 * Math.max(1, minor) && Number.isSafeInteger(minor)
-    ? minor
-    : null;
+  if (
+    (amount > 0 && minor === 0) ||
+    Math.abs(scaled - minor) >= 1e-6 * Math.max(1, minor) ||
+    !Number.isSafeInteger(minor) ||
+    minor > MAX_MINOR
+  ) {
+    return null;
+  }
+  return minor === 0 ? 0 : minor;
+}
+
+function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | null {
+  if (/^(?:0|[1-9]\d*)$/.test(intPart)) {
+    return Number(intPart);
+  }
+  const group = /^([1-9]\d{0,2})([.,\s\u00a0\u202f'])\d{3}(?:\2\d{3})*$/.exec(intPart);
+  if (group === null || (forbiddenSep !== undefined && group[2] === forbiddenSep)) {
+    return null;
+  }
+  return Number(intPart.replace(/\D/g, ""));
 }
 
 export function displayToMinor(formatted: string, currency: string): number | null {
   const exponent = currencyExponent(currency);
-  const amounts = formatted.match(/\d[\d.,\s\u00a0\u202f']*(?:--)?/g) ?? [];
-  if (exponent === null || amounts.length !== 1 || /[-+\u2212]/.test(formatted.replace("--", ""))) {
+  if (exponent === null || formatted.length > 40) {
     return null;
   }
-  const number = amounts[0].trim();
+  const match = /^([^\d]*)(\d(?:[\d.,\s\u00a0\u202f']*\d)?(?:[.,]--)?)([^\d]*)$/.exec(formatted);
+  if (
+    match === null ||
+    /[-+\u2212()]/.test(match[1]) ||
+    /[-+\u2212()]/.test(match[3]) ||
+    !isCurrencyAffix(match[1], currency) ||
+    !isCurrencyAffix(match[3], currency)
+  ) {
+    return null;
+  }
+  const number = match[2].trim();
   if (exponent === 0) {
-    return /^\d{1,3}([.,\s\u00a0\u202f']\d{3})*$|^\d+$/.test(number)
-      ? Number(number.replace(/\D/g, ""))
-      : null;
+    const major = parseGroupedMajor(number);
+    return major !== null && Number.isSafeInteger(major) && major <= MAX_MINOR ? major : null;
   }
-  const decimals = new RegExp(
-    `^(\\d{1,3}(?:[.,\\s\\u00a0\\u202f']\\d{3})*|\\d+)[.,](\\d{${exponent}}|--)$`,
-  ).exec(number);
-  if (decimals === null) {
+  const decimals = DISPLAY_DECIMALS.exec(number);
+  if (decimals === null || (decimals[3] !== "--" && decimals[3].length !== exponent)) {
     return null;
   }
-  const major = Number(decimals[1].replace(/\D/g, ""));
-  const minor = decimals[2] === "--" ? 0 : Number(decimals[2]);
-  return major * 10 ** exponent + minor;
+  const major = parseGroupedMajor(decimals[1], decimals[2]);
+  if (major === null) {
+    return null;
+  }
+  const minorPart = decimals[3] === "--" ? 0 : Number(decimals[3]);
+  const minor = major * 10 ** exponent + minorPart;
+  return Number.isSafeInteger(minor) && minor <= MAX_MINOR ? minor : null;
 }
 
 export function decimalTextToMinor(text: string, currency: string): number | null {
@@ -100,4 +146,58 @@ export function decimalTextToMinor(text: string, currency: string): number | nul
     Number(parts[1]) * 10 ** exponent +
     Number(fraction.slice(0, exponent).padEnd(exponent, "0") || "0");
   return Number.isSafeInteger(minor) ? minor : null;
+}
+
+export function isValidMinorAmount(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_MINOR
+  );
+}
+
+export function isValidPricedOffer(offer: PricedOffer): boolean {
+  if (
+    currencyExponent(offer.currency) === null ||
+    !isValidMinorAmount(offer.initialMinor) ||
+    !isValidMinorAmount(offer.finalMinor) ||
+    offer.finalMinor > offer.initialMinor ||
+    !Number.isSafeInteger(offer.discountPercent) ||
+    offer.discountPercent < 0 ||
+    offer.discountPercent > 100
+  ) {
+    return false;
+  }
+  if (offer.finalMinor === 0) {
+    const explicitFree = offer.initialMinor === 0 && offer.discountPercent === 0;
+    const fullGiveaway = offer.initialMinor > 0 && offer.discountPercent === 100;
+    if (!explicitFree && !fullGiveaway) return false;
+  } else if (offer.discountPercent === 100) {
+    return false;
+  }
+  if (offer.finalMinor === offer.initialMinor && offer.discountPercent !== 0) {
+    return false;
+  }
+  if (
+    offer.saleEndsAt !== undefined &&
+    offer.saleEndsAt !== null &&
+    (!Number.isSafeInteger(offer.saleEndsAt) || offer.saleEndsAt <= 0)
+  ) {
+    return false;
+  }
+  if (offer.member !== undefined && offer.member !== null) {
+    if (
+      typeof offer.member.program !== "string" ||
+      offer.member.program.length === 0 ||
+      !isValidMinorAmount(offer.member.priceMinor) ||
+      offer.member.priceMinor >= offer.finalMinor
+    ) {
+      return false;
+    }
+    if (
+      offer.member.endsAt !== null &&
+      (!Number.isSafeInteger(offer.member.endsAt) || offer.member.endsAt <= 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

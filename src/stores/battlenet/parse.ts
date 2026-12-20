@@ -148,11 +148,14 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (priceMinor === null) return "invalid";
   const pct = p.discountPercentage ?? 0;
   if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0 || pct > 100) return "invalid";
+  const EXPLICIT_FREE_WORD = /^(?:free|gratis|kostenlos|gratuit|무료|免費|無料)$/i;
   const shown = (s: unknown): number | null | undefined => {
     if (s === null || s === undefined) return undefined;
     if (typeof s !== "string") return null;
-    const text = unescapeRsc(s)!;
-    return /\d/.test(text) ? displayPriceToMinor(text, currency) : undefined;
+    const text = unescapeRsc(s)!.trim();
+    if (/\d/.test(text)) return displayPriceToMinor(text, currency);
+    if (priceMinor === 0 && text.length > 0 && !EXPLICIT_FREE_WORD.test(text)) return null;
+    return undefined;
   };
   const full = shown(p.fullAmount);
   const sale = shown(p.discountAmount);
@@ -183,7 +186,12 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
     return "invalid";
   }
   if (!isValidMinor(basePriceMinor)) return "invalid";
-  const implied = basePriceMinor > 0 ? Math.round((1 - priceMinor / basePriceMinor) * 100) : 0;
+  const implied =
+    basePriceMinor === 0 || priceMinor === basePriceMinor
+      ? 0
+      : priceMinor === 0
+        ? 100
+        : Math.min(99, Math.round((1 - priceMinor / basePriceMinor) * 100));
   // A stated percentage must agree with the amounts (the shop rounds: 1 point).
   if (!statedOnly && pct > 0 && Math.abs(implied - pct) > 1) return "invalid";
   return {
@@ -212,6 +220,7 @@ export function exactMinor(amount: unknown, currency: string): number | null {
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return null;
   const scaled = amount * 10 ** currencyScale(currency);
   const minor = Math.round(scaled);
+  if (amount > 0 && minor === 0) return null;
   return Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) &&
     isValidMinor(minor)
     ? minor
