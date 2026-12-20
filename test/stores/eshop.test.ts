@@ -492,6 +492,20 @@ describe("eShop adapter", () => {
     expect(blocked.failures).toEqual(["us deals parse rate 0/1", "gb deals parse rate 0/1"]);
   });
 
+  it("passes the canary when the deals page also lists one game at two prices", async () => {
+    const [sale] = solrGb.response.docs;
+    const disputed = { ...sale, nsuid_txt: ["70010000990001"] };
+    const docs = [sale, disputed, { ...disputed, price_has_discount_b: false }];
+    const result = await eshopAdapter.canary(
+      async (entry) =>
+        entry.url.includes("algolia")
+          ? echo(entry, sliceUs)
+          : JSON.stringify({ response: { numFound: docs.length, start: 0, docs } }),
+      NOW,
+    );
+    expect(result.failures).toEqual([]);
+  });
+
   it("fails the canary when the only discounts are DLC", async () => {
     const dlcOnly = sliceUs.hits.map((hit) => ({ ...hit, dlcType: "Individual" }));
     const result = await eshopAdapter.canary(
