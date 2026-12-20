@@ -180,7 +180,7 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
-    value->'otherCheckKeys' AS other_check_keys
+    COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
   FROM json_each(CASE WHEN EXISTS (
     SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4
   ) THEN '[]' ELSE ?1 END)
@@ -212,7 +212,7 @@ const SNAPSHOT_SQL = `WITH incoming AS (
 ), changed AS (
   SELECT * FROM keyed i
   WHERE CASE WHEN previous_key IS state_key THEN false ELSE
-    (i.other_check_keys IS NULL OR NOT EXISTS (
+    (NOT EXISTS (
       SELECT 1 FROM json_each(?11) AS key
       CROSS JOIN price_check AS checks
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
@@ -557,10 +557,15 @@ export async function applyOffers(
     // A batch can still echo the HOT discount after its published end without reporting a new end.
     const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
     for (const group of groups) {
-      const incoming = group.map((offer) =>
-        snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)),
+      const lists = group.map((offer) => input.crossCheckKeys?.(offer.productId));
+      // Offers that share one list send it once, as ?11. A full eShop page would repeat it 5,000 times.
+      const shared = new Set(lists).size === 1;
+      const incoming = group.map((offer, index) =>
+        snapshotOffer(offer, shared ? undefined : lists[index]),
       );
-      const otherCheckKeys = [...new Set(incoming.flatMap((offer) => offer.otherCheckKeys ?? []))];
+      const otherCheckKeys = shared
+        ? (lists[0] ?? [])
+        : [...new Set(lists.flatMap((keys) => keys ?? []))];
       statements.push(
         snapshot.bind(
           JSON.stringify(incoming),

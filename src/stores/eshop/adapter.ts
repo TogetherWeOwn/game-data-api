@@ -188,10 +188,15 @@ export const eshopAdapter = {
   },
 } satisfies ListingAdapter;
 
-export function eshopPriceRelayKeys(region: string): string[] {
-  return (["all", "deals"] as const).flatMap((scope) =>
-    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
-  );
+/** Every check that can confirm a GB or DE price. US and CA checks are Algolia slices, which have no fixed keys. */
+export function eshopCheckKeys(region: string): string[] | undefined {
+  if (eshopRegion({ code: region }).source !== "solr") return undefined;
+  return [
+    exactPriceKey(region),
+    ...(["all", "deals"] as const).flatMap((scope) =>
+      Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
+    ),
+  ];
 }
 
 export function isEshopPriceRelay(entry: PlanEntry, region: string): boolean {
