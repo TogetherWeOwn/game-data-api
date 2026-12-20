@@ -6,6 +6,7 @@ import { recordBlock } from "../../src/prices/health";
 import { refreshListingEntry } from "../../src/prices/listing";
 import { priceHealth } from "../../src/prices/overview";
 import type { PlanEntry } from "../../src/prices/types";
+import { handleQueue } from "../../src/queue";
 import { eshopAdapter } from "../../src/stores/eshop/adapter";
 import { ESHOP_REGIONS, solrRequest } from "../../src/stores/eshop/plan";
 import { call, createAccount, migrate } from "../helpers";
@@ -332,4 +333,100 @@ it("records every deferred ID a 50-ID batch leaves out, in the reservation and i
   } finally {
     log.mockRestore();
   }
+});
+
+/** One queue delivery of a first page Nintendo answered at `at`. Call order is commit order. */
+async function deliver(region: typeof gb, scope: "all" | "deals", at: number, docs: unknown[]) {
+  const ack = vi.fn();
+  const body = {
+    kind: "price.listing",
+    store: "eshop",
+    region: region.code,
+    sweep: scope === "all" ? "full" : "hot",
+    entry: solrRequest(region, scope, 0),
+    sweepAt: at,
+    first: true,
+  };
+  await handleQueue(
+    {
+      queue: "test",
+      messages: [{ id: "test", body, attempts: 1, ack, retry: vi.fn() }],
+    } as unknown as MessageBatch,
+    target,
+    {
+      fetcher: direct,
+      now: () => at,
+      fetchEntry: async () =>
+        Response.json({ response: { numFound: docs.length, start: 0, docs } }),
+    },
+  );
+  expect(ack).toHaveBeenCalledOnce();
+}
+
+const doc = (nsuid: string, discounted?: number) => ({
+  nsuid_txt: [nsuid],
+  type: "GAME",
+  price_regular_f: 20,
+  price_discounted_f: discounted,
+  price_has_discount_b: discounted !== undefined,
+});
+
+const storedPrice = (region: typeof gb, nsuid: string) =>
+  env.DB.prepare(
+    "SELECT final_minor FROM price_current WHERE store = 'eshop' AND region = ? AND product_id = ?",
+  )
+    .bind(region.code, nsuid)
+    .first<number>("final_minor");
+
+it("lets a late listing read change a price only when no newer read of another feed confirmed it", async () => {
+  const id = "70010000200001";
+  const other = doc("70010000200002", 10);
+  for (const region of [gb, de]) {
+    let at = now + 6 * eshopAdapter.sweepEveryMs;
+    await deliver(region, "deals", at, [doc(id, 10)]);
+    await deliver(region, "deals", at + 2, [doc(id, 10)]);
+    await deliver(region, "all", at + 1, [doc(id)]);
+    expect(await storedPrice(region, id)).toBe(1000);
+
+    await deliver(region, "deals", at + 4, [other]);
+    await deliver(region, "all", at + 3, [doc(id)]);
+    expect(await storedPrice(region, id)).toBe(2000);
+
+    at += eshopAdapter.sweepEveryMs;
+    await deliver(region, "all", at + 1, [doc(id)]);
+    await deliver(region, "deals", at, [doc(id, 10)]);
+    expect(await storedPrice(region, id)).toBe(2000);
+
+    await deliver(region, "deals", at + 2, [doc(id, 10)]);
+    expect(await storedPrice(region, id)).toBe(1000);
+  }
+});
+
+it("keeps a newer exact price when an older listing read commits late", async () => {
+  const id = "70010000230001";
+  const at = now + 10 * eshopAdapter.sweepEveryMs;
+  await deliver(gb, "all", at, [
+    doc(id),
+    { ...doc(id), nsuid_txt: [id, "70010000230002"] },
+    ...Array.from({ length: 4 }, (_, i) => doc(`7001000024000${i}`)),
+  ]);
+  const { pages } = await ingest({ type: "due" }, at + 1);
+  expect(pages).toHaveLength(1);
+  const exact = {
+    title_id: id,
+    sales_status: "onsale",
+    regular_price: { currency: "GBP", raw_value: "20.00" },
+  };
+  await ingest(
+    {
+      type: "page",
+      ticket: pages![0].ticket,
+      status: 200,
+      observedAt: at + 3,
+      body: JSON.stringify({ country: "GB", personalized: false, prices: [exact] }),
+    },
+    at + 4,
+  );
+  await deliver(gb, "deals", at + 2, [doc(id, 10)]);
+  expect(await storedPrice(gb, id)).toBe(2000);
 });
