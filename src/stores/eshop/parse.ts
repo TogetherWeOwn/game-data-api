@@ -203,6 +203,8 @@ export function parseSolrPage(
       throw new FetchFailure("short_page", false);
     }
   }
+  // Null once two documents give one nsuid different prices: neither is known to be right.
+  const offers = new Map<string, Offer | null>();
   for (const doc of response.docs) {
     if (!isRecord(doc)) {
       page.rejected.push({ productId: "?", reason: "malformed_doc" });
@@ -221,11 +223,22 @@ export function parseSolrPage(
     const outcome = parseSolrDoc(nsuid, doc, region);
     if (typeof outcome === "string") {
       page.rejected.push({ productId: nsuid, reason: outcome });
-    } else {
-      page.offers.push(outcome);
+      continue;
     }
+    const earlier = offers.get(nsuid);
+    if (earlier === undefined) offers.set(nsuid, outcome);
+    else if (earlier !== null && !samePrice(earlier, outcome)) offers.set(nsuid, null);
+  }
+  for (const [productId, offer] of offers) {
+    if (offer === null) page.rejected.push({ productId, reason: "duplicate_id" });
+    else page.offers.push(offer);
   }
   return page;
+}
+
+function samePrice(a: Offer, b: Offer): boolean {
+  if (a.status !== "priced" || b.status !== "priced") return a.status === b.status;
+  return a.initialMinor === b.initialMinor && a.finalMinor === b.finalMinor;
 }
 
 function parseSolrDoc(
