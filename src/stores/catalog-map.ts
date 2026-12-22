@@ -4,7 +4,7 @@ import {
   type Contents,
   contents,
   partNames,
-  sellsMoreThan,
+  shareOf,
   titleTiers,
   type VariantMethod,
 } from "./title-variants";
@@ -301,12 +301,10 @@ export async function resolveCatalogMatches(
     ],
     known,
   );
+  const share = (pack: Contents, id: string) =>
+    shareOf(pack, { id, name: known.get(id)!.name }, byName.games);
   const inPack = (productId: string, game: string) =>
-    products
-      .get(productId)!
-      .packs.some((pack) =>
-        sellsMoreThan(pack, { id: game, name: known.get(game)!.name }, byName.games),
-      );
+    products.get(productId)!.packs.some((pack) => share(pack, game) === "part");
   // Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
   const slugTitles = [
     ...new Set(
@@ -335,9 +333,8 @@ export async function resolveCatalogMatches(
   const unmatched: string[] = [];
   const several = new Map<string, Set<string>>();
   const settle = (productId: string, candidates: Set<string>, method: MatchMethod) => {
-    if ([...candidates].every((game) => inPack(productId, game))) return;
     const game = only(candidates);
-    if (game !== undefined && !onlyRetired(known.get(game)!))
+    if (game !== undefined && !inPack(productId, game) && !onlyRetired(known.get(game)!))
       resolution.mapped.set(productId, { gameId: game, method });
     else several.set(productId, candidates);
   };
@@ -404,6 +401,13 @@ export async function resolveCatalogMatches(
       : [],
   );
   for (const [productId, candidates] of open) {
+    const { titles, packs } = products.get(productId)!;
+    // A title that sells one of these games in a pack leaves only the entry of that pack to choose.
+    const proven = packs.filter((pack) => [...candidates].some((id) => share(pack, id) === "part"));
+    const fitting = [...candidates].filter((id) =>
+      proven.every((pack) => share(pack, id) === "whole"),
+    );
+    if (fitting.length === 0) continue;
     const runs = [...candidates].map((id) => {
       const { source, platforms } = known.get(id)!;
       const sold = candidates.size === 1 && inPcStore.has(id);
@@ -412,12 +416,12 @@ export async function resolveCatalogMatches(
     const game = runs.every((candidate) => typeof candidate.runs === "boolean")
       ? only(new Set(runs.filter((candidate) => candidate.runs).map((candidate) => candidate.id)))
       : undefined;
-    if (game !== undefined && !inPack(productId, game)) {
+    if (game !== undefined && fitting.includes(game)) {
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;
     }
-    const title = [...products.get(productId)!.titles][0];
-    resolution.ambiguous.set(productId, { title, candidates: [...candidates].sort() });
+    const title = proven.map((pack) => pack.title).sort()[0] ?? [...titles][0];
+    resolution.ambiguous.set(productId, { title, candidates: fitting.sort() });
   }
   return resolution;
 }

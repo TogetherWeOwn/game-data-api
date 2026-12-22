@@ -138,6 +138,7 @@ function words(name: string): string {
 
 /** What a listing sells, by its title. */
 export interface Contents {
+  title: string;
   /** What a plus joins. "Dunes I + II" sells "Dunes I" and "Dunes II". */
   parts: string[];
   /** Whether the title alone says that it is more than one game. */
@@ -159,6 +160,7 @@ export function contents(title: string, edition?: string): Contents {
     (part) => SEQUEL_NUMBER.exec(withoutPack(part, edition).replace(REMASTER_SUFFIX, ""))?.[0],
   );
   return {
+    title,
     parts: [first, ...later.map((part, n) => (sequels[n] ? `${series} ${sequels[n]}` : part))],
     several: BUNDLE.test(title) || sequels.some(Boolean),
     edition,
@@ -179,28 +181,31 @@ function namesOf(parts: string[], edition: string | undefined): string[] {
     ]);
 }
 
-/** The names that `sellsMoreThan` needs to tell a second game in a title from an add-on. */
+/** The names that `shareOf` needs to tell a second game in a title from an add-on. */
 export function partNames({ parts, edition }: Contents): string[] {
   return parts.length > 1 ? namesOf(parts, edition) : [];
 }
 
-/** Whether a listing sells other games with this one. False too when its title does not name this game. */
-export function sellsMoreThan(
+/** How much of a listing this game is: one part of a pack, or the whole with any add-ons. Undefined when the title does not name it. */
+export function shareOf(
   { parts, several, edition }: Contents,
   game: { id: string; name: string },
   named: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
+): "part" | "whole" | undefined {
   const own = contents(game.name);
   const [sold, wanted] = [parts.map(words), own.parts.map(words)];
-  return parts.some((_, start) => {
-    const end = start + wanted.length;
-    if (!wanted.every((name, n) => `${sold[start + n] ?? ""} `.startsWith(`${name} `)))
-      return false;
-    if (several && !own.several) return true;
-    return [parts.slice(0, start), parts.slice(end)]
-      .flatMap((others) => namesOf(others, edition))
-      .some((name) => [...(named.get(name) ?? [])].some((id) => id !== game.id));
-  });
+  const starts = [...parts.keys()].filter((start) =>
+    wanted.every((name, n) => `${sold[start + n] ?? ""} `.startsWith(`${name} `)),
+  );
+  if (starts.length === 0) return undefined;
+  if (several && !own.several) return "part";
+  const others = starts.flatMap((start) => [
+    ...namesOf(parts.slice(0, start), edition),
+    ...namesOf(parts.slice(start + wanted.length), edition),
+  ]);
+  return others.some((name) => [...(named.get(name) ?? [])].some((id) => id !== game.id))
+    ? "part"
+    : "whole";
 }
 
 /** The same words with other punctuation before the edition, and numbers as digits or numerals. */

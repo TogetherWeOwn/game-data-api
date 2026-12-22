@@ -1,6 +1,6 @@
 import type { Offer } from "../prices/types";
 import { gamesNamed, resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
-import { contents, partNames, sellsMoreThan } from "../stores/title-variants";
+import { contents, partNames, shareOf } from "../stores/title-variants";
 import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
@@ -110,7 +110,7 @@ export async function linkStoreProducts(
       const id = matchProduct(product, bySlug);
       if (id === null) return;
       const game = { id, name: names.get(id)! };
-      if (sold.get(product.productId)!.some((listing) => sellsMoreThan(listing, game, named)))
+      if (sold.get(product.productId)!.some((listing) => shareOf(listing, game, named) === "part"))
         return;
       bySlugGame.set(product.productId, id);
     };
