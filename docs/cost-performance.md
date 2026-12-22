@@ -786,8 +786,8 @@ reproduce it.
   history pages of 50 and 100 observations per product.
 - Successful cache entries live for up to 60 seconds and expire at the earliest applicable
   price freshness or sale deadline. Requests with some stale offers can bypass reuse. The cache
-  admits JSON bodies of up to 256 Ki UTF-16 code units and caps per-isolate storage at 128 entries
-  and 8 Mi code units including keys. Heavy 100-game reads can exceed the response-size cutoff.
+  admits JSON bodies of up to 256 Ki UTF-16 code units and caps per-isolate storage at 1,024
+  entries and 8 Mi code units including keys. Heavy 100-game reads can exceed the response-size cutoff.
 
 ### December 5 follow-up
 
@@ -972,3 +972,37 @@ Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to a
 2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
 completed day on this setting yet, and the read-only token cannot read billing. The full readout
 and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).
+
+## Price lookup CPU (2026-12-22)
+
+The target was 100 times as many successful price lookups per CPU second (#377). It was missed. Cold and
+mixed traffic reach about 1.8 times on the quieter of two test hosts, and warm traffic is unchanged.
+
+A price read took every confirmation page of the store and region from D1 and parsed all of it to find one
+product. An isolate now keeps parsed pages and sends their `last_success_at` with the read. D1 returns only
+the pages that changed, in the same statement that reads the prices. The per-isolate response cache also
+holds 1,024 entries, up from 128, inside the same 8 Mi limit.
+
+The table compares `7dc07bd8` with the change over five seeds. The builds ran side by side in turns of 60
+requests. CPU is the whole local `workerd` process, D1 and Durable Objects included.
+
+| Traffic                          | CPU per request, before → after | Lookups per CPU second | Instructions per request |            p99 |
+| -------------------------------- | ------------------------------: | ---------------------: | -----------------------: | -------------: |
+| Cold, every lookup new           |                  9.24 → 4.97 ms | 1.84x (1.74x to 1.89x) |            55.6 → 18.2 M | 18.4 → 11.5 ms |
+| Warm, every lookup cached        |                  0.34 → 0.36 ms | 0.98x (0.96x to 1.03x) |            0.67 → 0.67 M |   2.3 → 1.9 ms |
+| Mixed, three of four are repeats |                  3.99 → 2.25 ms | 1.76x (1.71x to 1.90x) |             22.6 → 7.6 M |  15.7 → 9.9 ms |
+
+- **Busier host.** The same seeds gave 1.51x (1.45x to 1.73x) cold and 1.69x (1.48x to 1.76x) mixed. Two
+  copies of the old build differed by up to 16% in CPU there and by up to 8% on the quieter host. Their
+  instruction counts differed by at most 0.5% in cold and mixed traffic and 3% in warm traffic.
+- **New isolate.** An isolate that holds no pages yet still reaches 1.39x cold, because it
+  no longer copies each parsed page twice.
+- **Downstream.** D1 trips, statements, rows read, quota calls and metered units are equal. D1 returns 88%
+  fewer bytes in cold and mixed traffic. Each price query sends 5 to 7 KB of page times.
+- **Bound.** With the key check, quota and metering kept and the price work free, instructions fall at most
+  76 times cold, 36 times mixed and 1.1 times warm. A single indexed D1 read of a finished response allows
+  21 times cold. No change to the price read can reach 100 times.
+
+These are local Miniflare numbers, not Cloudflare's billed CPU. How often a production isolate already holds
+a page is unknown. Replay the comparison with `scripts/benchmark-price-lookups.mjs`. Its header lists the
+commands.

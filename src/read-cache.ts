@@ -3,7 +3,7 @@ import type { BaseContext, Principal } from "./routes";
 
 const CACHE_NAME = "game-data-api-reads-v1";
 const TTL_MS = 60_000;
-const MAX_ENTRIES = 128;
+const MAX_ENTRIES = 1_024;
 const MAX_BODY_LENGTH = 256 * 1024;
 const MAX_CACHE_LENGTH = 8 * 1024 * 1024;
 const MAX_KEY_LENGTH = 8 * 1024;

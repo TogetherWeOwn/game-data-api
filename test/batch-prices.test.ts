@@ -552,6 +552,47 @@ describe("batch current prices", () => {
     });
   });
 
+  it.each([
+    ["gog", gogAdapter, "page:reread", ["1207658795", "1207658796"]],
+    ["steam", steamAdapter, bucketCheckKey(bucketOf("9200")), ["9200", "9309"]],
+  ] as const)(
+    "serves a %s page as last read, whatever this isolate read before",
+    async (store, adapter, checkKey, [kept, dropped]) => {
+      const [first, second, third, fourth] = [5, 4, 3, 2].map((hours) => now - hours * HOUR_MS);
+      const apply = (fetchedAt: number, productIds: string[]) =>
+        applyOffers(env, adapter, {
+          region: "us",
+          checkKey,
+          fetchedAt,
+          bodyHash: `${store}:${fetchedAt}`,
+          rawResponses: [],
+          unconfirmedIds: [],
+          offers: productIds.map((productId) => ({
+            productId,
+            status: "priced",
+            currency: "USD",
+            initialMinor: 1000,
+            finalMinor: 1000,
+            discountPercent: 0,
+          })),
+        });
+      const checkedAt = async (beforeBatch?: () => Promise<unknown>) => {
+        const path = `/v1/prices/${store}?region=us&ids=${kept},${dropped}`;
+        const { body } = await handled(path, beforeBatch);
+        return body.items.map(({ prices }) => prices?.[0].checkedAt);
+      };
+      const times = (...at: number[]) => at.map((time) => new Date(time).toISOString());
+
+      await apply(first, [kept, dropped]);
+      await apply(second, [kept, dropped]);
+      expect(await checkedAt()).toEqual(times(second, second));
+      expect(await checkedAt()).toEqual(times(second, second));
+      await apply(third, [kept]);
+      expect(await checkedAt()).toEqual(times(third, first));
+      expect(await checkedAt(() => apply(fourth, [kept, dropped]))).toEqual(times(fourth, fourth));
+    },
+  );
+
   it("matches long listing IDs containing quotes and Unicode at the page limit", async () => {
     const first = `édition.🎮.O'Brian\"${"a".repeat(180)}0000`;
     const last = first.slice(0, -4) + "0999";

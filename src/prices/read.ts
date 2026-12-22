@@ -6,6 +6,7 @@ import type { BaseContext, RouteContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
+import { confirmationsRead, type CheckRow, type ConfirmedPage } from "./confirmations";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
 import { operatorStoreStatus } from "./store-status";
@@ -305,6 +306,7 @@ export function currentPricesRead(
       );
     }
   }
+  const confirmations = confirmationsRead(adapter.store, regions);
   const singleRegionBatch = sellableOnly && !windows && regions.length === 1 && pairs === undefined;
   const currentIds = singleRegionBatch ? [...new Set(productIds)] : productIds;
   const currentScope = singleRegionBatch
@@ -329,17 +331,19 @@ export function currentPricesRead(
     ),
     adapter.mode === "batch"
       ? env.DB.prepare(
-          `SELECT region, check_key, confirmed FROM price_check
+          `SELECT ${confirmations.columns("?4")} FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
              AND ${bucketChecks(adapter)}`,
         ).bind(
           adapter.store,
           regionList,
           JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
+          confirmations.versions,
         )
       : env.DB.prepare(
-          "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
-        ).bind(adapter.store, regionList),
+          `SELECT ${confirmations.columns("?3")} FROM price_check
+             WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))`,
+        ).bind(adapter.store, regionList, confirmations.versions),
     ...histories,
   ];
   return {
@@ -352,7 +356,7 @@ export function currentPricesRead(
         sellableOnly,
         windows,
         current,
-        checks,
+        confirmations.parse(checks.results as CheckRow[]),
         histories,
       ),
   };
@@ -365,7 +369,7 @@ function parseCurrentPrices(
   sellableOnly: boolean,
   windows: boolean,
   current: D1Result,
-  checks: D1Result,
+  checks: readonly ConfirmedPage[],
   histories: readonly D1Result[],
 ): Map<string, ProductPrice[]> {
   const historyByPair = new Map<string, HistoryPoint[]>();
@@ -383,14 +387,17 @@ function parseCurrentPrices(
     }
   }
   const confirmedByPair = new Map<string, number>();
-  for (const row of checks.results as { region: string; check_key: string; confirmed: string }[]) {
-    const confirmed = parseConfirmed(row.confirmed);
+  for (const { region, checkKey, confirmed } of checks) {
     for (const id of productIds) {
       const at = confirmed[id];
-      if (at === undefined || !canConfirmProduct(adapter, row.check_key, id)) {
+      if (
+        typeof at !== "number" ||
+        !Number.isSafeInteger(at) ||
+        !canConfirmProduct(adapter, checkKey, id)
+      ) {
         continue;
       }
-      const key = pairKey(id, row.region);
+      const key = pairKey(id, region);
       confirmedByPair.set(key, Math.max(confirmedByPair.get(key) ?? 0, at));
     }
   }
