@@ -937,19 +937,25 @@ describe("usage readout", () => {
     const account = await createAccount();
     const { key: second } = await (await call("/v1/keys", { key: account.key, method: "POST" })).json() as { key: { secret: string } };
     const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
     await runInDurableObject(stub, (instance: AccountLimiter) => {
-      const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
       instance.clock = () => fixed;
     });
-    for (let i = 0; i < 119; i++) await stub.usage(account.keyId, { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 }, { revoked: false, expiresAt: null });
-    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
-    for (const [path, method] of [["/v1/account", "GET"], ["/v1/keys", "POST"], ["/v1/billing/checkout", "POST"]]) {
-      const response = await call(path, { key: second.secret, method });
-      expect(response.status).toBe(429);
-      expect(response.headers.get("Retry-After")).toBe("50");
-      expect(await errorCode(response)).toBe("rate_limited");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixed);
+    try {
+      for (let i = 0; i < 119; i++) await stub.usage(account.keyId, { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 }, { revoked: false, expiresAt: null });
+      expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+      for (const [path, method] of [["/v1/account", "GET"], ["/v1/keys", "POST"], ["/v1/billing/checkout", "POST"]]) {
+        const response = await call(path, { key: second.secret, method });
+        expect(response.status).toBe(429);
+        expect(response.headers.get("Retry-After")).toBe("50");
+        expect(await errorCode(response)).toBe("rate_limited");
+      }
+      expect((await call(DATA_PATH, { key: second.secret })).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
     }
-    expect((await call(DATA_PATH, { key: second.secret })).status).toBe(200);
   });
 });
 
