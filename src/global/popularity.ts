@@ -4,7 +4,8 @@ export function storePopularity(
   now: number,
   entries: readonly { igdb_id: number; value: number }[],
 ): Promise<D1Result[]> {
-  const rows = JSON.stringify(entries.map((entry, index) => ({ ...entry, rank: index + 1 })));
+  const ids = JSON.stringify(entries.map(({ igdb_id }) => igdb_id));
+  const rows = JSON.stringify(entries.map(({ igdb_id, value }) => [igdb_id, value]));
   const superseded = `EXISTS (
     SELECT 1 FROM global_igdb_popularity_freshness WHERE popularity_type = ?1 AND fetched_at >= ?2
   )`;
@@ -12,13 +13,13 @@ export function storePopularity(
     db
       .prepare(`
       DELETE FROM global_igdb_popularity WHERE popularity_type = ?1 AND NOT ${superseded}
-        AND igdb_id NOT IN (SELECT value->>'igdb_id' FROM json_each(?3))
+        AND igdb_id NOT IN (SELECT value FROM json_each(?3))
     `)
-      .bind(type, now, rows),
+      .bind(type, now, ids),
     db
       .prepare(`
       INSERT INTO global_igdb_popularity (igdb_id, popularity_type, value, rank, updated_at)
-      SELECT value->>'igdb_id', ?1, value->>'value', value->>'rank', ?2
+      SELECT value->>0, ?1, value->>1, key + 1, ?2
       FROM json_each(?3) WHERE NOT ${superseded}
       ON CONFLICT (igdb_id, popularity_type) DO UPDATE SET value = excluded.value, rank = excluded.rank,
         updated_at = excluded.updated_at
