@@ -148,6 +148,11 @@ export function literalsReadAs(whole: number): { exact: string[]; rounded: strin
   const zeros = "0".repeat(20);
   const nines = "9".repeat(20);
   const scientific = `${digits[0]}.${digits.slice(1)}`;
+  const shortest = (write: (repeat: number) => string) => {
+    let repeat = 1;
+    while (Number(write(repeat)) !== whole) repeat += 1;
+    return write(repeat);
+  };
   return {
     exact: [
       digits,
@@ -164,8 +169,35 @@ export function literalsReadAs(whole: number): { exact: string[]; rounded: strin
       `0.${whole - 1}${nines}E+${String(whole - 1).length}`,
       `${whole - 1}${nines}e-20`,
       `${digits}${zeros}1e-21`,
+      shortest((repeat) => `${whole - 1}.${"9".repeat(repeat)}`),
+      shortest((repeat) => `${digits}.${"0".repeat(repeat)}1`),
     ],
   };
+}
+
+/** Epic's amounts are whole numbers of 10^-decimals major units. Raw amounts are kept as text. */
+export interface EpicAmounts {
+  id: string;
+  currency: string;
+  decimals: number;
+  originalPrice: string;
+  discount?: string;
+  shown: string;
+  sale?: { discountPrice: string; shown: string };
+}
+
+/** A search page or free-games feed. Each offer is a giveaway unless it has a `sale`. */
+export function epicBody(offers: EpicAmounts[]): string {
+  const elements = offers.map(
+    ({ id, currency, decimals, originalPrice, discount = originalPrice, shown, sale }) =>
+      `{"id":"${id}","title":"Game","price":{"totalPrice":{"discountPrice":${sale?.discountPrice ?? "0"},"originalPrice":${originalPrice},"discount":${discount},"currencyCode":"${currency}","currencyInfo":{"decimals":${decimals}},"fmtPrice":{"originalPrice":"${shown}","discountPrice":"${sale?.shown ?? "0"}"}}},"promotions":null,"effectiveDate":"2023-05-23T17:00:00.000Z","expiryDate":null}`,
+  );
+  return `{"data":{"Catalog":{"searchStore":{"paging":{"count":40,"total":${offers.length}},"elements":[${elements.join(",")}]}}}}`;
+}
+
+/** A Steam giveaway in Japan. Steam sends ¥1 as 100. */
+export function steamYenBody(id: string, initial: string, yen: number): string {
+  return `{"${id}":{"success":true,"data":{"price_overview":{"currency":"JPY","initial":${initial},"final":0,"discount_percent":100,"initial_formatted":"¥ ${yen}","final_formatted":"¥ 0"}}}}`;
 }
 
 export function rawGiveaway(store: string, n: number, confirmation?: string) {

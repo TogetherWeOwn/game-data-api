@@ -9,10 +9,12 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 import {
   CONFIRMING_NUMBER,
+  epicBody,
   literalsReadAs,
   parseRawGiveaway,
   RAW_GIVEAWAYS,
   rawGiveaway,
+  steamYenBody,
 } from "../test/raw-giveaways.ts";
 
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
@@ -2366,6 +2368,19 @@ function buildSyntheticCorpus(seed) {
             }
           : { productId: spec.productId, reject: true },
     });
+  for (const { caseId, productId, kind, read, yen, amounts } of SCALED_AMOUNT_SPECS)
+    storeCases.push({
+      id: caseId,
+      store: read.store,
+      category: kind === "giveaway" ? "explicit_free" : "invalid",
+      region: { code: "jp", currency: "JPY" },
+      kind: read.kind,
+      payload: read.payload(productId, yen, amounts),
+      expect:
+        kind === "giveaway"
+          ? { productId, status: "priced", finalMinor: 0, initialMinor: yen, discountPercent: 100 }
+          : { productId, reject: true },
+    });
 
   return { seed, moneyCases, storeCases };
 }
@@ -2749,6 +2764,67 @@ const RAW_CONFIRMATION_SPECS = Object.entries(CONFIRMING_NUMBER).flatMap(([store
       confirmation,
     };
   });
+});
+
+const epicYenBody = (id, yen, amounts) =>
+  epicBody([{ id, currency: "JPY", decimals: 6, shown: `¥${yen}`, ...amounts }]);
+const EPIC_YEN_ENTRY = {
+  key: "epic:jp:full:editions:0",
+  url: "https://store.epicgames.com/graphql",
+};
+const SCALED_READS = [
+  {
+    store: "epic",
+    kind: "listing",
+    payload: (id, yen, amounts) => ({ body: epicYenBody(id, yen, amounts), entry: EPIC_YEN_ENTRY }),
+  },
+  {
+    store: "epic",
+    kind: "epic_free",
+    payload: (id, yen, amounts) => ({ body: epicYenBody(id, yen, amounts) }),
+  },
+  {
+    store: "steam",
+    kind: "steam_batch",
+    payload: (id, yen, { originalPrice }) => ({
+      body: steamYenBody(id, originalPrice, yen),
+      ids: [id],
+    }),
+  },
+];
+
+/** Yen giveaways whose raw amounts are above MAX_MINOR until the parser scales them down. */
+const SCALED_AMOUNT_SPECS = SCALED_READS.flatMap((read, r) => {
+  const yen = read.store === "epic" ? 10001 : 100_000_001;
+  const raw = yen * (read.store === "epic" ? 1_000_000 : 100);
+  const { exact, rounded } = literalsReadAs(raw);
+  const whole = String(raw);
+  const fields =
+    read.store === "epic"
+      ? [
+          (literal) => ({ originalPrice: whole, discount: literal }),
+          (literal) => ({ originalPrice: literal, discount: whole }),
+        ]
+      : [(literal) => ({ originalPrice: literal })];
+  return fields.flatMap((amountsOf, f) =>
+    [
+      [rounded[0], "corrupted"],
+      [rounded[1], "corrupted"],
+      [rounded[4], "corrupted"],
+      [exact[0], "giveaway"],
+      [exact[3], "giveaway"],
+    ].map(([literal, kind], i) => ({
+      caseId: `${read.store}-${read.kind}-scaled-${f}-${kind}-${i}`,
+      store: read.store,
+      region: "jp",
+      currency: "JPY",
+      productId: rawGiveaway(read.store, 100 + 20 * r + 10 * f + i).id,
+      kind,
+      read,
+      yen,
+      amounts: amountsOf(literal),
+    })),
+  );
 });
 
 function addBattlenetEvidenceCases(addCase, us) {
@@ -3324,6 +3400,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
               const gamePricesUs = await pricesForGames({ DB: env.DB }, games, "us", body.now);
               const gamePricesFr = await pricesForGames({ DB: env.DB }, games, "fr", body.now);
               const gamePricesDe = await pricesForGames({ DB: env.DB }, games, "de", body.now);
+              const gamePricesJp = await pricesForGames({ DB: env.DB }, games, "jp", body.now);
               const readMs = performance.now() - tRead0;
               const deals = [...dealsPage.body.items];
               for (let next = dealsPage.body.next; next; ) {
@@ -3376,7 +3453,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
                 applyResults,
                 deals,
                 mcpDeals: mcpDealsItems,
-                gamePrices: [...gamePricesUs, ...gamePricesFr, ...gamePricesDe],
+                gamePrices: [...gamePricesUs, ...gamePricesFr, ...gamePricesDe, ...gamePricesJp],
                 snapZeros: snapZeros.results,
                 curZeros: curZeros.results,
                 poisonedLows: poisonedLows.results,
@@ -3585,6 +3662,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
       ...FOREIGN_DISPLAY_SPECS,
       ...RAW_AMOUNT_SPECS,
       ...RAW_CONFIRMATION_SPECS,
+      ...SCALED_AMOUNT_SPECS,
       ...PSN_DISCOUNT_SPECS.filter((s) => s.kind === "giveaway" || /-[0-3]$/.test(s.caseId)),
       ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({
         caseId: `${store}-free-own-mark`,
