@@ -1,0 +1,44 @@
+scenario	state	seed	waits	page	region	main_asked_min	asked_by	price_changed_min	candidate_read_min	why
+mixed	cold	1	0	UP9000-SYNT00069_00-SYNA000000000069	jp	68.4	necessary call	10.2	66.3	the candidate had read the new price before main did
+mixed	cold	1	0	UP9000-SYNT00075_00-SYNA000000000075	jp	68.5	necessary call	13.6	66.3	the candidate had read the new price before main did
+mixed	warm	3	0	UP9000-SYNT00066_00-SYNB000000000066	de	441.1	repeat	437.7		only a redundant call of main asked for it
+mixed	cold	3	0	UP9000-SYNT00066_00-SYNB000000000066	de	442.2	repeat	437.7		only a redundant call of main asked for it
+mixed	cold	5	0	UP9000-SYNT00009_00-SYNC000000000009	gb	68.4	necessary call	48.3	53.4	the candidate had read the new price before main did
+mixed	warm	7	0	UP9000-SYNT00022_00-SYNB000000000022	jp	613.3	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	7	0	UP9000-SYNT00002_00-SYNA000000000002	gb	68.0	necessary call	56.3	57.4	the candidate had read the new price before main did
+mixed	cold	7	0	UP9000-SYNT00022_00-SYNB000000000022	jp	614.3	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	11	0	UP9000-SYNT00046_00-SYNA000000000046	jp	68.1	necessary call	47.2	66.5	the candidate had read the new price before main did
+mixed	cold	14	0	UP9000-SYNT00076_00-SYNB000000000076	de	68.5	necessary call	33.5	38.9	the candidate had read the new price before main did
+mixed	cold	14	0	UP9000-SYNT00072_00-SYNB000000000072	gb	68.5	repeat	51.4	56.4	the candidate had read the new price before main did
+clean	cold	1	0	UP9000-SYNT00030_00-SYNA000000000030	kr	68.6	necessary call	10.0	66.5	the candidate had read the new price before main did
+clean	cold	1	0	UP9000-SYNT00023_00-SYNA000000000023	kr	68.6	necessary call	40.0	66.5	the candidate had read the new price before main did
+clean	cold	2	0	UP9000-SYNT00028_00-SYNC000000000028	jp	68.6	necessary call	66.5	66.5	the candidate had read the new price before main did
+clean	cold	4	0	UP9000-SYNT00015_00-SYNB000000000015	kr	68.7	necessary call	27.0	65.4	the candidate had read the new price before main did
+clean	cold	5	0	UP9000-SYNT00009_00-SYNC000000000009	jp	68.6	necessary call	48.3	66.4	the candidate had read the new price before main did
+clean	cold	6	0	UP9000-SYNT00002_00-SYNB000000000002	de	68.6	necessary call	34.2	35.9	the candidate had read the new price before main did
+clean	cold	6	0	UP9000-SYNT00022_00-SYNC000000000022	jp	68.7	necessary call	25.3	66.5	the candidate had read the new price before main did
+backlog	cold	1	0	UP9000-SYNT00030_00-SYNA000000000030	kr	68.6	necessary call	10.0	66.4	the candidate had read the new price before main did
+backlog	cold	1	0	UP9000-SYNT00023_00-SYNA000000000023	kr	68.6	necessary call	40.0	66.4	the candidate had read the new price before main did
+backlog	cold	4	0	UP9000-SYNT00015_00-SYNB000000000015	kr	68.7	necessary call	27.0	65.4	the candidate had read the new price before main did
+backlog	cold	5	0	UP9000-SYNT00009_00-SYNC000000000009	jp	68.6	necessary call	48.3	66.4	the candidate had read the new price before main did
+backlog	cold	6	0	UP9000-SYNT00002_00-SYNB000000000002	de	68.6	necessary call	34.2	35.9	the candidate had read the new price before main did
+backlog	cold	6	0	UP9000-SYNT00022_00-SYNC000000000022	jp	68.7	necessary call	25.3	66.4	the candidate had read the new price before main did
+mixed	cold	1	1	UP9000-SYNT00069_00-SYNA000000000069	jp	68.5	necessary call	10.2	66.2	the candidate had read the new price before main did
+mixed	cold	1	1	UP9000-SYNT00075_00-SYNA000000000075	jp	68.5	necessary call	13.6	66.2	the candidate had read the new price before main did
+mixed	cold	3	1	UP9000-SYNT00066_00-SYNB000000000066	de	442.9	repeat	437.7		only a redundant call of main asked for it
+mixed	warm	7	1	UP9000-SYNT00022_00-SYNB000000000022	jp	613.8	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	7	1	UP9000-SYNT00002_00-SYNA000000000002	gb	68.0	necessary call	56.3	57.4	the candidate had read the new price before main did
+mixed	cold	7	1	UP9000-SYNT00022_00-SYNB000000000022	jp	613.1	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	11	1	UP9000-SYNT00046_00-SYNA000000000046	jp	68.1	necessary call	47.2	66.3	the candidate had read the new price before main did
+mixed	cold	14	1	ea:list:no:20	no	7.0				the candidate backed off after a block at 10.9, before this page was queued
+mixed	cold	14	1	series-3/game-3	no	11.4	repeat	-814.4		only a redundant call of main asked for it
+mixed	cold	14	1	series-0/game-9	no	11.4	repeat	-2101.2		only a redundant call of main asked for it
+mixed	cold	14	1	UP9000-SYNT00055_00-SYNB000000000055	gb	69.2	necessary call	69.1		the candidate had read the listing at 68.4, before the price changed
+mixed	cold	1	2	UP9000-SYNT00069_00-SYNA000000000069	jp	68.4	necessary call	10.2	66.0	the candidate had read the new price before main did
+mixed	cold	1	2	UP9000-SYNT00075_00-SYNA000000000075	jp	68.4	necessary call	13.6	66.1	the candidate had read the new price before main did
+mixed	warm	3	2	UP9000-SYNT00066_00-SYNB000000000066	de	443.0	repeat	437.7		only a redundant call of main asked for it
+mixed	cold	3	2	UP9000-SYNT00066_00-SYNB000000000066	de	441.4	repeat	437.7		only a redundant call of main asked for it
+mixed	warm	7	2	UP9000-SYNT00022_00-SYNB000000000022	jp	613.0	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	7	2	UP9000-SYNT00002_00-SYNA000000000002	gb	68.1	necessary call	56.3	57.6	the candidate had read the new price before main did
+mixed	cold	7	2	UP9000-SYNT00022_00-SYNB000000000022	jp	613.0	repeat	609.7		only a redundant call of main asked for it
+mixed	cold	11	2	UP9000-SYNT00046_00-SYNA000000000046	jp	68.1	necessary call	47.2	66.4	the candidate had read the new price before main did
