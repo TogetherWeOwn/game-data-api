@@ -76,7 +76,11 @@ async function ingest(
     body: text,
   });
   const target = (options.target ?? ingestEnv) as typeof ingestEnv;
-  const response = await handleIngest(request, target, store, options.at ?? t0, directFeed);
+  // Epic's parser drops sales that ended before the Worker's own clock.
+  vi.useFakeTimers({ toFake: ["Date"], now: options.at ?? t0 });
+  const response = await handleIngest(request, target, store, options.at ?? t0, directFeed).finally(
+    () => vi.useRealTimers(),
+  );
   return {
     status: response.status,
     body: (await response.json()) as Record<string, unknown>,

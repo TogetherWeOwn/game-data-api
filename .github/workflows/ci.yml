@@ -42,8 +42,11 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
+      # Depth 2 brings the base commit that picks the tests run 400 days ahead.
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
 
       - name: Reject repository-owned PR assets
         run: |
@@ -66,6 +69,9 @@ jobs:
 
       - name: Check lints
         run: make lint
+
+      - name: Test the change 400 days ahead
+        run: scripts/test-later.sh
 
   migration-safety:
     name: Migration safety
