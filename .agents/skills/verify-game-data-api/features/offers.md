@@ -33,16 +33,50 @@ If a value differs, the drive exits 1 and prints every difference. Lines that st
 
 ## Regression control
 
-Revision `3d58982b` accepts all three malformed prices. After a change to this check, run it there to confirm that it still fails.
+Revision `3d58982b` accepts all three malformed prices. After a change to this check, run this Bash block to confirm that the check still fails there.
 
-```sh
-git worktree add --detach ../offers-control 3d58982b
-cp -r .agents/skills/verify-game-data-api ../offers-control/.agents/skills/
-(cd ../offers-control && npm ci && env -i PATH="$PATH" "$verify" offers)
-git worktree remove --force ../offers-control
+```bash
+(
+  set -euo pipefail
+  mkdir -p .logs
+  proof=$(mktemp -d "$PWD/.logs/offers-control-XXXXXX")
+  control=$(mktemp -d "$PWD/../offers-control-XXXXXX")
+  trap 'echo "Not confirmed. Kept proof $proof and checkout $control"' EXIT
+  git worktree add --detach "$control" 3d58982b
+  cp -r .agents/skills/verify-game-data-api "$control/.agents/skills/"
+  ln -s "$proof" "$control/.logs"
+  (cd "$control" && npm ci) 2>&1 | tee "$proof/install.txt"
+  (cd "$control" && env -i PATH="$PATH" "$verify" offers) 2>&1 | tee "$proof/offers.txt" ||
+    echo "Exit: $?" | tee -a "$proof/offers.txt"
+  diff - <(grep '^[+-]  ' "$proof/offers.txt") <<'EOF'
++     [
++       '23872536',
++       6999,
++       0
++     ],
++     [
++       '24852700',
++       1999,
++       0
++     ]
++     '23872536': 0,
++     '24852700': 0,
+-     '23872536': 6999,
+-     '24852700': 1999,
++     '2': 123456700
+EOF
+  git worktree remove --force "$control"
+  trap - EXIT
+  ls "$proof"/verify-game-data-api-*/requests.jsonl
+  echo "Confirmed the expected failure. Proof: $proof"
+)
 ```
 
-Expect exit 1. The `+` lines show zero for `24852700` and `23872536`, an alert for each, and 123456700 for ZapaGames product `2`.
+Expect `Exit: 1`, then `Confirmed the expected failure`. A setup failure also exits 1, so the block compares the differences. They show an alert and a stored zero for `23872536` and `24852700`, and 123456700 for ZapaGames product `2`.
+
+Cleanup removes only the temporary checkout. The printed proof folder stays in `.logs`. It holds the raw responses in `verify-game-data-api-*/requests.jsonl`, the output and exit code in `offers.txt`, and the install log in `install.txt`.
+
+`Not confirmed` means that setup failed, the run stopped, or the differences changed. The block then keeps the checkout too. Read `install.txt` and `offers.txt` first. When you no longer need the checkout, run `git worktree remove --force` with its printed path.
 
 ## Gotchas
 
