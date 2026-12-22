@@ -5,6 +5,7 @@ import {
   contents,
   partNames,
   shareOf,
+  tidy,
   titleTiers,
   type VariantMethod,
 } from "./title-variants";
@@ -165,7 +166,8 @@ export type MatchMethod = "id" | "title" | VariantMethod | "platform";
 
 export interface Resolution {
   mapped: Map<string, { gameId: string; method: MatchMethod }>;
-  ambiguous: Map<string, { title: string; candidates: string[] }>;
+  /** `keep` is the game that an existing link may stay on. A new link still needs a review. */
+  ambiguous: Map<string, { title: string; candidates: string[]; keep?: string }>;
 }
 
 export function gamePlatforms(raw: string | null): string[] {
@@ -248,6 +250,7 @@ interface Product {
   /** The titles that may sell more than one game. */
   packs: Contents[];
   exact: boolean;
+  noPcOffer: boolean;
   edition?: string;
 }
 
@@ -263,8 +266,10 @@ export async function resolveCatalogMatches(
       titles: new Set(),
       packs: [],
       exact: false,
+      noPcOffer: true,
     };
     if (hint.exactTitle) product.exact = true;
+    if (!hint.noPcOffer) product.noPcOffer = false;
     if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
     if (hint.title && searchName(hint.title)) {
@@ -401,7 +406,7 @@ export async function resolveCatalogMatches(
       : [],
   );
   for (const [productId, candidates] of open) {
-    const { titles, packs } = products.get(productId)!;
+    const { titles, packs, noPcOffer } = products.get(productId)!;
     // A title that sells one of these games in a pack leaves only the entry of that pack to choose.
     const proven = packs.filter((pack) => [...candidates].some((id) => share(pack, id) === "part"));
     const fitting = [...candidates].filter((id) =>
@@ -421,7 +426,12 @@ export async function resolveCatalogMatches(
       continue;
     }
     const title = proven.map((pack) => pack.title).sort()[0] ?? [...titles][0];
-    resolution.ambiguous.set(productId, { title, candidates: fitting.sort() });
+    const plain = (name: string) => searchName(tidy(name));
+    const sole = noPcOffer ? only(candidates) : undefined;
+    const named =
+      sole !== undefined && [...titles].every((own) => plain(own) === plain(known.get(sole)!.name));
+    const keep = named ? sole : undefined;
+    resolution.ambiguous.set(productId, { title, candidates: fitting.sort(), keep });
   }
   return resolution;
 }

@@ -5,6 +5,7 @@ import type {
   ListingAdapter,
   ListingParse,
   OfferMeta,
+  OfferStatus,
   PlanEntry,
   PricedOffer,
   Region,
@@ -46,14 +47,23 @@ export {
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
 
-function eaCatalogHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
+function eaCatalogHint(
+  productId: string,
+  meta: OfferMeta | undefined,
+  _slug: string | null,
+  status?: OfferStatus,
+): CatalogHint | null {
   if (
     (meta?.kind === "game" || meta?.kind === "edition") &&
     eaGameId(productId) === "alchemy/alchemy"
   ) {
     return { productId, igdbId: "3754" };
   }
-  return titleHint(productId, meta);
+  const hint = titleHint(productId, meta);
+  // EA also lists console games, which have no price in the EA app.
+  return hint !== null && meta?.kind === "game" && status === "unavailable"
+    ? { ...hint, noPcOffer: true }
+    : hint;
 }
 
 export function parseEaPage(body: string, region: Region, entry: PlanEntry): ListingParse {

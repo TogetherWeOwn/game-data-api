@@ -23,6 +23,8 @@ export interface CatalogHint {
   title?: string;
   exactTitle?: boolean;
   edition?: string;
+  /** The store lists the product without a PC offer, so it can be a console game. */
+  noPcOffer?: true;
 }
 
 export interface PricedOffer {
@@ -83,6 +85,7 @@ interface AdapterBase {
     productId: string,
     meta: OfferMeta | undefined,
     slug: string | null,
+    status?: OfferStatus,
   ): CatalogHint | null;
   slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   readsDirectly?(entry: PlanEntry): boolean;

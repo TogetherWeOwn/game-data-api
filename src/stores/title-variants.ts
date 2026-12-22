@@ -64,7 +64,7 @@ const LAST_NUMBER = /\s+(?:[ivx]+|\d{1,2})$/i;
 
 const STORE_EDITION = /^(?!standard )[\p{L}\p{N}'’]+ edition$/iu;
 
-function tidy(title: string): string {
+export function tidy(title: string): string {
   return title.replace(MARKS, "").normalize("NFKC").replace(SPACES, " ").trim();
 }
 
