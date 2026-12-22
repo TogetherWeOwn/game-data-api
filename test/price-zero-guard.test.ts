@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { adapterFor } from "../src/prices/engine";
 import { computeLows } from "../src/prices/lows";
 import {
+  decimalTextToMinor,
   displayToMinor,
   hundredthsToMinor,
   isValidPricedOffer,
@@ -18,6 +19,7 @@ import { parseEpicFreeGames } from "../src/stores/epic/parse";
 import { fortunaOffer, fortunaShownMinor } from "../src/stores/fortuna/parse";
 import { parseGamesplanetFeed } from "../src/stores/gamesplanet/parse";
 import {
+  decimalToMinor as gogDecimalToMinor,
   displayToMinor as gogDisplayToMinor,
   parseGogCatalogPage,
   parseGogPrices,
@@ -117,6 +119,77 @@ describe("money and offer boundaries", () => {
     expect(gogDisplayToMinor("1\u00a0300\u00a0₽", "RUB")).toBe(130000);
   });
 
+  it("rejects a positive decimal too small for a double instead of returning zero", () => {
+    const tiny = `0.${"0".repeat(330)}1`;
+    expect(Number(tiny)).toBe(0);
+    expect(() => decimalToMinor(tiny, "USD")).toThrow();
+    expect(() => decimalToMinor(tiny, "JPY")).toThrow();
+    expect(decimalToMinor(`0.${"0".repeat(331)}`, "USD")).toBe(0);
+    expect(decimalToMinor("19.99", "USD")).toBe(1999);
+    expect(decimalTextToMinor(tiny, "USD")).toBeNull();
+    expect(gogDecimalToMinor(tiny, "USD")).toBeNull();
+    for (const parse of [displayToMinor, displayPriceToMinor, gogDisplayToMinor]) {
+      expect(parse(tiny, "USD")).toBeNull();
+      expect(parse(`$${tiny}`, "USD")).toBeNull();
+    }
+  });
+
+  it("reads an amount only when every currency mark belongs to its currency", () => {
+    for (const parse of [displayToMinor, displayPriceToMinor, gogDisplayToMinor]) {
+      for (const [text, currency] of [
+        ["€0.00", "USD"],
+        ["0.00 €", "USD"],
+        ["R$0.00", "USD"],
+        ["C$0.00", "USD"],
+        ["¥0.00", "USD"],
+        ["GBP 0.00", "USD"],
+        ["$0.00 €", "USD"],
+        ["€0.00 $", "USD"],
+        ["€$0.00", "USD"],
+        ["$0.00 EUR", "USD"],
+        ["€19.99", "USD"],
+        ["$19.99 €", "USD"],
+        ["$0.00", "GBP"],
+        ["$0,00", "EUR"],
+        ["$0,00", "BRL"],
+        ["$0", "JPY"],
+        ["A$19.99", "CAD"],
+      ]) {
+        expect(parse(text, currency), `${text} as ${currency}`).toBeNull();
+      }
+      for (const [text, currency, minor] of [
+        ["$0.00", "USD", 0],
+        ["US$19.99", "USD", 1999],
+        ["$0.00 USD", "USD", 0],
+        ["£0.00", "GBP", 0],
+        ["0,00 €", "EUR", 0],
+        ["R$ 59,90", "BRL", 5990],
+        ["CDN$ 79.99", "CAD", 7999],
+        ["$79.99", "CAD", 7999],
+        ["A$19.99", "AUD", 1999],
+        ["149,00 zł", "PLN", 14900],
+        ["¥ 2,633", "JPY", 2633],
+        ["100円", "JPY", 100],
+        ["¥19.00", "CNY", 1900],
+        ["19,00 руб.", "RUB", 1900],
+      ] as const) {
+        expect(parse(text, currency), `${text} as ${currency}`).toBe(minor);
+      }
+    }
+    for (const parse of [displayToMinor, displayPriceToMinor]) {
+      for (const [text, currency, minor] of [
+        ["79,000원", "KRW", 79000],
+        ["₩79,000", "KRW", 79000],
+        ["NT$2,610.00", "TWD", 261000],
+        ["149,00 kr.", "DKK", 14900],
+        ["CHF 12.50", "CHF", 1250],
+        ["S/.19.90", "PEN", 1990],
+      ] as const) {
+        expect(parse(text, currency), `${text} as ${currency}`).toBe(minor);
+      }
+    }
+  });
+
   it("requires explicit free confirmation in pricedOffer and never reports 100% off for positive prices", () => {
     expect(pricedOffer("p1", "USD", 0, null, {})).toBe("unconfirmed_free_price");
     expect(pricedOffer("p1", "USD", 19.99, { major: 0 }, {})).toBe("unconfirmed_free_price");
@@ -179,6 +252,19 @@ describe("store parser zero-price safety and giveaway preservation", () => {
     expect(steamAdapter.parseBatch(JSON.stringify(badSteam), ["1091500"], US).rejected).toEqual([
       { productId: "1091500", reason: "inconsistent_discount" },
     ]);
+
+    const foreignSteam = structuredClone(steamUs);
+    Object.assign(foreignSteam["1091500"].data.price_overview, {
+      initial: 1999,
+      final: 0,
+      discount_percent: 100,
+      initial_formatted: "$19.99",
+      final_formatted: "$0.00 €",
+    });
+    expect(steamAdapter.parseBatch(JSON.stringify(foreignSteam), ["1091500"], US)).toMatchObject({
+      offers: [],
+      rejected: [{ productId: "1091500", reason: "formatted_final_mismatch" }],
+    });
 
     const gogBad = structuredClone(gogUs);
     gogBad.products = [gogBad.products[0]];
@@ -245,6 +331,19 @@ describe("store parser zero-price safety and giveaway preservation", () => {
         US,
       ).size,
     ).toBe(0);
+
+    gogGiveaway.products[0].price.final = "€0.00";
+    expect(parseGogCatalogPage(JSON.stringify(gogGiveaway), US)).toMatchObject({
+      offers: [],
+      rejected: [{ productId: "1207658787", reason: "display_mismatch" }],
+    });
+
+    const epicForeign = structuredClone(epicFree);
+    epicForeign.data.Catalog.searchStore.elements[1].price.totalPrice.fmtPrice.discountPrice =
+      "€0.00";
+    expect(
+      parseEpicFreeGames(JSON.stringify(epicForeign), US, NOW).rejected.map((r) => r.reason),
+    ).toContain("display_mismatch");
 
     const epicBad = structuredClone(epicFree);
     epicBad.data.Catalog.searchStore.elements[1].price.totalPrice.discount = 0;

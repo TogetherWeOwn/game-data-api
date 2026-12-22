@@ -2296,7 +2296,372 @@ function buildSyntheticCorpus(seed) {
     }
   }
 
+  addCurrencyAndUnderflowCases(moneyCases);
+  for (const spec of FOREIGN_DISPLAY_SPECS)
+    storeCases.push({
+      id: spec.caseId,
+      store: spec.store,
+      category: "invalid",
+      region: us,
+      ...FOREIGN_DISPLAY_OFFERS[spec.store](spec.productId, spec.display),
+      expect: { productId: spec.productId, reject: true },
+    });
+  for (const [store, build] of Object.entries(FOREIGN_DISPLAY_OFFERS))
+    storeCases.push({
+      id: `${store}-free-own-mark`,
+      store,
+      category: "explicit_free",
+      region: us,
+      ...build(FOREIGN_DISPLAY_IDS[store](99), "$0.00"),
+      expect: {
+        productId: FOREIGN_DISPLAY_IDS[store](99),
+        status: "priced",
+        finalMinor: 0,
+        initialMinor: 1999,
+        discountPercent: 100,
+      },
+    });
+  addBattlenetEvidenceCases(addCase, us);
+
   return { seed, moneyCases, storeCases };
+}
+
+const TINY = `0.${"0".repeat(330)}1`;
+
+const DISPLAY_HELPERS = [
+  "prices.displayToMinor",
+  "stores.displayPriceToMinor",
+  "gog.displayToMinor",
+];
+const DECIMAL_HELPERS = [
+  "prices.decimalTextToMinor",
+  "stores.decimalToMinor",
+  "gog.decimalToMinor",
+];
+const GOG_CURRENCIES = new Set([
+  "USD",
+  "GBP",
+  "EUR",
+  "BRL",
+  "CAD",
+  "AUD",
+  "PLN",
+  "RUB",
+  "CNY",
+  "JPY",
+]);
+
+const FOREIGN_MARKS = [
+  ["€0.00", "USD"],
+  ["0.00 €", "USD"],
+  ["£0.00", "USD"],
+  ["¥0.00", "USD"],
+  ["R$0.00", "USD"],
+  ["C$0.00", "USD"],
+  ["0.00 zł", "USD"],
+  ["$0.00", "GBP"],
+  ["$0,00", "EUR"],
+  ["$0", "JPY"],
+  ["$0.00 €", "USD"],
+  ["€0.00 $", "USD"],
+  ["US$0.00 £", "USD"],
+  ["€$0.00", "USD"],
+  ["$€0.00", "USD"],
+  ["$0.00 EUR", "USD"],
+  ["€19.99", "USD"],
+  ["$19.99 €", "USD"],
+  ["R$ 19,99", "EUR"],
+];
+
+const REGIONAL_MARKS = [
+  ["US$", "USD"],
+  ["£", "GBP"],
+  ["€", "EUR"],
+  ["R$", "BRL"],
+  ["$", "CAD"],
+  ["C$", "CAD"],
+  ["CA$", "CAD"],
+  ["CDN$ ", "CAD"],
+  ["A$", "AUD"],
+  ["AU$", "AUD"],
+  ["zł", "PLN"],
+  ["₽", "RUB"],
+  ["руб.", "RUB"],
+  ["¥", "CNY"],
+  ["元", "CNY"],
+  ["¥", "JPY"],
+  ["￥", "JPY"],
+  ["円", "JPY"],
+  ["₩", "KRW"],
+  ["원", "KRW"],
+  ["NT$", "TWD"],
+  ["HK$", "HKD"],
+  ["S$", "SGD"],
+  ["NZ$", "NZD"],
+  ["Mex$", "MXN"],
+  ["CHF ", "CHF"],
+  ["SFr. ", "CHF"],
+  ["kr", "SEK"],
+  ["kr", "NOK"],
+  ["kr.", "DKK"],
+  ["Kč", "CZK"],
+  ["Ft", "HUF"],
+  ["₺", "TRY"],
+  ["TL", "TRY"],
+  ["₴", "UAH"],
+  ["₹", "INR"],
+  ["RM", "MYR"],
+  ["Rp", "IDR"],
+  ["₱", "PHP"],
+  ["฿", "THB"],
+  ["S/.", "PEN"],
+  ["₡", "CRC"],
+  ["CLP$", "CLP"],
+  ["COL$", "COP"],
+  ["Arg$", "ARS"],
+];
+
+function addCurrencyAndUnderflowCases(moneyCases) {
+  const add = (helper, category, text, currency, expect) =>
+    moneyCases.push({
+      id: `${category}-${helper}-${currency}-${text.length > 40 ? "tiny" : text}`,
+      helper,
+      category,
+      args: [text, currency],
+      expect,
+    });
+  for (const helper of DISPLAY_HELPERS) {
+    for (const [text, currency] of FOREIGN_MARKS) add(helper, "invalid", text, currency, "null");
+    for (const text of [TINY, `$${TINY}`]) add(helper, "invalid", text, "USD", "null");
+    for (const [mark, currency] of REGIONAL_MARKS) {
+      if (helper === "gog.displayToMinor" && !GOG_CURRENCIES.has(currency)) continue;
+      const whole = ["JPY", "KRW", "CLP"].includes(currency);
+      add(helper, "explicit_free", `${mark}${whole ? "0" : "0.00"}`, currency, 0);
+      add(helper, "positive", `${mark}${whole ? "1,999" : "19.99"}`, currency, 1999);
+      add(helper, "positive", `${whole ? "1,999" : "19.99"} ${mark.trim()}`, currency, 1999);
+    }
+  }
+  for (const helper of DECIMAL_HELPERS) {
+    const rejected = helper === "stores.decimalToMinor" ? "throw" : "null";
+    for (const text of [TINY, `0.${"0".repeat(300)}1`, "0.001"])
+      add(helper, "invalid", text, "USD", rejected);
+    add(helper, "explicit_free", "0.00", "USD", 0);
+    add(helper, "positive", "19.99", "USD", 1999);
+  }
+}
+
+const FOREIGN_DISPLAY_IDS = {
+  steam: (n) => String(990000 + n),
+  gog: (n) => String(770000 + n),
+  epic: (n) => (660000 + n).toString(16).padStart(32, "0"),
+  ea: (n) => `synthetic/game-${n}`,
+  battlenet: (n) => String(880000 + n),
+  psn: (n) => `UP0000-PPSA${10000 + n}_00-SYNTHETIC${String(n).padStart(7, "0")}`,
+};
+
+/** Each builder returns a $19.99 offer at 100% off whose sale price is shown as `display`. */
+const FOREIGN_DISPLAY_OFFERS = {
+  steam: (id, display) => ({
+    kind: "steam_batch",
+    payload: {
+      ids: [id],
+      body: JSON.stringify({
+        [id]: {
+          success: true,
+          data: {
+            price_overview: {
+              currency: "USD",
+              initial: 1999,
+              final: 0,
+              discount_percent: 100,
+              initial_formatted: "$19.99",
+              final_formatted: display,
+            },
+          },
+        },
+      }),
+    },
+  }),
+  gog: (id, display) => ({
+    kind: "gog_catalog",
+    payload: {
+      body: JSON.stringify({
+        pages: 1,
+        productCount: 1,
+        products: [
+          {
+            id,
+            slug: `game_${id}`,
+            title: "Synthetic Game",
+            productType: "game",
+            productState: "default",
+            price: {
+              final: display,
+              base: "$19.99",
+              discount: "-100%",
+              finalMoney: { amount: "0.00", currency: "USD", discount: "19.99" },
+              baseMoney: { amount: "19.99", currency: "USD" },
+            },
+          },
+        ],
+      }),
+    },
+  }),
+  epic: (id, display) => {
+    const doc = readJsonFixture("epic/free_games_us.json");
+    const [, giveaway] = doc.data.Catalog.searchStore.elements;
+    giveaway.id = id;
+    Object.assign(giveaway.price.totalPrice, {
+      originalPrice: 1999,
+      discountPrice: 0,
+      discount: 1999,
+      fmtPrice: { originalPrice: "$19.99", discountPrice: display },
+    });
+    doc.data.Catalog.searchStore.elements = [giveaway];
+    return { kind: "epic_free", payload: { body: JSON.stringify(doc) } };
+  },
+  ea: (id, display) => ({
+    kind: "listing",
+    payload: {
+      body: JSON.stringify({
+        totalItems: 204,
+        items: [
+          {
+            slug: id.split("/")[1],
+            title: "Synthetic Game",
+            isFreeToPlay: false,
+            franchiseSlug: "synthetic",
+            price: {
+              currency: "USD",
+              displayTotal: "$19.99",
+              displayTotalWithDiscount: display,
+              discountPercentage: 100,
+            },
+          },
+        ],
+      }),
+      entry: { key: "ea:list:us:20", url: "https://drop-api.ea.com/games" },
+    },
+  }),
+  battlenet: (id, display) => ({
+    kind: "listing",
+    payload: {
+      body: `1:${JSON.stringify({
+        slug: `game-${id}`,
+        title: "Synthetic Game",
+        productIds: [Number(id)],
+        price: {
+          currency: "USD",
+          fullAmount: "$$19.99",
+          discountAmount: display.replace(/^\$/, "$$$$"),
+          rawDiscountAmount: 19.99,
+          raw: 0,
+          discountPercentage: 100,
+          virtualCurrency: false,
+        },
+      })}`,
+      entry: { key: "battlenet|family|US|diablo-iv", url: "https://us.shop.battle.net/en-us" },
+    },
+  }),
+  psn: (id, display) => ({
+    kind: "listing",
+    payload: {
+      body: JSON.stringify({
+        data: {
+          categoryGridRetrieve: {
+            pageInfo: { isLast: true, offset: 0, size: 100, totalCount: 1 },
+            products: [
+              {
+                id,
+                name: "Synthetic Game",
+                storeDisplayClassification: "FULL_GAME",
+                price: {
+                  basePrice: "$19.99",
+                  discountText: "-100%",
+                  discountedPrice: display,
+                  isExclusive: false,
+                  isFree: false,
+                  isTiedToSubscription: false,
+                  serviceBranding: ["NONE"],
+                  upsellServiceBranding: ["NONE"],
+                  upsellText: null,
+                },
+              },
+            ],
+          },
+        },
+      }),
+      entry: {
+        key: "psn:grid:US:44d8bb20-653e-431e-8ad0-c0a365f68d2f:0",
+        url: "https://web.np.playstation.com/api/graphql/v1/op",
+      },
+    },
+  }),
+};
+
+const FOREIGN_DISPLAY_SPECS = Object.keys(FOREIGN_DISPLAY_OFFERS).flatMap((store) =>
+  ["€0.00", "R$0.00", "$0.00 €", "€$0.00"].map((display, i) => ({
+    caseId: `${store}-inv-mark-${i}`,
+    store,
+    region: "us",
+    currency: "USD",
+    productId: FOREIGN_DISPLAY_IDS[store](i + 1),
+    kind: "corrupted",
+    display,
+  })),
+);
+
+function addBattlenetEvidenceCases(addCase, us) {
+  const giveaway = {
+    currency: "USD",
+    fullAmount: "$$19.99",
+    discountAmount: "",
+    rawDiscountAmount: 19.99,
+    raw: 0,
+    discountPercentage: 100,
+  };
+  const add = (id, category, change, expect) =>
+    addCase(
+      `bnet-${id}`,
+      "battlenet",
+      category,
+      "bnet_fields",
+      us,
+      { ...giveaway, ...change },
+      expect,
+    );
+  const free = { expectPriceMinor: 0, expectDiscount: 100 };
+  add("free-blank-confirmed", "explicit_free", {}, free);
+  add("free-omitted-confirmed", "explicit_free", { discountAmount: null }, free);
+  add("free-shown", "explicit_free", { discountAmount: "$$0.00" }, free);
+  add(
+    "pos-blank-sale-display",
+    "positive",
+    { raw: 9.99, rawDiscountAmount: 10, discountPercentage: 50 },
+    { expectPriceMinor: 999, expectDiscount: 50 },
+  );
+  for (const [id, change] of [
+    ["raw-missing", { raw: null }],
+    ["raw-text", { raw: "0" }],
+    ["raw-one-cent", { raw: 0.01 }],
+    ["amount-off-missing", { rawDiscountAmount: null }],
+    ["amount-off-zero", { rawDiscountAmount: 0 }],
+    ["amount-off-short", { rawDiscountAmount: 19.98 }],
+    ["amount-off-text", { rawDiscountAmount: "19.99" }],
+    ["percent-missing", { discountPercentage: null }],
+    ["percent-zero", { discountPercentage: 0 }],
+    ["percent-99", { discountPercentage: 99 }],
+    ["percent-text", { discountPercentage: "100" }],
+    ["full-missing", { fullAmount: null }],
+    ["full-blank", { fullAmount: "" }],
+    ["full-zero", { fullAmount: "$$0.00" }],
+    ["full-mismatch", { fullAmount: "$$9.99" }],
+    ["full-foreign", { fullAmount: "€19.99" }],
+    ["shown-percent-99", { discountAmount: "$$0.00", discountPercentage: 99 }],
+  ])
+    add(`inv-${id}`, id.endsWith("missing") ? "missing" : "invalid", change, {
+      expectInvalid: true,
+    });
 }
 
 async function bundleTarget(rootDir, outFile) {
@@ -2309,7 +2674,7 @@ async function bundleTarget(rootDir, outFile) {
         export * as storesMoney from ${src("stores/money.ts")};
         export * as pricesMoney from ${src("prices/money.ts")};
         export * as shared from ${src("stores/shared.ts")};
-        export { displayToMinor as gogDisplayToMinor, parseGogCatalogPage, parseGogPrices } from ${src("stores/gog/parse.ts")};
+        export { displayToMinor as gogDisplayToMinor, decimalToMinor as gogDecimalToMinor, parseGogCatalogPage, parseGogPrices } from ${src("stores/gog/parse.ts")};
         export { parseEpicFreeGames, parseEpicSearchPage } from ${src("stores/epic/parse.ts")};
         export { valueToMinor as psnValueToMinor } from ${src("stores/psn/parse.ts")};
         export { priceFields as bnetPriceFields } from ${src("stores/battlenet/parse.ts")};
@@ -2450,6 +2815,9 @@ function runMoneyCase(mod, tc) {
       result = mod.pricesMoney.displayToMinor(...tc.args);
     else if (tc.helper === "prices.majorToMinor") result = mod.pricesMoney.majorToMinor(...tc.args);
     else if (tc.helper === "gog.displayToMinor") result = mod.gogDisplayToMinor(...tc.args);
+    else if (tc.helper === "gog.decimalToMinor") result = mod.gogDecimalToMinor(...tc.args);
+    else if (tc.helper === "prices.decimalTextToMinor")
+      result = mod.pricesMoney.decimalTextToMinor(...tc.args);
     else if (tc.helper === "shared.pricedOffer") result = mod.shared.pricedOffer(...tc.args);
     else if (tc.helper === "shared.discountPercent")
       result = mod.shared.discountPercent(...tc.args);
@@ -3061,6 +3429,15 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
         productId: storeOutputs["ubi-free-giveaway"]?.offers[0]?.productId ?? "ubi-giveaway",
         kind: "giveaway",
       },
+      ...FOREIGN_DISPLAY_SPECS,
+      ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({
+        caseId: `${store}-free-own-mark`,
+        store,
+        region: "us",
+        currency: "USD",
+        productId: FOREIGN_DISPLAY_IDS[store](99),
+        kind: "giveaway",
+      })),
     ];
 
     const ggFirstId =
