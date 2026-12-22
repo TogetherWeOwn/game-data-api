@@ -1,6 +1,6 @@
 ---
 name: verify-game-data-api
-description: Verify Game Data API customer workflows over HTTP on a disposable local Worker. Use for catalog mappings, regional prices, plan access, quota, and Global ranks.
+description: Verify Game Data API customer workflows over HTTP on a disposable local Worker. Use for catalog mappings, regional prices, store offers, price alerts, plan access, quota, and Global ranks.
 ---
 
 # Verify Game Data API
@@ -16,7 +16,7 @@ verify=.agents/skills/verify-game-data-api/scripts/verify.mjs
 env -i PATH="$PATH" "$verify" doctor
 ```
 
-Each command starts the checkout's Worker on its own loopback port with Wrangler. It migrates empty local D1 and loads the [catalog and price fixture](../../../test/fixtures/catalog/release-availability.sql) and [Global seed](../../../.github/scripts/test-site-global-trends.mjs). Only the generated Free and Starter keys reach the Worker. No cloud account, mail, or collectors are needed.
+Each command starts the checkout's Worker on its own loopback port with Wrangler. It migrates empty local D1 and loads the [catalog and price fixture](../../../test/fixtures/catalog/release-availability.sql) and [Global seed](../../../.github/scripts/test-site-global-trends.mjs). Only the generated Free and Starter keys and random collector secrets reach the Worker. No cloud account, mail, or collectors are needed.
 
 Wait for `Ready: Game Data API`. Concurrent runs have separate storage and proof directories.
 
@@ -34,7 +34,7 @@ For one workflow, replace `all` with the argument in its feature file. Check eve
 
 ## Evidence
 
-Save the exit code and the printed `Proof` path. Inspect that run's `requests.jsonl` after exit with `jq .`. Each row records a GET path, plan when keyed, status, request ID, and response. Report health, the relevant requests, and their outcomes. Include the usage reads before and after the availability check.
+Save the exit code and the printed `Proof` path. Inspect that run's `requests.jsonl` after exit with `jq .`. Each row records the method, path, plan when keyed, status, request ID, and response. The helper removes collector tickets. Report health, the relevant requests, and their outcomes. Include the usage reads before and after the availability check.
 
 Prove changes through customer requests and an independent read of their effects. Keep direct database writes confined to setup. Mock only external services at their existing boundaries. Exclude keys and signed URLs from proof.
 
