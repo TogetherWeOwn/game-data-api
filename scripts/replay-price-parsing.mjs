@@ -2370,6 +2370,26 @@ function buildSyntheticCorpus(seed) {
             }
           : { productId: spec.productId, reject: true },
     });
+  for (const { caseId, productId, kind, sale, rate, finalMinor } of FORTUNA_RATE_SPECS)
+    storeCases.push({
+      id: caseId,
+      store: "fortuna",
+      category: kind === "giveaway" ? "explicit_free" : kind === "paid" ? "positive" : "invalid",
+      region: { code: "us", currency: "USD" },
+      kind: "listing",
+      payload: {
+        body: `[{"product_title":"Game","base_srp":19.99,"currency_code":"USD","discounted_srp":${sale}${rate === undefined ? "" : `,"discount_rate":${rate}`}}]`,
+        entry: {
+          key: "fortuna:us:prices:0:0",
+          url: "https://api.fortuna",
+          known: { Game: { id: productId, title: "Game", slug: productId } },
+        },
+      },
+      expect:
+        finalMinor === undefined
+          ? { productId, reject: true }
+          : { productId, status: "priced", finalMinor, initialMinor: 1999 },
+    });
   for (const { caseId, productId, kind, gameId, sale, confirmation } of EA_DETAIL_SPECS)
     storeCases.push({
       id: caseId,
@@ -2821,6 +2841,37 @@ const EA_DETAIL_SPECS = [":edition", "/addon"].flatMap((part, p) =>
     }),
   ),
 );
+
+/** Fortuna's rate selects between the regular and the sale price. Prices are JSON text. */
+const FORTUNA_RATE_SPECS = [
+  ["corrupted", "0.01", `100.${"0".repeat(20)}1`],
+  ["corrupted", "0.01", "101"],
+  ["corrupted", "9.99", '"bad"'],
+  ["corrupted", "9.99", '"50"'],
+  ["corrupted", "9.99", "true"],
+  ["corrupted", "9.99", "null"],
+  ["corrupted", "9.99", undefined],
+  ["corrupted", "9.99", "0"],
+  ["corrupted", "9.99", "1e-400"],
+  ["corrupted", "9.99", "-50"],
+  ["corrupted", "0.01", "50"],
+  ["paid", "null", "0", 1999],
+  ["paid", "null", undefined, 1999],
+  ["paid", "9.99", "50", 999],
+  ["paid", "9.99", `50.${"0".repeat(20)}1`, 999],
+  ["paid", "0.01", `99.${"9".repeat(20)}`, 1],
+  ["giveaway", "0", "100", 0],
+].map(([kind, sale, rate, finalMinor], i) => ({
+  caseId: `fortuna-rate-${kind}-${i}`,
+  store: "fortuna",
+  region: "us",
+  currency: "USD",
+  productId: rawGiveaway("fortuna", 81 + i).id,
+  kind,
+  sale,
+  rate,
+  finalMinor,
+}));
 
 const epicYenBody = (id, yen, amounts) =>
   epicBody([{ id, currency: "JPY", decimals: 6, shown: `¥${yen}`, ...amounts }]);

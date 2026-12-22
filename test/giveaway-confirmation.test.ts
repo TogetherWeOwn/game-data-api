@@ -8,9 +8,14 @@ import type { ListingAdapter, PlanEntry } from "../src/prices/types";
 import { eaAdapter } from "../src/stores/ea/index";
 import { epicAdapter } from "../src/stores/epic/adapter";
 import { parseEpicFreeGames, parseEpicSearchPage } from "../src/stores/epic/parse";
-import { fortunaAdapter } from "../src/stores/fortuna/adapter";
+import { parseSolrPage } from "../src/stores/eshop/parse";
+import { ESHOP_REGIONS } from "../src/stores/eshop/plan";
+import { fortunaAdapter, fortunaCanary } from "../src/stores/fortuna/adapter";
+import { fortunaEntryKind } from "../src/stores/fortuna/plan";
 import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
 import { parseGamersgatePage } from "../src/stores/gamersgate/parse";
+import { parseJoyBuggyPage } from "../src/stores/joybuggy/parse";
+import { muveOffer } from "../src/stores/muve/parse";
 import { call, createAccount } from "./helpers";
 import {
   CONFIRMING_NUMBER,
@@ -209,6 +214,27 @@ it("reads a rounded number as a finite fraction, up to the largest whole number 
   }
 });
 
+const JUST_OVER_100 = `100.${"0".repeat(20)}1`;
+const JUST_UNDER_100 = `99.${"9".repeat(20)}`;
+
+it("reads a rounded number on the side of the whole number that its text is on", () => {
+  for (const whole of [10, 49, 100, 1999, 1e10, 2 ** 51 - 1]) {
+    const above = [`${whole}.${"0".repeat(20)}1`, `${whole}${"0".repeat(20)}1e-21`];
+    const below = [`${whole - 1}.${"9".repeat(20)}`, `${whole - 1}${"9".repeat(20)}E-20`];
+    for (const text of [...above, ...below]) expect(JSON.parse(text), text).toBe(whole);
+    for (const text of above) {
+      expect(parsePriceJson(text), text).toBeGreaterThan(whole);
+      expect(parsePriceJson(`-${text}`), text).toBeLessThan(-whole);
+    }
+    for (const text of below) {
+      expect(parsePriceJson(text), text).toBeLessThan(whole);
+      expect(parsePriceJson(`-${text}`), text).toBeGreaterThan(-whole);
+    }
+  }
+  expect(parsePriceJson("1e-400")).toBeGreaterThan(0);
+  expect(parsePriceJson("-1e-400")).toBeLessThan(0);
+});
+
 const EA_GAME = "synthetic/raw-game-1";
 const EA_IDS = [EA_GAME, `${EA_GAME}:standard`, `${EA_GAME}/pack`];
 
@@ -256,6 +282,11 @@ it.each([
   ["9.99", "52", undefined],
   ["9.99", "-50", undefined],
   ["19.99", "0", 1999],
+  ["0.01", "100", 1],
+  ["0.01", JUST_UNDER_100, 1],
+  ["0.01", JUST_OVER_100, undefined],
+  ["9.99", `51.${"0".repeat(20)}1`, undefined],
+  ["9.99", `48.${"9".repeat(20)}`, undefined],
 ] as const)("reads an EA sale of $%s with a discount of %s as %s", (sale, percentage, minor) => {
   expect(eaFinals(sale, percentage)).toEqual([minor, minor, minor]);
 });
@@ -277,8 +308,200 @@ const fortunaEntry = (count: number): PlanEntry => ({
     Array.from({ length: count }, (_, i) => [`Game ${i + 1}`, fortunaKnown(i + 1)]),
   ),
 });
-const fortunaRecord = (n: number, sale: string, rate: string) =>
-  `{"product_title":"Game ${n}","base_srp":19.99,"discounted_srp":${sale},"discount_rate":${rate},"currency_code":"USD"}`;
+const jsonField = (name: string, value: string | undefined) =>
+  value === undefined ? "" : `,"${name}":${value}`;
+/** A $19.99 game. Without a sale price or a rate, the record leaves that field out. */
+const fortunaRecord = (n: number, sale?: string, rate?: string) =>
+  `{"product_title":"Game ${n}","base_srp":19.99,"currency_code":"USD"${jsonField("discounted_srp", sale)}${jsonField("discount_rate", rate)}}`;
+
+/** The final price from the batch, or undefined where the batch rejects the record. */
+function fortunaBatchFinal(record: string) {
+  const batch = fortunaAdapter.parseListing(`[${record}]`, us, fortunaEntry(1), t0);
+  expect(batch.offers.length + batch.rejected.length).toBe(1);
+  const [offer] = batch.offers;
+  return offer?.status === "priced" ? offer.finalMinor : undefined;
+}
+
+/** What the canary reports when the batch has the game at $4.99 and its own page has this record. */
+async function fortunaProductReport(record: string) {
+  const hit = { title: "Game 1", slug: "game-1", product_category: "base_game", in_stock: true };
+  const { failures } = await fortunaCanary(async ({ key }) => {
+    const { kind } = fortunaEntryKind(key);
+    if (kind === "index") return JSON.stringify({ hits: [hit], page: 0, nbPages: 1, nbHits: 1 });
+    return kind === "prices" ? `[${fortunaRecord(1, "4.99", "75")}]` : record;
+  });
+  return failures.filter((failure) => failure.startsWith("game-1"));
+}
+
+const FORTUNA_READS: [sale: string | undefined, rate: string | undefined, final?: number][] = [
+  // No sale: the store sends a rate of 0 and a null sale price.
+  ["null", "0", 1999],
+  ["null", "-0", 1999],
+  ["null", "0e5", 1999],
+  ["null", "null", 1999],
+  ["null", undefined, 1999],
+  [undefined, undefined, 1999],
+  ["19.99", "0", 1999],
+  // A sale price that the rate does not explain.
+  ["9.99", "0"],
+  ["9.99", "null"],
+  ["9.99", undefined],
+  ["0", "0"],
+  ["0", undefined],
+  ["9.99", "1e-400"],
+  ["9.99", "10"],
+  ["9.99", "100"],
+  ["0.01", "50"],
+  ["null", "50"],
+  [undefined, "50"],
+  ['"9.99"', "50"],
+  // A rate that is not a number from 0 to 100.
+  ...['"bad"', '"50"', '""', "true", "false", "[50]", "{}"].flatMap((rate) =>
+    ["9.99", "0", "null"].map((sale): [string, string] => [sale, rate]),
+  ),
+  ["9.99", "-50"],
+  ["null", "-50"],
+  ["null", "-1e-400"],
+  ["9.99", "1e400"],
+  ["0.01", JUST_OVER_100],
+  ["0.01", `1.${"0".repeat(22)}1e2`],
+  ["0.01", "100.00000000000001"],
+  ["0.01", "101"],
+  ["0", JUST_OVER_100],
+  ["0", JUST_UNDER_100],
+  // Sales and giveaways.
+  ["9.99", "50", 999],
+  ["9.99", "5e1", 999],
+  ["9.99", `50.${"0".repeat(20)}1`, 999],
+  ["9.99", `49.${"9".repeat(20)}`, 999],
+  ["9.995", "50", 1000],
+  ["17.991", "10", 1799],
+  ["0.01", "99.95", 1],
+  ["0.01", JUST_UNDER_100, 1],
+  ["0", "100", 0],
+  ["0", "1e2", 0],
+];
+
+it.each(FORTUNA_READS)(
+  "reads a Fortuna sale price of %s with a rate of %s as %s",
+  async (sale, rate, final) => {
+    const record = fortunaRecord(1, sale, rate);
+    expect(fortunaBatchFinal(record)).toBe(final);
+    expect(await fortunaProductReport(record)).toEqual([
+      final === undefined
+        ? expect.stringMatching(/^game-1 product price: /)
+        : `game-1: batch 499/1999, product ${final}/1999`,
+    ]);
+  },
+);
+
+it("keeps cheap Fortuna sales whose shown price is a rounded cent away from the rate", () => {
+  const read = (base: string, sale: string, rate: string) =>
+    fortunaBatchFinal(
+      `{"product_title":"Game 1","base_srp":${base},"discounted_srp":${sale},"discount_rate":${rate},"currency_code":"USD"}`,
+    );
+  expect(read("0.49", "0.3283", "33")).toBe(33);
+  expect(read("0.49", "0.32", "33")).toBe(32);
+  expect(read("0.49", "0.3", "33")).toBeUndefined();
+});
+
+/** The final price of a €19.99 game from Ubisoft, or undefined where its parser rejects it. */
+function ubisoftFinal(sale: string, percentage?: string) {
+  const ubisoft = adapterFor("ubisoft")!;
+  if (ubisoft.mode !== "listing") throw new Error("ubisoft is a listing store");
+  const { offers } = ubisoft.parseListing(
+    `{"nbHits":1,"hits":[{"id":"${"a".repeat(24)}","name":"Game","product_type":"Games","availability":1,"price":{"EUR":${sale}},"default_price":{"EUR":19.99}${jsonField("promotion_percentage", percentage)}}]}`,
+    { code: "fr", currency: "EUR" },
+    { key: "ubisoft:fr:games", url: "https://store.ubisoft.com" },
+    t0,
+  );
+  return offers[0]?.status === "priced" ? offers[0].finalMinor : undefined;
+}
+
+it.each([
+  // Ubisoft sends "" for a game that has no promotion.
+  ["19.99", '""', 1999],
+  ["19.99", "null", 1999],
+  ["19.99", undefined, 1999],
+  ["9.99", "50", 999],
+  ["0.01", "100", 1],
+  ["0.01", JUST_UNDER_100, 1],
+  ["0.01", JUST_OVER_100, undefined],
+  ["9.99", '"bad"', undefined],
+  ["9.99", '"50"', undefined],
+  ["9.99", "true", undefined],
+  ["9.99", "[50]", undefined],
+  ["19.99", '"bad"', undefined],
+] as const)("reads a Ubisoft price of %s with a percentage of %s as %s", (sale, percent, final) => {
+  expect(ubisoftFinal(sale, percent)).toBe(final);
+});
+
+it("rejects a one-cent Battle.net sale whose discount is just over 100%", () => {
+  const battlenet = adapterFor("battlenet")!;
+  if (battlenet.mode !== "listing") throw new Error("battlenet is a listing store");
+  const final = (percentage: string) => {
+    const [offer] = battlenet.parseListing(
+      rawGiveaway("battlenet", 1, percentage).body.replace(
+        '"rawDiscountAmount":19.99,"raw":0',
+        '"rawDiscountAmount":19.98,"raw":0.01',
+      ),
+      us,
+      {
+        key: "battlenet|family|US|diablo-iv",
+        url: "https://us.shop.battle.net/en-us/family/diablo-iv",
+      },
+      t0,
+    ).offers;
+    return offer?.status === "priced" ? offer.finalMinor : undefined;
+  };
+  expect(final("100")).toBe(1);
+  expect(final(JUST_UNDER_100)).toBe(1);
+  expect(final(JUST_OVER_100)).toBeUndefined();
+});
+
+const SALE_FLAGS: [sale: string | undefined, flag: string | undefined, final?: number][] = [
+  ["9.99", "true", 999],
+  ["null", "false", 1999],
+  [undefined, "false", 1999],
+  [undefined, undefined, 1999],
+  ["null", "null", 1999],
+  ["9.99", "false", 1999],
+  ["9.99", undefined],
+  ["9.99", "null"],
+  ...['"bad"', '"true"', '"false"', "1", "0", "{}"].flatMap((flag) =>
+    ["9.99", "null"].map((sale): [string, string] => [sale, flag]),
+  ),
+];
+
+it.each(SALE_FLAGS)(
+  "reads an eShop, a JoyBuggy and a Muve sale price of %s with a sale flag of %s as %s",
+  (sale, flag, final) => {
+    const gb = ESHOP_REGIONS.find(({ code }) => code === "gb")!;
+    const solr = parseSolrPage(
+      `{"response":{"numFound":1,"start":0,"docs":[{"nsuid_txt":["70010000000126"],"title":"Game","type":"GAME","price_regular_f":19.99${jsonField("price_discounted_f", sale)}${jsonField("price_has_discount_b", flag)}}]}}`,
+      gb,
+    );
+    const joybuggy = parseJoyBuggyPage(
+      `[{"productId":"6a75218efed33f4e18c89a43","title":"Game","region":"GLBL","price":19.99${jsonField("salePrice", sale)}${jsonField("isSaleActive", flag)}}]`,
+      us,
+    );
+    for (const { offers, rejected } of [solr, joybuggy]) {
+      expect(offers.length + rejected.length).toBe(1);
+      const offer = offers.find(({ status }) => status === "priced");
+      expect(offer?.status === "priced" ? offer.finalMinor : undefined).toBe(final);
+    }
+    // Muve sends its prices as text.
+    const special = sale === "9.99" ? '"9.99"' : sale;
+    const muve = muveOffer(
+      JSON.parse(
+        `{"price":"19.99"${jsonField("special_price", special)}${jsonField("has_special_price", flag)}}`,
+      ) as Record<string, unknown>,
+      { id: "1" },
+      us,
+    );
+    expect(typeof muve === "string" ? undefined : muve.finalMinor).toBe(final);
+  },
+);
 
 it.each(MALFORMED_PERCENTAGES)(
   "rejects a paid Fortuna or Ubisoft sale with a discount of %s",
@@ -621,38 +844,60 @@ it("keeps a paid EA price, its low and its alerts when a giveaway or sale has a 
   });
 });
 
-it("keeps a paid Fortuna sale price when its discount is malformed", async () => {
+it("keeps a paid Fortuna price, its low and its alerts when a discount is malformed", async () => {
   const start = t0 + 360_000;
   vi.setSystemTime(start);
-  const ids = ["game-1", "game-2", "game-3"];
+  const refused = [
+    ["0.01", JUST_OVER_100],
+    ["9.99", '"bad"'],
+    ["9.99", undefined],
+    ["9.99", "0"],
+    ["9.99", "1e-400"],
+    ["0", "-100"],
+    ["4.99", "4503599627370496.1"],
+  ] as const;
+  const accepted = [
+    { sale: "0", rate: "100", final: 0, low: 0 },
+    { sale: "9.99", rate: "50", final: 999, low: 499 },
+    { sale: "null", rate: "0", final: 1999, low: 499 },
+  ];
+  const ids = [...accepted, ...refused].map((_, i) => `game-${i + 1}`);
   const { games, key } = await watchStore("fortuna", ids, "f0000000");
-  const sold = Array.from({ length: 12 }, (_, i) => fortunaRecord(i + 1, "4.99", "75"));
-  await readPage(fortunaAdapter, us, `[${sold.join(",")}]`, start, fortunaEntry(12));
+  // The page needs enough readable prices for the engine to accept it.
+  const sold = Array.from({ length: 40 }, (_, i) => fortunaRecord(i + 1, "4.99", "75"));
+  await readPage(fortunaAdapter, us, `[${sold.join(",")}]`, start, fortunaEntry(40));
+  const kept = Object.fromEntries(ids.map((id) => [id, 499]));
+  expect(await publishedPrices("fortuna", games, key)).toEqual({
+    prices: kept,
+    deals: kept,
+    mcp: kept,
+  });
+
   await readPage(
     fortunaAdapter,
     us,
     `[${[
-      fortunaRecord(1, "0", "100"),
-      fortunaRecord(2, "0", "-100"),
-      fortunaRecord(3, "4.99", "4503599627370496.1"),
-      ...sold.slice(3),
+      ...accepted.map(({ sale, rate }, i) => fortunaRecord(i + 1, sale, rate)),
+      ...refused.map(([sale, rate], i) => fortunaRecord(accepted.length + i + 1, sale, rate)),
+      ...sold.slice(ids.length),
     ].join(",")}]`,
     start + 60_000,
-    fortunaEntry(12),
+    fortunaEntry(40),
   );
-  const finals = { "game-1": 0, "game-2": 499, "game-3": 499 };
-  expect(await storedPrices("fortuna", ids)).toEqual({
-    current: Object.entries(finals).map(([id, minor]) => ({
-      product_id: id,
-      final_minor: minor,
-      low_minor: minor,
-    })),
-    zeros: [{ product_id: "game-1" }],
-  });
+  const { current, zeros } = await storedPrices("fortuna", ids);
+  expect(current).toEqual(
+    ids
+      .map((id, i) => ({
+        product_id: id,
+        final_minor: accepted[i]?.final ?? 499,
+        low_minor: accepted[i]?.low ?? 499,
+      }))
+      .sort((a, b) => (a.product_id < b.product_id ? -1 : 1)),
+  );
+  expect(zeros).toEqual([{ product_id: "game-1" }]);
   expect(await droppedTo("fortuna")).toEqual([{ product_id: "game-1", final_minor: 0 }]);
-  expect(await publishedPrices("fortuna", games, key)).toEqual({
-    prices: finals,
-    deals: finals,
-    mcp: finals,
-  });
+  const prices = { ...kept, "game-1": 0, "game-2": 999, "game-3": 1999 };
+  // A full price is no deal.
+  const deals = Object.fromEntries(Object.entries(prices).filter(([id]) => id !== "game-3"));
+  expect(await publishedPrices("fortuna", games, key)).toEqual({ prices, deals, mcp: deals });
 });
