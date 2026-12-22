@@ -138,22 +138,26 @@ export function fortunaOffer(
   const base =
     typeof record.base_srp === "number" ? shownMajor(record.base_srp, region.currency) : null;
   if (base === null || base <= 0) return "missing base price";
-  const discounted = record.discounted_srp;
-  const rate = record.discount_rate;
-  if (typeof rate === "number" && !(rate >= 0 && rate <= 100)) return "unreadable discount rate";
-  const onSale = typeof rate === "number" && rate > 0;
-  if (onSale && typeof discounted !== "number") return "unreadable sale price";
-  const sale = onSale ? shownMajor(discounted as number, region.currency) : null;
-  if (onSale && sale === null) return "unreadable sale price";
+  const rate = record.discount_rate ?? 0;
+  if (typeof rate !== "number" || !(rate >= 0 && rate <= 100)) return "unreadable discount rate";
+  const discounted = record.discounted_srp ?? null;
+  const sale = typeof discounted === "number" ? shownMajor(discounted, region.currency) : null;
+  if (rate > 0 ? sale === null : discounted !== null && sale !== base)
+    return "unreadable sale price";
   // The batch names no sale end; the engine keeps one another read recorded.
-  return pricedOffer(
+  const offer = pricedOffer(
     product.id,
     region.currency,
     base,
-    sale === null ? null : { major: sale },
+    rate > 0 && sale !== null ? { major: sale } : null,
     meta(product),
     { allowFree: rate === 100 },
   );
+  if (typeof offer === "string") return offer;
+  // The store works the sale price out from the rate, so they agree to a point or a rounded cent.
+  const expected = offer.initialMinor * (1 - rate / 100);
+  const tolerance = Math.max(1, offer.initialMinor / 100);
+  return Math.abs(offer.finalMinor - expected) > tolerance ? "discount_mismatch" : offer;
 }
 
 /**

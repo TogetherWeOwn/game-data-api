@@ -51,6 +51,15 @@ export function pricedOffer(
   return offer;
 }
 
+/**
+ * Whether a store's sale flag selects the sale price. Undefined when the flag is not a boolean, or
+ * when it is missing next to a sale price.
+ */
+export function readSaleFlag(flag: unknown, salePrice: unknown): boolean | undefined {
+  if (typeof flag === "boolean") return flag;
+  return (flag ?? salePrice) == null ? false : undefined;
+}
+
 const NAMED_EDITIONS =
   /\b(Game of the Year|GOTY|Digital Deluxe|Super Deluxe|Deluxe|Ultimate|Standard|Gold|Premium|Definitive|Complete|Special|Collector's|Legendary|Anniversary|Enhanced|Launch|Cross-Gen|Champions|Royal|Vault|Year \d+|Season \d+)\s+Edition\b/i;
 const ANY_EDITION = /\b([\p{L}\p{N}'’+-]+)\s+Edition\b/iu;

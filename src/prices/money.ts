@@ -147,8 +147,9 @@ const MAY_ROUND_TO_WHOLE = /\d[eE]-\d|(?<!\d)(?=[\d.]{17})\d+\.\d/;
 /**
  * JSON.parse reads 1e-400 as 0 and 99.99999999999999999 as 100, and a sale price of 0 with a
  * discount of 100 reads as free. A number that is only whole after rounding becomes the fraction
- * next to it here. A check for an exact number then fails, and an amount in major units still
- * reads the same.
+ * next to it here, on the side that the text is on. A check for an exact number then fails, a check
+ * for a range sees 100.00000000000000000001 as over 100, and an amount in major units still reads
+ * the same.
  */
 export function parsePriceJson(text: string): unknown {
   return MAY_ROUND_TO_WHOLE.test(text) ? JSON.parse(text, keepFraction) : JSON.parse(text);
@@ -159,18 +160,23 @@ function keepFraction(_key: string, value: unknown, context?: { source?: string 
   if (typeof value !== "number" || !Number.isSafeInteger(value)) return value;
   const source = context?.source;
   if (source === undefined) throw new SyntaxError("JSON number has no source text");
-  if (isWholeLiteral(source)) return value;
+  const { whole, fraction } = splitLiteral(source);
+  if (!/[1-9]/.test(fraction)) return value;
   if (value === 0) return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
-  // From 2^51 the double below a whole number can be whole too, so larger numbers read as just
-  // under 2^51. NaN would pass every check that rejects by comparison.
-  return Math.sign(value) * Math.min(Math.abs(value), 2 ** 51) * (1 - Number.EPSILON);
+  const size = Math.abs(value);
+  const side = Number(whole) === size ? Number.EPSILON : -Number.EPSILON;
+  // From 2^51 the double next to a whole number can be whole too, so larger numbers read as the
+  // fraction next to 2^51. NaN would pass every check that rejects by comparison.
+  return Math.sign(value) * Math.min(size, 2 ** 51) * (1 + side);
 }
 
-function isWholeLiteral(source: string): boolean {
+/** The digits of a JSON number before and after its decimal point, once the exponent is applied. */
+function splitLiteral(source: string): { whole: string; fraction: string } {
   const [mantissa, exponent = "0"] = source.replace(/^-/, "").split(/e/i);
-  const [whole, fraction = ""] = mantissa.split(".");
-  const point = Math.max(0, whole.length + Number(exponent));
-  return !/[1-9]/.test((whole + fraction).slice(point));
+  const [head, tail = ""] = mantissa.split(".");
+  const digits = head + tail;
+  const point = Math.max(0, head.length + Number(exponent));
+  return { whole: digits.slice(0, point), fraction: digits.slice(point) };
 }
 
 function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | null {

@@ -1,5 +1,5 @@
 import { FetchFailure, type Offer, type OfferMeta, type ParseResult } from "../../prices/types";
-import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import { editionFromTitle, isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import {
   ALGOLIA_HITS_CAP,
   sliceFromFilters,
@@ -249,12 +249,15 @@ function parseSolrDoc(
   if (regular === 0) {
     return { productId, status: "no_price", meta };
   }
-  if (hasDiscount === true && typeof discounted !== "number") {
+  const onSale = readSaleFlag(hasDiscount, discounted);
+  if (onSale === undefined) {
+    return "bad_sale_flag";
+  }
+  if (onSale && typeof discounted !== "number") {
     return "non_numeric_price";
   }
   // No end date in this index: left out so the end the price API recorded for the sale is kept.
-  const sale =
-    hasDiscount === true && typeof discounted === "number" ? { major: discounted } : null;
+  const sale = onSale && typeof discounted === "number" ? { major: discounted } : null;
   return pricedOffer(productId, region.currency, regular, sale, meta);
 }
 
