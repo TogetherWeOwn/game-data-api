@@ -179,12 +179,16 @@ function toOffer(
   const computed =
     finalMinor === initialMinor
       ? 0
-      : Math.min(99, Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100)));
+      : Math.min(99, Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor)));
   // Ubisoft sends "" for a product that has no promotion.
   const stated = hit.promotion_percentage ?? "";
   if (
     stated !== "" &&
-    !(typeof stated === "number" && Math.abs(stated - computed) <= DISCOUNT_TOLERANCE)
+    !(
+      typeof stated === "number" &&
+      stated >= computed - DISCOUNT_TOLERANCE &&
+      stated <= computed + DISCOUNT_TOLERANCE
+    )
   ) {
     return { productId, reason: `discount_mismatch:${String(stated)}/${computed}` };
   }

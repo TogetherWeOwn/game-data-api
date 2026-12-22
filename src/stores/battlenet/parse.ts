@@ -198,9 +198,9 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
       ? 0
       : priceMinor === 0
         ? 100
-        : Math.min(99, Math.round((1 - priceMinor / basePriceMinor) * 100));
+        : Math.min(99, Math.round((100 * (basePriceMinor - priceMinor)) / basePriceMinor));
   // A stated percentage must agree with the amounts (the shop rounds: 1 point).
-  if (!statedOnly && pct > 0 && Math.abs(implied - pct) > 1) return "invalid";
+  if (!statedOnly && pct > 0 && (pct < implied - 1 || pct > implied + 1)) return "invalid";
   return {
     currency,
     priceMinor,

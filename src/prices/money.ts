@@ -144,39 +144,67 @@ export function majorToMinor(amount: number, currency: string): number | null {
  */
 const MAY_ROUND_TO_WHOLE = /\d[eE]-\d|(?<!\d)(?=[\d.]{17})\d+\.\d/;
 
+/** The digits of each JSON number that a double does not hold, by the object or array it is in. */
+const WRITTEN_DIGITS = new WeakMap<object, Map<string, string>>();
+
 /**
  * JSON.parse reads 1e-400 as 0 and 99.99999999999999999 as 100, and a sale price of 0 with a
  * discount of 100 reads as free. A number that is only whole after rounding becomes the fraction
- * next to it here, on the side that the text is on. A check for an exact number then fails, a check
- * for a range sees 100.00000000000000000001 as over 100, and an amount in major units still reads
- * the same.
+ * next to it here, on the side that the text is on. A check against a whole number then sees
+ * 100.00000000000000000001 as over 100, and an amount in major units still reads the same. A check
+ * against any other limit needs writtenFraction, because 98.94999999999999999999 reads as 98.95.
  */
 export function parsePriceJson(text: string): unknown {
-  return MAY_ROUND_TO_WHOLE.test(text) ? JSON.parse(text, keepFraction) : JSON.parse(text);
+  return MAY_ROUND_TO_WHOLE.test(text) ? JSON.parse(text, keepDigits) : JSON.parse(text);
 }
 
 /** Stores scale raw amounts down before MAX_MINOR applies, so MAX_MINOR is no limit here. */
-function keepFraction(_key: string, value: unknown, context?: { source?: string }): unknown {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) return value;
+function keepDigits(
+  this: object,
+  key: string,
+  value: unknown,
+  context?: { source?: string },
+): unknown {
+  if (typeof value !== "number") return value;
   const source = context?.source;
   if (source === undefined) throw new SyntaxError("JSON number has no source text");
-  const { whole, fraction } = splitLiteral(source);
-  if (!/[1-9]/.test(fraction)) return value;
+  if (String(value) === source) return value;
+  const { digits, places } = splitLiteral(source);
+  const point = Math.max(0, digits.length - places);
+  if (Number.isSafeInteger(value) && !/[1-9]/.test(digits.slice(point))) return value;
+  const written = WRITTEN_DIGITS.get(this) ?? new Map<string, string>();
+  WRITTEN_DIGITS.set(this, written.set(key, source));
+  if (!Number.isSafeInteger(value)) return value;
   if (value === 0) return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
   const size = Math.abs(value);
-  const side = Number(whole) === size ? Number.EPSILON : -Number.EPSILON;
+  const side = Number(digits.slice(0, point)) === size ? Number.EPSILON : -Number.EPSILON;
   // From 2^51 the double next to a whole number can be whole too, so larger numbers read as the
   // fraction next to 2^51. NaN would pass every check that rejects by comparison.
   return Math.sign(value) * Math.min(size, 2 ** 51) * (1 + side);
 }
 
-/** The digits of a JSON number before and after its decimal point, once the exponent is applied. */
-function splitLiteral(source: string): { whole: string; fraction: string } {
+/** A JSON number is its digits, without a sign, divided by 10 to the power of `places`. */
+function splitLiteral(source: string): { digits: string; places: number } {
   const [mantissa, exponent = "0"] = source.replace(/^-/, "").split(/e/i);
   const [head, tail = ""] = mantissa.split(".");
-  const digits = head + tail;
-  const point = Math.max(0, head.length + Number(exponent));
-  return { whole: digits.slice(0, point), fraction: digits.slice(point) };
+  return { digits: head + tail, places: tail.length - Number(exponent) };
+}
+
+/**
+ * The number `value` that parsePriceJson read at `record[key]`, as the exact fraction its text says.
+ * A copy of the record has lost the text, so it gives the rounded number.
+ */
+export function writtenFraction(
+  record: object,
+  key: string,
+  value: number,
+): [top: bigint, bottom: bigint] {
+  const source = WRITTEN_DIGITS.get(record)?.get(key) ?? String(value);
+  const { digits, places } = splitLiteral(source);
+  // 1e-999999999 would need a billion digits. Any number below 1e-20 is as far below every limit.
+  const kept = Math.min(places, digits.length + 20);
+  const top = BigInt(digits) * 10n ** BigInt(Math.max(0, -kept));
+  return [source.startsWith("-") ? -top : top, 10n ** BigInt(Math.max(0, kept))];
 }
 
 function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | null {

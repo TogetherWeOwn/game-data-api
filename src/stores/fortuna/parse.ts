@@ -1,4 +1,4 @@
-import { currencyExponent } from "../../prices/money";
+import { currencyExponent, writtenFraction } from "../../prices/money";
 import type {
   KnownProduct,
   ListingParse,
@@ -155,9 +155,12 @@ export function fortunaOffer(
   );
   if (typeof offer === "string") return offer;
   // The store works the sale price out from the rate, so they agree to a point or a rounded cent.
-  const expected = offer.initialMinor * (1 - rate / 100);
-  const tolerance = Math.max(1, offer.initialMinor / 100);
-  return Math.abs(offer.finalMinor - expected) > tolerance ? "discount_mismatch" : offer;
+  // Either limit can fall on any fraction, so this compares whole numbers and never a rounded one.
+  const { initialMinor, finalMinor } = offer;
+  const [top, bottom] = writtenFraction(record, "discount_rate", rate);
+  const gap = BigInt(100 * (finalMinor - initialMinor)) * bottom + BigInt(initialMinor) * top;
+  const limit = BigInt(Math.max(100, initialMinor)) * bottom;
+  return gap > limit || gap < -limit ? "discount_mismatch" : offer;
 }
 
 /**

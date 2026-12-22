@@ -109,11 +109,12 @@ function priceOffer(
       ? 0
       : finalMinor === 0
         ? 100
-        : Math.min(99, Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100)));
+        : Math.min(99, Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor)));
   const confirmed =
     finalMinor === 0
       ? p.discountPercentage === 100
-      : Math.abs(p.discountPercentage - computed) <= DISCOUNT_TOLERANCE;
+      : p.discountPercentage >= computed - DISCOUNT_TOLERANCE &&
+        p.discountPercentage <= computed + DISCOUNT_TOLERANCE;
   if (!confirmed) {
     return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };
   }

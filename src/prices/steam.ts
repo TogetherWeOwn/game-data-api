@@ -76,7 +76,8 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   // Steam rounds the percentage (measured 2026-12-02: within 0.47 points on 2,545 discounts).
   if (
     discount > 0 &&
-    (initialMinor === 0 || Math.abs(discount - (1 - finalMinor / initialMinor) * 100) > 1)
+    (initialMinor === 0 ||
+      Math.abs(discount * initialMinor - 100 * (initialMinor - finalMinor)) > initialMinor)
   ) {
     return "inconsistent_discount";
   }
