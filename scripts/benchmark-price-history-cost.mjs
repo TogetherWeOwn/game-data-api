@@ -8,10 +8,11 @@
 //   node scripts/benchmark-price-history-cost.mjs run     --seed 1 --days 365 --runs 7 --out runs.jsonl
 //   node scripts/benchmark-price-history-cost.mjs report  --in runs.jsonl
 //
-// `run` starts a new workerd for each layout and run, in an order that rotates. `control` is a second
-// copy of the base. Its distance from the base is the noise. Cold is the first request of a kind after
-// the process starts with an empty page cache (`--drop-caches` needs sudo). CPU is the time of every
-// workerd thread, so it holds the Worker, SQLite and R2 together.
+// `control` is a second copy of the base. Its distance from the base is the noise. Cold is the first
+// request of a kind in a new workerd, with none of the database in the page cache. For the
+// rest of a run the three layouts have a workerd each and take turns request by request, so a change
+// in the speed of the host reaches them all. CPU is the time of every thread of a workerd, so it holds
+// the Worker, SQLite and R2 together.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -158,7 +159,7 @@ const workerPids = () =>
     .filter((line) => line.includes("workerd"))
     .map((line) => Number.parseInt(line, 10));
 
-async function start(layout, { dropCaches = false, database = true } = {}) {
+async function start(layout, { cold = false } = {}) {
   const root = mkdtempSync(join(work, "run-"));
   const before = workerPids();
   const options = () =>
@@ -184,21 +185,20 @@ async function start(layout, { dropCaches = false, database = true } = {}) {
         stderr.pipe(process.stderr);
       },
     });
-  if (database) {
-    // D1 names its file by a hash, so let it make an empty one and put the prepared one there.
-    const empty = new Miniflare(options());
-    await (await empty.getD1Database("DB")).prepare("CREATE TABLE t (a)").run();
-    await empty.dispose();
-    const made = readdirSync(root, { recursive: true }).filter((name) =>
-      /[0-9a-f]{64}\.sqlite$/.test(name),
-    );
-    assert.equal(made.length, 1, "expected one D1 file");
-    for (const suffix of ["-wal", "-shm"])
-      rmSync(join(root, `${made[0]}${suffix}`), { force: true });
-    copyFileSync(file(layout), join(root, made[0]));
+  // D1 names its file by a hash, so let it make an empty one and put the prepared one there.
+  const empty = new Miniflare(options());
+  await (await empty.getD1Database("DB")).prepare("CREATE TABLE t (a)").run();
+  await empty.dispose();
+  const made = readdirSync(root, { recursive: true }).filter((name) =>
+    /[0-9a-f]{64}\.sqlite$/.test(name),
+  );
+  assert.equal(made.length, 1, "expected one D1 file");
+  for (const suffix of ["-wal", "-shm"]) rmSync(join(root, `${made[0]}${suffix}`), { force: true });
+  copyFileSync(file(layout), join(root, made[0]));
+  if (cold) {
+    execFileSync("sync", [join(root, made[0])]);
+    execFileSync("dd", [`if=${join(root, made[0])}`, "iflag=nocache", "count=0", "status=none"]);
   }
-  if (dropCaches)
-    execFileSync("sudo", ["-n", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]);
   const mf = new Miniflare(options());
   await mf.ready;
   const pids = workerPids().filter((pid) => !before.includes(pid));
@@ -382,7 +382,7 @@ const emit = (line) => {
 // ------------------------------------------------------------------------------------------- run
 
 const READS = ["history", "windows", "windowsOne", "lows"];
-const PASSES = Number(take("passes", "3"));
+const PASSES = Number(take("passes", "5"));
 const rotate = (items, by) => items.map((_, n) => items[(n + by) % items.length]);
 const add = (sum, counts) => {
   for (const name of ["trips", "statements", "read", "written", "bytes"])
@@ -392,76 +392,76 @@ const add = (sum, counts) => {
   return sum;
 };
 
+const OPS = [...READS, "write", "day"];
+const LAYOUTS_RUN = ["base", "packed", "control"];
+const one = async (worker, op, item) => worker.send({ op: opOf(op), items: [item] });
+
+/** The first request of each kind in a new process. */
+async function coldTimes(layout, run, world, items) {
+  const worker = await start(CONTROLS[layout], { cold: true });
+  try {
+    await addConfirmations(worker.mf, world);
+    await worker.send({ op: "ping", items: [{}] });
+    const cold = {};
+    for (const op of [...rotate(READS, run), "write", "day"])
+      cold[op] = (await one(worker, op, items[op][run % items[op].length])).ms;
+    return cold;
+  } finally {
+    await worker.stop();
+  }
+}
+
 async function measureRun(run, { world, work: items }) {
-  const order = rotate(["base", "packed", "control"], run);
-  if (run % 2 === 1) order.reverse();
-  for (const layout of order) {
-    const worker = await start(CONTROLS[layout], { dropCaches: argv.includes("--drop-caches") });
-    try {
-      await addConfirmations(worker.mf, world);
-      const common = { seed, days, run, layout };
-      const one = (op, item) => worker.send({ op: opOf(op), items: [item] });
-      await worker.send({ op: "ping", items: [{}] });
-      const cold = {};
-      for (const op of rotate(READS, run))
-        cold[op] = (await one(op, items[op][run % items[op].length])).ms;
-      for (const op of rotate(READS, run)) {
-        for (const item of items[op]) await one(op, item);
-        const ms = [];
-        const counts = {};
-        const spent = cpu(worker.pid);
-        for (let pass = 0; pass < PASSES; pass++)
-          for (const item of items[op]) {
-            const sent = await one(op, item);
-            ms.push(sent.ms);
-            add(counts, sent.counts);
+  const order = rotate(LAYOUTS_RUN, run);
+  const cold = {};
+  for (const layout of order) cold[layout] = await coldTimes(layout, run, world, items);
+  const workers = {};
+  try {
+    for (const layout of order) {
+      workers[layout] = await start(CONTROLS[layout]);
+      await addConfirmations(workers[layout].mf, world);
+    }
+    for (const op of [...rotate(READS, run), "write", "day"]) {
+      const repeats = READS.includes(op);
+      if (repeats)
+        for (const item of items[op])
+          for (const layout of order) await one(workers[layout], op, item);
+      const taken = Object.fromEntries(
+        order.map((layout) => [layout, { ms: [], counts: {}, spent: cpu(workers[layout].pid) }]),
+      );
+      let turn = 0;
+      for (let pass = 0; pass < (repeats ? PASSES : 1); pass++)
+        for (const item of items[op])
+          for (const layout of rotate(order, turn++)) {
+            const sent = await one(workers[layout], op, item);
+            taken[layout].ms.push(sent.ms);
+            add(taken[layout].counts, sent.counts);
           }
-        const cpuMs = (cpu(worker.pid) - spent) / 1e6 / ms.length;
-        const each = {
-          trips: counts.trips / ms.length,
-          read: counts.read / ms.length,
-          written: counts.written / ms.length,
-        };
+      for (const layout of order) {
+        const { ms, counts, spent } = taken[layout];
+        // The daily job is one unit of work: every store, once.
+        const each = op === "day" ? 1 : ms.length;
+        const totalMs = ms.reduce((sum, value) => sum + value, 0);
         emit({
-          ...common,
+          seed,
+          days,
+          run,
+          layout,
           op,
           requests: ms.length,
-          coldMs: cold[op],
-          p50: median(ms),
-          p95: percentile(ms, 0.95),
-          cpuMs,
-          ...each,
-        });
-      }
-      for (const op of ["write", "day"]) {
-        const ms = [];
-        const counts = {};
-        const spent = cpu(worker.pid);
-        for (const item of items[op]) {
-          const sent = await one(op, item);
-          ms.push(sent.ms);
-          add(counts, sent.counts);
-        }
-        const each = op === "write" ? ms.length : 1;
-        const cpuMs = (cpu(worker.pid) - spent) / 1e6 / each;
-        emit({
-          ...common,
-          op,
-          requests: ms.length,
-          coldMs: ms[0],
-          cpuMs,
-          ...(op === "write"
-            ? { p50: median(ms.slice(1)), p95: percentile(ms.slice(1), 0.95) }
-            : { p50: ms.reduce((sum, value) => sum + value, 0) }),
+          coldMs: cold[layout][op],
+          p50: op === "day" ? totalMs : median(ms),
+          p95: op === "day" ? totalMs : percentile(ms, 0.95),
+          cpuMs: (cpu(workers[layout].pid) - spent) / 1e6 / each,
           trips: counts.trips / each,
           read: counts.read / each,
           written: counts.written / each,
           r2: counts.r2,
         });
       }
-    } finally {
-      await worker.stop();
     }
+  } finally {
+    for (const worker of Object.values(workers)) await worker.stop();
   }
 }
 
@@ -606,7 +606,7 @@ async function compareArchives(left, right, list) {
 
 function summary(lines) {
   const runs = [...new Set(lines.map(({ run }) => run))];
-  for (const op of [...READS, "write", "day"])
+  for (const op of OPS)
     for (const metric of ["coldMs", "p50", "p95", "cpuMs", "trips", "read", "written"]) {
       const of = (layout) =>
         runs.map(
