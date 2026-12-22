@@ -140,10 +140,9 @@ export function fortunaOffer(
   if (base === null || base <= 0) return "missing base price";
   const discounted = record.discounted_srp;
   const rate = record.discount_rate;
+  if (typeof rate === "number" && !(rate >= 0 && rate <= 100)) return "unreadable discount rate";
   const onSale = typeof rate === "number" && rate > 0;
-  if (onSale && (!Number.isFinite(rate) || rate > 100 || typeof discounted !== "number")) {
-    return "unreadable sale price";
-  }
+  if (onSale && typeof discounted !== "number") return "unreadable sale price";
   const sale = onSale ? shownMajor(discounted as number, region.currency) : null;
   if (onSale && sale === null) return "unreadable sale price";
   // The batch names no sale end; the engine keeps one another read recorded.

@@ -161,9 +161,9 @@ function keepFraction(_key: string, value: unknown, context?: { source?: string 
   if (source === undefined) throw new SyntaxError("JSON number has no source text");
   if (isWholeLiteral(source)) return value;
   if (value === 0) return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
-  const fraction = value * (1 - Number.EPSILON);
-  // From 2^51 the double next to a whole number can be whole too.
-  return Number.isInteger(fraction) ? Number.NaN : fraction;
+  // From 2^51 the double below a whole number can be whole too, so larger numbers read as just
+  // under 2^51. NaN would pass every check that rejects by comparison.
+  return Math.sign(value) * Math.min(Math.abs(value), 2 ** 51) * (1 - Number.EPSILON);
 }
 
 function isWholeLiteral(source: string): boolean {
