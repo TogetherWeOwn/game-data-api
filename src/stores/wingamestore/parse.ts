@@ -39,6 +39,8 @@ const CLICK_BOX =
 const PRICE_EM =
   /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
 const PERCENT_OFF = /<span class="(?:percentoff|save)">\s*-([0-9]{1,3})\s*<i>%<\/i>/;
+const PERCENT_LABEL = /<span class="(?:percentoff|save)">[\s\S]*?<\/span>/g;
+const FULL_DISCOUNT = /^<span class="(?:percentoff|save)">\s*-100\s*<i>%<\/i>\s*<\/span>$/;
 const TOTAL = /<span id="list-results-total">\s*([0-9][0-9,]*)\s+MATCHING\b/;
 
 const DLC =
@@ -72,7 +74,8 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = decimalTextToMinor(price[4], region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  if (finalMinor === 0 && (percent === null || Number(percent[1]) !== 100)) {
+  const labels = cost.match(PERCENT_LABEL) ?? [];
+  if (finalMinor === 0 && !(labels.length === 1 && FULL_DISCOUNT.test(labels[0]))) {
     return { productId, reason: "unconfirmed_free_price" };
   }
   return {

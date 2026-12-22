@@ -117,8 +117,19 @@ export function productUrl(r: PsnRegion, productId: string): string {
   return `https://store.playstation.com/${r.locale.toLowerCase()}/product/${productId}`;
 }
 
-function parseDiscountText(t: string | null | undefined): number | undefined {
-  if (!t) return undefined;
+/**
+ * Only a complete "-100%" confirms a free sale, or "–100 %" as German pages write it. A match inside
+ * a longer text such as "-1100%", "-0.100%" or "-100% extra" does not.
+ */
+const FULL_DISCOUNT = /^[-–−]?100\s*%$/;
+
+function isFullDiscount(text: unknown): boolean {
+  return typeof text === "string" && FULL_DISCOUNT.test(text.trim());
+}
+
+/** The first percentage in the text. It only cross-checks a paid sale's amounts. */
+function parseDiscountText(t: unknown): number | undefined {
+  if (typeof t !== "string") return undefined;
   const m = /(\d{1,3})\s*%/.exec(t.replace(/ /g, " "));
   return m ? Number(m[1]) : undefined;
 }
@@ -250,7 +261,7 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   const statedPct = parseDiscountText(price.discountText);
   if (!isFree) {
     if (base === 0 && now === 0) return null;
-    if (now === 0 && base > 0 && statedPct !== 100) return null;
+    if (now === 0 && base > 0 && !isFullDiscount(price.discountText)) return null;
     if (now > 0 && statedPct === 100) return null;
   }
   const offer: NormalizedOffer = {
@@ -513,7 +524,8 @@ export function parseProduct(
   const statedPct = parseDiscountText(p.discountText);
   if (p.isFree !== true) {
     if (base === 0 && now === 0) return reject("unconfirmed_free_price");
-    if (now === 0 && base > 0 && statedPct !== 100) return reject("unconfirmed_free_price");
+    if (now === 0 && base > 0 && !isFullDiscount(p.discountText))
+      return reject("unconfirmed_free_price");
     if (now > 0 && statedPct === 100) return reject("invalid_amount");
   }
   const kind = hint.kind ?? "other";
