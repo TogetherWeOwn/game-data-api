@@ -491,7 +491,7 @@ describe("public site pages", () => {
     expect(pricingBody).toContain("Prices are in US dollars and exclude any sales tax, VAT or similar tax you may owe. We do not collect sales tax or VAT at Checkout.");
     expect(pricingBody).not.toMatch(/we add|(add|include)s? (any )?tax|tax(es)? (is|are) added/i);
     const privacy = await (await get("/privacy")).text();
-    expect(privacy).toContain("709 Stewart St, Killeen, TX 76541");
+    expect(privacy).toMatch(/TWO Gaming LLC · <a href="mailto:/);
     expect(privacy).toContain("Kept up to 3 months.");
     expect(privacy).toContain("we send Stripe your email address and account ID");
     expect(privacy).toContain("Usage counters");
