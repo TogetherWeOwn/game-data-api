@@ -63,9 +63,9 @@ After a `VACUUM` of both sides, Packed takes 8.2% to 8.3% of D1.
 ## Exactness
 
 - **Rows.** Every observation was compared with the base table by position, value and type. The five seeds held late arrivals (3,767), duplicates (6,008), repeated prices (3,237), corrections (531), missing prices (3,620), free prices (4,197), sale ends (459,510), member prices, editions that share a release's sales, seven currencies and gaps.
-- **Answers.** The history page, the price windows and the lows gave the same JSON as `src/` for every offer of seeds 1 and 2. So did 48 price writes, the resulting `price_current` rows and one day of archive objects.
-- **Lows after a correction.** Insert triggers fill the lows tables of today, so correcting a row leaves its old price in them. That happens on `main` now. Packed works the lows out again. Those offers (432 on seed 1 and 575 on seed 2) were left out of the lows comparison.
-- **Rollback.** Unpacking gave back the same table, types and lows in each run, in about 6 seconds for 216,000 rows. It can stop halfway and start again.
+- **Answers.** The history page and the price windows gave the same JSON as `src/` for every offer of seeds 1 and 2. So did 48 price writes, the resulting `price_current` rows and one day of archive objects. The lows gave the same JSON for every offer whose product had no correction.
+- **Lows after a correction.** Insert triggers fill the lows tables of today, so correcting a row leaves its old price in them. That happens on `main` now. Packed works the lows out again. The offers of corrected products (432 on seed 1 and 575 on seed 2) were left out of the lows comparison with `src/`. In the five seeds, 206 corrected offers ended with lows that differ from the tables of today.
+- **Rollback.** Unpacking gave back every row of `game_price_snapshot` with the same values and types in each run, in about 6 seconds for 216,000 rows. It can stop halfway and start again. The two lows tables matched for offers without a correction. Corrected offers were left out of that comparison, so this does not show that a rollback restores the lows tables exactly.
 - **Bad input.** Cut, changed, swapped and longer blobs are refused. So are rows the table of today refuses.
 
 The tests in [`price-history.node.mjs`](../../scripts/price-history.node.mjs) cover the same cases and run in CI. They also check that a pack fails whole when another writer changes its rows, and that the daily job can stop and run again.
