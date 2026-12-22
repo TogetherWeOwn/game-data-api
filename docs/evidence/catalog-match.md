@@ -188,7 +188,7 @@ By the rule, a rise of more than 5% also counts as a miss. `batch` reads 10% mor
 - Single cold runs of the two copies differed by up to 18%. The plan calls a difference over 10% uncertain, but only when the bound or the runs have not settled a miss first. Here they have, and the gap to 10 times is far larger than 18%.
 - The first link after an import has only 8 requests a seed, and the two copies differed by up to 27% there. The 24 times of `memory` is far outside that. The gain of `batch` in that row is not.
 - The host changed speed between seeds, from 39.7 to 85.2 ms for the same work. The options take turns request by request, so the ratios stay steady.
-- Each timed answer was compared with the first answer for its page. None changed.
+- Each warm answer was compared with the first answer for its page in the same process. None changed. A cold process answers once, so its answer was not compared with another. The identity runs compared the answers of all options with those of `base`.
 
 ## Recommendation
 
