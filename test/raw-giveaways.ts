@@ -123,10 +123,63 @@ const TEXT_PRICE_GIVEAWAYS: Record<string, RawGiveaway> = {
     region: US,
     id: (n) => `synthetic/raw-game-${n}`,
     entry: () => ({ key: "ea:list:us:0", url: "https://drop-api.ea.com/games" }),
-    body: (id, _sale, confirmation = "100") =>
-      `{"totalItems":1,"items":[{"slug":"${id.slice(10)}","title":"Game","isFreeToPlay":false,"franchiseSlug":"synthetic","price":{"currency":"USD","displayTotal":"$19.99","displayTotalWithDiscount":"$0.00","discountPercentage":${confirmation}}}]}`,
+    body: (id, sale, percentage = "100") =>
+      eaListBody([{ id, sale: sale === "0" ? "0.00" : sale, percentage }]),
   },
 };
+
+/**
+ * Numbers that no store can mean as a discount percentage. JSON.parse reads the ones with a
+ * fraction as whole numbers and the ones with a power of 400 as infinite.
+ */
+export const MALFORMED_PERCENTAGES = [
+  "4503599627370496.1",
+  "-4503599627370496.1",
+  "4.5035996273704961e15",
+  "-45035996273704961E-1",
+  "9007199254740990.6",
+  "2251799813685248.1",
+  "2251799813685247.1",
+  "9007199254740992.1",
+  "1e400",
+  "-1e400",
+  "-100",
+];
+
+/** A $19.99 product in EA's API. `sale` is the text it shows and `percentage` a JSON number. */
+export interface EaSale {
+  id: string;
+  sale: string;
+  percentage: string;
+}
+
+const eaPrice = ({ sale, percentage }: EaSale) =>
+  `{"currency":"USD","displayTotal":"$19.99","displayTotalWithDiscount":"$${sale}","discountPercentage":${percentage}}`;
+
+export function eaListBody(sales: EaSale[]): string {
+  const items = sales.map(
+    (sale) =>
+      `{"slug":"${sale.id.slice(10)}","title":"Game","isFreeToPlay":false,"franchiseSlug":"synthetic","price":${eaPrice(sale)}}`,
+  );
+  return `{"totalItems":${sales.length},"items":[${items.join(",")}]}`;
+}
+
+/** The detail page of one game. Edition ids look like game:edition and add-on ids like game/addon. */
+export function eaDetailBody(gameId: string, sales: EaSale[]): string {
+  const slug = (sale: EaSale) => sale.id.slice(gameId.length + 1);
+  const editions = sales
+    .filter(({ id }) => id[gameId.length] === ":")
+    .map(
+      (sale) => `{"slug":"${slug(sale)}","name":"Edition","isFree":false,"price":${eaPrice(sale)}}`,
+    );
+  const addons = sales
+    .filter(({ id }) => id[gameId.length] === "/")
+    .map(
+      (sale) =>
+        `{"slug":"${slug(sale)}","title":"Add-on","addonType":{"slug":"expansion"},"price":${eaPrice(sale)}}`,
+    );
+  return `{"slug":"${gameId.slice(10)}","name":"Game","isFreeToPlay":false,"platformDetails":[{"slug":"EA-APP","editions":[${editions.join(",")}]}],"addonsInfo":{"items":[${addons.join(",")}]}}`;
+}
 
 const GIVEAWAYS = { ...RAW_GIVEAWAYS, ...TEXT_PRICE_GIVEAWAYS };
 

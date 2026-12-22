@@ -9,8 +9,10 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 import {
   CONFIRMING_NUMBER,
+  eaDetailBody,
   epicBody,
   literalsReadAs,
+  MALFORMED_PERCENTAGES,
   parseRawGiveaway,
   RAW_GIVEAWAYS,
   rawGiveaway,
@@ -2350,7 +2352,7 @@ function buildSyntheticCorpus(seed) {
             }
           : { productId, reject: true },
     });
-  for (const spec of [...RAW_AMOUNT_SPECS, ...RAW_CONFIRMATION_SPECS])
+  for (const spec of [...RAW_AMOUNT_SPECS, ...RAW_CONFIRMATION_SPECS, ...MALFORMED_DISCOUNT_SPECS])
     storeCases.push({
       id: spec.caseId,
       store: spec.store,
@@ -2367,6 +2369,22 @@ function buildSyntheticCorpus(seed) {
               discountPercent: 100,
             }
           : { productId: spec.productId, reject: true },
+    });
+  for (const { caseId, productId, kind, gameId, sale, confirmation } of EA_DETAIL_SPECS)
+    storeCases.push({
+      id: caseId,
+      store: "ea",
+      category: kind === "giveaway" ? "explicit_free" : "invalid",
+      region: { code: "us", currency: "USD" },
+      kind: "detail",
+      payload: {
+        productId: gameId,
+        body: eaDetailBody(gameId, [{ id: productId, sale, percentage: confirmation }]),
+      },
+      expect:
+        kind === "giveaway"
+          ? { productId, status: "priced", finalMinor: 0, initialMinor: 1999, discountPercent: 100 }
+          : { productId, reject: true },
     });
   for (const { caseId, productId, kind, read, yen, amounts } of SCALED_AMOUNT_SPECS)
     storeCases.push({
@@ -2765,6 +2783,44 @@ const RAW_CONFIRMATION_SPECS = Object.entries(CONFIRMING_NUMBER).flatMap(([store
     };
   });
 });
+
+/** Discounts that JSON.parse reads as huge or infinite numbers, from every store that needs one. */
+const MALFORMED_DISCOUNT_SPECS = Object.keys(CONFIRMING_NUMBER).flatMap((store) =>
+  MALFORMED_PERCENTAGES.map((confirmation, i) => {
+    const { region, id } = rawGiveaway(store, 61 + i);
+    return {
+      caseId: `${store}-malformed-discount-${i}`,
+      store,
+      region: region.code,
+      currency: region.currency,
+      productId: id,
+      kind: "corrupted",
+      sale: "0",
+      confirmation,
+    };
+  }),
+);
+
+/** The same discounts on the editions and add-ons of EA's detail page, with a free and a paid sale. */
+const EA_DETAIL_SPECS = [":edition", "/addon"].flatMap((part, p) =>
+  ["0.00", "9.99"].flatMap((sale, f) =>
+    [...MALFORMED_PERCENTAGES, ...(sale === "0.00" ? ["1e2"] : [])].map((confirmation, i) => {
+      const { id: gameId } = rawGiveaway("ea", 200 + 40 * p + 20 * f + i);
+      const kind = confirmation === "1e2" ? "giveaway" : "corrupted";
+      return {
+        caseId: `ea-detail-${p}-${f}-${kind}-${i}`,
+        store: "ea",
+        region: "us",
+        currency: "USD",
+        productId: gameId + part,
+        kind,
+        gameId,
+        sale,
+        confirmation,
+      };
+    }),
+  ),
+);
 
 const epicYenBody = (id, yen, amounts) =>
   epicBody([{ id, currency: "JPY", decimals: 6, shown: `¥${yen}`, ...amounts }]);
@@ -3662,6 +3718,8 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
       ...FOREIGN_DISPLAY_SPECS,
       ...RAW_AMOUNT_SPECS,
       ...RAW_CONFIRMATION_SPECS,
+      ...MALFORMED_DISCOUNT_SPECS,
+      ...EA_DETAIL_SPECS,
       ...SCALED_AMOUNT_SPECS,
       ...PSN_DISCOUNT_SPECS.filter((s) => s.kind === "giveaway" || /-[0-3]$/.test(s.caseId)),
       ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({

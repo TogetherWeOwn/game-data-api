@@ -4,15 +4,21 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { adapterFor } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
 import { parsePriceJson } from "../src/prices/money";
-import type { ListingAdapter } from "../src/prices/types";
+import type { ListingAdapter, PlanEntry } from "../src/prices/types";
+import { eaAdapter } from "../src/stores/ea/index";
 import { epicAdapter } from "../src/stores/epic/adapter";
 import { parseEpicFreeGames, parseEpicSearchPage } from "../src/stores/epic/parse";
+import { fortunaAdapter } from "../src/stores/fortuna/adapter";
 import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
 import { parseGamersgatePage } from "../src/stores/gamersgate/parse";
+import { call, createAccount } from "./helpers";
 import {
   CONFIRMING_NUMBER,
+  eaDetailBody,
+  eaListBody,
   epicBody,
   literalsReadAs,
+  MALFORMED_PERCENTAGES,
   parseRawGiveaway,
   rawGiveaway,
   steamYenBody,
@@ -177,17 +183,142 @@ it.each([100_000_000, 100_000_001, 10_000_000_000])(
   },
 );
 
-it("never reads a rounded number as whole, up to the largest whole number a double holds", () => {
+it("reads a rounded number as a finite fraction, up to the largest whole number a double holds", () => {
   for (const [literal, whole] of [
     ["99999999999999.999", 1e14],
+    ["2251799813685247.1", 2 ** 51 - 1],
+    ["2251799813685248.1", 2 ** 51],
     ["2251799813685249.1", 2 ** 51 + 1],
+    ["4503599627370495.9", 2 ** 52],
+    ["4503599627370496.1", 2 ** 52],
     ["4503599627370497.25", 2 ** 52 + 1],
     ["9007199254740990.6", 2 ** 53 - 1],
     ["9.0071992547409906e15", 2 ** 53 - 1],
   ] as const) {
-    expect(JSON.parse(literal), literal).toBe(whole);
-    expect(Number.isInteger(parsePriceJson(literal)), literal).toBe(false);
+    for (const [text, rounded] of [
+      [literal, whole],
+      [`-${literal}`, -whole],
+    ] as const) {
+      expect(JSON.parse(text), text).toBe(rounded);
+      const read = parsePriceJson(text) as number;
+      expect(Number.isFinite(read), text).toBe(true);
+      expect(Number.isInteger(read), text).toBe(false);
+      expect(Math.sign(read), text).toBe(Math.sign(rounded));
+      expect(Math.abs(read), text).toBeGreaterThan(1e14 - 1);
+    }
   }
+});
+
+const EA_GAME = "synthetic/raw-game-1";
+const EA_IDS = [EA_GAME, `${EA_GAME}:standard`, `${EA_GAME}/pack`];
+
+/** The final price of the game, edition and add-on, or undefined where EA's parser rejects one. */
+function eaFinals(sale: string, percentage: string) {
+  const [game, ...parts] = EA_IDS.map((id) => ({ id, sale, percentage }));
+  const pages = [
+    eaAdapter.parseListing(eaListBody([game]), us, eaAdapter.listingPlan(us)[0], t0),
+    eaAdapter.parseDetail!(
+      eaDetailBody(EA_GAME, parts),
+      us,
+      eaAdapter.detailRequest!(EA_GAME, us),
+      t0,
+    ),
+  ];
+  const offers = pages.flatMap((page) => page.offers);
+  const rejected = pages.flatMap((page) => page.rejected.map((entry) => entry.productId));
+  expect([...offers.map((offer) => offer.productId), ...rejected].sort()).toEqual(
+    [...EA_IDS].sort(),
+  );
+  return EA_IDS.map((id) => {
+    const offer = offers.find(({ productId }) => productId === id);
+    return offer?.status === "priced" ? offer.finalMinor : undefined;
+  });
+}
+
+it.each(MALFORMED_PERCENTAGES)("rejects EA prices with a discount of %s", (percentage) => {
+  expect(eaFinals("0.00", percentage)).toEqual([undefined, undefined, undefined]);
+  expect(eaFinals("9.99", percentage)).toEqual([undefined, undefined, undefined]);
+});
+
+it.each([
+  ...literalsReadAs(100).exact.map((percentage) => ["0.00", percentage, 0] as const),
+  ...literalsReadAs(100).rounded.map((percentage) => ["0.00", percentage, undefined] as const),
+  ["0.00", "0", undefined],
+  ["0.00", "99", undefined],
+  ["0.00", "101", undefined],
+  ["0.00", "-100.0", undefined],
+  ["9.99", "50", 999],
+  ["9.99", "5e1", 999],
+  ["9.99", "49", 999],
+  ["9.99", "51", 999],
+  ["9.99", "50.00000000000000000001", 999],
+  ["9.99", "48", undefined],
+  ["9.99", "52", undefined],
+  ["9.99", "-50", undefined],
+  ["19.99", "0", 1999],
+] as const)("reads an EA sale of $%s with a discount of %s as %s", (sale, percentage, minor) => {
+  expect(eaFinals(sale, percentage)).toEqual([minor, minor, minor]);
+});
+
+it.each(MALFORMED_PERCENTAGES)("no store gives a game away for a discount of %s", (percentage) => {
+  for (const store of Object.keys(CONFIRMING_NUMBER)) {
+    expect(readConfirmation(store, percentage), store).toEqual({
+      offer: undefined,
+      rejected: true,
+    });
+  }
+});
+
+const fortunaKnown = (n: number) => ({ id: `game-${n}`, title: `Game ${n}`, slug: `game-${n}` });
+const fortunaEntry = (count: number): PlanEntry => ({
+  key: "fortuna:us:prices:0:0",
+  url: "https://api.fortuna",
+  known: Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [`Game ${i + 1}`, fortunaKnown(i + 1)]),
+  ),
+});
+const fortunaRecord = (n: number, sale: string, rate: string) =>
+  `{"product_title":"Game ${n}","base_srp":19.99,"discounted_srp":${sale},"discount_rate":${rate},"currency_code":"USD"}`;
+
+it.each(MALFORMED_PERCENTAGES)(
+  "rejects a paid Fortuna or Ubisoft sale with a discount of %s",
+  (percentage) => {
+    const fortuna = fortunaAdapter.parseListing(
+      `[${fortunaRecord(1, "4.99", percentage)}]`,
+      us,
+      fortunaEntry(1),
+      t0,
+    );
+    expect(fortuna).toMatchObject({ offers: [], rejected: [{ productId: "game-1" }] });
+
+    const { id, body } = rawGiveaway("ubisoft", 1, percentage);
+    const ubisoft = adapterFor("ubisoft")!;
+    if (ubisoft.mode !== "listing") throw new Error("ubisoft is a listing store");
+    const paid = body.replace('"price":{"EUR":0}', '"price":{"EUR":9.99}');
+    expect(paid).not.toBe(body);
+    const { rejected } = ubisoft.parseListing(
+      paid,
+      { code: "fr", currency: "EUR" },
+      { key: "ubisoft:fr:games", url: "https://store.ubisoft.com" },
+      t0,
+    );
+    expect(rejected.map((entry) => entry.productId)).toEqual([id]);
+  },
+);
+
+it("rejects a cut-off Ubisoft page whose count of games is only rounded", () => {
+  const { region, body } = rawGiveaway("ubisoft", 1);
+  const ubisoft = adapterFor("ubisoft")!;
+  if (ubisoft.mode !== "listing") throw new Error("ubisoft is a listing store");
+  const read = (count: string) =>
+    ubisoft.parseListing(
+      body.replace('"nbHits":2', `"nbHits":${count}`),
+      region,
+      { key: "ubisoft:fr:games", url: "https://store.ubisoft.com" },
+      t0,
+    );
+  expect(read("2").offers).toHaveLength(2);
+  expect(() => read("4503599627370496.1")).toThrow("slice_over_cap");
 });
 
 it("leaves long ids, timestamps and fractions as JSON.parse reads them", () => {
@@ -239,7 +370,13 @@ it("keeps paid prices whose numbers are written with more digits than a double h
   ]);
 });
 
-async function readPage(adapter: ListingAdapter, region: typeof us, body: string, at: number) {
+async function readPage(
+  adapter: ListingAdapter,
+  region: typeof us,
+  body: string,
+  at: number,
+  entry = adapter.listingPlan(region)[0],
+) {
   vi.setSystemTime(at);
   await refreshListingEntry(
     env,
@@ -248,7 +385,7 @@ async function readPage(adapter: ListingAdapter, region: typeof us, body: string
       kind: "price.listing",
       store: adapter.store,
       region: region.code,
-      entry: adapter.listingPlan(region)[0],
+      entry,
       sweep: "full",
       sweepAt: at,
       first: true,
@@ -327,5 +464,195 @@ it("stores an exact Epic giveaway but keeps the paid price when its amounts are 
       { product_id: id(4), final_minor: 5000, low_minor: 5000 },
     ],
     zeros: [{ product_id: id(1) }],
+  });
+});
+
+/** The final prices that the price, deals and MCP endpoints show for these products. */
+async function publishedPrices(store: string, games: Record<string, string>, key: string) {
+  // Reading a page unlinks the synthetic products, because every one has the same title.
+  await env.DB.batch(
+    Object.entries(games).map(([productId, gameId]) =>
+      env.DB.prepare(
+        "INSERT OR REPLACE INTO game_external_ids (provider, external_id, game_id) VALUES (?1, ?2, ?3)",
+      ).bind(store, productId, gameId),
+    ),
+  );
+  const origin = `https://${crypto.randomUUID()}.test`;
+  const json = async <T>(response: Response) => {
+    expect(response.status).toBe(200);
+    return response.json<T>();
+  };
+  type Items = { items: { productId: string; price: { finalMinor: number } }[] };
+  const finals = ({ items }: Items) =>
+    Object.fromEntries(
+      items
+        .filter(({ productId }) => productId in games)
+        .map(({ productId, price }) => [productId, price.finalMinor]),
+    );
+
+  const prices: Record<string, number | undefined> = {};
+  for (const [productId, gameId] of Object.entries(games)) {
+    const { data } = await json<{ data: { offers: Items["items"] } }>(
+      await call(`/v1/games/${gameId}/prices?region=us`, { key, origin }),
+    );
+    prices[productId] = data.offers[0]?.price?.finalMinor;
+  }
+  const deals = await json<Items>(
+    await call(`/v1/deals?store=${store}&region=us&limit=50`, { key, origin }),
+  );
+  const mcp = await json<{ result: { content: { text: string }[] } }>(
+    await call("/mcp", {
+      method: "POST",
+      key,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "search_deals", arguments: { store, region: "us", limit: 50 } },
+      }),
+    }),
+  );
+  return {
+    prices,
+    deals: finals(deals),
+    mcp: finals(JSON.parse(mcp.result.content[0].text) as Items),
+  };
+}
+
+/** Adds a game for each product and asks for an alert on any drop of 50% in the store. */
+async function watchStore(store: string, productIds: string[], prefix: string) {
+  const { key, keyId } = await createAccount({ name: `Watch ${store}`, plan: "pro" });
+  const at = Date.now();
+  const games = Object.fromEntries(
+    productIds.map((id, i) => [id, `${prefix}-0000-4000-8000-${String(i + 1).padStart(12, "0")}`]),
+  );
+  await env.DB.batch([
+    ...Object.values(games).map((gameId, i) =>
+      env.DB.prepare(
+        "INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata) VALUES (?1, ?2, 'Game', 'game', 'igdb', '{}')",
+      ).bind(gameId, `${store}-malformed-${i}`),
+    ),
+    env.DB.prepare(
+      "INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, created_at, verified_at) VALUES (?1, ?2, 'https://example.test/hook', 'secret', 'chal', '', ?3, 'us', 'USD', 50, ?4, ?4)",
+    ).bind(`alert-${store}`, keyId, store, at),
+  ]);
+  return { games, key };
+}
+
+async function droppedTo(store: string) {
+  const { results } = await env.DB.prepare(
+    "SELECT product_id, final_minor FROM price_alert_drops WHERE store = ?1 ORDER BY product_id",
+  )
+    .bind(store)
+    .all();
+  return results;
+}
+
+it("keeps a paid EA price, its low and its alerts when a giveaway or sale has a malformed discount", async () => {
+  const start = t0 + 240_000;
+  vi.setSystemTime(start);
+  const game = (n: number) => `synthetic/raw-game-${n}`;
+  const paid = (id: string) => ({ id, sale: "4.99", percentage: "75" });
+  const free = (id: string, percentage: string) => ({ id, sale: "0.00", percentage });
+  const parts = [":free", ":malformed", ":negative", "/pack"].map((part) => game(30) + part);
+  const detail = eaAdapter.detailRequest!(game(30), us);
+  // Each page needs enough readable prices for the engine to accept it.
+  const listed = Array.from({ length: 20 }, (_, i) => game(i + 1));
+  const others = Array.from({ length: 14 }, (_, i) => paid(`${game(30)}:other-${i}`));
+  const { games, key } = await watchStore("ea", [...listed.slice(0, 6), ...parts], "ea000000");
+
+  await readPage(eaAdapter, us, eaListBody(listed.map(paid)), start);
+  await readPage(
+    eaAdapter,
+    us,
+    eaDetailBody(game(30), [...parts.map(paid), ...others]),
+    start,
+    detail,
+  );
+  const kept = Object.fromEntries(Object.keys(games).map((id) => [id, 499]));
+  expect(await publishedPrices("ea", games, key)).toEqual({ prices: kept, deals: kept, mcp: kept });
+
+  await readPage(
+    eaAdapter,
+    us,
+    eaListBody([
+      free(game(1), "1e2"),
+      free(game(2), "4503599627370496.1"),
+      free(game(3), "-4.5035996273704961e15"),
+      { id: game(4), sale: "9.99", percentage: "9007199254740990.6" },
+      ...listed.slice(4).map(paid),
+    ]),
+    start + 60_000,
+  );
+  await readPage(
+    eaAdapter,
+    us,
+    eaDetailBody(game(30), [
+      free(parts[0], "100"),
+      free(parts[1], "4503599627370496.1"),
+      free(parts[2], "-4503599627370496.1"),
+      free(parts[3], "4.5035996273704961e15"),
+      ...others,
+    ]),
+    start + 60_000,
+    detail,
+  );
+
+  const given = [game(1), parts[0]];
+  const finals = { ...kept, ...Object.fromEntries(given.map((id) => [id, 0])) };
+  const { current, zeros } = await storedPrices("ea", Object.keys(games));
+  expect(current).toEqual(
+    Object.keys(games)
+      .sort()
+      .map((id) => ({ product_id: id, final_minor: finals[id], low_minor: finals[id] })),
+  );
+  expect(zeros.map((row) => row.product_id).sort()).toEqual([...given].sort());
+  expect(await droppedTo("ea")).toEqual(
+    [...given].sort().map((id) => ({ product_id: id, final_minor: 0 })),
+  );
+  expect(await publishedPrices("ea", games, key)).toEqual({
+    prices: finals,
+    deals: finals,
+    mcp: finals,
+  });
+});
+
+it("keeps a paid Fortuna sale price when its discount is malformed", async () => {
+  const start = t0 + 360_000;
+  vi.setSystemTime(start);
+  const ids = ["game-1", "game-2", "game-3"];
+  const { games, key } = await watchStore("fortuna", ids, "f0000000");
+  const sold = Array.from({ length: 12 }, (_, i) => fortunaRecord(i + 1, "4.99", "75"));
+  await readPage(fortunaAdapter, us, `[${sold.join(",")}]`, start, fortunaEntry(12));
+  await readPage(
+    fortunaAdapter,
+    us,
+    `[${[
+      fortunaRecord(1, "0", "100"),
+      fortunaRecord(2, "0", "-100"),
+      fortunaRecord(3, "4.99", "4503599627370496.1"),
+      ...sold.slice(3),
+    ].join(",")}]`,
+    start + 60_000,
+    fortunaEntry(12),
+  );
+  const finals = { "game-1": 0, "game-2": 499, "game-3": 499 };
+  expect(await storedPrices("fortuna", ids)).toEqual({
+    current: Object.entries(finals).map(([id, minor]) => ({
+      product_id: id,
+      final_minor: minor,
+      low_minor: minor,
+    })),
+    zeros: [{ product_id: "game-1" }],
+  });
+  expect(await droppedTo("fortuna")).toEqual([{ product_id: "game-1", final_minor: 0 }]);
+  expect(await publishedPrices("fortuna", games, key)).toEqual({
+    prices: finals,
+    deals: finals,
+    mcp: finals,
   });
 });
