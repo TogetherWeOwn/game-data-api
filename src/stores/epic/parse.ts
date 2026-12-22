@@ -1,3 +1,4 @@
+import { parsePriceJson } from "../../prices/money";
 import { displayToMinor } from "../gog/parse";
 import {
   FetchFailure,
@@ -94,7 +95,7 @@ export function unwrapEpicBody(body: string): string {
 function parseJson(body: string): EpicSearchResponse {
   const text = unwrapEpicBody(body);
   try {
-    return JSON.parse(text) as EpicSearchResponse;
+    return parsePriceJson(text) as EpicSearchResponse;
   } catch {
     throw new FetchFailure("epic: body is not JSON", false);
   }

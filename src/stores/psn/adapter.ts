@@ -10,6 +10,7 @@ import type {
   ResponseClass,
 } from "../../prices/types";
 import type { FetchRequest, NormalizedOffer, ParseResult as StoreParse } from "../types";
+import { parsePriceJson } from "../../prices/money";
 import { FetchFailure } from "../../prices/types";
 import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } from "./parse";
 import {
@@ -185,7 +186,7 @@ function listingParse(
 
 function parseJson(body: string): unknown {
   try {
-    return JSON.parse(body);
+    return parsePriceJson(body);
   } catch {
     return null;
   }

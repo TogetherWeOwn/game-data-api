@@ -1,4 +1,4 @@
-import { majorToMinor } from "../../prices/money";
+import { majorToMinor, parsePriceJson } from "../../prices/money";
 import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
 import {
   FANATICAL_PRODUCT_ID,
@@ -138,7 +138,7 @@ export function parseQueries(
   entry: PlanEntry,
 ): ParseResult & { total: number } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
-  const { results } = JSON.parse(body) as { results?: QueryResult[] };
+  const { results } = parsePriceJson(body) as { results?: QueryResult[] };
   if (
     !Array.isArray(sent.requests) ||
     !Array.isArray(results) ||

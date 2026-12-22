@@ -1,4 +1,4 @@
-import { displayToMinor, hundredthsToMinor } from "./money";
+import { displayToMinor, hundredthsToMinor, parsePriceJson } from "./money";
 import type { BatchAdapter, CanaryResult, Offer, ParseResult, PlanEntry, Region } from "./types";
 
 /**
@@ -134,7 +134,7 @@ export const steamAdapter: BatchAdapter = {
 };
 
 function parseSteamBatch(body: string, productIds: readonly string[], region: Region): ParseResult {
-  const parsed: unknown = JSON.parse(body);
+  const parsed = parsePriceJson(body);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("Steam appdetails returned a non-object body");
   }

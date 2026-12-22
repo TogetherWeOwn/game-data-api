@@ -1,3 +1,4 @@
+import { parsePriceJson } from "../../prices/money";
 import { currencyScale, displayPriceToMinor, isValidMinor } from "../money";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import { bnetRegion, decodeKey, familyRequest, productRequest } from "./plan";
@@ -48,7 +49,7 @@ export function* flightRows(text: string): Generator<unknown> {
     const m = /^[0-9a-f]+:([[{].*)$/.exec(line);
     if (!m) continue;
     try {
-      yield JSON.parse(m[1]);
+      yield parsePriceJson(m[1]);
     } catch {
       // text/module rows that happen to start with a bracket
     }

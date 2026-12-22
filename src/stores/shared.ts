@@ -1,4 +1,4 @@
-import { majorToMinor } from "../prices/money";
+import { majorToMinor, parsePriceJson } from "../prices/money";
 import type { OfferMeta, PricedOffer } from "../prices/types";
 
 export const MIN_PARSE_RATE = 0.8;
@@ -66,7 +66,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function parseJson(body: string): unknown {
   try {
-    return JSON.parse(body) as unknown;
+    return parsePriceJson(body);
   } catch {
     return undefined;
   }

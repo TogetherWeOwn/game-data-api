@@ -1,4 +1,4 @@
-import { majorToMinor } from "../../prices/money";
+import { majorToMinor, parsePriceJson } from "../../prices/money";
 import {
   FetchFailure,
   type Offer,
@@ -66,7 +66,7 @@ const DISCOUNT_TOLERANCE = 1;
 export function parseUbisoftListing(body: string, region: Region): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
   try {
-    data = JSON.parse(body);
+    data = parsePriceJson(body) as typeof data;
   } catch {
     throw new FetchFailure("broken_ubisoft:not_index_json", false);
   }

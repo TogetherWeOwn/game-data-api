@@ -138,6 +138,25 @@ export function majorToMinor(amount: number, currency: string): number | null {
   return minor === 0 ? 0 : minor;
 }
 
+/** Text that may hold a number below 5e-324. A reviver is slow, so other text skips it. */
+const MAY_ROUND_TO_ZERO = /\d[eE]-\d|0{300}/;
+
+/**
+ * JSON.parse turns a nonzero number below the smallest double into 0, and a price of 0 reads as
+ * free. Such a number becomes the smallest double here, so the amount checks see it is not 0.
+ */
+export function parsePriceJson(text: string): unknown {
+  return MAY_ROUND_TO_ZERO.test(text) ? JSON.parse(text, keepNonzero) : JSON.parse(text);
+}
+
+function keepNonzero(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (value !== 0) return value;
+  const source = context?.source;
+  if (source === undefined) throw new SyntaxError("JSON number has no source text");
+  if (!/[1-9]/.test(source.split(/e/i)[0])) return value;
+  return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
+}
+
 function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | null {
   if (/^(?:0|[1-9]\d*)$/.test(intPart)) {
     return Number(intPart);
