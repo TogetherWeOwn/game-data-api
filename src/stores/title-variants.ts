@@ -59,6 +59,15 @@ const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
 const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
 const BUNDLE = /\bbundle\b/i;
 const PACK_SUFFIX = /\s+(?:pack|bundle|collection)$/i;
+const COUNT = String.raw`(?:two|three|four|five|\d{1,2})`;
+// "Double Pack" and "2-Pack" hold games. "Season 2 Pack" and "Deluxe Pack" can be add-ons.
+const PACK_SIZE = String.raw`(?:(?:double|twin|dual|duo|triple|trio|quad|combo|franchise|${COUNT}[\s-](?:games?|in[\s-](?:one|1)))[\s-]+|${COUNT}-)`;
+const PACK_LABEL = String.raw`(?:${PACK_SIZE}?(?:pack|bundle|collection)|(?:${EDITION_WORD}\s+){1,3}(?:bundle|collection)|trilogy)`;
+const LABEL_SUFFIX = new RegExp(
+  String.raw`(?:\s+(?:[-–—|]\s+)?|\s*[:,]\s+)(?:${PACK_LABEL}|[([]\s*(?:${COUNT}\s+)?${PACK_LABEL}\s*[)\]])$`,
+  "i",
+);
+const LABEL_PREFIX = new RegExp(String.raw`^${PACK_LABEL}(?:\s*:|\s+[-–—|])\s+`, "i");
 const SEQUEL_NUMBER = /^(?:[ivx]+|\d{1,2})$/i;
 const LAST_NUMBER = /\s+(?:[ivx]+|\d{1,2})$/i;
 
@@ -156,19 +165,21 @@ export interface Contents {
   edition?: string;
 }
 
-function withoutPack(part: string, edition: string | undefined): string {
-  return withoutEdition(part, edition).replace(PACK_SUFFIX, "");
+function withoutLabel(part: string, edition: string | undefined): string {
+  return withoutEdition(part, edition).replace(LABEL_SUFFIX, "");
 }
 
 export function contents(title: string, edition?: string): Contents {
   const [first = "", ...later] = withoutTags(title)
+    .replace(LABEL_PREFIX, "")
     .split("+")
     .map((part) => part.trim())
     .filter((part) => part !== "");
-  const series = withoutPack(first, edition).replace(LAST_NUMBER, "");
-  const sequels = later.map(
-    (part) => SEQUEL_NUMBER.exec(withoutPack(part, edition).replace(REMASTER_SUFFIX, ""))?.[0],
-  );
+  const series = withoutLabel(first, edition).replace(LAST_NUMBER, "");
+  const sequels = later.map((part) => {
+    const release = withoutEdition(withoutLabel(part, edition), edition);
+    return SEQUEL_NUMBER.exec(release.replace(REMASTER_SUFFIX, ""))?.[0];
+  });
   return {
     title,
     parts: [first, ...later.map((part, n) => (sequels[n] ? `${series} ${sequels[n]}` : part))],
@@ -184,7 +195,12 @@ function namesOf(parts: string[], edition: string | undefined): string[] {
       const next = parts.slice(n + 1, n + 2);
       return [part, `${part}+`, ...next.flatMap((end) => [`${part} + ${end}`, `${part}+${end}`])];
     })
-    .flatMap((name) => [name, withoutPack(name, edition)])
+    .flatMap((name) => [
+      name,
+      // "Blaster Twin Pack" can be a pack with Blaster Twin.
+      withoutEdition(name, edition).replace(PACK_SUFFIX, ""),
+      withoutLabel(name, edition),
+    ])
     .flatMap((name) => [
       searchName(name),
       ...titleTiers(name, edition).flatMap((tier) => tier.names),
