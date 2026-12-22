@@ -560,6 +560,7 @@ describe.each(["fortuna", "fanatical"] as const)(
         igdb("3005", "Tern", ["Mac"]),
         igdb("9001", PACK, ["PlayStation 4"]),
         igdb("9002", PC_PACK, [PC]),
+        igdb("9003", "Quillon + Cinder Vale", [PC]),
       ]),
     );
 
@@ -575,17 +576,37 @@ describe.each(["fortuna", "fanatical"] as const)(
           [[`${PACK} Pack`, "Cinder Vale", "Cinder Vale Remastered"]],
           [["Cinder Vale (2009)", "Cinder Vale + Quillon"]],
           [["Cinder Vale Remastered", "Tern", "Cinder Vale + Tern"]],
+          [[PACK, "Cinder Vale Remastered"]],
+          [["Cinder Vale Remastered", PACK]],
+          [["Cinder Vale Remastered", "Cinder Vale + Quillon"]],
+          [["Briar Saga + Cinder Vale Pack", "Cinder Vale - Remastered"]],
         ])("never links %j to a game", async (titles) => {
           expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
         });
 
-        it.each([[[PC_PACK, "Briar Saga"]], [["Briar Saga", PC_PACK]]])(
-          "links %j to the entry of the pack",
-          async (titles) => {
-            const pack = await game("9002");
-            expect((await rounds(titles, sure(otherwise))).slice(1)).toEqual([pack, pack, pack]);
-          },
-        );
+        it.each<[string[], string]>([
+          [[PC_PACK, "Briar Saga"], "9002"],
+          [["Briar Saga", PC_PACK], "9002"],
+          [["Quillon + Cinder Vale", "Cinder Vale Remastered"], "9003"],
+          [["Cinder Vale Remastered", "Quillon + Cinder Vale"], "9003"],
+        ])("links %j to the entry of the pack, %s", async (titles, id) => {
+          const pack = await game(id);
+          expect((await rounds(titles, sure(otherwise))).slice(1)).toEqual([pack, pack, pack]);
+        });
+
+        it.each([
+          [["Cinder Vale Remastered"]],
+          [["Cinder Vale Remastered", "Cinder Vale Remastered + Season Pass"]],
+          [["Cinder Vale Remastered + Season Pass", "Cinder Vale Remastered"]],
+        ])("links %j to the remaster before any review", async (titles) => {
+          const remaster = await game("3004");
+          expect(await rounds(titles, sure(otherwise))).toEqual([
+            remaster,
+            remaster,
+            remaster,
+            remaster,
+          ]);
+        });
 
         it("keeps the entry of the pack when its pages change places", async () => {
           const titles = [PC_PACK, `${PC_PACK} Pack`, "Briar Saga"];
@@ -624,7 +645,7 @@ describe.each(["fortuna", "fanatical"] as const)(
     });
 
     /** The review row that the matcher wrote before it left out the games of a pack. */
-    const olderRow = async (at: number) =>
+    const olderRow = async (at: number, title = "Cinder Vale", ids = ["3001", "9001"]) =>
       publishCatalogLinks(
         env.DB,
         store,
@@ -632,10 +653,7 @@ describe.each(["fortuna", "fanatical"] as const)(
         {
           mapped: new Map(),
           ambiguous: new Map([
-            [
-              "pack",
-              { title: "Cinder Vale", candidates: [await game("3001"), await game("9001")].sort() },
-            ],
+            ["pack", { title, candidates: (await Promise.all(ids.map((id) => game(id)))).sort() }],
           ]),
         },
         () => at,
@@ -663,6 +681,34 @@ describe.each(["fortuna", "fanatical"] as const)(
       });
       expect(await runMapDecisions(withAi(late.ai), t0 + 1)).toMatchObject({ applied: 0 });
       expect(await link(store, "pack")).toBeNull();
+    });
+
+    it.each([[[PACK, "Cinder Vale Remastered"]], [["Cinder Vale Remastered", PACK]]])(
+      "takes back the remaster that the matcher linked to %j",
+      async (titles) => {
+        const gameId = await game("3004");
+        await publishCatalogLinks(
+          env.DB,
+          store,
+          ["pack"],
+          { mapped: new Map([["pack", { gameId, method: "title" }]]), ambiguous: new Map() },
+          () => t0,
+        );
+        expect(await link(store, "pack")).toBe(gameId);
+        await sweep(titles, t0 + 2);
+        expect(await link(store, "pack")).toBeNull();
+      },
+    );
+
+    it("reviews a pack again after an answer that chose the remaster of one game", async () => {
+      const titles = ["Cinder Vale Remastered", "Quillon + Cinder Vale"];
+      await olderRow(t0, titles[0], ["3004", "9003"]);
+      await runMapDecisions(sure("none"), t0 + 1);
+      expect(await link(store, "pack")).toBe(await game("3004"));
+      await sweep(titles, t0 + 2);
+      expect(await link(store, "pack")).toBeNull();
+      await runMapDecisions(sure("none"), t0 + 3);
+      expect(await link(store, "pack")).toBe(await game("9003"));
     });
   },
 );
