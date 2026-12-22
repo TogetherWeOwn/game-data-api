@@ -550,6 +550,8 @@ describe.each(["fortuna", "fanatical"] as const)(
     };
     const PACK = "Cinder Vale + Briar Saga";
     const PC_PACK = "Briar Saga + Quillon";
+    const DOUBLE_PACK = `${PACK} Double Pack`;
+    const REMASTER = "Cinder Vale (Remastered)";
 
     beforeAll(() =>
       importIgdbGames(env.DB, [
@@ -582,6 +584,9 @@ describe.each(["fortuna", "fanatical"] as const)(
           [["Briar Saga + Cinder Vale Pack", "Cinder Vale - Remastered"]],
           [[PACK, "Cinder Vale", "Quillon"]],
           [["Quillon", "Cinder Vale", PACK]],
+          [[DOUBLE_PACK, REMASTER]],
+          [[REMASTER, DOUBLE_PACK]],
+          [[REMASTER, `${PACK} (Twin Pack)`]],
         ])("never links %j to a game", async (titles) => {
           expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
         });
@@ -591,6 +596,7 @@ describe.each(["fortuna", "fanatical"] as const)(
           [["Briar Saga", PC_PACK], "9002"],
           [["Quillon + Cinder Vale", "Cinder Vale Remastered"], "9003"],
           [["Cinder Vale Remastered", "Quillon + Cinder Vale"], "9003"],
+          [[REMASTER, "Quillon + Cinder Vale", "Quillon + Cinder Vale Double Pack"], "9003"],
         ])("links %j to the entry of the pack, %s", async (titles, id) => {
           const pack = await game(id);
           expect((await rounds(titles, sure(otherwise))).slice(1)).toEqual([pack, pack, pack]);
@@ -675,32 +681,40 @@ describe.each(["fortuna", "fanatical"] as const)(
       },
     );
 
-    it("drops an answer about the older row that comes after a new sweep", async () => {
-      await olderRow(t0);
-      const late = fakeAi(async () => {
-        await sweep(["Cinder Vale", PACK], t0 + 2);
-        return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
-      });
-      expect(await runMapDecisions(withAi(late.ai), t0 + 1)).toMatchObject({ applied: 0 });
-      expect(await link(store, "pack")).toBeNull();
-    });
-
-    it.each([[[PACK, "Cinder Vale Remastered"]], [["Cinder Vale Remastered", PACK]]])(
-      "takes back the remaster that the matcher linked to %j",
-      async (titles) => {
-        const gameId = await game("3004");
-        await publishCatalogLinks(
-          env.DB,
-          store,
-          ["pack"],
-          { mapped: new Map([["pack", { gameId, method: "title" }]]), ambiguous: new Map() },
-          () => t0,
-        );
-        expect(await link(store, "pack")).toBe(gameId);
-        await sweep(titles, t0 + 2);
+    it.each([
+      [["Cinder Vale", PACK], "3001"],
+      [[REMASTER, DOUBLE_PACK], "3004"],
+    ])(
+      "drops an answer about the older row of %j that comes after a new sweep",
+      async (titles, id) => {
+        await olderRow(t0, titles[0], [id, "9001"]);
+        const late = fakeAi(async () => {
+          await sweep(titles, t0 + 2);
+          return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
+        });
+        expect(await runMapDecisions(withAi(late.ai), t0 + 1)).toMatchObject({ applied: 0 });
         expect(await link(store, "pack")).toBeNull();
       },
     );
+
+    it.each([
+      [[PACK, "Cinder Vale Remastered"]],
+      [["Cinder Vale Remastered", PACK]],
+      [[DOUBLE_PACK, REMASTER]],
+      [[REMASTER, DOUBLE_PACK]],
+    ])("takes back the remaster that the matcher linked to %j", async (titles) => {
+      const gameId = await game("3004");
+      await publishCatalogLinks(
+        env.DB,
+        store,
+        ["pack"],
+        { mapped: new Map([["pack", { gameId, method: "title" }]]), ambiguous: new Map() },
+        () => t0,
+      );
+      expect(await link(store, "pack")).toBe(gameId);
+      await sweep(titles, t0 + 2);
+      expect(await link(store, "pack")).toBeNull();
+    });
 
     it("reviews a pack again after an answer that chose the remaster of one game", async () => {
       const titles = ["Cinder Vale Remastered", "Quillon + Cinder Vale"];

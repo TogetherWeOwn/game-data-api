@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { titleVariants } from "../../src/stores/title-variants";
+import { searchName } from "../../src/catalog/model";
+import { contents, shareOf, titleVariants } from "../../src/stores/title-variants";
 
 const names = (title: string, edition?: string) =>
   titleVariants(title, edition).map((variant) => `${variant.method}:${variant.name}`);
@@ -93,5 +94,67 @@ describe("store title variants", () => {
       "cleaned:assassin’s creed unity",
       "cleaned:assassin's creed unity",
     ]);
+  });
+});
+
+describe("the games that a title sells", () => {
+  const catalog = new Map(
+    [
+      "Cinder Vale",
+      "Cinder Vale Remastered",
+      "Briar Saga",
+      "Briar Saga II",
+      "Otters + Robots",
+      "Blaster Twin",
+    ].map((name) => [searchName(name), new Set([name])]),
+  );
+  const share = (title: string, name: string) =>
+    shareOf(contents(title), { id: name, name }, catalog);
+
+  it.each([
+    ...[
+      "Pack",
+      "Bundle",
+      "Double Pack",
+      "Twin Pack",
+      "Dual Pack",
+      "Duo Pack",
+      "Triple Pack",
+      "Combo Pack",
+      "Franchise Pack",
+      "2-Pack",
+      "2 Game Pack",
+      "Two-Game Pack",
+      "2-in-1 Pack",
+      "Double-Pack",
+      "(Pack)",
+      "(Double Pack)",
+      "[Twin Pack]",
+      "(2 Pack)",
+      "- Double Pack",
+      ": Double Pack",
+      "Double Bundle",
+      "Ultimate Bundle",
+      "Double Collection",
+      "Trilogy",
+      "Deluxe Edition Double Pack",
+      "Double Pack Deluxe Edition",
+      "Double Pack (EU)",
+    ].map((label) => `Cinder Vale + Briar Saga ${label}`),
+    "Briar Saga Twin Pack + Cinder Vale",
+    "Double Pack: Cinder Vale + Briar Saga",
+    "Twin Pack - Cinder Vale + Briar Saga",
+    "Cinder Vale + Briar Saga I + II Triple Pack",
+    "Cinder Vale + Otters + Robots Double Pack",
+    "Cinder Vale + Blaster Twin Pack",
+  ])("%s has Cinder Vale and its remaster as a part", (title) => {
+    expect(share(title, "Cinder Vale")).toBe("part");
+    expect(share(title, "Cinder Vale Remastered")).toBe("part");
+  });
+
+  it("knows sequels before a pack size", () => {
+    expect(share("Briar Saga I + II Double Pack", "Briar Saga")).toBe("part");
+    expect(share("Briar Saga 1 + 2 (Twin Pack)", "Briar Saga")).toBe("part");
+    expect(share("Briar Saga I + II Gold Edition Double Pack", "Briar Saga")).toBe("part");
   });
 });

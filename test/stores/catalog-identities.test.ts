@@ -196,6 +196,7 @@ it.each([
   "Cinder Vale™ ＋ Briar Saga® Pack (EU)",
   "Cinder Vale Deluxe Edition + Briar Saga Deluxe Edition",
   "Briar Saga+ Cinder Vale Bundle",
+  "Cinder Vale + Briar Saga (Double Pack)",
 ])("does not link %s to one of its games", async (title) => {
   expect(await linksOf({ title, ...CINDER_VALE })).toEqual([null]);
   expect(await linksOf({ title, ...BRIAR_SAGA })).toEqual([null]);
@@ -228,6 +229,9 @@ it.each<[string, Row]>([
   ["Cinder Vale + Briar Saga Pack", { parentSlug: "cinder-vale-remastered" }],
   ["Briar Saga + Veilbound", { steamAppId: "500032" }],
   ["Briar Saga + Veilbound", { igdbId: "2014" }],
+  ["Briar Saga I + II Double Pack", BRIAR_SAGA],
+  ["Cinder Vale + Briar Saga Twin Pack", { steamAppId: "500021" }],
+  ["Cinder Vale + Briar Saga Twin Pack", { parentSlug: "cinder-vale-remastered" }],
 ])("does not link %s with %o", async (title, evidence) => {
   expect(await linksOf({ title, ...evidence })).toEqual([null]);
 });
@@ -252,6 +256,19 @@ it.each([
   expect(await linksOf(pack, { title })).toEqual([null]);
   expect(await linksOf(pack, { title, parentSlug })).toEqual([null]);
 });
+
+it.each(["Double Pack", "Twin Pack", "(Double Pack)"])(
+  "knows a pack with the label %s next to a row for the remaster",
+  async (label) => {
+    const pack = { title: `Cinder Vale + Briar Saga ${label}` };
+    const remaster = { title: "Cinder Vale (Remastered)" };
+    expect(await linksOf(pack, remaster)).toEqual([null]);
+    expect(await linksOf(pack, { ...remaster, steamAppId: "500021" })).toEqual([null]);
+    expect(await linksOf(pack, { ...remaster, parentSlug: "cinder-vale-remastered" })).toEqual([
+      null,
+    ]);
+  },
+);
 
 it("judges the rows of a product together however long the page is", async () => {
   const others = Array.from({ length: 400 }, (_, n) => ({ productId: `other-${n}` }));
