@@ -2324,6 +2324,24 @@ function buildSyntheticCorpus(seed) {
       },
     });
   addBattlenetEvidenceCases(addCase, us);
+  for (const { caseId, productId, kind, read, text } of PSN_DISCOUNT_SPECS)
+    storeCases.push({
+      id: caseId,
+      store: "psn",
+      category: kind === "giveaway" ? "explicit_free" : "invalid",
+      region: us,
+      ...PSN_READS[read](productId, text),
+      expect:
+        kind === "giveaway"
+          ? {
+              productId,
+              status: "priced",
+              finalMinor: 0,
+              initialMinor: 1999,
+              discountPercent: 100,
+            }
+          : { productId, reject: true },
+    });
   for (const spec of RAW_AMOUNT_SPECS)
     storeCases.push({
       id: spec.caseId,
@@ -2583,7 +2601,7 @@ const FOREIGN_DISPLAY_OFFERS = {
       entry: { key: "battlenet|family|US|diablo-iv", url: "https://us.shop.battle.net/en-us" },
     },
   }),
-  psn: (id, display) => ({
+  psn: (id, display, discountText = "-100%") => ({
     kind: "listing",
     payload: {
       body: JSON.stringify({
@@ -2597,7 +2615,7 @@ const FOREIGN_DISPLAY_OFFERS = {
                 storeDisplayClassification: "FULL_GAME",
                 price: {
                   basePrice: "$19.99",
-                  discountText: "-100%",
+                  discountText,
                   discountedPrice: display,
                   isExclusive: false,
                   isFree: false,
@@ -2630,6 +2648,59 @@ const FOREIGN_DISPLAY_SPECS = Object.keys(FOREIGN_DISPLAY_OFFERS).flatMap((store
     display,
   })),
 );
+
+/** Discount texts beside a zero PSN sale price. Only a complete 100% confirms a giveaway. */
+const DISCOUNT_TEXTS = {
+  corrupted: [
+    "-0.100%",
+    "-1100%",
+    "-100% extra",
+    "-100% -50%",
+    "-1.100%",
+    "-0,100\u00a0%",
+    "Save 100%",
+    "-101%",
+    "-100",
+    "%",
+  ],
+  giveaway: ["–100\u00a0%"],
+};
+const PSN_READS = {
+  listing: (id, text) => FOREIGN_DISPLAY_OFFERS.psn(id, "$0.00", text),
+  "product-number": (id, text) => psnProductSale(id, text, { discountedValue: 0 }),
+  "product-display": (id, text) => psnProductSale(id, text, {}),
+};
+const PSN_DISCOUNT_SPECS = Object.keys(PSN_READS).flatMap((read, r) =>
+  Object.entries(DISCOUNT_TEXTS).flatMap(([kind, texts], k) =>
+    texts.map((text, i) => ({
+      caseId: `psn-${read}-${kind}-${i}`,
+      store: "psn",
+      region: "us",
+      currency: "USD",
+      productId: FOREIGN_DISPLAY_IDS.psn(200 + 100 * r + 50 * k + i),
+      kind,
+      read,
+      text,
+    })),
+  ),
+);
+
+function psnProductSale(productId, discountText, amounts) {
+  const price = {
+    basePrice: "$19.99",
+    discountedPrice: "$0.00",
+    discountText,
+    currencyCode: "USD",
+    isFree: false,
+    ...amounts,
+  };
+  const webctas = [{ type: "ADD_TO_CART", price }];
+  const productRetrieve = { id: productId, name: "Synthetic Game", webctas };
+  return {
+    kind: "detail",
+    payload: { productId, body: JSON.stringify({ data: { productRetrieve } }) },
+  };
+}
 
 /** JSON number literals, kept as text. JSON.parse returns 0 for the first three. */
 const RAW_AMOUNT_SPECS = Object.entries(RAW_GIVEAWAYS).flatMap(([store, { region, id }]) =>
@@ -3473,6 +3544,8 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
       },
       ...FOREIGN_DISPLAY_SPECS,
       ...RAW_AMOUNT_SPECS,
+      // Four corrupted texts per read keep every arm's free deals within one page of 100.
+      ...PSN_DISCOUNT_SPECS.filter((s) => s.kind === "giveaway" || /-[0-3]$/.test(s.caseId)),
       ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({
         caseId: `${store}-free-own-mark`,
         store,
