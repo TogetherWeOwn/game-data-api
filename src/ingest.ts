@@ -37,8 +37,8 @@ import {
 } from "./prices/types";
 import {
   ESHOP_PRICE_HEALTH,
+  eshopCheckKeys,
   eshopPriceRelayAdapter,
-  eshopPriceRelayKeys,
   isEshopPriceRelay,
 } from "./stores/eshop/adapter";
 
@@ -580,7 +580,7 @@ async function handlePage(
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
-          crossCheckKeys: eshopPriceRelayKeys(ticket.r),
+          crossCheckKeys: eshopCheckKeys(ticket.r),
         }),
       },
     );

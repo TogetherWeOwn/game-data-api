@@ -500,11 +500,13 @@ export async function refreshListingEntry(
   const confirmedSignals =
     identityListing && signals?.confirmed.length ? new Set(signals.confirmed) : null;
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
+  const omittedIds = new Set(parsed.omittedIds);
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
     recordCheck: !productPage,
-    offers: signals === null ? parsed.offers : [],
+    offers:
+      signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
     confirmedSignalKeys:
       confirmedSignals !== null
@@ -518,10 +520,7 @@ export async function refreshListingEntry(
     ...(productPage && { pageProductUuid: observedEntry.productUuid }),
     before,
     after: after.filter((statement) => statement !== null),
-    unconfirmedIds: [
-      ...parsed.rejected.map((rejected) => rejected.productId),
-      ...(parsed.omittedIds ?? []),
-    ],
+    unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
     rawResponses,
     conditionalArchive: psnDetail,
     crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,
