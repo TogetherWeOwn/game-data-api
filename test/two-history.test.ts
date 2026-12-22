@@ -179,9 +179,12 @@ describe("Drift Vale price history rebuilt from an export", () => {
       ),
       ...first.map(insert),
     ]);
+    // The plan's history window moves with the date and would leave these rows behind.
+    vi.useFakeTimers({ toFake: ["Date"], now: ms("2026-12-01T13:00:00.000Z") });
     firstExport = await exportSnapshot();
     await env.DB.batch(second.map(insert));
     secondExport = await exportSnapshot();
+    vi.useRealTimers();
   });
 
   it("rebuilds each snapshot exactly from its export, with B's drop apart from the console discount", () => {

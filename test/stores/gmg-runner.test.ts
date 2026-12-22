@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { handleIngest, signIngest } from "../../src/ingest";
 import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
 import { getStoreHealth, isBackingOff } from "../../src/prices/health";
@@ -544,7 +544,10 @@ describe("gmg signal-only sweeps", () => {
   });
 
   it("serves a discount past its stored end without an amount, on both price endpoints", async () => {
-    const now = Date.now();
+    // The fixture's sale ends on 2026-12-31.
+    const now = t0;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    onTestFinished(() => void vi.useRealTimers());
     await refreshListingEntry(
       env,
       gmgAdapter,
