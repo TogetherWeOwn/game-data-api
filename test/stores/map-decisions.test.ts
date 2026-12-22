@@ -580,6 +580,8 @@ describe.each(["fortuna", "fanatical"] as const)(
           [["Cinder Vale Remastered", PACK]],
           [["Cinder Vale Remastered", "Cinder Vale + Quillon"]],
           [["Briar Saga + Cinder Vale Pack", "Cinder Vale - Remastered"]],
+          [[PACK, "Cinder Vale", "Quillon"]],
+          [["Quillon", "Cinder Vale", PACK]],
         ])("never links %j to a game", async (titles) => {
           expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
         });
