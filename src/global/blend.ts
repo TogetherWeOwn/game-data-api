@@ -218,12 +218,13 @@ export async function snapshotWrites(
         change.score_7d,
       ];
     });
+    // LIMIT keeps SQLite from building each row's text again for every column.
     statements.push(
       db
         .prepare(`
       INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
       SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8
-      FROM json_each(?2) WHERE ${notDone}
+      FROM (SELECT value FROM json_each(?2) LIMIT ${INSERT_CHUNK}) WHERE ${notDone}
     `)
         .bind(at, JSON.stringify(rows), done),
     );
