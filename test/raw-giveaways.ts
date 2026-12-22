@@ -16,20 +16,21 @@ interface RawGiveaway {
   /** The listing request for the body. Without one, the body is a batch or product response. */
   entry?: (id: string) => PlanEntry;
   productUuid?: string;
-  body: (id: string, sale: string) => string;
+  body: (id: string, sale: string, confirmation?: string) => string;
 }
 
 /**
  * A giveaway of a 19.99 game as each store sends it, for the stores whose adapters read the sale
  * price from a JSON number. `sale` goes into the text as characters, because JSON.stringify cannot
- * write a number that is already rounded to 0.
+ * write a number that is already rounded to 0. `confirmation` is the number that confirms the
+ * giveaway, for the stores in CONFIRMING_NUMBER.
  */
 export const RAW_GIVEAWAYS: Record<string, RawGiveaway> = {
   steam: {
     region: US,
     id: (n) => String(991000 + n),
-    body: (id, sale) =>
-      `{"${id}":{"success":true,"data":{"price_overview":{"currency":"USD","initial":1999,"final":${sale},"discount_percent":100,"initial_formatted":"$19.99","final_formatted":"$0.00"}}}}`,
+    body: (id, sale, confirmation = "100") =>
+      `{"${id}":{"success":true,"data":{"price_overview":{"currency":"USD","initial":1999,"final":${sale},"discount_percent":${confirmation},"initial_formatted":"$19.99","final_formatted":"$0.00"}}}}`,
   },
   battlenet: {
     region: US,
@@ -38,8 +39,8 @@ export const RAW_GIVEAWAYS: Record<string, RawGiveaway> = {
       key: "battlenet|family|US|diablo-iv",
       url: "https://us.shop.battle.net/en-us/family/diablo-iv",
     }),
-    body: (id, sale) =>
-      `1:{"slug":"game-${id}","title":"Game","productIds":[${id}],"price":{"currency":"USD","fullAmount":"$$19.99","discountAmount":null,"rawDiscountAmount":19.99,"raw":${sale},"discountPercentage":100,"virtualCurrency":false}}`,
+    body: (id, sale, confirmation = "100") =>
+      `1:{"slug":"game-${id}","title":"Game","productIds":[${id}],"price":{"currency":"USD","fullAmount":"$$19.99","discountAmount":null,"rawDiscountAmount":19.99,"raw":${sale},"discountPercentage":${confirmation},"virtualCurrency":false}}`,
   },
   epic: {
     region: US,
@@ -48,8 +49,8 @@ export const RAW_GIVEAWAYS: Record<string, RawGiveaway> = {
       key: "epic:us:full:editions:0",
       url: "https://store.epicgames.com/graphql",
     }),
-    body: (id, sale) =>
-      `{"data":{"Catalog":{"searchStore":{"paging":{"count":40,"total":1},"elements":[{"id":"${id}","title":"Game","price":{"totalPrice":{"discountPrice":${sale},"originalPrice":1999,"discount":1999,"currencyCode":"USD","currencyInfo":{"decimals":2},"fmtPrice":{"originalPrice":"$19.99","discountPrice":"$0.00"}}},"promotions":null,"effectiveDate":"2023-05-23T17:00:00.000Z","expiryDate":null}]}}}}`,
+    body: (id, sale, confirmation = "1999") =>
+      `{"data":{"Catalog":{"searchStore":{"paging":{"count":40,"total":1},"elements":[{"id":"${id}","title":"Game","price":{"totalPrice":{"discountPrice":${sale},"originalPrice":1999,"discount":${confirmation},"currencyCode":"USD","currencyInfo":{"decimals":2},"fmtPrice":{"originalPrice":"$19.99","discountPrice":"$0.00"}}},"promotions":null,"effectiveDate":"2023-05-23T17:00:00.000Z","expiryDate":null}]}}}}`,
   },
   psn: {
     region: US,
@@ -86,34 +87,101 @@ export const RAW_GIVEAWAYS: Record<string, RawGiveaway> = {
       url: "https://api.fortuna",
       known: { [id]: { id, title: id, slug: id } },
     }),
-    body: (id, sale) =>
-      `[{"product_title":"${id}","base_srp":19.99,"discounted_srp":${sale},"discount_rate":100,"currency_code":"USD"}]`,
+    body: (id, sale, confirmation = "100") =>
+      `[{"product_title":"${id}","base_srp":19.99,"discounted_srp":${sale},"discount_rate":${confirmation},"currency_code":"USD"}]`,
   },
   discover: {
     region: DE,
     id: (n) => `raw-game-${n}`,
     productUuid: "00000000-0000-4000-8000-000000000001",
-    body: (_id, sale) =>
-      `{"sellableProductDetail":{"productId":"00000000-0000-4000-8000-000000000001","isOutOfStock":false,"skus":[{"pricing":{"price":1999,"currency":"EUR","discount":100,"finalPrice":${sale},"promotionEndDate":null},"availableCountries":["DE"]}]}}`,
+    body: (_id, sale, confirmation = "100") =>
+      `{"sellableProductDetail":{"productId":"00000000-0000-4000-8000-000000000001","isOutOfStock":false,"skus":[{"pricing":{"price":1999,"currency":"EUR","discount":${confirmation},"finalPrice":${sale},"promotionEndDate":null},"availableCountries":["DE"]}]}}`,
   },
   ubisoft: {
     region: FR,
     id: (n) => hex(0x1000 + n, 24),
     entry: () => ({ key: "ubisoft:fr:games", url: "https://store.ubisoft.com" }),
     // The paid second hit satisfies the page's own currency check.
-    body: (id, sale) =>
-      `{"nbHits":2,"hits":[{"id":"${id}","name":"Game","product_type":"Games","availability":1,"price":{"EUR":${sale}},"default_price":{"EUR":19.99},"promotion_percentage":100},{"id":"${hex(1, 24)}","name":"Paid","product_type":"Games","availability":1,"price":{"EUR":9.99},"default_price":{"EUR":9.99}}]}`,
+    body: (id, sale, confirmation = "100") =>
+      `{"nbHits":2,"hits":[{"id":"${id}","name":"Game","product_type":"Games","availability":1,"price":{"EUR":${sale}},"default_price":{"EUR":19.99},"promotion_percentage":${confirmation}},{"id":"${hex(1, 24)}","name":"Paid","product_type":"Games","availability":1,"price":{"EUR":9.99},"default_price":{"EUR":9.99}}]}`,
   },
 };
+
+/** The same giveaway from the stores that send the sale price as text and confirm it by number. */
+const TEXT_PRICE_GIVEAWAYS: Record<string, RawGiveaway> = {
+  gamersgate: {
+    region: US,
+    id: (n) => String(12344 + n),
+    entry: () => ({
+      key: "gamersgate:us:full:p1",
+      url: "https://www.gamersgate.com/api/games/?page=1",
+    }),
+    body: (id, _sale, confirmation = "100") =>
+      `{"page_number":"1","number_of_pages":1,"catalog":[{"id":${id},"name":"Test","raw_price":"0.00","price":"$ 0.00","baseprice":"$ 19.99","discount_percent":${confirmation},"currency_code":"USD"}]}`,
+  },
+  ea: {
+    region: US,
+    id: (n) => `synthetic/raw-game-${n}`,
+    entry: () => ({ key: "ea:list:us:0", url: "https://drop-api.ea.com/games" }),
+    body: (id, _sale, confirmation = "100") =>
+      `{"totalItems":1,"items":[{"slug":"${id.slice(10)}","title":"Game","isFreeToPlay":false,"franchiseSlug":"synthetic","price":{"currency":"USD","displayTotal":"$19.99","displayTotalWithDiscount":"$0.00","discountPercentage":${confirmation}}}]}`,
+  },
+};
+
+const GIVEAWAYS = { ...RAW_GIVEAWAYS, ...TEXT_PRICE_GIVEAWAYS };
+
+/** The number each store sends to confirm the giveaway: a percentage, or Epic's cents off. */
+export const CONFIRMING_NUMBER: Readonly<Record<string, number>> = {
+  steam: 100,
+  battlenet: 100,
+  epic: 1999,
+  fortuna: 100,
+  discover: 100,
+  ubisoft: 100,
+  gamersgate: 100,
+  ea: 100,
+};
+
+/** JSON literals for a whole number of at least two digits. JSON.parse returns it for every one. */
+export function literalsReadAs(whole: number): { exact: string[]; rounded: string[] } {
+  const digits = String(whole);
+  const zeros = "0".repeat(20);
+  const nines = "9".repeat(20);
+  const scientific = `${digits[0]}.${digits.slice(1)}`;
+  return {
+    exact: [
+      digits,
+      `${digits}.0`,
+      `${digits}.${zeros}`,
+      `${scientific}e${digits.length - 1}`,
+      `0.${digits}E+${digits.length}`,
+      `${digits}${zeros}e-20`,
+    ],
+    rounded: [
+      `${whole - 1}.${nines}`,
+      `${digits}.${zeros}1`,
+      `${scientific}${zeros}1e${digits.length - 1}`,
+      `0.${whole - 1}${nines}E+${String(whole - 1).length}`,
+      `${whole - 1}${nines}e-20`,
+      `${digits}${zeros}1e-21`,
+    ],
+  };
+}
+
+export function rawGiveaway(store: string, n: number, confirmation?: string) {
+  const { region, id } = GIVEAWAYS[store];
+  return { region, id: id(n), body: GIVEAWAYS[store].body(id(n), "0", confirmation) };
+}
 
 export function parseRawGiveaway(
   adapter: StoreAdapter,
   id: string,
   sale: string,
   now: number,
+  confirmation?: string,
 ): ParseResult {
-  const { region, entry, productUuid, body } = RAW_GIVEAWAYS[adapter.store];
-  const text = body(id, sale);
+  const { region, entry, productUuid, body } = GIVEAWAYS[adapter.store];
+  const text = body(id, sale, confirmation);
   if (adapter.mode === "batch") return adapter.parseBatch(text, [id], region);
   if (entry) return adapter.parseListing(text, region, entry(id));
   return adapter.parseDetail!(

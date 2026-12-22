@@ -7,7 +7,13 @@ import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
-import { parseRawGiveaway, RAW_GIVEAWAYS } from "../test/raw-giveaways.ts";
+import {
+  CONFIRMING_NUMBER,
+  literalsReadAs,
+  parseRawGiveaway,
+  RAW_GIVEAWAYS,
+  rawGiveaway,
+} from "../test/raw-giveaways.ts";
 
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
 
@@ -2342,13 +2348,13 @@ function buildSyntheticCorpus(seed) {
             }
           : { productId, reject: true },
     });
-  for (const spec of RAW_AMOUNT_SPECS)
+  for (const spec of [...RAW_AMOUNT_SPECS, ...RAW_CONFIRMATION_SPECS])
     storeCases.push({
       id: spec.caseId,
       store: spec.store,
       category: spec.kind === "giveaway" ? "explicit_free" : "invalid",
       kind: "raw_amount",
-      payload: { id: spec.productId, sale: spec.sale },
+      payload: { id: spec.productId, sale: spec.sale, confirmation: spec.confirmation },
       expect:
         spec.kind === "giveaway"
           ? {
@@ -2722,6 +2728,29 @@ const RAW_AMOUNT_SPECS = Object.entries(RAW_GIVEAWAYS).flatMap(([store, { region
   })),
 );
 
+/** Literals for the number that confirms a zero sale. JSON.parse reads all of a store's as equal. */
+const RAW_CONFIRMATION_SPECS = Object.entries(CONFIRMING_NUMBER).flatMap(([store, whole]) => {
+  const { exact, rounded } = literalsReadAs(whole);
+  return [
+    [rounded[0], "corrupted"],
+    [rounded[1], "corrupted"],
+    [rounded[2], "corrupted"],
+    [exact[3], "giveaway"],
+  ].map(([confirmation, kind], i) => {
+    const { region, id } = rawGiveaway(store, 51 + i);
+    return {
+      caseId: `${store}-confirm-${kind}-${i}`,
+      store,
+      region: region.code,
+      currency: region.currency,
+      productId: id,
+      kind,
+      sale: "0",
+      confirmation,
+    };
+  });
+});
+
 function addBattlenetEvidenceCases(addCase, us) {
   const giveaway = {
     currency: "USD",
@@ -2984,7 +3013,8 @@ function runStoreCase(mod, tc) {
   if (tc.kind === "steam_batch" || tc.kind === "xbox_batch") {
     parsed = adapter.parseBatch(tc.payload.body, tc.payload.ids, tc.region, NOW);
   } else if (tc.kind === "raw_amount") {
-    parsed = parseRawGiveaway(adapter, tc.payload.id, tc.payload.sale, NOW);
+    const { id, sale, confirmation } = tc.payload;
+    parsed = parseRawGiveaway(adapter, id, sale, NOW, confirmation);
   } else if (tc.kind === "gog_catalog") {
     parsed = mod.parseGogCatalogPage(tc.payload.body, tc.region);
   } else if (tc.kind === "epic_free") {
@@ -3295,6 +3325,12 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
               const gamePricesFr = await pricesForGames({ DB: env.DB }, games, "fr", body.now);
               const gamePricesDe = await pricesForGames({ DB: env.DB }, games, "de", body.now);
               const readMs = performance.now() - tRead0;
+              const deals = [...dealsPage.body.items];
+              for (let next = dealsPage.body.next; next; ) {
+                const page = await listDeals({ DB: env.DB }, new URL("https://fixture.local/v1/deals?limit=100&sort=discount&cursor=" + encodeURIComponent(next)), body.now);
+                deals.push(...page.body.items);
+                next = page.body.next;
+              }
 
               const mcpCtx = {
                 request: new Request("https://fixture.local/mcp"),
@@ -3307,11 +3343,15 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
               };
               const origNow = Date.now;
               Date.now = () => body.now;
-              let mcpDealsItems = [];
+              const mcpDealsItems = [];
               try {
-                const mcpDeals = await toolsByName.get("search_deals").call(mcpCtx, { limit: 100, sort: "discount" });
-                const mcpDealsJson = mcpDeals.structuredContent ?? JSON.parse(mcpDeals.content[0].text);
-                mcpDealsItems = mcpDealsJson.items ?? [];
+                let cursor;
+                do {
+                  const mcpDeals = await toolsByName.get("search_deals").call(mcpCtx, { limit: 100, sort: "discount", ...(cursor && { cursor }) });
+                  const mcpDealsJson = mcpDeals.structuredContent ?? JSON.parse(mcpDeals.content[0].text);
+                  mcpDealsItems.push(...(mcpDealsJson.items ?? []));
+                  cursor = mcpDealsJson.next;
+                } while (cursor);
               } finally {
                 Date.now = origNow;
               }
@@ -3334,7 +3374,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
                 applyMs,
                 readMs,
                 applyResults,
-                deals: dealsPage.body.items,
+                deals,
                 mcpDeals: mcpDealsItems,
                 gamePrices: [...gamePricesUs, ...gamePricesFr, ...gamePricesDe],
                 snapZeros: snapZeros.results,
@@ -3544,7 +3584,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
       },
       ...FOREIGN_DISPLAY_SPECS,
       ...RAW_AMOUNT_SPECS,
-      // Four corrupted texts per read keep every arm's free deals within one page of 100.
+      ...RAW_CONFIRMATION_SPECS,
       ...PSN_DISCOUNT_SPECS.filter((s) => s.kind === "giveaway" || /-[0-3]$/.test(s.caseId)),
       ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({
         caseId: `${store}-free-own-mark`,
