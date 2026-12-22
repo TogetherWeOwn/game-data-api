@@ -26,6 +26,13 @@ A player request never reads a store. The hourly cron plans the reads, the queue
 
 The [plan](plan.md) defines a redundant call, the freshness and failure contract and the pass rule. It was committed before the replay existed. The [judge](../../scripts/refresh-calls-judge.mjs) reads only the log of the calls, so it cannot tell which option ran.
 
+What the runs include:
+
+- **Different keys.** Each run reads about 2,500 different buckets and pages.
+- **Expiry.** Reads that ask again because the last answer is older than the new due time stay. Over all runs main makes 111,174 of them and the candidate 112,938. Sales start and end at seeded times.
+- **Concurrency.** In the mixed runs 4% of the messages reach both consumers at once, and one cron tick runs twice.
+- **Failures and recovery.** In the mixed runs every store fails for four minutes and comes back. Main backs off 909 times and recovers 685 times, the candidate 872 and 635. A store can be blocked again before it recovers.
+
 A call is redundant when every product or page it asks for already has a complete answer from an earlier call, and that answer arrived at or after the due time. A repeat after an answer that died with its process is necessary.
 
 ## Redundant calls
@@ -189,6 +196,7 @@ So this is a measurement only. The patch stays private, SHA-256 `4832cd2e0409d39
 - D1 and R2 are local. Their CPU, locks and failures in production are not measured.
 - A kept answer can be up to 75 minutes old when a block delays its retry. It is shown with its true time.
 - The replay does not measure how often production repeats a call. The logs of a day would tell.
+- No price in the replay gets older than 11.8 hours, so the 72-hour limit is never reached. The candidate does not change the code that reads prices.
 
 ## Reproduce
 
