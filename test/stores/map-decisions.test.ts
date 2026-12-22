@@ -60,19 +60,20 @@ const link = (provider: string, externalId: string) =>
     .bind(provider, externalId)
     .first<string>("game_id");
 
+const igdb = (
+  external_id: string,
+  name: string,
+  platforms: string[],
+  first_release_date: number | null = null,
+) => ({
+  external_id,
+  name,
+  external_ids: [],
+  metadata: { first_release_date, genres: [], platforms },
+});
+
 beforeAll(async () => {
   await migrate();
-  const igdb = (
-    external_id: string,
-    name: string,
-    platforms: string[],
-    first_release_date: number | null = null,
-  ) => ({
-    external_id,
-    name,
-    external_ids: [],
-    metadata: { first_release_date, genres: [], platforms },
-  });
   await importIgdbGames(env.DB, [
     igdb("2001", "Twin", [PC], Date.parse("2015-05-01T00:00:00Z") / 1000),
     igdb("2002", "Twin", [PC, "Mac"]),
@@ -87,9 +88,11 @@ beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM catalog_map_review"),
     env.DB.prepare(
-      "DELETE FROM reseller_link_judged WHERE provider IN ('fortuna', 'macgamestore')",
+      "DELETE FROM reseller_link_judged WHERE provider IN ('fortuna', 'macgamestore', 'fanatical')",
     ),
-    env.DB.prepare("DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore')"),
+    env.DB.prepare(
+      "DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore', 'fanatical')",
+    ),
   ]);
 });
 
@@ -511,3 +514,155 @@ describe("the decision job", () => {
     expect(sent).toEqual([{ kind: "catalog.map_decide" }]);
   });
 });
+
+/** Models that are sure of the game with the title in the question. Without one, the eager model takes the first game. */
+const sure = (otherwise: "none" | "g1") =>
+  withAi(
+    fakeAi(({ state, questions }) => {
+      const title = JSON.parse(/JSON string (".*?[^\\]")\./.exec(state)![1]) as string;
+      const choice =
+        Object.entries(questions.game.criteria).find(([, text]) =>
+          text.startsWith(`${title} (`),
+        )?.[0] ?? otherwise;
+      return { answers: { game: { choice, probabilities: { [choice]: 0.99 } } } };
+    }).ai,
+  );
+
+describe.each(["fortuna", "fanatical"] as const)(
+  "a pack that %s also calls by one game",
+  (store) => {
+    const sweep = (titles: string[], at: number) => {
+      const rows = titles.map((title) => ({ productId: "pack", title }));
+      return store === "fortuna"
+        ? linkResellerProducts(env.DB, store, rows, at)
+        : linkStoreProducts(env.DB, store, rows, at);
+    };
+    /** The link after each step of two rounds of matching and review. */
+    const rounds = async (titles: string[], model: WorkerEnv) => {
+      const links: (string | null)[] = [];
+      for (const at of [t0, t0 + 2]) {
+        await sweep(titles, at);
+        links.push(await link(store, "pack"));
+        await runMapDecisions(model, at + 1);
+        links.push(await link(store, "pack"));
+      }
+      return links;
+    };
+    const PACK = "Cinder Vale + Briar Saga";
+    const PC_PACK = "Briar Saga + Quillon";
+
+    beforeAll(() =>
+      importIgdbGames(env.DB, [
+        igdb("3001", "Cinder Vale", [PC], Date.parse("2009-05-01T00:00:00Z") / 1000),
+        igdb("3002", "Briar Saga", [PC]),
+        igdb("3003", "Quillon", [PC]),
+        igdb("3004", "Cinder Vale Remastered", [PC]),
+        igdb("3005", "Tern", ["Mac"]),
+        igdb("9001", PACK, ["PlayStation 4"]),
+        igdb("9002", PC_PACK, [PC]),
+      ]),
+    );
+
+    describe.each(["none", "g1"] as const)(
+      "with a model that otherwise answers %s",
+      (otherwise) => {
+        it.each([
+          [[PACK, "Cinder Vale"]],
+          [["Cinder Vale", PACK]],
+          [[PACK, "Cinder Vale", "Briar Saga"]],
+          [["Cinder Vale", "Briar Saga", PACK]],
+          [["Cinder Vale Remastered", "Cinder Vale", PACK]],
+          [[`${PACK} Pack`, "Cinder Vale", "Cinder Vale Remastered"]],
+          [["Cinder Vale (2009)", "Cinder Vale + Quillon"]],
+          [["Cinder Vale Remastered", "Tern", "Cinder Vale + Tern"]],
+        ])("never links %j to a game", async (titles) => {
+          expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
+        });
+
+        it.each([[[PC_PACK, "Briar Saga"]], [["Briar Saga", PC_PACK]]])(
+          "links %j to the entry of the pack",
+          async (titles) => {
+            const pack = await game("9002");
+            expect((await rounds(titles, sure(otherwise))).slice(1)).toEqual([pack, pack, pack]);
+          },
+        );
+
+        it("keeps the entry of the pack when its pages change places", async () => {
+          const titles = [PC_PACK, `${PC_PACK} Pack`, "Briar Saga"];
+          await rounds(titles, sure(otherwise));
+          await sweep(titles.reverse(), t0 + 4);
+          expect(await link(store, "pack")).toBe(await game("9002"));
+        });
+
+        it.each([[["Kao + Season Pass", "Kao"]], [["Kao", "Kao + Season Pass"]]])(
+          "still picks one of two games for the add-on listing %j",
+          async (titles) => {
+            const [before, ...after] = await rounds(titles, sure("g1"));
+            expect(before).toBeNull();
+            expect([await game("2003"), await game("2004")]).toContain(after[0]);
+            expect(new Set(after).size).toBe(1);
+          },
+        );
+      },
+    );
+
+    it.each([
+      [["Cinder Vale", PACK], ["9001"]],
+      [["Cinder Vale", "Cinder Vale + Quillon"], []],
+      [
+        ["Cinder Vale", "Cinder Vale Remastered", "Cinder Vale + Season Pass"],
+        ["3001", "3004"],
+      ],
+    ])("lists %j for review with the games %j", async (titles, offered) => {
+      await sweep(titles, t0);
+      const { results } = await env.DB.prepare("SELECT candidates FROM catalog_map_review").all<{
+        candidates: string;
+      }>();
+      const ids = await Promise.all(offered.map((id) => game(id)));
+      expect(results.flatMap((row) => JSON.parse(row.candidates))).toEqual(ids.sort());
+      expect(results).toHaveLength(ids.length > 0 ? 1 : 0);
+    });
+
+    /** The review row that the matcher wrote before it left out the games of a pack. */
+    const olderRow = async (at: number) =>
+      publishCatalogLinks(
+        env.DB,
+        store,
+        ["pack"],
+        {
+          mapped: new Map(),
+          ambiguous: new Map([
+            [
+              "pack",
+              { title: "Cinder Vale", candidates: [await game("3001"), await game("9001")].sort() },
+            ],
+          ]),
+        },
+        () => at,
+      );
+
+    it.each([[[PACK, "Cinder Vale"]], [["Cinder Vale", PACK]]])(
+      "takes back a game that review applied to %j",
+      async (titles) => {
+        await olderRow(t0);
+        await runMapDecisions(sure("none"), t0 + 1);
+        expect(await link(store, "pack")).toBe(await game("3001"));
+        await sweep(titles, t0 + 2);
+        expect(await link(store, "pack")).toBeNull();
+        await runMapDecisions(sure("g1"), t0 + 3);
+        await sweep(titles, t0 + 4);
+        expect(await link(store, "pack")).toBeNull();
+      },
+    );
+
+    it("drops an answer about the older row that comes after a new sweep", async () => {
+      await olderRow(t0);
+      const late = fakeAi(async () => {
+        await sweep(["Cinder Vale", PACK], t0 + 2);
+        return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
+      });
+      expect(await runMapDecisions(withAi(late.ai), t0 + 1)).toMatchObject({ applied: 0 });
+      expect(await link(store, "pack")).toBeNull();
+    });
+  },
+);
