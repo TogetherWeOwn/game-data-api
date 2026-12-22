@@ -3,6 +3,7 @@ import {
   blend,
   hourOf,
   igdbBlendInputsStatement,
+  igdbInputs,
   snapshotBlend,
   snapshotWrites,
   type IgdbInput,
@@ -103,10 +104,11 @@ export async function replayPopularity(
       `)
         .bind(now - 3 * DAY_MS, 500)
         .all<IgdbInput>(),
-      igdbBlendInputsStatement(after, now).all<IgdbInput>(),
+      igdbBlendInputsStatement(after, now).all(),
     ]);
     reads[label] = { before: cost([old]), after: cost([next]) };
-    assert.deepEqual(next.results, old.results, label);
+    const inputs = igdbInputs(next);
+    assert.deepEqual(inputs, old.results, label);
     for (const ids of [[1], [1, 501], [2, 500]]) {
       assert.deepEqual(await igdbPopularity(after, ids), await igdbPopularity(before, ids), label);
     }
@@ -134,7 +136,7 @@ export async function replayPopularity(
         );
       }
     }
-    return next.results;
+    return inputs;
   }
 
   await compare("legacy cutover", start);
