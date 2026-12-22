@@ -8,7 +8,7 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, pricedOffer } from "../shared";
+import { decodeXmlText, editionFromTitle, groupedNumber, pricedOffer } from "../shared";
 import {
   GAMEBILLET_MAX_PAGES,
   GAMEBILLET_PAGE_SIZE,
@@ -52,7 +52,7 @@ export function gamebilletAmount(text: string, currency: string): number | null 
   if (symbol === undefined || !decoded.startsWith(symbol)) return null;
   const amount = decoded.slice(symbol.length).trimStart();
   if (!/^(?:[0-9]{1,6}|[1-9][0-9]{0,2},[0-9]{3})(?:\.[0-9]{1,2})?$/.test(amount)) return null;
-  return Number(amount.replace(",", ""));
+  return groupedNumber(amount);
 }
 
 function parseCard(card: string, region: Region): Offer | { productId: string; reason: string } {

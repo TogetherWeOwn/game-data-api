@@ -47,6 +47,12 @@ export default tseslint.config(
             "Use result.results as Row[] without the intermediate cast to unknown. For mixed D1 queries, omit the type argument to db.batch().",
         },
         {
+          selector:
+            'CallExpression[callee.property.name=/^replace(All)?$/][arguments.1.value=""]:matches([arguments.0.value=","], [arguments.0.regex.pattern=/^\\[?[^\\w.^]*,[^\\w.^]*\\]?$/])',
+          message:
+            'Removing commas first turns "$37,99" into $3,799 (#362, #364, #366). Use groupedNumber() from src/stores/shared.ts, which returns null unless every comma groups thousands.',
+        },
+        {
           selector: 'Property[key.name="redirect"][value.value="error"]',
           message:
             'Workers fetch throws on redirect: "error" (#29, #150, #182). Use redirect: "manual" and treat any 3xx as a failure.',

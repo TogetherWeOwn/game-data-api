@@ -9,7 +9,7 @@ import type {
   Region,
   ResponseClass,
 } from "../../prices/types";
-import { discountPercent, editionFromTitle, isRecord, parseJson } from "../shared";
+import { discountPercent, editionFromTitle, groupedNumber, isRecord, parseJson } from "../shared";
 import {
   MACGAMESTORE_ORIGIN,
   MACGAMESTORE_PAGE_SIZE,
@@ -100,8 +100,8 @@ export function parseMacGameStoreListing(
     });
   }
   const totalMatch = TOTAL.exec(body);
-  if (totalMatch === null) throw new FetchFailure("broken_macgamestore_no_total", false);
-  const total = Number(totalMatch[1].replace(/,/g, ""));
+  const total = totalMatch === null ? null : groupedNumber(totalMatch[1]);
+  if (total === null) throw new FetchFailure("broken_macgamestore_no_total", false);
   if (at.page !== 1) return { offers, rejected, total };
   const pages = Math.ceil(total / MACGAMESTORE_PAGE_SIZE);
   const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) =>
