@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T15:24:17Z	frame	froze the contract, workload, 85 hand labels and pass rule before any timing or prototype	so a result cannot move the target	commit 65b3d42, plan.md	plan unchanged since
+2026-12-22T15:24:17Z	frame	left name search (GET /v1/games?q=) out	it returns a list and decides no identity	src/stores/catalog-map.ts is the only place a listing becomes a game	one path measured
+2026-12-22T15:27:26Z	bound	added the trip stub beside the floor stub	the first trial put base at 6.4 trips a page and the floor stub near 4.4 times faster, so I wanted a limit that holds for any design with a trip	first trial, seed 1, base, control and floor only, not used in the tables	added after seeing a number, and the report says so
+2026-12-22T15:34:58Z	prototype	built one D1 statement, the same with a new index, and a copy in memory	they are the ways to cut trips, cut page reads and avoid D1	scripts/catalog-match-prototypes.mjs	all three give the answers of src/
+2026-12-22T15:34:58Z	scope	left src/ and migrations/ alone	the bound already ruled out the target, so there was nothing to ship	git diff --stat against 7dc07bd8	rollback of this branch is a revert of scripts and docs
+2026-12-22T15:41:54Z	explain	added the free stub	memory was only 3.6 times faster without a delay although it makes no trip	free-*.jsonl	the rest is the work of the linkers and the store slug lookup
+2026-12-22T15:51:51Z	scope	ran the free stub on five seeds and the costs on seven	free explains a number and decides nothing	free-*.jsonl, costs.jsonl	at least five paired runs for each

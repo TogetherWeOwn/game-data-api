@@ -6,8 +6,10 @@
 //   node scripts/benchmark-catalog-match.mjs identity --seed 1 --out identity.jsonl
 //   node scripts/benchmark-catalog-match.mjs labels   --out labels.jsonl
 //   node scripts/benchmark-catalog-match.mjs run      --seed 1 --out timings.jsonl
+//   node scripts/benchmark-catalog-match.mjs run      --seed 1 --out free.jsonl --part warm --options base,control,free
 //   node scripts/benchmark-catalog-match.mjs costs    --seed 1 --out costs.jsonl
-//   node scripts/benchmark-catalog-match.mjs report   --in timings.jsonl
+//   node scripts/benchmark-catalog-match.mjs rollback --seed 1 --out rollback.jsonl
+//   node scripts/benchmark-catalog-match.mjs report   --in timings-1.jsonl,timings-2.jsonl
 //
 // `control` is a second copy of base. Its distance from base is the noise. Cold is the first page in a
 // new workerd with none of the database in the page cache. For the warm part the options have a
@@ -15,6 +17,7 @@
 // all. CPU is the time of every thread of a workerd, so it holds the Worker and SQLite together.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   copyFileSync,
@@ -49,8 +52,9 @@ export const PAGE_NAMES = Object.keys(PAGES);
 const MATCHER = "src/stores/catalog-map.ts";
 const PROTOTYPES = "scripts/catalog-match-prototypes.mjs";
 /**
- * The matcher each option runs, and the change it makes to the database. `floor` and `trip` are no
- * matchers. They are the least a design can do that looks a page up in D1, or asks D1 anything.
+ * The matcher each option runs, and the change it makes to the database. `floor`, `trip` and `free`
+ * are no matchers. The first two are the least a design can do that looks a page up in D1, or asks D1
+ * anything. `free` has the answers already, so it shows what is left when matching costs nothing.
  */
 export const OPTIONS = {
   base: { matcher: MATCHER },
@@ -60,11 +64,14 @@ export const OPTIONS = {
     matcher: PROTOTYPES,
     sql: `CREATE INDEX games_match ON games(search_name, merged_into, id);
       DROP INDEX games_search_name_all`,
+    undo: `CREATE INDEX games_search_name_all ON games(search_name);
+      DROP INDEX games_match`,
   },
   memory: {
     matcher: PROTOTYPES,
     sql: `CREATE TABLE catalog_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
       INSERT INTO catalog_version VALUES (1, 1)`,
+    undo: "DROP TABLE catalog_version",
   },
   floor: {
     matcher: MATCHER,
@@ -72,6 +79,7 @@ export const OPTIONS = {
     sql: "CREATE INDEX floor_names ON games(search_name, id)",
   },
   trip: { matcher: MATCHER, op: "trip" },
+  free: { matcher: "scripts/catalog-match-free.mjs" },
 };
 const opOf = (option) => OPTIONS[option].op ?? "match";
 
@@ -367,7 +375,7 @@ async function run() {
   const pages = pagesOf(world, PER_KIND);
   const order = rotate([...RUN, "floor", "trip"], seed);
   let turn = 0;
-  for (const name of rotate(PAGE_NAMES, seed)) {
+  for (const name of take("part") === "warm" ? [] : rotate(PAGE_NAMES, seed)) {
     const one = pages.filter((page) => page.name === name).slice(seed % PER_KIND);
     for (const delay of Object.keys(DELAYS).map(Number))
       for (const option of rotate(order, turn++)) {
@@ -634,7 +642,7 @@ async function identity() {
   }
 }
 
-/** The cases a person labeled, against a small catalog made by the real importers. */
+/** The cases labeled by hand, against a small catalog made by the real importers. */
 export async function labels({ options = TESTED, write = emit } = {}) {
   const { igdb, stores, cases } = JSON.parse(
     readFileSync(join(root, "docs/evidence/catalog-match/labels.json"), "utf8"),
@@ -814,7 +822,290 @@ async function costs() {
   }
 }
 
-const COMMANDS = { prepare, run, identity, labels: () => labels(), costs };
+// -------------------------------------------------------------------------------------- rollback
+
+/** Everything in a database: each object of the schema, and a hash of the rows of each table. */
+function contents(db) {
+  const objects = db
+    .prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
+    .all();
+  const rows = objects
+    .filter(({ type, sql }) => type === "table" && !/^CREATE VIRTUAL/i.test(sql))
+    .map(({ name }) => {
+      const hash = createHash("sha256");
+      let count = 0;
+      for (const row of db.prepare(`SELECT * FROM "${name}"`).iterate()) {
+        hash.update(JSON.stringify(Object.values(row).map((value) => [typeof value, value])));
+        count++;
+      }
+      return { name, count, hash: hash.digest("hex") };
+    });
+  return { objects, rows };
+}
+
+/** Applies the change an option makes to a full catalog, takes it back, and compares with base. */
+async function rollback() {
+  const world = buildWorld({ seed, size });
+  const pages = pagesOf(world, 2);
+  const answersOf = async (from) => {
+    const { send, stop } = await start("base", { from });
+    try {
+      await send({ op: "pages", pages: sent(pages) });
+      const answers = [];
+      for (const n of pages.keys()) answers.push((await send({ op: "answer", n })).text);
+      return answers;
+    } finally {
+      await stop();
+    }
+  };
+  const open = new DatabaseSync(file("base"), { readOnly: true });
+  const before = contents(open);
+  open.close();
+  const answers = await answersOf(file("base"));
+  const path = file("rollback");
+  for (const [option, { sql, undo }] of Object.entries(OPTIONS)) {
+    if (!undo) continue;
+    copyFileSync(file("base"), path);
+    const db = new DatabaseSync(path);
+    const timed = (text) => {
+      const began = performance.now();
+      db.exec(text);
+      return performance.now() - began;
+    };
+    const pageBytes = () =>
+      Object.values(db.prepare("PRAGMA page_size").get())[0] *
+      (Object.values(db.prepare("PRAGMA page_count").get())[0] -
+        Object.values(db.prepare("PRAGMA freelist_count").get())[0]);
+    const bytes = pageBytes();
+    const applyMs = timed(sql);
+    const changed = pageBytes();
+    assert.notDeepEqual(contents(db).objects, before.objects, option);
+    const undoMs = timed(undo);
+    const after = contents(db);
+    db.close();
+    assert.deepEqual(after, before, option);
+    assert.deepEqual(await answersOf(path), answers, option);
+    emit({
+      seed,
+      size,
+      result: "rollback",
+      option,
+      applyMs,
+      undoMs,
+      bytes,
+      changed,
+      objects: after.objects.length,
+      tables: after.rows.length,
+      rows: sum(after.rows.map(({ count }) => count)),
+      pages: pages.length,
+      same: true,
+    });
+    rmSync(path);
+  }
+}
+
+// ---------------------------------------------------------------------------------------- report
+
+const read = (names) =>
+  names
+    .split(",")
+    .flatMap((name) => readFileSync(name, "utf8").trim().split("\n"))
+    .map((line) => JSON.parse(line));
+const table = (head, rows) =>
+  console.log(
+    [head, head.map(() => "---"), ...rows].map((row) => `| ${row.join(" | ")} |`).join("\n") + "\n",
+  );
+const span = (values, digits = 2) => {
+  const [low, mid, high] = [Math.min(...values), median(values), Math.max(...values)].map((value) =>
+    value.toFixed(digits),
+  );
+  return `${mid} (${low} to ${high})`;
+};
+
+/** Tables of the raw timings. A time is the request minus an empty request to the same process. */
+function report() {
+  const lines = read(take("in"));
+  const key = (...parts) => parts.join(" ");
+  const at = new Map(
+    lines.map((line) => [key(line.result, line.seed, line.option, line.page, line.delay), line]),
+  );
+  const seeds = [...new Set(lines.map((line) => line.seed))].sort((a, b) => a - b);
+  const options = [...new Set(lines.map((line) => line.option))].filter((name) => name !== "base");
+  const sorted = Object.keys(OPTIONS).filter((name) => options.includes(name));
+  const states = ["warm", "cold"].filter((state) => lines.some((line) => line.result === state));
+  const delays = Object.keys(DELAYS).map(Number);
+  const line = (state, one, option, page, delay) => at.get(key(state, one, option, page, delay));
+  const ping = (one, option) => at.get(key("empty", one, option, undefined, undefined)).ping;
+  const time = (state, one, option, page, delay) => {
+    const found = line(state, one, option, page, delay);
+    return (found.p50 ?? found.ms) - ping(one, option);
+  };
+  const total = (state, one, option, delay) =>
+    sum(PAGE_NAMES.map((page) => time(state, one, option, page, delay)));
+  const columns = states.flatMap((state) => delays.map((delay) => [state, delay]));
+  const heads = columns.map(([state, delay]) => `${state}, +${delay} ms`);
+
+  console.log(`Seeds ${seeds.join(", ")}. Median over seeds, lowest and highest in brackets.\n`);
+  console.log("Milliseconds for the six pages together\n");
+  table(
+    ["option", ...heads],
+    ["base", ...sorted].map((option) => [
+      option,
+      ...columns.map(([state, delay]) =>
+        span(
+          seeds.map((one) => total(state, one, option, delay)),
+          1,
+        ),
+      ),
+    ]),
+  );
+  console.log("Times faster than base, six pages together\n");
+  table(
+    ["option", ...heads],
+    sorted.map((option) => [
+      option,
+      ...columns.map(([state, delay]) =>
+        span(
+          seeds.map((one) => total(state, one, "base", delay) / total(state, one, option, delay)),
+        ),
+      ),
+    ]),
+  );
+  for (const [state, delay] of columns) {
+    console.log(`Times faster than base by page, ${state}, +${delay} ms\n`);
+    table(
+      ["option", ...PAGE_NAMES],
+      sorted.map((option) => [
+        option,
+        ...PAGE_NAMES.map((page) =>
+          span(
+            seeds.map(
+              (one) =>
+                time(state, one, "base", page, delay) / time(state, one, option, page, delay),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+  console.log("Warm requests of all seeds, +0 ms: p50 / p95 / p99 in ms\n");
+  table(
+    ["option", ...PAGE_NAMES],
+    ["base", ...sorted].map((option) => [
+      option,
+      ...PAGE_NAMES.map((page) => {
+        const all = seeds.flatMap((one) => line("warm", one, option, page, 0).ms);
+        return [0.5, 0.95, 0.99].map((share) => percentile(all, share).toFixed(1)).join(" / ");
+      }),
+    ]),
+  );
+  console.log("Per page, warm, +0 ms: D1 trips, rows read, SQL ms, CPU ms\n");
+  table(
+    ["option", ...PAGE_NAMES],
+    ["base", ...sorted].map((option) => [
+      option,
+      ...PAGE_NAMES.map((page) =>
+        [
+          ["trips", 1],
+          ["read", 0],
+          ["sqlMs", 1],
+          ["cpuMs", 1],
+        ]
+          .map(([name, digits]) =>
+            median(seeds.map((one) => line("warm", one, option, page, 0)[name])).toFixed(digits),
+          )
+          .join(" / "),
+      ),
+    ]),
+  );
+  console.log("The bound of the plan: T round trips, S base ms and s floor ms for a page\n");
+  table(
+    ["state", "T", "S", "s", "S / s", "larger of T and S / s"],
+    states.map((state) => {
+      const trips = seeds.map(
+        (one) => sum(PAGE_NAMES.map((page) => line("warm", one, "base", page, 0).trips)) / 6,
+      );
+      const [base, floor] = ["base", "floor"].map((option) =>
+        seeds.map((one) => total(state, one, option, 0) / 6),
+      );
+      const share = base.map((value, n) => value / floor[n]);
+      return [
+        state,
+        span(trips),
+        span(base, 1),
+        span(floor, 1),
+        span(share),
+        span(share.map((value, n) => Math.max(value, trips[n]))),
+      ];
+    }),
+  );
+  console.log("Resident memory of the process, MB\n");
+  table(
+    ["option", "MB"],
+    ["base", ...sorted].map((option) => [
+      option,
+      span(
+        seeds.map((one) => at.get(key("empty", one, option, undefined, undefined)).rss / 1e6),
+        0,
+      ),
+    ]),
+  );
+}
+
+function reportCosts() {
+  const lines = read(take("in"));
+  const seeds = [...new Set(lines.map((line) => line.seed))];
+  const costs_ = lines.filter((line) => line.result === "cost");
+  const options = [...new Set(costs_.map((line) => line.option))];
+  const names = Object.keys(OPTIONS).filter((name) => options.includes(name));
+  for (const name of [...new Set(costs_.map((line) => line.work))]) {
+    console.log(`${name}\n`);
+    const of = (option, field) =>
+      seeds.map(
+        (one) =>
+          costs_.find((line) => line.seed === one && line.option === option && line.work === name)[
+            field
+          ],
+      );
+    table(
+      ["option", "p50 ms", "to base", "CPU ms", "to base", "trips", "rows read", "rows written"],
+      names.map((option) => [
+        option,
+        span(of(option, "p50"), 1),
+        span(of(option, "p50").map((value, n) => value / of("base", "p50")[n])),
+        span(of(option, "cpuMs"), 1),
+        span(of(option, "cpuMs").map((value, n) => value / of("base", "cpuMs")[n])),
+        ...["trips", "read", "written"].map((field) => median(of(option, field)).toFixed(1)),
+      ]),
+    );
+  }
+  table(
+    ["option", "database MB", "process MB"],
+    names.map((option) => {
+      const sizes = lines.filter((line) => line.result === "size" && line.option === option);
+      return [
+        option,
+        ...["bytes", "rss"].map((field) =>
+          span(
+            sizes.map((line) => line[field] / 1e6),
+            1,
+          ),
+        ),
+      ];
+    }),
+  );
+}
+
+const COMMANDS = {
+  prepare,
+  run,
+  identity,
+  labels: () => labels(),
+  costs,
+  rollback,
+  report,
+  reportCosts,
+};
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert.ok(COMMANDS[command], `unknown command ${command}`);
   await COMMANDS[command]();

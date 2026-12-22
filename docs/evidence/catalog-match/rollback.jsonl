@@ -1,0 +1,6 @@
+{"seed":1,"size":70000,"result":"rollback","option":"batch-index","applyMs":120.0145,"undoMs":109.1054,"bytes":97943552,"changed":103583744,"objects":172,"tables":80,"rows":692486,"pages":12,"same":true}
+{"seed":1,"size":70000,"result":"rollback","option":"memory","applyMs":106.9536,"undoMs":1.6811,"bytes":97943552,"changed":97947648,"objects":172,"tables":80,"rows":692486,"pages":12,"same":true}
+{"seed":2,"size":70000,"result":"rollback","option":"batch-index","applyMs":101.9593,"undoMs":89.0568,"bytes":97669120,"changed":103276544,"objects":172,"tables":80,"rows":690561,"pages":12,"same":true}
+{"seed":2,"size":70000,"result":"rollback","option":"memory","applyMs":111.383,"undoMs":1.8523,"bytes":97669120,"changed":97673216,"objects":172,"tables":80,"rows":690561,"pages":12,"same":true}
+{"seed":3,"size":70000,"result":"rollback","option":"batch-index","applyMs":174.5887,"undoMs":120.3779,"bytes":97726464,"changed":103346176,"objects":172,"tables":80,"rows":691993,"pages":12,"same":true}
+{"seed":3,"size":70000,"result":"rollback","option":"memory","applyMs":120.5985,"undoMs":3.5555,"bytes":97726464,"changed":97730560,"objects":172,"tables":80,"rows":691993,"pages":12,"same":true}

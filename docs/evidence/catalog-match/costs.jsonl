@@ -1,0 +1,175 @@
+{"seed":1,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":19.7452,"p95":44.6646,"cpuMs":20.3069,"trips":7.3333,"read":4400.8333,"written":494.4167}
+{"seed":1,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":11.017,"p95":32.8683,"cpuMs":14.3034,"trips":7.3333,"read":4556.5417,"written":0}
+{"seed":1,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":60.9437,"p95":81.0239,"cpuMs":55.7785,"trips":5,"read":11848,"written":1200}
+{"seed":1,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":25.9327,"p95":47.2007,"cpuMs":30.7753,"trips":9,"read":9840.25,"written":0.5}
+{"seed":1,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":13.8075,"p95":35.446,"cpuMs":15.9238,"trips":2.1667,"read":4865.0417,"written":494.4167}
+{"seed":1,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":8.4272,"p95":24.3255,"cpuMs":11.3458,"trips":2.1667,"read":5020.75,"written":0}
+{"seed":1,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":64.0557,"p95":93.9683,"cpuMs":57.7423,"trips":5,"read":11848,"written":1200}
+{"seed":1,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":25.5168,"p95":27.5766,"cpuMs":23.4669,"trips":2,"read":11365.75,"written":0.5}
+{"seed":1,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":13.5593,"p95":36.5928,"cpuMs":16.4186,"trips":2.1667,"read":4855.0833,"written":494.4167}
+{"seed":1,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":8.3234,"p95":24.0184,"cpuMs":11.0325,"trips":2.1667,"read":5010.7917,"written":0}
+{"seed":1,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":67.6072,"p95":84.9178,"cpuMs":57.0821,"trips":5,"read":11848,"written":1200}
+{"seed":1,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":21.4919,"p95":26.4951,"cpuMs":21.2741,"trips":2,"read":11365.75,"written":0.5}
+{"seed":1,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":11.058,"p95":28.5731,"cpuMs":12.1431,"trips":1.1667,"read":2311.5833,"written":494.4167}
+{"seed":1,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":6.296,"p95":13.6381,"cpuMs":7.1189,"trips":1.1667,"read":2467.2917,"written":0}
+{"seed":1,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":74.806,"p95":88.6016,"cpuMs":62.2677,"trips":5,"read":11849,"written":1201}
+{"seed":1,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":673.2567,"p95":788.3218,"cpuMs":753.906,"trips":16,"read":532270.5,"written":0.5}
+{"seed":1,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":17.7271,"p95":37.522,"cpuMs":20.1173,"trips":7.3333,"read":4400.8333,"written":494.4167}
+{"seed":1,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":11.0083,"p95":32.9315,"cpuMs":13.7801,"trips":7.3333,"read":4556.5417,"written":0}
+{"seed":1,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":64.951,"p95":85.8858,"cpuMs":57.8544,"trips":5,"read":11848,"written":1200}
+{"seed":1,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":35.463,"p95":42.5934,"cpuMs":32.5909,"trips":9,"read":9840.25,"written":0.5}
+{"seed":1,"size":70000,"result":"size","option":"control","bytes":97943552,"rss":184119296}
+{"seed":1,"size":70000,"result":"size","option":"batch","bytes":97943552,"rss":167301120}
+{"seed":1,"size":70000,"result":"size","option":"batch-index","bytes":107405312,"rss":168730624}
+{"seed":1,"size":70000,"result":"size","option":"memory","bytes":97947648,"rss":360251392}
+{"seed":1,"size":70000,"result":"size","option":"base","bytes":97943552,"rss":182308864}
+{"seed":2,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":13.9337,"p95":37.5605,"cpuMs":18.3644,"trips":2.1667,"read":4865.4167,"written":493.4167}
+{"seed":2,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":7.356,"p95":24.0104,"cpuMs":10.6433,"trips":2.1667,"read":5020.625,"written":0}
+{"seed":2,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":55.371,"p95":84.296,"cpuMs":51.6443,"trips":5,"read":11813,"written":1200}
+{"seed":2,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":19.778,"p95":26.5715,"cpuMs":20.1114,"trips":2,"read":11327.5,"written":0.875}
+{"seed":2,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":14.1121,"p95":34.6644,"cpuMs":16.5651,"trips":2.1667,"read":4855.625,"written":493.4167}
+{"seed":2,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":7.1751,"p95":19.8681,"cpuMs":9.7172,"trips":2.1667,"read":5010.8333,"written":0}
+{"seed":2,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":54.529,"p95":64.9671,"cpuMs":48.7306,"trips":5,"read":11813,"written":1200}
+{"seed":2,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":17.4608,"p95":22.6699,"cpuMs":17.5421,"trips":2,"read":11327.5,"written":0.875}
+{"seed":2,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":12.1479,"p95":29.9293,"cpuMs":12.7171,"trips":1.1667,"read":2310.375,"written":493.4167}
+{"seed":2,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":4.8995,"p95":13.7096,"cpuMs":6.2371,"trips":1.1667,"read":2465.5833,"written":0}
+{"seed":2,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":56.8536,"p95":73.1393,"cpuMs":50.4699,"trips":5,"read":11814,"written":1201}
+{"seed":2,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":611.5178,"p95":714.6607,"cpuMs":672.9412,"trips":16,"read":531746.75,"written":0.875}
+{"seed":2,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":17.7741,"p95":45.0516,"cpuMs":21.6048,"trips":7.4583,"read":4422.5833,"written":493.4167}
+{"seed":2,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":9.6713,"p95":32.3828,"cpuMs":13.6125,"trips":7.4583,"read":4577.7917,"written":0}
+{"seed":2,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":54.5124,"p95":74.6638,"cpuMs":49.1734,"trips":5,"read":11813,"written":1200}
+{"seed":2,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":25.2712,"p95":38.3321,"cpuMs":26.0708,"trips":9,"read":9829.75,"written":0.875}
+{"seed":2,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":17.3457,"p95":46.7589,"cpuMs":22.1105,"trips":7.4583,"read":4422.5833,"written":493.4167}
+{"seed":2,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":9.5547,"p95":26.6073,"cpuMs":12.1716,"trips":7.4583,"read":4577.7917,"written":0}
+{"seed":2,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":56.1458,"p95":66.5574,"cpuMs":47.8681,"trips":5,"read":11813,"written":1200}
+{"seed":2,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":23.4598,"p95":34.3977,"cpuMs":24.6707,"trips":9,"read":9829.75,"written":0.875}
+{"seed":2,"size":70000,"result":"size","option":"batch","bytes":97669120,"rss":166092800}
+{"seed":2,"size":70000,"result":"size","option":"batch-index","bytes":107110400,"rss":164708352}
+{"seed":2,"size":70000,"result":"size","option":"memory","bytes":97673216,"rss":361021440}
+{"seed":2,"size":70000,"result":"size","option":"base","bytes":97669120,"rss":179998720}
+{"seed":2,"size":70000,"result":"size","option":"control","bytes":97669120,"rss":179384320}
+{"seed":3,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":13.6657,"p95":31.9112,"cpuMs":15.0697,"trips":2.1667,"read":4816.375,"written":490.3333}
+{"seed":3,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":8.0096,"p95":23.1877,"cpuMs":10.9681,"trips":2.1667,"read":4970.0417,"written":0}
+{"seed":3,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":55.0761,"p95":86.4695,"cpuMs":51.8588,"trips":5,"read":11760.25,"written":1200}
+{"seed":3,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":20.1598,"p95":23.8629,"cpuMs":19.5869,"trips":2,"read":11321.5,"written":0.5}
+{"seed":3,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":11.1321,"p95":26.7418,"cpuMs":11.5481,"trips":1.1667,"read":2308.5833,"written":490.3333}
+{"seed":3,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":6.3789,"p95":13.5323,"cpuMs":6.9503,"trips":1.1667,"read":2462.25,"written":0}
+{"seed":3,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":61.1323,"p95":67.7618,"cpuMs":54.2679,"trips":5,"read":11761.25,"written":1201}
+{"seed":3,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":662.4002,"p95":755.4105,"cpuMs":735.9853,"trips":16,"read":532493.375,"written":0.5}
+{"seed":3,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":16.3795,"p95":42.1309,"cpuMs":19.3541,"trips":7.4167,"read":4382.5,"written":490.3333}
+{"seed":3,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":10.4077,"p95":26.5942,"cpuMs":13.8105,"trips":7.4167,"read":4536.1667,"written":0}
+{"seed":3,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":61.3125,"p95":73.9537,"cpuMs":55.2979,"trips":5,"read":11760.25,"written":1200}
+{"seed":3,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":26.2543,"p95":37.4489,"cpuMs":27.121,"trips":9,"read":9855.25,"written":0.5}
+{"seed":3,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":15.6503,"p95":42.7841,"cpuMs":19.1536,"trips":7.4167,"read":4382.5,"written":490.3333}
+{"seed":3,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":10.0605,"p95":29.4464,"cpuMs":13.5756,"trips":7.4167,"read":4536.1667,"written":0}
+{"seed":3,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":58.1856,"p95":93.9765,"cpuMs":53.636,"trips":5,"read":11760.25,"written":1200}
+{"seed":3,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":22.5596,"p95":39.0649,"cpuMs":27.3832,"trips":9,"read":9855.25,"written":0.5}
+{"seed":3,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":15.0119,"p95":33.4337,"cpuMs":16.3603,"trips":2.1667,"read":4825.5417,"written":490.3333}
+{"seed":3,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":9.1597,"p95":23.3845,"cpuMs":11.2037,"trips":2.1667,"read":4979.2083,"written":0}
+{"seed":3,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":54.5043,"p95":83.8481,"cpuMs":51.7233,"trips":5,"read":11760.25,"written":1200}
+{"seed":3,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":16.9218,"p95":24.1217,"cpuMs":18.2518,"trips":2,"read":11321.5,"written":0.5}
+{"seed":3,"size":70000,"result":"size","option":"batch-index","bytes":107184128,"rss":164835328}
+{"seed":3,"size":70000,"result":"size","option":"memory","bytes":97730560,"rss":353693696}
+{"seed":3,"size":70000,"result":"size","option":"base","bytes":97726464,"rss":182403072}
+{"seed":3,"size":70000,"result":"size","option":"control","bytes":97726464,"rss":182272000}
+{"seed":3,"size":70000,"result":"size","option":"batch","bytes":97726464,"rss":164397056}
+{"seed":4,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":9.3442,"p95":30.6109,"cpuMs":11.4343,"trips":1.1667,"read":2309.0833,"written":495.5833}
+{"seed":4,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":7.5887,"p95":15.6867,"cpuMs":7.9459,"trips":1.1667,"read":2465.375,"written":0}
+{"seed":4,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":61.8972,"p95":91.2478,"cpuMs":56.0165,"trips":5,"read":11854.5,"written":1201}
+{"seed":4,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":636.2126,"p95":925.2741,"cpuMs":763.2223,"trips":16,"read":532301.125,"written":1.25}
+{"seed":4,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":12.8083,"p95":41.1773,"cpuMs":18.1211,"trips":7.4583,"read":4467.25,"written":495.5833}
+{"seed":4,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":11.9387,"p95":35.9657,"cpuMs":15.5471,"trips":7.4583,"read":4623.5417,"written":0}
+{"seed":4,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":61.6812,"p95":80.0779,"cpuMs":57.0636,"trips":5,"read":11853.5,"written":1200}
+{"seed":4,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":26.1553,"p95":36.4029,"cpuMs":28.1613,"trips":9,"read":9991.375,"written":1.25}
+{"seed":4,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":12.0127,"p95":39.7608,"cpuMs":17.4702,"trips":7.4583,"read":4467.25,"written":495.5833}
+{"seed":4,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":11.1186,"p95":33.2017,"cpuMs":14.711,"trips":7.4583,"read":4623.5417,"written":0}
+{"seed":4,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":58.5881,"p95":88.3887,"cpuMs":55.6881,"trips":5,"read":11853.5,"written":1200}
+{"seed":4,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":23.3542,"p95":34.9568,"cpuMs":25.9696,"trips":9,"read":9991.375,"written":1.25}
+{"seed":4,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":9.941,"p95":33.5831,"cpuMs":14.0193,"trips":2.1667,"read":4920.9583,"written":495.5833}
+{"seed":4,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":8.9831,"p95":24.3935,"cpuMs":12.0563,"trips":2.1667,"read":5077.25,"written":0}
+{"seed":4,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":57.0678,"p95":83.1159,"cpuMs":54.6006,"trips":5,"read":11853.5,"written":1200}
+{"seed":4,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":20.6101,"p95":24.9583,"cpuMs":20.2943,"trips":2,"read":11502.125,"written":1.25}
+{"seed":4,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":9.7367,"p95":36.8467,"cpuMs":14.1242,"trips":2.1667,"read":4911.1667,"written":495.5833}
+{"seed":4,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":8.9367,"p95":25.9075,"cpuMs":11.9165,"trips":2.1667,"read":5067.4583,"written":0}
+{"seed":4,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":57.47,"p95":113.5035,"cpuMs":52.9344,"trips":5,"read":11853.5,"written":1200}
+{"seed":4,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":17.3406,"p95":24.5864,"cpuMs":19.2297,"trips":2,"read":11502.125,"written":1.25}
+{"seed":4,"size":70000,"result":"size","option":"memory","bytes":97742848,"rss":368054272}
+{"seed":4,"size":70000,"result":"size","option":"base","bytes":97738752,"rss":181317632}
+{"seed":4,"size":70000,"result":"size","option":"control","bytes":97738752,"rss":181424128}
+{"seed":4,"size":70000,"result":"size","option":"batch","bytes":97738752,"rss":170684416}
+{"seed":4,"size":70000,"result":"size","option":"batch-index","bytes":107204608,"rss":167313408}
+{"seed":5,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":20.9075,"p95":57.3125,"cpuMs":24.189,"trips":7.4167,"read":4447,"written":491.5833}
+{"seed":5,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":11.6124,"p95":36.6323,"cpuMs":16.0233,"trips":7.4167,"read":4601.2917,"written":0}
+{"seed":5,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":69.2942,"p95":83.0476,"cpuMs":61.1925,"trips":5,"read":11801.75,"written":1200}
+{"seed":5,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":34.3315,"p95":43.3734,"cpuMs":33.5645,"trips":9,"read":9888.625,"written":1}
+{"seed":5,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":19.3976,"p95":43.3302,"cpuMs":21.7168,"trips":7.4167,"read":4447,"written":491.5833}
+{"seed":5,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":12.6683,"p95":35.4768,"cpuMs":16.3639,"trips":7.4167,"read":4601.2917,"written":0}
+{"seed":5,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":70.9805,"p95":86.9005,"cpuMs":62.7811,"trips":5,"read":11801.75,"written":1200}
+{"seed":5,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":31.0419,"p95":41.2326,"cpuMs":31.631,"trips":9,"read":9888.625,"written":1}
+{"seed":5,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":16.1352,"p95":34.3378,"cpuMs":17.5385,"trips":2.1667,"read":4888.125,"written":491.5833}
+{"seed":5,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":9.8207,"p95":24.4459,"cpuMs":12.8127,"trips":2.1667,"read":5042.4167,"written":0}
+{"seed":5,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":65.7315,"p95":83.5595,"cpuMs":60.4427,"trips":5,"read":11801.75,"written":1200}
+{"seed":5,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":21.6661,"p95":26.5215,"cpuMs":21.7492,"trips":2,"read":11364,"written":1}
+{"seed":5,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":15.1295,"p95":38.0183,"cpuMs":17.5832,"trips":2.1667,"read":4878.5417,"written":491.5833}
+{"seed":5,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":8.8358,"p95":25.3327,"cpuMs":12.148,"trips":2.1667,"read":5032.8333,"written":0}
+{"seed":5,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":61.1146,"p95":88.4174,"cpuMs":60.3058,"trips":5,"read":11801.75,"written":1200}
+{"seed":5,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":24.471,"p95":28.6136,"cpuMs":22.433,"trips":2,"read":11364,"written":1}
+{"seed":5,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":14.4139,"p95":25.5572,"cpuMs":13.0125,"trips":1.1667,"read":2307.75,"written":491.5833}
+{"seed":5,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":6.9586,"p95":14.3617,"cpuMs":7.896,"trips":1.1667,"read":2462.0417,"written":0}
+{"seed":5,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":64.6446,"p95":88.0728,"cpuMs":58.229,"trips":5,"read":11802.75,"written":1201}
+{"seed":5,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":678.2564,"p95":1176.7298,"cpuMs":825.1051,"trips":16,"read":531918.625,"written":1}
+{"seed":5,"size":70000,"result":"size","option":"base","bytes":97685504,"rss":181739520}
+{"seed":5,"size":70000,"result":"size","option":"control","bytes":97685504,"rss":179560448}
+{"seed":5,"size":70000,"result":"size","option":"batch","bytes":97685504,"rss":166793216}
+{"seed":5,"size":70000,"result":"size","option":"batch-index","bytes":107122688,"rss":165502976}
+{"seed":5,"size":70000,"result":"size","option":"memory","bytes":97689600,"rss":358313984}
+{"seed":6,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":14.4562,"p95":47.6024,"cpuMs":19.8244,"trips":7.4167,"read":4424.0417,"written":491.0833}
+{"seed":6,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":10.9322,"p95":26.811,"cpuMs":13.644,"trips":7.4167,"read":4578.0833,"written":0}
+{"seed":6,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":49.744,"p95":61.3517,"cpuMs":46.4733,"trips":5,"read":11796.25,"written":1200}
+{"seed":6,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":21.3435,"p95":27.6672,"cpuMs":22.2365,"trips":9,"read":9939.875,"written":0.75}
+{"seed":6,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":12.0451,"p95":36.7214,"cpuMs":14.5837,"trips":2.1667,"read":4870.7083,"written":491.0833}
+{"seed":6,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":8.9792,"p95":21.2219,"cpuMs":11.1129,"trips":2.1667,"read":5024.75,"written":0}
+{"seed":6,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":50.9395,"p95":67.351,"cpuMs":46.8073,"trips":5,"read":11796.25,"written":1200}
+{"seed":6,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":17.0595,"p95":25.0332,"cpuMs":18.4765,"trips":2,"read":11419.75,"written":0.75}
+{"seed":6,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":10.705,"p95":37.0091,"cpuMs":14.6234,"trips":2.1667,"read":4861.5833,"written":491.0833}
+{"seed":6,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":9.7892,"p95":19.0863,"cpuMs":11.0916,"trips":2.1667,"read":5015.625,"written":0}
+{"seed":6,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":52.2025,"p95":61.1793,"cpuMs":45.8901,"trips":5,"read":11796.25,"written":1200}
+{"seed":6,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":16.4652,"p95":23.9216,"cpuMs":17.6752,"trips":2,"read":11419.75,"written":0.75}
+{"seed":6,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":12.4715,"p95":38.6548,"cpuMs":12.9429,"trips":1.1667,"read":2309.4583,"written":491.0833}
+{"seed":6,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":6.7433,"p95":13.5322,"cpuMs":7.0938,"trips":1.1667,"read":2463.5,"written":0}
+{"seed":6,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":51.9389,"p95":65.0999,"cpuMs":47.7465,"trips":5,"read":11797.25,"written":1201}
+{"seed":6,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":591.0087,"p95":714.199,"cpuMs":683.9104,"trips":16,"read":532583.625,"written":0.75}
+{"seed":6,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":14.9363,"p95":52.2277,"cpuMs":19.7637,"trips":7.4167,"read":4424.0417,"written":491.0833}
+{"seed":6,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":10.4755,"p95":26.515,"cpuMs":13.5377,"trips":7.4167,"read":4578.0833,"written":0}
+{"seed":6,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":50.6169,"p95":65.1027,"cpuMs":47.2771,"trips":5,"read":11796.25,"written":1200}
+{"seed":6,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":19.1136,"p95":28.413,"cpuMs":21.4435,"trips":9,"read":9939.875,"written":0.75}
+{"seed":6,"size":70000,"result":"size","option":"control","bytes":97918976,"rss":180252672}
+{"seed":6,"size":70000,"result":"size","option":"batch","bytes":97918976,"rss":166502400}
+{"seed":6,"size":70000,"result":"size","option":"batch-index","bytes":107397120,"rss":164900864}
+{"seed":6,"size":70000,"result":"size","option":"memory","bytes":97923072,"rss":367415296}
+{"seed":6,"size":70000,"result":"size","option":"base","bytes":97918976,"rss":182362112}
+{"seed":7,"size":70000,"result":"cost","work":"first link","option":"batch","requests":24,"p50":17.2624,"p95":38.9651,"cpuMs":15.3591,"trips":2.1667,"read":4893.9167,"written":496.4167}
+{"seed":7,"size":70000,"result":"cost","work":"unchanged link","option":"batch","requests":96,"p50":8.5216,"p95":20.2357,"cpuMs":10.6304,"trips":2.1667,"read":5067.25,"written":0}
+{"seed":7,"size":70000,"result":"cost","work":"import, half changed","option":"batch","requests":8,"p50":57.8561,"p95":68.3284,"cpuMs":52.3785,"trips":5,"read":11892.25,"written":1200}
+{"seed":7,"size":70000,"result":"cost","work":"link after an import","option":"batch","requests":8,"p50":19.9777,"p95":26.2312,"cpuMs":20.6915,"trips":2,"read":11480.75,"written":0.75}
+{"seed":7,"size":70000,"result":"cost","work":"first link","option":"batch-index","requests":24,"p50":12.9387,"p95":35.4922,"cpuMs":15.1521,"trips":2.1667,"read":4884.9167,"written":496.4167}
+{"seed":7,"size":70000,"result":"cost","work":"unchanged link","option":"batch-index","requests":96,"p50":7.8673,"p95":22.3139,"cpuMs":10.7076,"trips":2.1667,"read":5058.25,"written":0}
+{"seed":7,"size":70000,"result":"cost","work":"import, half changed","option":"batch-index","requests":8,"p50":59.3085,"p95":84.2394,"cpuMs":54.7489,"trips":5,"read":11892.25,"written":1200}
+{"seed":7,"size":70000,"result":"cost","work":"link after an import","option":"batch-index","requests":8,"p50":16.6952,"p95":19.8291,"cpuMs":16.4377,"trips":2,"read":11480.75,"written":0.75}
+{"seed":7,"size":70000,"result":"cost","work":"first link","option":"memory","requests":24,"p50":11.8852,"p95":26.893,"cpuMs":11.7283,"trips":1.1667,"read":2292.5,"written":496.4167}
+{"seed":7,"size":70000,"result":"cost","work":"unchanged link","option":"memory","requests":96,"p50":6.1325,"p95":14.2398,"cpuMs":6.7488,"trips":1.1667,"read":2465.8333,"written":0}
+{"seed":7,"size":70000,"result":"cost","work":"import, half changed","option":"memory","requests":8,"p50":56.6005,"p95":66.6438,"cpuMs":50.4428,"trips":5,"read":11893.25,"written":1201}
+{"seed":7,"size":70000,"result":"cost","work":"link after an import","option":"memory","requests":8,"p50":618.0795,"p95":763.9398,"cpuMs":694.8922,"trips":16,"read":531917.375,"written":0.75}
+{"seed":7,"size":70000,"result":"cost","work":"first link","option":"base","requests":24,"p50":15.92,"p95":42.9141,"cpuMs":19.1407,"trips":7.4167,"read":4449.625,"written":496.4167}
+{"seed":7,"size":70000,"result":"cost","work":"unchanged link","option":"base","requests":96,"p50":11.1816,"p95":28.1022,"cpuMs":13.4844,"trips":7.4167,"read":4622.9583,"written":0}
+{"seed":7,"size":70000,"result":"cost","work":"import, half changed","option":"base","requests":8,"p50":53.3568,"p95":74.3485,"cpuMs":48.1392,"trips":5,"read":11892.25,"written":1200}
+{"seed":7,"size":70000,"result":"cost","work":"link after an import","option":"base","requests":8,"p50":21.2896,"p95":31.2674,"cpuMs":23.8321,"trips":9,"read":9976.125,"written":0.75}
+{"seed":7,"size":70000,"result":"cost","work":"first link","option":"control","requests":24,"p50":15.534,"p95":41.9483,"cpuMs":18.4736,"trips":7.4167,"read":4449.625,"written":496.4167}
+{"seed":7,"size":70000,"result":"cost","work":"unchanged link","option":"control","requests":96,"p50":10.994,"p95":27.6675,"cpuMs":13.5011,"trips":7.4167,"read":4622.9583,"written":0}
+{"seed":7,"size":70000,"result":"cost","work":"import, half changed","option":"control","requests":8,"p50":54.371,"p95":78.8861,"cpuMs":51.1505,"trips":5,"read":11892.25,"written":1200}
+{"seed":7,"size":70000,"result":"cost","work":"link after an import","option":"control","requests":8,"p50":22.4048,"p95":30.7933,"cpuMs":23.6946,"trips":9,"read":9976.125,"written":0.75}
+{"seed":7,"size":70000,"result":"size","option":"batch","bytes":97607680,"rss":168079360}
+{"seed":7,"size":70000,"result":"size","option":"batch-index","bytes":107048960,"rss":167043072}
+{"seed":7,"size":70000,"result":"size","option":"memory","bytes":97611776,"rss":354967552}
+{"seed":7,"size":70000,"result":"size","option":"base","bytes":97607680,"rss":183984128}
+{"seed":7,"size":70000,"result":"size","option":"control","bytes":97607680,"rss":179859456}
