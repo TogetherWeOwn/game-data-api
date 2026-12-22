@@ -1,9 +1,10 @@
 import type { CatalogHint, OfferMeta } from "../prices/types";
 import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 import {
-  isFirstOfPack,
-  laterParts,
-  mayBePack,
+  type Contents,
+  contents,
+  partNames,
+  sellsMoreThan,
   titleTiers,
   type VariantMethod,
 } from "./title-variants";
@@ -60,6 +61,14 @@ const PC_STORE_SQL = `SELECT keys.value AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
   JOIN game_external_ids AS ids INDEXED BY game_external_ids_game ON ids.game_id = keys.value
   WHERE ids.provider IN ('steam', 'gog', 'epic')`;
+
+/** The games in the catalog under each of these search names. */
+export async function gamesNamed(
+  db: D1Database,
+  names: string[],
+): Promise<Map<string, Set<string>>> {
+  return (await matches(db, NAME_SQL, names, new Map())).games;
+}
 
 export async function terminals(
   db: D1Database,
@@ -236,6 +245,8 @@ export async function resolveCatalogGames(
 interface Product {
   ids: Set<string>;
   titles: Set<string>;
+  /** The titles that may sell more than one game. */
+  packs: Contents[];
   exact: boolean;
   edition?: string;
 }
@@ -250,12 +261,17 @@ export async function resolveCatalogMatches(
     const product = products.get(hint.productId) ?? {
       ids: new Set(),
       titles: new Set(),
+      packs: [],
       exact: false,
     };
     if (hint.exactTitle) product.exact = true;
     if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
-    if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
+    if (hint.title && searchName(hint.title)) {
+      product.titles.add(hint.title);
+      const sold = contents(hint.title, hint.edition);
+      if (sold.several || sold.parts.length > 1) product.packs.push(sold);
+    }
     if (hint.edition) product.edition = hint.edition;
     products.set(hint.productId, product);
   }
@@ -273,24 +289,24 @@ export async function resolveCatalogMatches(
   };
   const foundIds = (product: Product) => [...product.ids].filter((id) => ids.found.has(id));
   const needTitles = all.filter(
-    (product) => foundIds(product).length === 0 || [...product.titles].some(mayBePack),
+    (product) => foundIds(product).length === 0 || product.packs.length > 0,
   );
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(
     db,
     NAME_SQL,
-    titles.flatMap((title) => [title, ...laterParts(title)]).map((title) => searchName(title)),
+    [
+      ...titles.map((title) => searchName(title)),
+      ...all.flatMap((product) => product.packs.flatMap(partNames)),
+    ],
     known,
   );
-  const isGame = (name: string) => byName.games.has(name);
-  /** The ids that decide. A pack is often listed with the id of its first game, which does not. */
-  const deciding = (product: Product) =>
-    foundIds(product).filter((id) =>
-      [...(ids.games.get(id) ?? [])].every(
-        (game) =>
-          ![...product.titles].some((title) => isFirstOfPack(known.get(game)!.name, title, isGame)),
-      ),
-    );
+  const inPack = (productId: string, game: string) =>
+    products
+      .get(productId)!
+      .packs.some((pack) =>
+        sellsMoreThan(pack, { id: game, name: known.get(game)!.name }, byName.games),
+      );
   // Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
   const slugTitles = [
     ...new Set(
@@ -319,18 +335,22 @@ export async function resolveCatalogMatches(
   const unmatched: string[] = [];
   const several = new Map<string, Set<string>>();
   const settle = (productId: string, candidates: Set<string>, method: MatchMethod) => {
+    if ([...candidates].every((game) => inPack(productId, game))) return;
     const game = only(candidates);
     if (game !== undefined && !onlyRetired(known.get(game)!))
       resolution.mapped.set(productId, { gameId: game, method });
     else several.set(productId, candidates);
   };
   for (const [productId, product] of products) {
-    const knownIds = deciding(product);
+    const knownIds = foundIds(product);
     if (knownIds.some((id) => !ids.games.has(id))) continue;
     if (knownIds.length > 0) {
       const game = only(new Set(knownIds.flatMap((id) => [...(ids.games.get(id) ?? [])])));
-      if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "id" });
-      continue;
+      if (game === undefined) continue;
+      if (!inPack(productId, game)) {
+        resolution.mapped.set(productId, { gameId: game, method: "id" });
+        continue;
+      }
     }
     const candidates = new Set(
       [...product.titles].flatMap((title) => titleGames(title, product.exact)),
@@ -392,7 +412,7 @@ export async function resolveCatalogMatches(
     const game = runs.every((candidate) => typeof candidate.runs === "boolean")
       ? only(new Set(runs.filter((candidate) => candidate.runs).map((candidate) => candidate.id)))
       : undefined;
-    if (game !== undefined) {
+    if (game !== undefined && !inPack(productId, game)) {
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;
     }

@@ -53,7 +53,9 @@ const ROMAN = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
 const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
 const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
 const BUNDLE = /\bbundle\b/i;
+const PACK_SUFFIX = /\s+(?:pack|bundle|collection)$/i;
 const SEQUEL_NUMBER = /^(?:[ivx]+|\d{1,2})$/i;
+const LAST_NUMBER = /\s+(?:[ivx]+|\d{1,2})$/i;
 
 const STORE_EDITION = /^(?!standard )[\p{L}\p{N}'’]+ edition$/iu;
 
@@ -120,28 +122,85 @@ export function titleVariants(title: string, edition?: string): TitleVariant[] {
   return out.filter((variant) => variant.name !== own);
 }
 
-/** What a title such as "A + B + C Pack" sells after its first game. */
-export function laterParts(title: string): string[] {
-  const [, ...later] = title.split(/(?:^|\s)\+\s/);
-  return later.map((part) => part.replace(/\s+(?:pack|bundle|collection)\s*$/i, "").trim());
+/** The words of a name, for a comparison that ignores case, accents, punctuation and numerals. */
+function words(name: string): string {
+  const plain = name
+    .normalize("NFKD")
+    .replace(/\p{Mark}/gu, "")
+    .toLowerCase();
+  return (plain.match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map((word) => {
+      const number = ["i", ...ROMAN].indexOf(word) + 1;
+      return number > 0 ? String(number) : word;
+    })
+    .join(" ");
 }
 
-export function mayBePack(title: string): boolean {
-  return BUNDLE.test(title) || laterParts(title).length > 0;
+/** What a listing sells, by its title. */
+export interface Contents {
+  /** What a plus joins. "Dunes I + II" sells "Dunes I" and "Dunes II". */
+  parts: string[];
+  /** Whether the title alone says that it is more than one game. */
+  several: boolean;
+  edition?: string;
 }
 
-/** Whether a title that starts with this game sells more games too. "Monster Hunter Rise + Sunbreak" is one game with its add-on. */
-export function isFirstOfPack(
-  game: string,
-  title: string,
-  isGame: (name: string) => boolean,
-): boolean {
-  const [first, whole] = [searchName(game), searchName(title)];
-  if (!whole.startsWith(first)) return false;
-  const rest = whole.slice(first.length);
-  return (
-    BUNDLE.test(rest) || laterParts(rest).some((part) => SEQUEL_NUMBER.test(part) || isGame(part))
+function withoutPack(part: string, edition: string | undefined): string {
+  return withoutEdition(part, edition).replace(PACK_SUFFIX, "");
+}
+
+export function contents(title: string, edition?: string): Contents {
+  const [first = "", ...later] = withoutTags(title)
+    .split("+")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  const series = withoutPack(first, edition).replace(LAST_NUMBER, "");
+  const sequels = later.map(
+    (part) => SEQUEL_NUMBER.exec(withoutPack(part, edition).replace(REMASTER_SUFFIX, ""))?.[0],
   );
+  return {
+    parts: [first, ...later.map((part, n) => (sequels[n] ? `${series} ${sequels[n]}` : part))],
+    several: BUNDLE.test(title) || sequels.some(Boolean),
+    edition,
+  };
+}
+
+/** The names of these parts. A plus can belong to a name, as in "Moss+" and "Otters + Robots". */
+function namesOf(parts: string[], edition: string | undefined): string[] {
+  return parts
+    .flatMap((part, n) => {
+      const next = parts.slice(n + 1, n + 2);
+      return [part, `${part}+`, ...next.flatMap((end) => [`${part} + ${end}`, `${part}+${end}`])];
+    })
+    .flatMap((name) => [name, withoutPack(name, edition)])
+    .flatMap((name) => [
+      searchName(name),
+      ...titleTiers(name, edition).flatMap((tier) => tier.names),
+    ]);
+}
+
+/** The names that `sellsMoreThan` needs to tell a second game in a title from an add-on. */
+export function partNames({ parts, edition }: Contents): string[] {
+  return parts.length > 1 ? namesOf(parts, edition) : [];
+}
+
+/** Whether a listing sells other games with this one. False too when its title does not name this game. */
+export function sellsMoreThan(
+  { parts, several, edition }: Contents,
+  game: { id: string; name: string },
+  named: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  const own = contents(game.name);
+  const [sold, wanted] = [parts.map(words), own.parts.map(words)];
+  return parts.some((_, start) => {
+    const end = start + wanted.length;
+    if (!wanted.every((name, n) => `${sold[start + n] ?? ""} `.startsWith(`${name} `)))
+      return false;
+    if (several && !own.several) return true;
+    return [parts.slice(0, start), parts.slice(end)]
+      .flatMap((others) => namesOf(others, edition))
+      .some((name) => [...(named.get(name) ?? [])].some((id) => id !== game.id));
+  });
 }
 
 /** The same words with other punctuation before the edition, and numbers as digits or numerals. */
