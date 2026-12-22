@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
 import { HOUR_MS } from "../src/prices/engine";
 import { dealsQuery, listDeals } from "../src/offers/deals";
 import { readCurrentPrices } from "../src/prices/read";
+import { applyOffers } from "../src/prices/refresh";
 import { resolveGames } from "../src/offers/game";
 import { STORE_NAMES } from "../src/offers/stores";
 import { ADAPTERS } from "../src/prices/engine";
@@ -789,4 +790,62 @@ it("checks for unsellable history through its partial index", async () => {
 
 it("names every price store", () => {
   expect(Object.keys(STORE_NAMES).sort()).toEqual(Object.keys(ADAPTERS).sort());
+});
+
+it("stops serving a dated discount at its sale end in every store, fresh or cached", async () => {
+  const start = now + HOUR_MS;
+  const end = start + HOUR_MS;
+  const { key: reader } = await createAccount({ plan: "business" });
+  const clock = vi.spyOn(Date, "now");
+  const read = async (path: string, from: string) => {
+    const response = await call(path, { key: reader, origin: from });
+    const { items } = await response.json<{ items: Offer[] }>();
+    return {
+      cache: response.headers.get("X-Read-Cache"),
+      ...Object.fromEntries(
+        items.map(({ productId, status, price }) => [productId, price?.finalMinor ?? status]),
+      ),
+    };
+  };
+  try {
+    for (const adapter of Object.values(ADAPTERS)) {
+      const { code: region, currency } = adapter.regions[0];
+      const offer = (productId: string, finalMinor: number, saleEndsAt?: number) => ({
+        productId,
+        status: "priced" as const,
+        currency,
+        initialMinor: 2000,
+        finalMinor,
+        discountPercent: finalMinor === 2000 ? 0 : 50,
+        saleEndsAt,
+      });
+      await applyOffers(env, adapter, {
+        region,
+        checkKey: "sale-end",
+        offers: [offer("dated", 1000, end), offer("undated", 1000), offer("ordinary", 2000)],
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: "sale-end",
+        fetchedAt: start,
+      });
+      const path = `/v1/prices/${adapter.store}?region=${region}`;
+      const onSale = { dated: 1000, undated: 1000, ordinary: 2000 };
+      clock.mockReturnValue(end - 30_000);
+      expect(await read(path, origin), adapter.store).toMatchObject(onSale);
+      for (const at of [end - 1, end, end + 1]) {
+        clock.mockReturnValue(at);
+        const expected = at < end ? onSale : { ...onSale, dated: "stale" };
+        expect(await read(path, origin), `${adapter.store} reused ${at - end}`).toMatchObject({
+          ...expected,
+          cache: at < end ? "isolate" : "miss",
+        });
+        expect(
+          await read(path, `https://${crypto.randomUUID()}.test`),
+          `${adapter.store} fresh ${at - end}`,
+        ).toMatchObject({ ...expected, cache: "miss" });
+      }
+    }
+  } finally {
+    clock.mockRestore();
+  }
 });
