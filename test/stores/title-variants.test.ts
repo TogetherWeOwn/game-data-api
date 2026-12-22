@@ -152,6 +152,44 @@ describe("the games that a title sells", () => {
     expect(share(title, "Cinder Vale Remastered")).toBe("part");
   });
 
+  it.each([
+    ...["Season Pass", "Soundtrack", "DLC", "Ashen Shore", "Season 2"].flatMap((addOn) =>
+      ["", " Pack", " Bundle", " (Bundle)", " Double Pack"].map(
+        (label) => `Cinder Vale + ${addOn}${label}`,
+      ),
+    ),
+    "Cinder Vale + DLC Bundle + Soundtrack",
+    "Cinder Vale + Season Pass + Soundtrack Bundle",
+    "Season Pass + Cinder Vale Bundle",
+    "Bundle: Cinder Vale + Season Pass",
+    "Cinder Vale + Cinder Vale Season Pass Bundle",
+    "Cinder Vale + Cinder Vale Deluxe Bundle",
+    "Cinder Vale Deluxe Edition + Season Pass Bundle",
+  ])("%s is Cinder Vale with add-ons, or its remaster", (title) => {
+    expect(share(title, "Cinder Vale")).toBe("whole");
+    expect(share(title, "Cinder Vale Remastered")).not.toBe("part");
+  });
+
+  it.each([
+    ["Cinder Vale Bundle", "Cinder Vale"],
+    ["Cinder Vale Bundle + Soundtrack", "Cinder Vale"],
+    ["Otters + Robots Bundle", "Otters + Robots"],
+  ])("%s does not say what else it holds", (title, name) => {
+    expect(share(title, name)).toBe("part");
+  });
+
+  it.each([
+    ["Tarn + Tarn Season Pass", "whole"],
+    ["Tarn + Tarn Season Pass Bundle", "whole"],
+    ["Tarn (2024) + Tarn Season Pass", "whole"],
+    ["Tarn + Tarn Pack", "part"],
+    ["Tarn + Tarn Deluxe Edition", "part"],
+    ["Tarn (1994) + Tarn (2024)", "part"],
+  ])("has one of two games with the name Tarn in %s as the %s", (title, expected) => {
+    const names = new Map([["tarn", new Set(["new", "old"])]]);
+    expect(shareOf(contents(title), { id: "new", name: "Tarn" }, names)).toBe(expected);
+  });
+
   it("knows sequels before a pack size", () => {
     expect(share("Briar Saga I + II Double Pack", "Briar Saga")).toBe("part");
     expect(share("Briar Saga 1 + 2 (Twin Pack)", "Briar Saga")).toBe("part");

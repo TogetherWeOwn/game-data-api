@@ -606,6 +606,8 @@ describe.each(["fortuna", "fanatical"] as const)(
           [["Cinder Vale Remastered"]],
           [["Cinder Vale Remastered", "Cinder Vale Remastered + Season Pass"]],
           [["Cinder Vale Remastered + Season Pass", "Cinder Vale Remastered"]],
+          [["Cinder Vale Remastered", "Cinder Vale Remastered + Season Pass Bundle"]],
+          [["Cinder Vale + Soundtrack Bundle", REMASTER]],
         ])("links %j to the remaster before any review", async (titles) => {
           const remaster = await game("3004");
           expect(await rounds(titles, sure(otherwise))).toEqual([

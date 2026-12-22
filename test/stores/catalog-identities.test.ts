@@ -241,6 +241,11 @@ it("does not choose between ids when the title names only one of their games", a
   expect(await linksOf({ title, ...CINDER_VALE }, { title, steamAppId: "500031" })).toEqual([null]);
 });
 
+it("does not choose between the ids of a game and its remaster on an add-on listing", async () => {
+  const title = "Cinder Vale + Season Pass Bundle";
+  expect(await linksOf({ title, ...CINDER_VALE }, { title, steamAppId: "500021" })).toEqual([null]);
+});
+
 it("knows a pack by a second game that only IGDB has", async () => {
   const title = "Cinder Vale+ Quillon";
   expect(await linksOf({ title, ...CINDER_VALE })).toEqual([null]);
@@ -286,6 +291,7 @@ it.each<[string, Row, string]>([
   ["Cinder Vale+ Ashen Shore", CINDER_VALE, "Cinder Vale"],
   ["Cinder Vale +Ashen Shore", { parentSlug: "cinder-vale" }, "Cinder Vale"],
   ["Cinder Vale + Cinder Vale Deluxe Edition", CINDER_VALE, "Cinder Vale"],
+  ["Cinder Vale + Cinder Vale Season Pass", { parentSlug: "cinder-vale" }, "Cinder Vale"],
   ["Far Meadow 6+Season Pass", { steamAppId: "500030" }, "Far Meadow 6"],
   ["Briar Saga: Complete Edition", BRIAR_SAGA, "Briar Saga"],
   ["Briar Saga: Both Games Bundle", { igdbId: "1035" }, "Briar Saga Collection"],
@@ -295,6 +301,15 @@ it.each<[string, Row, string]>([
   ["Cinder Vale + Cinder Vale Deluxe Edition", { steamAppId: "500021" }, "Cinder Vale Remastered"],
   ["Briar Saga I + II", { igdbId: "1035" }, "Briar Saga Collection"],
   ["Veilbound Bundle", { steamAppId: "500032" }, "Veilbound: Ultimate Edition"],
+  ["Cinder Vale + Season Pass Bundle", { steamAppId: "500021" }, "Cinder Vale Remastered"],
+  [
+    "Cinder Vale + Soundtrack Bundle",
+    { parentSlug: "cinder-vale-remastered" },
+    "Cinder Vale Remastered",
+  ],
+  ["Cinder Vale + DLC Bundle", CINDER_VALE, "Cinder Vale"],
+  ["Cinder Vale + DLC Bundle", { parentSlug: "cinder-vale" }, "Cinder Vale"],
+  ["Veilbound + Soundtrack Bundle", { steamAppId: "500032" }, "Veilbound: Ultimate Edition"],
 ])("links %s with %o to %s", async (title, evidence, name) => {
   expect(await linksOf({ title, ...evidence })).toEqual([name]);
   expect(await linksOf({ title, ...evidence }, { title })).toEqual([name]);
