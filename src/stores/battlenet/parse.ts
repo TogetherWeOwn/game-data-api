@@ -167,6 +167,12 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (off === null) return "invalid";
   // The sale display, when shown, always shows `raw`.
   if (sale !== undefined && sale !== priceMinor) return "invalid";
+  // A zero sale needs a stated 100%. A blank sale display counts as omitted only when the amount
+  // off also equals the full price.
+  if (priceMinor === 0 && pct > 0) {
+    const blankSale = unescapeRsc(p.discountAmount)?.trim() === "";
+    if (pct !== 100 || (blankSale && (off === undefined || off !== full))) return "invalid";
+  }
   let basePriceMinor = priceMinor;
   let statedOnly = false;
   if (pct > 0) {

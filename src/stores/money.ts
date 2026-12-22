@@ -29,7 +29,9 @@ export function decimalToMinor(amount: number | string, currency: string): numbe
   }
   if (!Number.isFinite(n) || n < 0) throw new Error(`bad amount ${String(amount)}`);
   const minor = Math.round(n * 10 ** currencyScale(currency));
-  if ((n > 0 && minor === 0) || !isValidMinor(minor)) {
+  // Number() turns a decimal below 5e-324 into 0, so a string is positive by its digits.
+  const positive = typeof amount === "string" ? /[1-9]/.test(amount) : n > 0;
+  if ((positive && minor === 0) || !isValidMinor(minor)) {
     throw new Error(`bad amount ${String(amount)}`);
   }
   return minor === 0 ? 0 : minor;

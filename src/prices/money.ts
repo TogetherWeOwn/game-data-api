@@ -42,13 +42,63 @@ export const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
 
 const DISPLAY_DECIMALS = /^(.+)([.,])(\d{1,3}|--)$/;
 
-const CURRENCY_MARK =
-  /^(?:\p{Sc}|(?:US|CA|AU|NZ|HK|NT|CDN|Mex|Arg|CLP|COL|[ACRSU])\$|S\/\.?|B\/\.?|Bs\.?|Gs\.?|R[Mp]\.?|S?Fr\.?|kr\.?|zł\.?|Kč|Ft|lei|лв\.?|руб\.?|р\.?|TL|원|円|元)$/u;
+/** A currency missing here is accepted only with its ISO code. */
+const CURRENCY_MARKS: Readonly<Record<string, readonly string[]>> = {
+  USD: ["$", "US$", "U$"],
+  GBP: ["£"],
+  EUR: ["€"],
+  JPY: ["¥", "￥", "円"],
+  BRL: ["R$"],
+  CAD: ["$", "C$", "CA$", "CDN$"],
+  AUD: ["$", "A$", "AU$"],
+  NZD: ["$", "NZ$"],
+  CHF: ["Fr", "SFr"],
+  PLN: ["zł"],
+  CNY: ["¥", "￥", "元"],
+  RUB: ["₽", "руб", "р"],
+  KRW: ["₩", "￦", "원"],
+  INR: ["₹", "₨"],
+  MXN: ["$", "Mex$"],
+  SEK: ["kr"],
+  NOK: ["kr"],
+  DKK: ["kr"],
+  ISK: ["kr"],
+  TRY: ["₺", "TL"],
+  CZK: ["Kč"],
+  HUF: ["Ft"],
+  UAH: ["₴"],
+  HKD: ["$", "HK$", "元"],
+  TWD: ["$", "NT$", "元"],
+  SGD: ["$", "S$"],
+  MYR: ["RM"],
+  IDR: ["Rp"],
+  PHP: ["₱"],
+  THB: ["฿"],
+  ARS: ["$", "Arg$"],
+  CLP: ["$", "CLP$"],
+  COP: ["$", "COL$"],
+  PEN: ["S/"],
+  UYU: ["$"],
+  CRC: ["₡"],
+  VND: ["₫"],
+  PYG: ["₲", "Gs"],
+  BOB: ["Bs"],
+  PAB: ["B/"],
+  RON: ["lei"],
+  BGN: ["лв"],
+};
+
+/** Local displays may end an abbreviation with a period, as in "kr." and "S/.". */
+const ABBREVIATION_PERIOD = /(?<=[\p{L}/])\.$/u;
 
 export function isCurrencyAffix(affix: string, currency: string): boolean {
-  const trimmed = affix.trim();
-  if (trimmed === "") return true;
-  return trimmed === currency.toUpperCase() || CURRENCY_MARK.test(trimmed);
+  const mark = affix.trim();
+  const code = currency.toUpperCase();
+  if (mark === "" || mark === code) return true;
+  return (
+    Object.hasOwn(CURRENCY_MARKS, code) &&
+    CURRENCY_MARKS[code].includes(mark.replace(ABBREVIATION_PERIOD, ""))
+  );
 }
 
 export function currencyExponent(currency: string): number | null {
