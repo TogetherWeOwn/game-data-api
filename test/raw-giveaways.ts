@@ -264,9 +264,10 @@ export function parseRawGiveaway(
   sale: string,
   now: number,
   confirmation?: string,
+  edit = (body: string) => body,
 ): ParseResult {
   const { region, entry, productUuid, body } = GIVEAWAYS[adapter.store];
-  const text = body(id, sale, confirmation);
+  const text = edit(body(id, sale, confirmation));
   if (adapter.mode === "batch") return adapter.parseBatch(text, [id], region);
   if (entry) return adapter.parseListing(text, region, entry(id));
   return adapter.parseDetail!(

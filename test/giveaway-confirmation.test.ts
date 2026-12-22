@@ -310,9 +310,9 @@ const fortunaEntry = (count: number): PlanEntry => ({
 });
 const jsonField = (name: string, value: string | undefined) =>
   value === undefined ? "" : `,"${name}":${value}`;
-/** A $19.99 game. Without a sale price or a rate, the record leaves that field out. */
-const fortunaRecord = (n: number, sale?: string, rate?: string) =>
-  `{"product_title":"Game ${n}","base_srp":19.99,"currency_code":"USD"${jsonField("discounted_srp", sale)}${jsonField("discount_rate", rate)}}`;
+/** Without a sale price or a rate, the record leaves that field out. */
+const fortunaRecord = (n: number, sale?: string, rate?: string, base = "19.99") =>
+  `{"product_title":"Game ${n}","base_srp":${base},"currency_code":"USD"${jsonField("discounted_srp", sale)}${jsonField("discount_rate", rate)}}`;
 
 /** The final price from the batch, or undefined where the batch rejects the record. */
 function fortunaBatchFinal(record: string) {
@@ -392,6 +392,100 @@ it.each(FORTUNA_READS)(
         ? expect.stringMatching(/^game-1 product price: /)
         : `game-1: batch 499/1999, product ${final}/1999`,
     ]);
+  },
+);
+
+/**
+ * A sale price may be a percentage point or a cent away from its rate, whichever is more. Each pair
+ * here is on a limit or next to it, and most neighbors are the same double.
+ */
+const FORTUNA_LIMITS: [base: string, sale: string, rate: string, final?: number][] = [
+  // $20 at 98.95% is 21 cents, which is 20 cents over the sale price.
+  ["20", "0.01", "98.95", 1],
+  ["20", "0.01", "9.895e1", 1],
+  ["20", "0.01", `98.95${"0".repeat(20)}1`, 1],
+  ["20", "0.01", "98.94999999999999999999"],
+  ["20", "0.01", "9.894999999999999999999e1"],
+  ["20", "0.01", "9894999999999999999999E-20"],
+  ["20", "0.01", "98.94"],
+  // $1 is 95% off $20, so both limits are whole.
+  ["20", "1", "94", 100],
+  ["20", "1", "9.4E+1", 100],
+  ["20", "1", `94.${"0".repeat(20)}1`, 100],
+  ["20", "1", `93.${"9".repeat(20)}`],
+  ["20", "1", `93${"9".repeat(20)}e-20`],
+  ["20", "1", "95", 100],
+  ["20", "1", "96", 100],
+  ["20", "1", `95.${"9".repeat(20)}`, 100],
+  ["20", "1", `96.${"0".repeat(20)}1`],
+  ["20", "1", `0.96${"0".repeat(20)}1e2`],
+  // Below $1 a cent is more than a point, and the limits repeat without end.
+  ["0.49", "0.33", "30.61224489795918367346"],
+  ["0.49", "0.33", "30.61224489795918367347", 33],
+  ["0.49", "0.33", "34.69387755102040816326", 33],
+  ["0.49", "0.33", "34.69387755102040816327"],
+  ["0.99", "0.5", "48.48484848484848484848"],
+  ["0.99", "0.5", "48.48484848484848484849", 50],
+  // At $1 a cent is a point.
+  ["1", "0.5", `48.${"9".repeat(20)}`],
+  ["1", "0.5", "49", 50],
+  ["1", "0.5", "51", 50],
+  ["1", "0.5", `51.${"0".repeat(20)}1`],
+  ["1.01", "0.5", "49.49504950495049504950"],
+  ["1.01", "0.5", "49.49504950495049504951", 50],
+  // A tiny rate is still over 0, and a price a point below the list price is on the limit.
+  ["20", "19.8", "1e-999999999", 1980],
+  ["20", "19.79", "1e-999999999"],
+];
+
+it.each(FORTUNA_LIMITS)(
+  "reads a $%s Fortuna game at %s with a rate of %s as %s",
+  async (base, sale, rate, final) => {
+    const record = fortunaRecord(1, sale, rate, base);
+    expect(fortunaBatchFinal(record)).toBe(final);
+    expect(await fortunaProductReport(record)).toEqual([
+      final === undefined
+        ? "game-1 product price: discount_mismatch"
+        : `game-1: batch 499/1999, product ${final}/${Math.round(Number(base) * 100)}`,
+    ]);
+  },
+);
+
+/** The final price of a $20 game, or undefined where the store's parser rejects it. */
+function twentyDollarFinal(store: string, cents: number, percentage: string) {
+  const { id } = rawGiveaway(store, 1);
+  const dollars = (cents / 100).toFixed(2);
+  const sale = store === "steam" || store === "psn" ? String(cents) : dollars;
+  const { offers } = parseRawGiveaway(adapterFor(store)!, id, sale, t0, percentage, (body) =>
+    body
+      .replace('"rawDiscountAmount":19.99', `"rawDiscountAmount":${(2000 - cents) / 100}`)
+      .replaceAll("19.99", "20.00")
+      .replaceAll("1999", "2000")
+      .replaceAll("$0.00", `$${dollars}`)
+      .replace("-100%", `-${percentage}%`),
+  );
+  const offer = offers.find(({ productId }) => productId === id);
+  return offer?.status === "priced" ? offer.finalMinor : undefined;
+}
+
+it.each([
+  // $18 is exactly 10% off.
+  ["steam", 1800, ["9", "10", "11"], ["8", "12"]],
+  // $8.50 is 57.5% off, which rounds to 58.
+  ...["psn", "ea", "ubisoft", "battlenet"].map(
+    (store) => [store, 850, ["57", "58", "59"], ["56", "60"]] as const,
+  ),
+  ...["ea", "ubisoft", "battlenet"].flatMap((store) => [
+    [store, 1960, ["1", "2", "3"], ["0.9999999999999999", `0.${"9".repeat(20)}`]] as const,
+    [store, 1980, ["1", "2"], ["-1e-20", "-1e-400"]] as const,
+  ]),
+] as const)(
+  "%s takes %i cents for a 20 dollar game with a discount of %j but not %j",
+  (store, cents, accepted, refused) => {
+    for (const percentage of accepted)
+      expect(twentyDollarFinal(store, cents, percentage), percentage).toBe(cents);
+    for (const percentage of refused)
+      expect(twentyDollarFinal(store, cents, percentage), percentage).toBeUndefined();
   },
 );
 
@@ -855,17 +949,21 @@ it("keeps a paid Fortuna price, its low and its alerts when a discount is malfor
     ["9.99", "1e-400"],
     ["0", "-100"],
     ["4.99", "4503599627370496.1"],
+    ["0.01", "98.94999999999999999999", "20"],
+    ["1", `96.${"0".repeat(20)}1`, "20"],
   ] as const;
   const accepted = [
     { sale: "0", rate: "100", final: 0, low: 0 },
     { sale: "9.99", rate: "50", final: 999, low: 499 },
     { sale: "null", rate: "0", final: 1999, low: 499 },
+    { sale: "1", rate: "94", base: "20", final: 100, low: 100 },
+    { sale: "1", rate: "96", base: "20", final: 100, low: 100 },
   ];
   const ids = [...accepted, ...refused].map((_, i) => `game-${i + 1}`);
   const { games, key } = await watchStore("fortuna", ids, "f0000000");
   // The page needs enough readable prices for the engine to accept it.
-  const sold = Array.from({ length: 40 }, (_, i) => fortunaRecord(i + 1, "4.99", "75"));
-  await readPage(fortunaAdapter, us, `[${sold.join(",")}]`, start, fortunaEntry(40));
+  const sold = Array.from({ length: 50 }, (_, i) => fortunaRecord(i + 1, "4.99", "75"));
+  await readPage(fortunaAdapter, us, `[${sold.join(",")}]`, start, fortunaEntry(50));
   const kept = Object.fromEntries(ids.map((id) => [id, 499]));
   expect(await publishedPrices("fortuna", games, key)).toEqual({
     prices: kept,
@@ -877,12 +975,14 @@ it("keeps a paid Fortuna price, its low and its alerts when a discount is malfor
     fortunaAdapter,
     us,
     `[${[
-      ...accepted.map(({ sale, rate }, i) => fortunaRecord(i + 1, sale, rate)),
-      ...refused.map(([sale, rate], i) => fortunaRecord(accepted.length + i + 1, sale, rate)),
+      ...accepted.map(({ sale, rate, base }, i) => fortunaRecord(i + 1, sale, rate, base)),
+      ...refused.map(([sale, rate, base], i) =>
+        fortunaRecord(accepted.length + i + 1, sale, rate, base),
+      ),
       ...sold.slice(ids.length),
     ].join(",")}]`,
     start + 60_000,
-    fortunaEntry(40),
+    fortunaEntry(50),
   );
   const { current, zeros } = await storedPrices("fortuna", ids);
   expect(current).toEqual(
@@ -895,8 +995,19 @@ it("keeps a paid Fortuna price, its low and its alerts when a discount is malfor
       .sort((a, b) => (a.product_id < b.product_id ? -1 : 1)),
   );
   expect(zeros).toEqual([{ product_id: "game-1" }]);
-  expect(await droppedTo("fortuna")).toEqual([{ product_id: "game-1", final_minor: 0 }]);
-  const prices = { ...kept, "game-1": 0, "game-2": 999, "game-3": 1999 };
+  expect(await droppedTo("fortuna")).toEqual([
+    { product_id: "game-1", final_minor: 0 },
+    { product_id: "game-4", final_minor: 100 },
+    { product_id: "game-5", final_minor: 100 },
+  ]);
+  const prices = {
+    ...kept,
+    "game-1": 0,
+    "game-2": 999,
+    "game-3": 1999,
+    "game-4": 100,
+    "game-5": 100,
+  };
   // A full price is no deal.
   const deals = Object.fromEntries(Object.entries(prices).filter(([id]) => id !== "game-3"));
   expect(await publishedPrices("fortuna", games, key)).toEqual({ prices, deals, mcp: deals });

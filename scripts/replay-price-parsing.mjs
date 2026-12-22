@@ -2370,7 +2370,7 @@ function buildSyntheticCorpus(seed) {
             }
           : { productId: spec.productId, reject: true },
     });
-  for (const { caseId, productId, kind, sale, rate, finalMinor } of FORTUNA_RATE_SPECS)
+  for (const { caseId, productId, kind, base, sale, rate, finalMinor } of FORTUNA_RATE_SPECS)
     storeCases.push({
       id: caseId,
       store: "fortuna",
@@ -2378,7 +2378,7 @@ function buildSyntheticCorpus(seed) {
       region: { code: "us", currency: "USD" },
       kind: "listing",
       payload: {
-        body: `[{"product_title":"Game","base_srp":19.99,"currency_code":"USD","discounted_srp":${sale}${rate === undefined ? "" : `,"discount_rate":${rate}`}}]`,
+        body: `[{"product_title":"Game","base_srp":${base},"currency_code":"USD","discounted_srp":${sale}${rate === undefined ? "" : `,"discount_rate":${rate}`}}]`,
         entry: {
           key: "fortuna:us:prices:0:0",
           url: "https://api.fortuna",
@@ -2388,7 +2388,12 @@ function buildSyntheticCorpus(seed) {
       expect:
         finalMinor === undefined
           ? { productId, reject: true }
-          : { productId, status: "priced", finalMinor, initialMinor: 1999 },
+          : {
+              productId,
+              status: "priced",
+              finalMinor,
+              initialMinor: Number(base.replace(".", "")),
+            },
     });
   for (const { caseId, productId, kind, gameId, sale, confirmation } of EA_DETAIL_SPECS)
     storeCases.push({
@@ -2861,7 +2866,17 @@ const FORTUNA_RATE_SPECS = [
   ["paid", "9.99", `50.${"0".repeat(20)}1`, 999],
   ["paid", "0.01", `99.${"9".repeat(20)}`, 1],
   ["giveaway", "0", "100", 0],
-].map(([kind, sale, rate, finalMinor], i) => ({
+  ["corrupted", "0.01", "98.94999999999999999999", undefined, "20.00"],
+  ["corrupted", "0.01", "9894999999999999999999e-20", undefined, "20.00"],
+  ["paid", "0.01", "98.95", 1, "20.00"],
+  ["corrupted", "1", `93.${"9".repeat(20)}`, undefined, "20.00"],
+  ["paid", "1", "94", 100, "20.00"],
+  ["paid", "1", "96", 100, "20.00"],
+  ["corrupted", "1", `96.${"0".repeat(20)}1`, undefined, "20.00"],
+  ["corrupted", "0.33", "30.61224489795918367346", undefined, "0.49"],
+  ["paid", "0.33", "30.61224489795918367347", 33, "0.49"],
+].map(([kind, sale, rate, finalMinor, base = "19.99"], i) => ({
+  base,
   caseId: `fortuna-rate-${kind}-${i}`,
   store: "fortuna",
   region: "us",
