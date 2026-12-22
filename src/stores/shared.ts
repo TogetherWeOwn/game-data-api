@@ -9,7 +9,7 @@ export function discountPercent(initialMinor: number, finalMinor: number): numbe
   if (finalMinor >= initialMinor || initialMinor === 0) {
     return 0;
   }
-  return Math.max(1, Math.round((1 - finalMinor / initialMinor) * 100));
+  return Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor));
 }
 
 export function pricedOffer(

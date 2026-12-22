@@ -51,5 +51,5 @@ export function isValidMinor(n: unknown): n is number {
 
 export function discountPercent(priceMinor: number, baseMinor: number): number {
   if (baseMinor <= 0 || priceMinor >= baseMinor) return 0;
-  return Math.round((1 - priceMinor / baseMinor) * 100);
+  return Math.round((100 * (baseMinor - priceMinor)) / baseMinor);
 }
