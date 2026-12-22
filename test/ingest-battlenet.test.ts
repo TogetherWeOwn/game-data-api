@@ -123,6 +123,50 @@ describe("Battle.net through the signed home-line ingest", () => {
     expect(reply.body).toMatchObject({ passed: true });
   });
 
+  it("stores a relayed giveaway but not a price that only rounds to zero", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('battlenet', ?1, ?2, ?2, 6, 6, ?2)",
+    )
+      .bind(t0 - DAY_MS, t0 - HOUR_MS)
+      .run();
+    // Edits the recorded page as text. A JavaScript number would already be rounded.
+    const giveaway = (page: string, full: string, sale: string) => {
+      const price = new RegExp(
+        `("fullAmount":"\\$\\$${full}",[^}]*"rawDiscountAmount":)null([^}]*"raw":)${full},"discountPercentage":null`,
+      );
+      expect(page).toMatch(price);
+      return page.replace(
+        price,
+        (_, before: string, between: string) =>
+          `${before}${full}${between}${sale},"discountPercentage":100`,
+      );
+    };
+    const body = giveaway(giveaway(familyUs, "89.99", "1e-400"), "49.99", "0");
+
+    const due = (await ingest({ type: "due" })).body as Work;
+    const home = due.pages.find((page) => page.entry.url === "https://us.shop.battle.net/en-us")!;
+    const homeReply = await ingest({
+      type: "page",
+      ticket: home.ticket,
+      status: 200,
+      body: homeUs,
+    });
+    const family = (homeReply.body.next as Ticketed[]).find(
+      (page) => page.entry.url === "https://us.shop.battle.net/en-us/family/diablo-iv",
+    )!;
+    const reply = await ingest({ type: "page", ticket: family.ticket, status: 200, body });
+    expect(reply.body).toMatchObject({ result: "written" });
+    const { results } = await env.DB.prepare(
+      "SELECT product_id, initial_minor, final_minor, low_minor FROM price_current WHERE store = 'battlenet' AND status = 'priced' ORDER BY product_id",
+    ).all();
+    expect(results).toEqual([
+      { product_id: "1831178", initial_minor: 4999, final_minor: 0, low_minor: 0 },
+      { product_id: "1971232", initial_minor: 3999, final_minor: 3999, low_minor: 3999 },
+      { product_id: "1971233", initial_minor: 5999, final_minor: 5999, low_minor: 5999 },
+      { product_id: "2027418", initial_minor: 6999, final_minor: 6999, low_minor: 6999 },
+    ]);
+  });
+
   it("sweeps from the shop home through relayed family pages into stored prices", async () => {
     const metadata = {
       first_release_date: null,

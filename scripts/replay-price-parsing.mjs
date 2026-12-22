@@ -7,6 +7,8 @@ import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
+import { parseRawGiveaway, RAW_GIVEAWAYS } from "../test/raw-giveaways.ts";
+
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
 
 function mulberry32(seed) {
@@ -2322,6 +2324,24 @@ function buildSyntheticCorpus(seed) {
       },
     });
   addBattlenetEvidenceCases(addCase, us);
+  for (const spec of RAW_AMOUNT_SPECS)
+    storeCases.push({
+      id: spec.caseId,
+      store: spec.store,
+      category: spec.kind === "giveaway" ? "explicit_free" : "invalid",
+      kind: "raw_amount",
+      payload: { id: spec.productId, sale: spec.sale },
+      expect:
+        spec.kind === "giveaway"
+          ? {
+              productId: spec.productId,
+              status: "priced",
+              finalMinor: 0,
+              initialMinor: 1999,
+              discountPercent: 100,
+            }
+          : { productId: spec.productId, reject: true },
+    });
 
   return { seed, moneyCases, storeCases };
 }
@@ -2611,6 +2631,26 @@ const FOREIGN_DISPLAY_SPECS = Object.keys(FOREIGN_DISPLAY_OFFERS).flatMap((store
   })),
 );
 
+/** JSON number literals, kept as text. JSON.parse returns 0 for the first three. */
+const RAW_AMOUNT_SPECS = Object.entries(RAW_GIVEAWAYS).flatMap(([store, { region, id }]) =>
+  [
+    ["1e-400", "corrupted"],
+    ["-1e-400", "corrupted"],
+    [TINY, "corrupted"],
+    ["1e-300", "corrupted"],
+    ["0.00", "giveaway"],
+    [`0.${"0".repeat(330)}`, "giveaway"],
+  ].map(([sale, kind], i) => ({
+    caseId: `${store}-raw-${kind}-${i}`,
+    store,
+    region: region.code,
+    currency: region.currency,
+    productId: id(i + 1),
+    kind,
+    sale,
+  })),
+);
+
 function addBattlenetEvidenceCases(addCase, us) {
   const giveaway = {
     currency: "USD",
@@ -2872,6 +2912,8 @@ function runStoreCase(mod, tc) {
   let special = null;
   if (tc.kind === "steam_batch" || tc.kind === "xbox_batch") {
     parsed = adapter.parseBatch(tc.payload.body, tc.payload.ids, tc.region, NOW);
+  } else if (tc.kind === "raw_amount") {
+    parsed = parseRawGiveaway(adapter, tc.payload.id, tc.payload.sale, NOW);
   } else if (tc.kind === "gog_catalog") {
     parsed = mod.parseGogCatalogPage(tc.payload.body, tc.region);
   } else if (tc.kind === "epic_free") {
@@ -3430,6 +3472,7 @@ async function runConsumerReplay(rootDir, label, storeOutputs, warmReps) {
         kind: "giveaway",
       },
       ...FOREIGN_DISPLAY_SPECS,
+      ...RAW_AMOUNT_SPECS,
       ...Object.keys(FOREIGN_DISPLAY_OFFERS).map((store) => ({
         caseId: `${store}-free-own-mark`,
         store,

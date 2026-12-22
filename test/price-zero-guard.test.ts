@@ -53,6 +53,7 @@ import wgsAll from "./fixtures/wingamestore/all_p1.html?raw";
 import wgsProd from "./fixtures/wingamestore/product_16105.html?raw";
 import xboxDc from "./fixtures/xbox/displaycatalog-browse-us.json";
 import { call, createAccount, migrate } from "./helpers";
+import { parseRawGiveaway, RAW_GIVEAWAYS } from "./raw-giveaways";
 
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
 const US = { code: "us", currency: "USD" };
@@ -467,6 +468,40 @@ describe("store parser zero-price safety and giveaway preservation", () => {
       expect(bad.rejected[0].reason).toBe("unconfirmed_free_price");
     }
   });
+
+  it.each(Object.keys(RAW_GIVEAWAYS))(
+    "reads a JSON price that rounds to zero as malformed, not free, for %s",
+    (store) => {
+      const adapter = adapterFor(store)!;
+      const id = RAW_GIVEAWAYS[store].id(1);
+      const read = (sale: string) => {
+        const { offers, rejected } = parseRawGiveaway(adapter, id, sale, NOW);
+        return {
+          offer: offers.find((offer) => offer.productId === id),
+          rejected: rejected.some((entry) => entry.productId === id),
+        };
+      };
+      for (const sale of [
+        "1e-400",
+        "1E-400",
+        "-1e-400",
+        `0.${"0".repeat(330)}1`,
+        `0.${"0".repeat(200)}1e-200`,
+        "0.0000000001",
+      ]) {
+        expect(JSON.parse(`[${sale}]`)[0], sale).toBeCloseTo(0);
+        expect(read(sale), sale).toEqual({ offer: undefined, rejected: true });
+      }
+      for (const sale of ["0", "0.00", "0e-400", `0.${"0".repeat(330)}`]) {
+        expect(read(sale).offer, sale).toMatchObject({
+          status: "priced",
+          initialMinor: 1999,
+          finalMinor: 0,
+          discountPercent: 100,
+        });
+      }
+    },
+  );
 
   it("guards reseller and retail store parsers against unconfirmed zeroes and expired giveaways", () => {
     const deSku = (doc: typeof discProd) =>
