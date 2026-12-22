@@ -52,7 +52,7 @@ export function freshnessSection(statusPage: boolean): SafeHtml {
   <h3 id="steam-sale-opening">When a store-wide Steam sale opens</h3>
   <p>Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} tracked apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and reads still missing are queued again until ${f.openingWindowHours} hours after the start. The cadence above keeps running throughout; after ${f.openingWindowHours} hours it is the only schedule. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
   <h3 id="other-store-refresh">Other stores</h3>
-  <p>Other stores refresh on their own schedules, not on the Steam cadence above. Read <code>checkedAt</code> on each offer${statusPage && html` and see <a href="/status">service status</a> for the current state`}.</p>`;
+  <p>Other stores refresh on their own schedules, not on the Steam cadence above. A discount with a published end is returned as <code>stale</code> from that end until a later read gives a current price. Read <code>checkedAt</code> on each offer${statusPage && html` and see <a href="/status">service status</a> for the current state`}.</p>`;
 }
 
 export function freshnessLine(): SafeHtml {

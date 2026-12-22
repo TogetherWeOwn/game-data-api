@@ -69,18 +69,6 @@ const PERIOD_LOOKBACK = 50;
 const iso = (epochMs: number | null): string | null =>
   epochMs === null ? null : new Date(epochMs).toISOString();
 
-export function staleAt(
-  adapter: StoreAdapter,
-  row: Pick<CurrentRow, "sale_ends_at">,
-  confirmedAt: number,
-): number {
-  const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
-  const firmEnd =
-    adapter.saleEndsAreFirm === true ||
-    (adapter.mode === "listing" && adapter.listingIsSignalOnly === true);
-  return firmEnd ? Math.min(freshnessEnd, row.sale_ends_at ?? Infinity) : freshnessEnd;
-}
-
 function money(
   row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">,
 ) {
@@ -100,9 +88,9 @@ function checkedAgoSeconds(checkedAt: number, now: number): number {
   return Math.max(0, Math.floor((now - checkedAt) / 1000));
 }
 
-function currentPrice(adapter: StoreAdapter, row: DisplayPriceRow, confirmed: number, now: number) {
+function currentPrice(row: DisplayPriceRow, confirmed: number, now: number) {
   const confirmedAt = Math.max(confirmed, row.changed_at);
-  const expiresAt = staleAt(adapter, row, confirmedAt);
+  const expiresAt = Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
   const stale = expiresAt <= now;
   const changedAt = iso(row.changed_at);
   return {
@@ -180,7 +168,7 @@ function productPrice(
             history.length > 0 && history[0].observed_at === row.first_seen_at,
           )
         : { months12: null, months3: null };
-  const current = currentPrice(adapter, row, confirmed, now);
+  const current = currentPrice(row, confirmed, now);
   return {
     region: row.region,
     ...current,
@@ -776,7 +764,7 @@ async function listPrices(
   const items = (
     rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]
   ).map((row) => {
-    const price = currentPrice(adapter, row, confirmedById.get(row.product_id) ?? 0, now);
+    const price = currentPrice(row, confirmedById.get(row.product_id) ?? 0, now);
     expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
       productId: row.product_id,

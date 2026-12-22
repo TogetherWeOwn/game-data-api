@@ -556,6 +556,7 @@ const currentPrice = {
 };
 const currentPriceDisplay =
   "After more than 72 hours without a successful confirmation, offers (including HOT titles) have `status: stale` and `price: null`, with their store links still provided. " +
+  "An offer is also stale from its recorded sale end until a later read gives a current price. " +
   "The next successful confirmation makes an available price visible again. Current prices come from live store observations. History and archives are never used as current prices.";
 const managementLimit = {
   ...errorResponses["429"],
