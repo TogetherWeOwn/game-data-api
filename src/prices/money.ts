@@ -138,23 +138,38 @@ export function majorToMinor(amount: number, currency: string): number | null {
   return minor === 0 ? 0 : minor;
 }
 
-/** Text that may hold a number below 5e-324. A reviver is slow, so other text skips it. */
-const MAY_ROUND_TO_ZERO = /\d[eE]-\d|0{300}/;
+/**
+ * Text that may hold a number JSON.parse rounds to a whole number up to MAX_MINOR. Such a number is
+ * within 1e-6 of it, so six zeros or nines follow the point. A reviver is slow, so other text skips it.
+ */
+const MAY_ROUND_TO_WHOLE = /\d[eE]-\d|\.\d*(?:0{6}|9{6})/;
 
 /**
- * JSON.parse turns a nonzero number below the smallest double into 0, and a price of 0 reads as
- * free. Such a number becomes the smallest double here, so the amount checks see it is not 0.
+ * JSON.parse reads 1e-400 as 0 and 99.99999999999999999 as 100, and a sale price of 0 with a
+ * discount of 100 reads as free. A number that is only whole after rounding becomes the fraction
+ * next to it here. A check for an exact number then fails, and an amount in major units still
+ * reads the same.
  */
 export function parsePriceJson(text: string): unknown {
-  return MAY_ROUND_TO_ZERO.test(text) ? JSON.parse(text, keepNonzero) : JSON.parse(text);
+  return MAY_ROUND_TO_WHOLE.test(text) ? JSON.parse(text, keepFraction) : JSON.parse(text);
 }
 
-function keepNonzero(_key: string, value: unknown, context?: { source?: string }): unknown {
-  if (value !== 0) return value;
+function keepFraction(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value !== "number" || !Number.isInteger(value) || Math.abs(value) > MAX_MINOR) {
+    return value;
+  }
   const source = context?.source;
   if (source === undefined) throw new SyntaxError("JSON number has no source text");
-  if (!/[1-9]/.test(source.split(/e/i)[0])) return value;
-  return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
+  if (isWholeLiteral(source)) return value;
+  if (value === 0) return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
+  return value * (1 - Number.EPSILON);
+}
+
+function isWholeLiteral(source: string): boolean {
+  const [mantissa, exponent = "0"] = source.replace(/^-/, "").split(/e/i);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const point = Math.max(0, whole.length + Number(exponent));
+  return !/[1-9]/.test((whole + fraction).slice(point));
 }
 
 function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | null {

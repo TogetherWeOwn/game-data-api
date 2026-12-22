@@ -1,4 +1,4 @@
-import { displayToMinor } from "../../prices/money";
+import { displayToMinor, parsePriceJson } from "../../prices/money";
 import {
   FetchFailure,
   type ListingParse,
@@ -40,7 +40,7 @@ const EA_APP_PLATFORM = "EA-APP";
 
 function parseJson(body: string): Record<string, unknown> {
   try {
-    const data: unknown = JSON.parse(body);
+    const data = parsePriceJson(body);
     if (isRecord(data)) {
       return data;
     }
