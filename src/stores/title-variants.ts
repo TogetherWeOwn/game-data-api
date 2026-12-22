@@ -1,10 +1,17 @@
 import { searchName } from "../catalog/model";
 
-export type VariantMethod = "cleaned" | "edition_base";
+export type VariantMethod = "cleaned" | "respelled" | "edition_base";
 
 export interface TitleVariant {
   name: string;
   method: VariantMethod;
+}
+
+/** Names to look up together. With a year, only a game released in that year is meant. */
+export interface TitleTier {
+  method: VariantMethod;
+  names: string[];
+  year?: number;
 }
 
 const MARKS = /[™®©℠]/g;
@@ -14,6 +21,11 @@ const STORE_TAG =
   /\s*[([]\s*(?:steam|gog(?:\.com)?|epic(?: games)?(?: store)?|microsoft store|windows(?: 10| 11)?|pc|mac(?:os)?|ubisoft connect|uplay|origin|ea app|battle\.net|rockstar(?: games)? launcher)(?: (?:key|version|download))?\s*[)\]]\s*$/i;
 const PLATFORM_TAG =
   /(?:\s*[-–—:|]\s*(?:pc(?: download| version)?|steam|early access)|(?:\s*[-–—:|]\s*|\s+)(?:steam key|ps4 (?:&|and) ps5|ps5 (?:&|and) ps4))\s*$/i;
+const REGION_TAG =
+  /\s*[([]\s*(?:eu|europe|uk|usa?|na|emea|row|latam|apac|asia|global|ww|worldwide)\s*[)\]]\s*$/i;
+// Without brackets, only a code in a title that is not all capitals: "SKID ROW" and "Among US" stay.
+const BARE_REGION = /(?<=\p{Ll}.*)\s+(?:EU|EMEA|ROW|LATAM|APAC)\s*$/u;
+const YEAR_TAG = /\s*[([]((?:19|20)\d\d)[)\]]/;
 const TRAILING_SEPARATOR = /\s*[-–—:|,]\s*$/;
 // Remaster names ("Definitive", "Special", "Anniversary", "Legendary", "Enhanced", "Remastered",
 // "Director's Cut") are left alone: IGDB lists those as games of their own, and their base is a
@@ -25,6 +37,23 @@ const EDITION_SUFFIX = new RegExp(
   String.raw`(?:\s*[-–—:|,]\s*|\s+)(?:(?:${EDITION_WORD}\s+){1,4}edition|goty(?: edition)?|game of the year(?: edition)?|(?:digital\s+)?deluxe)\s*$`,
   "i",
 );
+
+// Not 完全版 ("complete version"), which can be a new release.
+const JAPANESE_EDITION =
+  /\s*[【「(]?(?:(?:豪華|通常|限定)版|(?:デジタル)?デラックス[・ ]?(?:エディション|版))[】」)]?\s*$/u;
+const RELEASE_END = String.raw`(?:edition|cut|remaster(?:ed)?|remake|redux|reforged|hd|goty|deluxe)`;
+const BRACKETED_RELEASE = new RegExp(String.raw`\s*[([]([^()[\]]*\b${RELEASE_END})\s*[)\]]$`, "i");
+const REMASTER_SUFFIX = new RegExp(
+  String.raw`(?:\s*[-–—:|,]\s*|\s+)(?:(?:definitive|special|anniversary|legendary|enhanced|hd|director['’]?s|\d{1,2}(?:th|st|nd|rd))\s+){0,3}${RELEASE_END}$`,
+  "i",
+);
+const SEPARATOR = /\s*[:|]\s+|\s+[-–—]\s+/g;
+// "I" and "X" are words too: Mega Man X is not Mega Man 10.
+const ROMAN = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
+const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
+const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
+const BUNDLE = /\bbundle\b/i;
+const SEQUEL_NUMBER = /^(?:[ivx]+|\d{1,2})$/i;
 
 const STORE_EDITION = /^(?!standard )[\p{L}\p{N}'’]+ edition$/iu;
 
@@ -39,6 +68,8 @@ function withoutTags(title: string): string {
     out = out
       .replace(STORE_TAG, "")
       .replace(PLATFORM_TAG, "")
+      .replace(REGION_TAG, "")
+      .replace(BARE_REGION, "")
       .replace(TRAILING_SEPARATOR, "")
       .trim();
   }
@@ -57,7 +88,11 @@ function withoutEdition(title: string, edition: string | undefined): string {
     const rest = title.slice(0, title.length - own.length);
     if (/[\s\-–—:|,]$/.test(rest)) return rest.replace(TRAILING_SEPARATOR, "").trim();
   }
-  return title.replace(EDITION_SUFFIX, "").replace(TRAILING_SEPARATOR, "").trim();
+  return title
+    .replace(EDITION_SUFFIX, "")
+    .replace(JAPANESE_EDITION, "")
+    .replace(TRAILING_SEPARATOR, "")
+    .trim();
 }
 
 function spellings(name: string): string[] {
@@ -83,4 +118,76 @@ export function titleVariants(title: string, edition?: string): TitleVariant[] {
   if (base !== cleaned) add(withoutTags(base), "edition_base");
   const own = searchName(title);
   return out.filter((variant) => variant.name !== own);
+}
+
+/** What a title such as "A + B + C Pack" sells after its first game. */
+export function laterParts(title: string): string[] {
+  const [, ...later] = title.split(/(?:^|\s)\+\s/);
+  return later.map((part) => part.replace(/\s+(?:pack|bundle|collection)\s*$/i, "").trim());
+}
+
+export function mayBePack(title: string): boolean {
+  return BUNDLE.test(title) || laterParts(title).length > 0;
+}
+
+/** Whether a title that starts with this game sells more games too. "Monster Hunter Rise + Sunbreak" is one game with its add-on. */
+export function isFirstOfPack(
+  game: string,
+  title: string,
+  isGame: (name: string) => boolean,
+): boolean {
+  const [first, whole] = [searchName(game), searchName(title)];
+  if (!whole.startsWith(first)) return false;
+  const rest = whole.slice(first.length);
+  return (
+    BUNDLE.test(rest) || laterParts(rest).some((part) => SEQUEL_NUMBER.test(part) || isGame(part))
+  );
+}
+
+/** The same words with other punctuation before the edition, and numbers as digits or numerals. */
+function respellings(title: string, edition: string | undefined): string[] {
+  let base = withoutEdition(title, edition);
+  if (base === title) base = title.replace(REMASTER_SUFFIX, "");
+  const release = title.slice(base.length).replace(/^[\s\-–—:|,]+/, "");
+  const forms = [title.replace(SEPARATOR, " ")];
+  if (release !== "") forms.push(...[": ", " - ", " "].map((mark) => base + mark + release));
+  const names = forms
+    .flatMap((form) => spellings(searchName(form)))
+    .flatMap((name) => [
+      name,
+      name.replace(ROMAN_NUMBER, (roman) => String(ROMAN.indexOf(roman) + 2)),
+      name.replace(DIGIT_NUMBER, (digit) => ROMAN[Number(digit) - 2]),
+    ]);
+  return [...new Set(names)].filter((name) => name.length > 1);
+}
+
+function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
+  const variants = titleVariants(title, edition);
+  const named = (method: VariantMethod) =>
+    variants.filter((variant) => variant.method === method).map((variant) => variant.name);
+  const open = withoutTags(title).replace(BRACKETED_RELEASE, " $1");
+  const base = withoutEdition(open, edition);
+  return [
+    { method: "cleaned", names: named("cleaned") },
+    { method: "respelled", names: respellings(open, edition) },
+    { method: "edition_base", names: named("edition_base") },
+    {
+      method: "edition_base",
+      names: base === open ? [] : respellings(withoutTags(base), undefined),
+    },
+  ];
+}
+
+/** Where to look for a title the catalog does not have as written, closest first. The first tier that finds a game decides. */
+export function titleTiers(title: string, edition?: string): TitleTier[] {
+  const tiers = undatedTiers(title, edition);
+  const cleaned = withoutTags(title);
+  const year = Number(YEAR_TAG.exec(cleaned)?.[1]);
+  if (Number.isNaN(year)) return tiers;
+  const undated = cleaned.replace(YEAR_TAG, "");
+  return [
+    ...tiers,
+    { method: "cleaned", names: spellings(searchName(undated)), year },
+    ...undatedTiers(undated, edition).map((tier) => ({ ...tier, year })),
+  ];
 }

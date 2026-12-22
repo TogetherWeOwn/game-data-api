@@ -1,5 +1,6 @@
 import type { Offer } from "../prices/types";
 import { resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
+import { isFirstOfPack, laterParts } from "../stores/title-variants";
 import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
@@ -47,11 +48,11 @@ interface SlugGame {
 function candidates(product: StoreProduct): { slug: string; name: string | null }[] {
   const out: { slug: string; name: string | null }[] = [];
   const name = product.title ? searchName(product.title) : null;
-  if (product.parentSlug) out.push({ slug: titleSlug(product.parentSlug), name: null });
   if (name !== null) {
     if (product.slug) out.push({ slug: titleSlug(product.slug), name });
     if (product.title) out.push({ slug: titleSlug(product.title), name });
   }
+  if (product.parentSlug) out.push({ slug: titleSlug(product.parentSlug), name: null });
   return out.filter((candidate) => candidate.slug !== "");
 }
 
@@ -59,11 +60,16 @@ export function matchProduct(
   product: StoreProduct,
   bySlug: ReadonlyMap<string, SlugGame>,
 ): string | null {
+  const isGame = (name: string) => bySlug.get(titleSlug(name))?.search_name === name;
   for (const candidate of candidates(product)) {
     const game = bySlug.get(candidate.slug);
     if (game === undefined) continue;
     if (game.same_name > 1) continue;
-    if (candidate.name === null || game.search_name === candidate.name) return game.game_id;
+    const matched =
+      candidate.name === null
+        ? !isFirstOfPack(game.search_name, product.title ?? "", isGame)
+        : game.search_name === candidate.name;
+    if (matched) return game.game_id;
   }
   return null;
 }
@@ -82,7 +88,10 @@ export async function linkStoreProducts(
     if (chunk.length === 0) continue;
     const slugs = [
       ...new Set(
-        chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)),
+        chunk.flatMap((product) => [
+          ...candidates(product).map((candidate) => candidate.slug),
+          ...laterParts(product.title ?? "").map(titleSlug),
+        ]),
       ),
     ];
     const games = await db
@@ -97,7 +106,10 @@ export async function linkStoreProducts(
     const bySlug = new Map(games.results.map((row) => [row.slug, row]));
 
     const bySlugGame = new Map(
-      chunk.map((product) => [product.productId, matchProduct(product, bySlug)]),
+      chunk.map((product) => [
+        product.productId,
+        matchProduct({ ...product, parentSlug: undefined }, bySlug),
+      ]),
     );
     const byTitle = await resolveCatalogMatches(
       db,
@@ -115,6 +127,15 @@ export async function linkStoreProducts(
       ),
       storePlatform(provider),
     );
+    // An edition with an entry of its own is not its parent.
+    for (const product of chunk) {
+      const own = byTitle.mapped.get(product.productId)?.method;
+      if (own !== undefined && own !== "edition_base" && own !== "platform") continue;
+      const parent = bySlugGame.get(product.productId) ?? matchProduct(product, bySlug);
+      if (parent === null) continue;
+      bySlugGame.set(product.productId, parent);
+      byTitle.ambiguous.delete(product.productId);
+    }
     const ids = [...bySlugGame.keys()];
     for (const [productId, gameId] of bySlugGame) {
       if (gameId !== null) byTitle.mapped.set(productId, { gameId, method: "title" });
