@@ -1,15 +1,18 @@
 # Redundant price refresh calls (#389)
 
-**Verdict: inconclusive.** The call target is met and the freshness contract holds. But changed prices show later when there are faults, and two limits stay inside the noise.
+**Engineering verdict: missed.** The candidate meets the call target. With faults, players see changed prices later. The [plan](plan.md#pass-rule) counts a change in behavior as a miss. Keep the candidate private.
 
 The private candidate removes 99.97% of the redundant upstream calls. Main made 78,380 of them in 112 pairs of runs, and the candidate made 26. The worst single pair is −99.74%, and every cause falls by at least 99.88%.
 
-What keeps it from being a plain success:
+## Why the candidate missed
 
-- **A changed price shows later when there are faults.** The median goes from 140.5 to 149.8 minutes in warm runs (+6.6%, 95% interval 3.9 to 9.9%). The repeats are the cause. If each redundant call of main had returned the answer main already had, its median would be 149.3 minutes. The candidate differs from that by +0.3% (interval −1.0 to 1.6%), so it adds no delay of its own that I can measure, and no design can remove these calls and keep the earlier time. Without faults the difference is +0.1% warm and −0.0% cold.
-- **Retries, overdue reads and the slowest waits are too noisy on the seven planned seeds.** Warm retries are +6.5%, and the overdue share is +2.8% warm and +6.0% cold, against a limit of 0%. The 95th percentile of the wait is −1.4% with an interval of −35.1 to 42.4%, against a limit of +5%. With seven more seeds and three draws of the network waits, warm retries are −1.7%, the overdue share is −0.8% warm and +2.0% cold, and the wait is −11.6%. The interval of the wait, −27.7 to 6.0%, still crosses its limit.
+In all seven planned warm runs with mixed faults, the median time to show a changed price rose by 3.1 to 22.0 minutes. It also rose in all seven cold runs. Across all 42 warm pairs, the mean of the run medians rose from 140.5 to 149.8 minutes. The same comparison without faults changed by 0.1%.
 
-The plan calls a changed behavior a miss. I do not count the later prices as one, because the contract asks for one read after each due time, and the candidate keeps that. Read the verdict as missed if you do.
+Some repeated calls on main catch new prices. Replacing those answers with the earlier ones raises the mean on main to 149.3 minutes. That explains most of this candidate's delay. The experiment does not establish a limit for other designs.
+
+**Retries, overdue reads and the slowest waits are too noisy on the seven planned seeds.** Warm retries are +6.5%, and the overdue share is +2.8% warm and +6.0% cold, against a limit of 0%. The 95th percentile of the wait is −1.4% with an interval of −35.1 to 42.4%, against a limit of +5%. With seven more seeds and three draws of the network waits, warm retries are −1.7%, the overdue share is −0.8% warm and +2.0% cold, and the wait is −11.6%. The interval of the wait, −27.7 to 6.0%, still crosses its limit.
+
+The planned read after each due time sets a minimum. Meeting it still leaves a measurable delay for players. The unresolved measures do not change the verdict.
 
 The candidate stored no wrong price and dropped no message. No cost rose by more than 1.2%, and either version runs on the state the other one leaves.
 
