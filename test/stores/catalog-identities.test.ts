@@ -137,3 +137,160 @@ it("leaves a listing open for review when several games fit, or only one on reti
     "quarry-store": 1,
   });
 });
+
+type Row = Omit<Listing, "kind">;
+const CINDER_VALE = { steamAppId: "500020" };
+const BRIAR_SAGA = { steamAppId: "500036" };
+let lastId = 0;
+
+function gameOf(store: string, productId: string) {
+  return env.DB.prepare(
+    `SELECT games.display_name AS name FROM game_external_ids AS link
+     JOIN games ON games.id = link.game_id WHERE link.provider = ? AND link.external_id = ?`,
+  )
+    .bind(store, productId)
+    .first<string>("name");
+}
+
+/** The game of a product after its rows arrive on these pages, next to rows of other products. */
+async function linkOf(pages: { own: Row[]; before?: Row[]; after?: Row[] }[]) {
+  const store = pages.some((page) => page.own.some((row) => row.parentSlug))
+    ? "fanatical"
+    : "gamesplanet";
+  const newId = () => `${store === "fanatical" ? "pack" : "9"}-${++lastId}`;
+  const productId = newId();
+  const others = (rows: Row[] = []) => rows.map((row) => ({ productId: newId(), ...row }));
+  for (const [at, { own, before, after }] of pages.entries()) {
+    const page = [
+      ...others(before),
+      ...own.map((row) => ({ productId, ...row })),
+      ...others(after),
+    ];
+    if (store === "fanatical") await linkStoreProducts(env.DB, store, page, at + 2);
+    else await linkResellerProducts(env.DB, store, page, at + 2);
+  }
+  return gameOf(store, productId);
+}
+
+/** Every game a product gets, with its rows in both orders and a game of the packs below around it. */
+async function linksOf(...rows: Row[]) {
+  const near = [{ title: "Briar Saga" }];
+  const links = new Set<string | null>();
+  for (const own of [rows, rows.toReversed()])
+    for (const pages of [
+      [{ own }],
+      [{ own, after: near }],
+      [{ own, before: near }],
+      [{ own: [], before: near }, { own }],
+      [{ own }, { own: [], before: near }],
+    ])
+      links.add(await linkOf(pages));
+  return [...links];
+}
+
+it.each([
+  "Cinder Vale + Briar Saga Pack",
+  "Cinder Vale+ Briar Saga Pack",
+  "Cinder Vale +Briar Saga Pack",
+  "Cinder Vale+Briar Saga",
+  "Cinder Vale™ ＋ Briar Saga® Pack (EU)",
+  "Cinder Vale Deluxe Edition + Briar Saga Deluxe Edition",
+  "Briar Saga+ Cinder Vale Bundle",
+])("does not link %s to one of its games", async (title) => {
+  expect(await linksOf({ title, ...CINDER_VALE })).toEqual([null]);
+  expect(await linksOf({ title, ...BRIAR_SAGA })).toEqual([null]);
+  expect(await linksOf({ title, ...CINDER_VALE }, { title, ...BRIAR_SAGA })).toEqual([null]);
+  expect(await linksOf({ title, parentSlug: "cinder-vale" })).toEqual([null]);
+  expect(await linksOf({ title, parentSlug: "briar-saga" })).toEqual([null]);
+  for (const [first, second] of [
+    [CINDER_VALE, BRIAR_SAGA],
+    [BRIAR_SAGA, CINDER_VALE],
+  ])
+    expect(
+      await linkOf([{ own: [{ title, ...first }] }, { own: [{ title, ...second }] }]),
+    ).toBeNull();
+});
+
+it.each<[string, Row]>([
+  ["Briar Saga I+II", BRIAR_SAGA],
+  ["Briar Saga 1 + 2 Pack", { parentSlug: "briar-saga" }],
+  ["Briar Saga 1 + 2 Pack", { steamAppId: "500037" }],
+  ["Briar Saga I + II Remastered", BRIAR_SAGA],
+  ["Briar Saga I + II Deluxe Edition", BRIAR_SAGA],
+  ["Briar Saga II + Briar Saga", BRIAR_SAGA],
+  ["Cinder Vale + Briar Saga + Quillon", BRIAR_SAGA],
+  ["Veilbound + Veilbound: Ultimate Edition", { steamAppId: "500031" }],
+  ["Cinder Vale Remastered + Cinder Vale Pack", CINDER_VALE],
+  ["Cinder Vale+Lumen+", CINDER_VALE],
+  ["Cinder Vale + Otters + Robots", { parentSlug: "cinder-vale" }],
+  ["Cinder Vale + Briar Saga Harvest Edition", { ...CINDER_VALE, edition: "Harvest Edition" }],
+])("does not link %s with %o", async (title, evidence) => {
+  expect(await linksOf({ title, ...evidence })).toEqual([null]);
+});
+
+it("does not choose between ids when the title names only one of their games", async () => {
+  const title = "Cinder Vale + Briar Saga Pack";
+  expect(await linksOf({ title, ...CINDER_VALE }, { title, steamAppId: "500031" })).toEqual([null]);
+});
+
+it("knows a pack by a second game that only IGDB has", async () => {
+  const title = "Cinder Vale+ Quillon";
+  expect(await linksOf({ title, ...CINDER_VALE })).toEqual([null]);
+  expect(await linksOf({ title, parentSlug: "cinder-vale" })).toEqual([null]);
+});
+
+it("knows a pack when another row has the name of one game", async () => {
+  const pack = { title: "Cinder Vale + Briar Saga Pack" };
+  const game = { title: "Cinder Vale" };
+  expect(await linksOf(pack, { ...game, ...CINDER_VALE })).toEqual([null]);
+  expect(await linksOf(pack, game)).toEqual([null]);
+  expect(await linksOf(pack, { ...game, parentSlug: "cinder-vale" })).toEqual([null]);
+});
+
+it("judges the rows of a product together however long the page is", async () => {
+  const others = Array.from({ length: 400 }, (_, n) => ({ productId: `other-${n}` }));
+  const pack = { productId: "long-page", title: "Cinder Vale + Briar Saga Pack" };
+  const game = { productId: "long-page", title: "Cinder Vale", parentSlug: "cinder-vale" };
+  await linkStoreProducts(env.DB, "fanatical", [pack, ...others, game], 2);
+  expect(await gameOf("fanatical", "long-page")).toBeNull();
+});
+
+it.each<[string, Row, string]>([
+  ["Otters + Robots", { steamAppId: "510018" }, "Otters + Robots"],
+  ["Otters+Robots Gold Edition", { steamAppId: "510018" }, "Otters + Robots"],
+  ["Otters +Robots", { parentSlug: "otters-robots" }, "Otters + Robots"],
+  ["Moss+ Deluxe Edition", { steamAppId: "510016" }, "Moss+"],
+  ["Cinder Vale+ Ashen Shore", CINDER_VALE, "Cinder Vale"],
+  ["Cinder Vale +Ashen Shore", { parentSlug: "cinder-vale" }, "Cinder Vale"],
+  ["Cinder Vale + Cinder Vale Deluxe Edition", CINDER_VALE, "Cinder Vale"],
+  ["Far Meadow 6+Season Pass", { steamAppId: "500030" }, "Far Meadow 6"],
+  ["Briar Saga: Complete Edition", BRIAR_SAGA, "Briar Saga"],
+  ["Briar Saga: Both Games Bundle", { igdbId: "1035" }, "Briar Saga Collection"],
+  ["Dunes I + II", { steamAppId: "510019" }, "Dunes I + II"],
+  ["Cinder Vale", { ...CINDER_VALE, igdbId: "1020" }, "Cinder Vale"],
+])("links %s with %o to %s", async (title, evidence, name) => {
+  expect(await linksOf({ title, ...evidence })).toEqual([name]);
+  expect(await linksOf({ title, ...evidence }, { title })).toEqual([name]);
+});
+
+const addGame = (id: string, name: string, platforms: string[]) =>
+  importIgdbGames(env.DB, [
+    {
+      external_id: id,
+      name,
+      metadata: { first_release_date: null, genres: [], platforms },
+      external_ids: [],
+    },
+  ]);
+
+it("does not take the only game of a pack that is on the platform of the store", async () => {
+  await addGame("9001", "Cinder Vale + Briar Saga", ["PlayStation 4"]);
+  expect(await linksOf({ title: "Cinder Vale + Briar Saga" }, { title: "Cinder Vale" })).toEqual([
+    null,
+  ]);
+});
+
+it("knows the first game of a pack by a number in another style", async () => {
+  await addGame("9002", "Tarn I", []);
+  expect(await linksOf({ title: "Tarn 1+2", igdbId: "9002" })).toEqual([null]);
+});
