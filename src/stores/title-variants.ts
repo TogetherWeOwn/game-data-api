@@ -47,6 +47,11 @@ const REMASTER_SUFFIX = new RegExp(
   String.raw`(?:\s*[-–—:|,]\s*|\s+)(?:(?:definitive|special|anniversary|legendary|enhanced|hd|director['’]?s|\d{1,2}(?:th|st|nd|rd))\s+){0,3}${RELEASE_END}$`,
   "i",
 );
+// With an edition of any name, such as "Veilbound: Warden Edition".
+const RELEASE_SUFFIX = new RegExp(
+  String.raw`${REMASTER_SUFFIX.source}|(?:\s*[-–—:|,]\s*|\s+)\S+\s+edition$`,
+  "i",
+);
 const SEPARATOR = /\s*[:|]\s+|\s+[-–—]\s+/g;
 // "I" and "X" are words too: Mega Man X is not Mega Man 10.
 const ROMAN = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
@@ -95,6 +100,11 @@ function withoutEdition(title: string, edition: string | undefined): string {
     .replace(JAPANESE_EDITION, "")
     .replace(TRAILING_SEPARATOR, "")
     .trim();
+}
+
+/** The name of the game that a remaster or edition is a release of. Other names stay the same. */
+function withoutRelease(name: string): string {
+  return withoutEdition(name, undefined).replace(RELEASE_SUFFIX, "");
 }
 
 function spellings(name: string): string[] {
@@ -186,17 +196,25 @@ export function partNames({ parts, edition }: Contents): string[] {
   return parts.length > 1 ? namesOf(parts, edition) : [];
 }
 
-/** How much of a listing this game is: one part of a pack, or the whole with any add-ons. Undefined when the title does not name it. */
+/** How much of a listing this game is: one part of a pack, or the whole with any add-ons. Undefined when the title does not name it. A pack that names one release of a game has every release of it as a part. */
 export function shareOf(
-  { parts, several, edition }: Contents,
+  listing: Contents,
   game: { id: string; name: string },
   named: ReadonlyMap<string, ReadonlySet<string>>,
 ): "part" | "whole" | undefined {
+  const { parts, several, edition } = listing;
   const own = contents(game.name);
   const [sold, wanted] = [parts.map(words), own.parts.map(words)];
   const starts = [...parts.keys()].filter((start) =>
     wanted.every((name, n) => `${sold[start + n] ?? ""} `.startsWith(`${name} `)),
   );
+  const original = withoutRelease(game.name);
+  if (starts.length === 0 && original !== game.name) {
+    const id = [...(named.get(searchName(original)) ?? [])][0] ?? game.id;
+    // Without a plus, "bundle" can be the store's word for an edition.
+    const joined = { ...listing, several: several && parts.length > 1 };
+    return shareOf(joined, { id, name: original }, named) === "part" ? "part" : undefined;
+  }
   if (starts.length === 0) return undefined;
   if (several && !own.several) return "part";
   const others = starts.flatMap((start) => [
