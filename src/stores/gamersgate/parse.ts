@@ -6,7 +6,14 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  isRecord,
+  parseJson,
+  pricedOffer,
+} from "../shared";
 import {
   GAMERSGATE_MAX_PAGES,
   GAMERSGATE_PAGE_SIZE,
@@ -34,7 +41,7 @@ export function displayAmount(text: string, symbol: string): number | null {
   const decoded = decodeXmlText(text).replace(/\s+/g, " ").trim();
   if (!decoded.startsWith(symbol)) return null;
   const amount = decoded.slice(symbol.length).trim();
-  return DISPLAY_DECIMAL.test(amount) ? Number(amount.replace(",", "")) : null;
+  return DISPLAY_DECIMAL.test(amount) ? groupedNumber(amount) : null;
 }
 
 const SYMBOLS: Readonly<Record<string, string>> = { USD: "$" };
