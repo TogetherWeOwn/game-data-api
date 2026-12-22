@@ -139,10 +139,10 @@ export function majorToMinor(amount: number, currency: string): number | null {
 }
 
 /**
- * Text that may hold a number JSON.parse rounds to a whole number up to MAX_MINOR. Such a number is
- * within 1e-6 of it, so six zeros or nines follow the point. A reviver is slow, so other text skips it.
+ * Text that may hold a fraction JSON.parse rounds to a whole number. A double keeps 15 digits, so
+ * that takes at least 16 digits or a negative exponent. A reviver is slow, so other text skips it.
  */
-const MAY_ROUND_TO_WHOLE = /\d[eE]-\d|\.\d*(?:0{6}|9{6})/;
+const MAY_ROUND_TO_WHOLE = /\d[eE]-\d|(?<!\d)(?=[\d.]{17})\d+\.\d/;
 
 /**
  * JSON.parse reads 1e-400 as 0 and 99.99999999999999999 as 100, and a sale price of 0 with a
@@ -154,15 +154,16 @@ export function parsePriceJson(text: string): unknown {
   return MAY_ROUND_TO_WHOLE.test(text) ? JSON.parse(text, keepFraction) : JSON.parse(text);
 }
 
+/** Stores scale raw amounts down before MAX_MINOR applies, so MAX_MINOR is no limit here. */
 function keepFraction(_key: string, value: unknown, context?: { source?: string }): unknown {
-  if (typeof value !== "number" || !Number.isInteger(value) || Math.abs(value) > MAX_MINOR) {
-    return value;
-  }
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) return value;
   const source = context?.source;
   if (source === undefined) throw new SyntaxError("JSON number has no source text");
   if (isWholeLiteral(source)) return value;
   if (value === 0) return source.startsWith("-") ? -Number.MIN_VALUE : Number.MIN_VALUE;
-  return value * (1 - Number.EPSILON);
+  const fraction = value * (1 - Number.EPSILON);
+  // From 2^51 the double next to a whole number can be whole too.
+  return Number.isInteger(fraction) ? Number.NaN : fraction;
 }
 
 function isWholeLiteral(source: string): boolean {
