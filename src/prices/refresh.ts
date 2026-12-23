@@ -6,6 +6,7 @@ import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
+import { countRejections } from "./log-reasons";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -842,7 +843,11 @@ export async function refreshBucket(
     return { ...outcome, result: "blocked" };
   }
   if (validOpeningPrice && rejected.length > 0) {
-    console.warn({ event: "steam_sale_opening_partial", region: region.code, rejected });
+    console.warn({
+      event: "steam_sale_opening_partial",
+      region: region.code,
+      rejected: countRejections(rejected),
+    });
   }
   if (rejected.length > 0) {
     console.warn({
@@ -850,7 +855,7 @@ export async function refreshBucket(
       store: adapter.store,
       region: region.code,
       checkKey,
-      rejected: rejected.slice(0, 20),
+      rejected: countRejections(rejected),
       count: rejected.length,
     });
   }

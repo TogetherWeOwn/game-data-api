@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
@@ -19,11 +19,12 @@ import {
   LISTING_DISPATCH,
   wakeListingDispatch,
 } from "../src/prices/listing-dispatch";
-import type {
-  BatchAdapter,
-  ListingAdapter,
-  PriceDetailMessage,
-  PriceListingMessage,
+import {
+  FetchFailure,
+  type BatchAdapter,
+  type ListingAdapter,
+  type PriceDetailMessage,
+  type PriceListingMessage,
 } from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
@@ -38,6 +39,7 @@ import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { twoGameShardEntry } from "../src/stores/twogame/plan";
+import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
 import gamersgateGames from "./fixtures/gamersgate/games_p1.json";
@@ -1184,6 +1186,147 @@ describe("refreshListingEntry with classify and detail reads", () => {
       first: false,
     });
   });
+});
+
+describe("diagnostic logs", () => {
+  function logged(level: "warn" | "error") {
+    const log = vi.spyOn(console, level).mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    return log.mock.calls;
+  }
+
+  it("counts every rejected row by fixed code and still writes the page's prices", async () => {
+    const calls = logged("warn");
+    const letters = [..."abcdefghijklmnopqrstuvwxyz"];
+    const offers = letters.flatMap((a) => letters.slice(0, 4).map((b) => priced(a + b, 999)));
+    const reasons = [
+      ...new Array<string>(21).fill("bad_id"),
+      "FAKE_UNKNOWN",
+      "FAKE text on a region, a price and a duplicate",
+    ];
+    const rejected = reasons.map((reason) => ({ productId: "FAKE-ID", reason }));
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, JSON.stringify({ offers, rejected })),
+      () => t0,
+    );
+    expect(outcome).toMatchObject({ result: "written", changes: 104, rejected: 23 });
+    expect(calls).toEqual([
+      [
+        {
+          event: "price_rejected",
+          store: "fake",
+          region: "us",
+          checkKey: "fake:us:1",
+          rejected: { identity: 21, other: 2 },
+          count: 23,
+        },
+      ],
+    ]);
+  });
+
+  const failures = [
+    '2 rejected: unusable url "/games/fake-game/?session=FAKE"',
+    'us: 1 rejected (currency "FAKE only 3 prices")',
+    "only 3 priced products on page 1",
+    ...new Array<string>(20).fill("fake-game: listing 1999/999, product 1999/1499"),
+    "fake-game product page: FAKE only 3 prices disagree",
+    "FAKE_UNKNOWN",
+    "FAKE text with 3 rejected prices that disagree",
+  ];
+  const thrown = (signal: string) => async () => {
+    throw new FetchFailure(signal, false);
+  };
+  it.each([
+    [
+      "reported",
+      async () => ({ failures, storeCalls: 1, productsChecked: 1 }),
+      failures,
+      { rejected_offers: 2, too_few_products: 1, price_mismatch: 20, product_page: 1, other: 2 },
+    ],
+    [
+      "thrown Ubisoft",
+      thrown("broken_ubisoft:FAKE: only 3 rejected"),
+      ["broken_ubisoft:FAKE: only 3 rejected"],
+      { read_failed: 1 },
+    ],
+    [
+      "thrown EA",
+      thrown("ea:detail_mismatch:ea:us:fake-game/FAKE: 7 rejected"),
+      ["ea:detail_mismatch:ea:us:fake-game/FAKE: 7 rejected"],
+      { read_failed: 1 },
+    ],
+  ])(
+    "counts %s canary failures by fixed code and keeps their text in the outcome and D1",
+    async (_, canary, texts, counts) => {
+      const calls = logged("error");
+      const outcome = await runCanary(
+        env,
+        { ...fakeAdapter, canary },
+        { kind: "price.canary", store: "fake", scheduledAt: t0 },
+        status(200),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ passed: false, failures: texts });
+      expect(
+        await env.DB.prepare("SELECT last_failure FROM store_canary WHERE store = 'fake'").first(
+          "last_failure",
+        ),
+      ).toBe(texts.slice(0, 5).join("; "));
+      expect(calls).toEqual([
+        [{ event: "price_canary_failed", store: "fake", failures: counts, scheduledAt: t0 }],
+      ]);
+    },
+  );
+
+  it.each([
+    [{ message: "FAKE ?region=FAKE" }, "broken_ubisoft:FAKE ?region=FAKE", "broken_other"],
+    [{ message: "FAKE_UNKNOWN" }, "broken_ubisoft:FAKE_UNKNOWN", "broken_other"],
+    [{ message: "currency_mismatch" }, "broken_ubisoft:currency_mismatch", "broken_other"],
+    [{ results: [] }, "broken_ubisoft:index_shape", "broken_ubisoft:index_shape"],
+    [
+      { hits: [{ price: { FAKE: 9.99 } }], nbHits: 1 },
+      "broken_ubisoft:currency_mismatch:us/USD",
+      "broken_ubisoft:currency_mismatch",
+    ],
+    [
+      { hits: [], nbHits: 1999 },
+      "broken_ubisoft:slice_over_cap:0/1999",
+      "broken_ubisoft:slice_over_cap",
+    ],
+  ])(
+    "logs a fixed signal for the broken page %j and keeps %s in D1",
+    async (body, stored, safe) => {
+      const calls = logged("error");
+      const [entry] = ubisoftIndexEntries(us, "0".repeat(32));
+      const outcome = await refreshListingEntry(
+        env,
+        ubisoftAdapter,
+        { ...fakeMessage(), store: "ubisoft", entry },
+        status(200, JSON.stringify(body)),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ result: "broken", changes: 0 });
+      expect(
+        await env.DB.prepare("SELECT last_error FROM price_check WHERE check_key = ?")
+          .bind(entry.key)
+          .first("last_error"),
+      ).toBe(stored);
+      expect(calls).toEqual([
+        [
+          {
+            event: "price_listing_broken",
+            store: "ubisoft",
+            region: "us",
+            key: entry.key,
+            signal: safe,
+          },
+        ],
+      ]);
+    },
+  );
 });
 
 describe("follow-up dispatch", () => {
