@@ -276,6 +276,17 @@ it.each(["Double Pack", "Twin Pack", "(Double Pack)", "Mega Pack", "Value Bundle
   },
 );
 
+it.each(["Cinder Vale + Moss Grove Bundle", "Cinder Vale & Briar Saga Double Pack"])(
+  "keeps the remaster that an id or a parent gives next to a row for %s",
+  async (title) => {
+    const remaster = { title: "Cinder Vale (Remastered)" };
+    for (const evidence of [{ steamAppId: "500021" }, { parentSlug: "cinder-vale-remastered" }])
+      expect(await linksOf({ ...remaster, ...evidence }, { title })).toEqual([
+        "Cinder Vale Remastered",
+      ]);
+  },
+);
+
 it("judges the rows of a product together however long the page is", async () => {
   const others = Array.from({ length: 400 }, (_, n) => ({ productId: `other-${n}` }));
   const pack = { productId: "long-page", title: "Cinder Vale + Briar Saga Pack" };
@@ -345,4 +356,15 @@ it.each([
 ])("knows the second game of a pack by its release %s, %s", async (igdbId, name) => {
   await addGame(igdbId, name, []);
   expect(await linksOf({ title: "Briar Saga I + II", igdbId })).toEqual([null]);
+});
+
+it("keeps a Japanese edition whose slug is that of the game next to an add-on row", async () => {
+  const edition = { title: "Cinder Vale Remastered 豪華版" };
+  for (const title of ["Cinder Vale + Season Pass", "Cinder Vale Remastered + Soundtrack Bundle"])
+    expect(await linksOf(edition, { title })).toEqual(["Cinder Vale Remastered"]);
+});
+
+it("keeps the store's own edition name next to an add-on row", async () => {
+  const edition = { title: "Cinder Vale Harvest Edition", edition: "Harvest Edition" };
+  expect(await linksOf(edition, { title: "Cinder Vale + Season Pass" })).toEqual(["Cinder Vale"]);
 });

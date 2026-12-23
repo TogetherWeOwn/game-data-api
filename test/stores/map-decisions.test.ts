@@ -560,6 +560,8 @@ describe.each(["fortuna", "fanatical"] as const)(
         igdb("3003", "Quillon", [PC]),
         igdb("3004", "Cinder Vale Remastered", [PC]),
         igdb("3005", "Tern", ["Mac"]),
+        igdb("3006", "Far Meadow: Lost Coast", [PC]),
+        igdb("3007", "Far Meadow Gold Edition", [PC]),
         igdb("9001", PACK, ["PlayStation 4"]),
         igdb("9002", PC_PACK, [PC]),
         igdb("9003", "Quillon + Cinder Vale", [PC]),
@@ -592,6 +594,57 @@ describe.each(["fortuna", "fanatical"] as const)(
           expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
         });
 
+        it.each([
+          "Cinder Vale + Quillon Value Bundle",
+          "Cinder Vale & Briar Saga Double Pack",
+          "Cinder Vale and Briar Saga",
+          "Cinder Vale, Tern",
+          "Cinder Vale / Briar Saga",
+          "Cinder Vale - Briar Saga",
+          "Cinder Vale + Moss Grove Bundle",
+          "Cinder Vale + Moss Grove",
+          "Cinder Vale (Remastered) + Moss Grove Bundle",
+          "Cinder Vale + Soundtrack Bundle",
+          "Cinder Vale Bundle",
+          "Moss Grove",
+        ])("does not take %s for the remaster that another title only resembles", async (other) => {
+          for (const like of [REMASTER, "Cinder Vale - Remastered", "Cinder Vale Remastered (EU)"])
+            for (const titles of [
+              [like, other],
+              [other, like],
+            ])
+              expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
+        });
+
+        it.each([
+          [["Cinder Vale (2009)", "Cinder Vale + Moss Grove Bundle"]],
+          [["Cinder Vale 豪華版", "Cinder Vale + Moss Grove Bundle"]],
+          [["Cinder Vale (EU) Deluxe Edition", "Cinder Vale + Moss Grove Bundle"]],
+          [["Kao (EU)", "Kao + Moss Grove Bundle"]],
+        ])("does not link %j", async (titles) => {
+          for (const rows of [titles, titles.toReversed()])
+            expect(await rounds(rows, sure(otherwise))).toEqual([null, null, null, null]);
+        });
+
+        it.each([
+          [["Cinder Vale Deluxe Edition", "Cinder Vale + Season Pass"]],
+          [["Cinder Vale (Steam) Deluxe Edition", "Cinder Vale + Season Pass"]],
+          [["Cinder Vale Deluxe Edition", REMASTER]],
+          [[REMASTER, "Cinder Vale Deluxe Edition"]],
+        ])("links %j to the game of the edition", async (titles) => {
+          const original = await game("3001");
+          expect(await rounds(titles, sure(otherwise))).toEqual(Array(4).fill(original));
+        });
+
+        it.each([
+          ["Far Meadow - Lost Coast", "3006"],
+          ["Far Meadow Gold Edition", "3007"],
+        ])("links %s next to the same title with an add-on to %s", async (title, id) => {
+          const own = await game(id);
+          const titles = [`${title} Steam Key`, `${title} + Soundtrack`];
+          expect(await rounds(titles, sure(otherwise))).toEqual(Array(4).fill(own));
+        });
+
         it.each<[string[], string]>([
           [[PC_PACK, "Briar Saga"], "9002"],
           [["Briar Saga", PC_PACK], "9002"],
@@ -608,7 +661,10 @@ describe.each(["fortuna", "fanatical"] as const)(
           [["Cinder Vale Remastered", "Cinder Vale Remastered + Season Pass"]],
           [["Cinder Vale Remastered + Season Pass", "Cinder Vale Remastered"]],
           [["Cinder Vale Remastered", "Cinder Vale Remastered + Season Pass Bundle"]],
-          [["Cinder Vale + Soundtrack Bundle", REMASTER]],
+          [["Cinder Vale Remastered Steam Key", "Cinder Vale + Season Pass Bundle"]],
+          [["Cinder Vale + Ashen Shore", "Cinder Vale Remastered"]],
+          [[REMASTER, "Cinder Vale - Remastered", "Cinder Vale Remastered (EU)"]],
+          [["Cinder Vale Remastered Deluxe Edition (EU)", REMASTER]],
         ])("links %j to the remaster before any review", async (titles) => {
           const remaster = await game("3004");
           expect(await rounds(titles, sure(otherwise))).toEqual([
@@ -641,6 +697,12 @@ describe.each(["fortuna", "fanatical"] as const)(
     it.each([
       [["Cinder Vale", PACK], ["9001"]],
       [["Cinder Vale", "Cinder Vale + Quillon"], []],
+      [[REMASTER, "Cinder Vale + Moss Grove Bundle"], []],
+      [["Kao + Moss Grove Bundle", "Kao (EU)"], []],
+      [
+        ["Kao (EU)", "Kao EU"],
+        ["2003", "2004"],
+      ],
       [
         ["Cinder Vale", "Cinder Vale Remastered", "Cinder Vale + Season Pass"],
         ["3001", "3004"],
@@ -687,6 +749,7 @@ describe.each(["fortuna", "fanatical"] as const)(
     it.each([
       [["Cinder Vale", PACK], "3001"],
       [[REMASTER, DOUBLE_PACK], "3004"],
+      [[REMASTER, "Cinder Vale + Moss Grove Bundle"], "3004"],
     ])(
       "drops an answer about the older row of %j that comes after a new sweep",
       async (titles, id) => {
@@ -705,6 +768,8 @@ describe.each(["fortuna", "fanatical"] as const)(
       [["Cinder Vale Remastered", PACK]],
       [[DOUBLE_PACK, REMASTER]],
       [[REMASTER, DOUBLE_PACK]],
+      [["Cinder Vale + Moss Grove Bundle", REMASTER]],
+      [[REMASTER, "Cinder Vale & Briar Saga Double Pack"]],
     ])("takes back the remaster that the matcher linked to %j", async (titles) => {
       const gameId = await game("3004");
       await publishCatalogLinks(
