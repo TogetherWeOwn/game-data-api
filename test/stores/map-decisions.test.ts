@@ -587,6 +587,7 @@ describe.each(["fortuna", "fanatical"] as const)(
           [[DOUBLE_PACK, REMASTER]],
           [[REMASTER, DOUBLE_PACK]],
           [[REMASTER, `${PACK} (Twin Pack)`]],
+          [[REMASTER, `${PACK} Value Bundle`]],
         ])("never links %j to a game", async (titles) => {
           expect(await rounds(titles, sure(otherwise))).toEqual([null, null, null, null]);
         });

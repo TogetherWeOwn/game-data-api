@@ -197,6 +197,7 @@ it.each([
   "Cinder Vale Deluxe Edition + Briar Saga Deluxe Edition",
   "Briar Saga+ Cinder Vale Bundle",
   "Cinder Vale + Briar Saga (Double Pack)",
+  "Cinder Vale + Briar Saga Value Bundle",
 ])("does not link %s to one of its games", async (title) => {
   expect(await linksOf({ title, ...CINDER_VALE })).toEqual([null]);
   expect(await linksOf({ title, ...BRIAR_SAGA })).toEqual([null]);
@@ -262,7 +263,7 @@ it.each([
   expect(await linksOf(pack, { title, parentSlug })).toEqual([null]);
 });
 
-it.each(["Double Pack", "Twin Pack", "(Double Pack)"])(
+it.each(["Double Pack", "Twin Pack", "(Double Pack)", "Mega Pack", "Value Bundle"])(
   "knows a pack with the label %s next to a row for the remaster",
   async (label) => {
     const pack = { title: `Cinder Vale + Briar Saga ${label}` };
@@ -308,6 +309,7 @@ it.each<[string, Row, string]>([
     "Cinder Vale Remastered",
   ],
   ["Cinder Vale + DLC Bundle", CINDER_VALE, "Cinder Vale"],
+  ["Cinder Vale + Cinder Vale Weapon Skin Pack", CINDER_VALE, "Cinder Vale"],
   ["Cinder Vale + DLC Bundle", { parentSlug: "cinder-vale" }, "Cinder Vale"],
   ["Veilbound + Soundtrack Bundle", { steamAppId: "500032" }, "Veilbound: Ultimate Edition"],
 ])("links %s with %o to %s", async (title, evidence, name) => {
