@@ -118,15 +118,10 @@ export function blend(steam: SteamInput[], igdb: IgdbInput[]): BlendEntry[] {
 
 export const hourOf = (now: number) => Math.floor(now / HOUR_MS) * HOUR_MS;
 
-/** D1 and the Worker spend far less on one JSON value than on a result row for each entry. */
-const packed = (columns: string) => `json_group_array(json_array(${columns})) AS entries`;
-const unpack = <T extends unknown[]>(result: D1Result): T[] =>
-  JSON.parse((result.results as { entries: string }[])[0].entries);
-
 export function igdbBlendInputsStatement(db: D1Database, now: number): D1PreparedStatement {
   return db
     .prepare(`
-    SELECT ${packed("p.popularity_type, p.rank, ids.game_id")} FROM global_igdb_popularity AS p
+    SELECT p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p
     CROSS JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
     -- The uncorrelated freshness lookup runs once. Keep legacy row timestamps during cutover.
     WHERE (p.updated_at >= ?1 OR p.popularity_type IN (
@@ -135,13 +130,6 @@ export function igdbBlendInputsStatement(db: D1Database, now: number): D1Prepare
   `)
     .bind(now - IGDB_FRESH_MS, IGDB_POOL);
 }
-
-export const igdbInputs = (result: D1Result): IgdbInput[] =>
-  unpack<[number, number, string]>(result).map(([popularity_type, rank, game_id]) => ({
-    popularity_type,
-    rank,
-    game_id,
-  }));
 
 export async function snapshotBlend(
   db: D1Database,
@@ -160,11 +148,9 @@ export async function snapshotBlend(
     const [steam, igdb] = await db.batch([
       db
         .prepare(`
-        SELECT ${packed("appid, game_id, peak_24h")} FROM (
-          SELECT a.appid, ids.game_id, a.peak_24h FROM global_app AS a
-          LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(a.appid AS TEXT)
-          WHERE a.peak_24h > 0 AND a.sampled_at >= ?1 ORDER BY a.peak_24h DESC, a.appid LIMIT ?2
-        )
+        SELECT a.appid, ids.game_id FROM global_app AS a
+        LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(a.appid AS TEXT)
+        WHERE a.peak_24h > 0 AND a.sampled_at >= ?1 ORDER BY a.peak_24h DESC, a.appid LIMIT ?2
       `)
         .bind(now - RANK_FRESH_MS, STEAM_POOL),
       igdbBlendInputsStatement(db, now),
@@ -174,11 +160,11 @@ export async function snapshotBlend(
       return;
     }
     const entries = blend(
-      // SQLite does not promise the order of a packed list. Sorting it there reads 2,000 more rows.
-      unpack<[number, string | null, number]>(steam)
-        .sort((a, b) => b[2] - a[2] || a[0] - b[0])
-        .map(([appid, game_id], index) => ({ appid, game_id, rank: index + 1 })),
-      igdbInputs(igdb),
+      (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({
+        ...row,
+        rank: index + 1,
+      })),
+      igdb.results as IgdbInput[],
     );
     const statements = await snapshotWrites(db, at, entries, done);
     statements.push(
@@ -217,13 +203,12 @@ export async function snapshotWrites(
         change.score_7d,
       ];
     });
-    // LIMIT keeps SQLite from building each row's text again for every column.
     statements.push(
       db
         .prepare(`
       INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
       SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8
-      FROM (SELECT value FROM json_each(?2) LIMIT ${INSERT_CHUNK}) WHERE ${notDone}
+      FROM json_each(?2) WHERE ${notDone}
     `)
         .bind(at, JSON.stringify(rows), done),
     );
@@ -255,6 +240,21 @@ export interface Snapshots {
   at_7d: number | null;
 }
 
+async function comparisonAts(
+  db: D1Reader,
+  at: number,
+): Promise<{ at_24h: number | null; at_7d: number | null }> {
+  const before = (target: number) =>
+    db
+      .prepare("SELECT max(at) AS at FROM global_blend WHERE at <= ?1 AND at >= ?2")
+      .bind(target, target - PRIOR_SLACK_MS);
+  const [day, week] = await db.batch<{ at: number | null }>([
+    before(at - 24 * HOUR_MS),
+    before(at - 7 * 24 * HOUR_MS),
+  ]);
+  return { at_24h: day.results[0]?.at ?? null, at_7d: week.results[0]?.at ?? null };
+}
+
 export async function snapshots(db: D1Reader, now: number): Promise<Snapshots | null> {
   const latest = await db
     .prepare(`
@@ -283,50 +283,50 @@ export async function priorChanges(
   at: number,
   entries: BlendEntry[],
 ): Promise<PriorChanges> {
+  const { at_24h, at_7d } = await comparisonAts(db, at);
+  if (entries.length === 0) return { at_24h, at_7d, changes: [] };
   const gameIds = [...new Set(entries.flatMap((entry) => entry.game_id ?? []))];
-  const before = (target: number) =>
+  const snapshotRows = (prior: number | null) =>
+    db.prepare("SELECT rank, subject, score FROM global_blend WHERE at = ?").bind(prior ?? -1);
+  const [day, week, mappings] = await db.batch<Record<string, unknown>>([
+    snapshotRows(at_24h),
+    snapshotRows(at_7d),
     db
       .prepare(`
-      SELECT max(at) AS at, ${packed("rank, subject, score")} FROM global_blend
-      WHERE at = (SELECT max(at) FROM global_blend WHERE at <= ?1 AND at >= ?2)
-    `)
-      .bind(target, target - PRIOR_SLACK_MS);
-  const [day, week, mappings] = await db.batch([
-    before(at - 24 * HOUR_MS),
-    before(at - 7 * 24 * HOUR_MS),
-    db
-      .prepare(`
-      SELECT ${packed("game_id, external_id, store_game_id")} FROM game_external_ids INDEXED BY game_external_ids_game
+      SELECT game_id, external_id, store_game_id FROM game_external_ids INDEXED BY game_external_ids_game
       WHERE game_id IN (SELECT value FROM json_each(?1)) AND provider = 'steam'
     `)
       .bind(JSON.stringify(gameIds)),
   ]);
   const aliases = new Map<string, string[]>();
-  for (const [game_id, external_id, store_game_id] of unpack<[string, string, string | null]>(
-    mappings,
-  )) {
-    const list = aliases.get(game_id) ?? [];
-    list.push(`steam:${external_id}`);
-    if (store_game_id && store_game_id !== game_id) list.push(`game:${store_game_id}`);
-    aliases.set(game_id, list);
+  for (const row of mappings.results as {
+    game_id: string;
+    external_id: string;
+    store_game_id: string | null;
+  }[]) {
+    const list = aliases.get(row.game_id) ?? [];
+    list.push(`steam:${row.external_id}`);
+    if (row.store_game_id && row.store_game_id !== row.game_id)
+      list.push(`game:${row.store_game_id}`);
+    aliases.set(row.game_id, list);
   }
-  const index = (result: D1Result) => {
+  const index = (rows: unknown[]) => {
     const bySubject = new Map<string, { rank: number; score: number }>();
     let floor: number | null = null;
-    for (const [rank, subject, score] of unpack<[number, string, number]>(result)) {
-      bySubject.set(subject, { rank, score });
-      if (floor === null || score < floor) floor = score;
+    for (const row of rows as { rank: number; subject: string; score: number }[]) {
+      bySubject.set(row.subject, row);
+      if (floor === null || row.score < floor) floor = row.score;
     }
-    const [{ at }] = result.results as { at: number | null }[];
-    return { at, bySubject, floor };
+    return { bySubject, floor };
   };
-  const windows = [index(day), index(week)];
+  const windows = [index(day.results), index(week.results)];
   const changes = entries.map((entry) => {
     const identities = [
       entry.subject,
       ...(entry.game_id ? (aliases.get(entry.game_id) ?? []) : []),
     ];
-    const [d, w] = windows.map(({ bySubject, floor }) => {
+    const [d, w] = windows.map(({ bySubject, floor }, i) => {
+      if ((i === 0 ? at_24h : at_7d) === null) return { rank: null, score: null };
       let best: { rank: number; score: number } | undefined;
       for (const identity of identities) {
         const row = bySubject.get(identity);
@@ -336,7 +336,7 @@ export async function priorChanges(
     });
     return { rank_24h: d.rank, score_24h: d.score, rank_7d: w.rank, score_7d: w.score };
   });
-  return { at_24h: windows[0].at, at_7d: windows[1].at, changes };
+  return { at_24h, at_7d, changes };
 }
 
 type Window = "24h" | "7d";
