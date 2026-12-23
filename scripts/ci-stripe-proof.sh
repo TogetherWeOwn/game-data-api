@@ -127,12 +127,16 @@ open_proof() {
 # event, so while health still reports this deploy unverified a fresh session opens after 30, 60
 # and 120 more seconds, none in the last minute: at most four. Sleeps and health requests end by
 # the deadline, and only a health answer received before it counts.
+# During a rollout the previous version can still answer health, so a stale answer is rechecked.
+# The proof stops at a stale answer 30 seconds or more after the first one. Only a matching answer
+# clears that time: an error or no answer does not.
 deadline=$(($(now) + 300))
 attempt=1
 wait=30
 open_proof "$attempt"
 next=$(($(now) + wait))
 last="$state"
+stale_since=''
 echo "Waiting for Stripe's webhook."
 while :; do
   left=$((deadline - $(now)))
@@ -149,10 +153,16 @@ while :; do
       exit 0
       ;;
     stale)
-      echo "::error::$base no longer serves commit ${GITHUB_SHA:-?} with deploy $deploy_id, so this proof stopped."
-      exit 1
+      if [[ -z "$stale_since" ]]; then
+        stale_since="$(now)"
+        echo "/v1/health answered for another commit or deploy; rechecking for 30 seconds."
+      elif (($(now) - stale_since >= 30)); then
+        echo "::error::$base no longer serves commit ${GITHUB_SHA:-?} with deploy $deploy_id: health still answered for another one $(($(now) - stale_since)) seconds after it first did, so this proof stopped."
+        exit 1
+      fi
       ;;
     unverified)
+      stale_since=''
       if (($(now) >= next && $(now) + 60 <= deadline)); then
         attempt=$((attempt + 1))
         wait=$((wait * 2))
