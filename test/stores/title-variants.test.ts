@@ -188,9 +188,19 @@ describe("the games that a title sells", () => {
     ["Cinder Vale Bundle", "Cinder Vale"],
     ["Cinder Vale Bundle + Soundtrack", "Cinder Vale"],
     ["Otters + Robots Bundle", "Otters + Robots"],
+    ["Quillon + Robots Bundle", "Quillon + Robots"],
   ])("%s does not say what else it holds", (title, name) => {
     expect(share(title, name)).toBe("part");
   });
+
+  it.each(["Briar Saga + Quillon Bundle", "Briar Saga + Quillon (Bundle)"])(
+    "%s is the pack with that name",
+    (title) => {
+      expect(share(title, "Briar Saga + Quillon")).toBe("whole");
+      expect(share(title, "Briar Saga")).toBe("part");
+      expect(share(title, "Quillon")).toBe("part");
+    },
+  );
 
   it.each([
     ["Tarn + Tarn Season Pass", "whole"],

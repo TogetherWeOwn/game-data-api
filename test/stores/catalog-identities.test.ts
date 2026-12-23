@@ -358,6 +358,9 @@ it.each([
   expect(await linksOf({ title: "Briar Saga I + II", igdbId })).toEqual([null]);
 });
 
+const PACK = "Quillon + Cinder Vale";
+const addPack = () => importStoreGames(env.DB, "steam", [{ external_id: "510099", name: PACK }]);
+
 it.each([
   "Quillon & Cinder Vale",
   "Quillon | Cinder Vale",
@@ -365,13 +368,21 @@ it.each([
   "Quillon Cinder Vale",
   "Quillon+Cinder Vale",
 ])("knows the entry of a pack that a store writes as %s", async (title) => {
-  await importStoreGames(env.DB, "steam", [
-    { external_id: "510099", name: "Quillon + Cinder Vale" },
-  ]);
-  const entry = ["Quillon + Cinder Vale"];
-  expect(await linksOf({ title })).toEqual(entry);
+  await addPack();
+  expect(await linksOf({ title })).toEqual([PACK]);
   for (const plain of ["Cinder Vale Remastered Steam Key", "Cinder Vale Deluxe Edition"])
-    expect(await linksOf({ title }, { title: plain })).toEqual(entry);
+    expect(await linksOf({ title }, { title: plain })).toEqual([PACK]);
+});
+
+it.each([
+  "Quillon + Cinder Vale Bundle",
+  "Quillon + Cinder Vale (Bundle)",
+  "Quillon+Cinder Vale Double Bundle",
+])("keeps the entry of a pack for %s", async (title) => {
+  await addPack();
+  expect(await linksOf({ title, steamAppId: "510099" })).toEqual([PACK]);
+  expect(await linksOf({ title, parentSlug: "quillon-cinder-vale" })).toEqual([PACK]);
+  expect(await linksOf({ title }, { title: PACK })).toEqual([PACK]);
 });
 
 it("keeps a Japanese edition whose slug is that of the game next to an add-on row", async () => {
