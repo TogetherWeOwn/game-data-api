@@ -58,13 +58,13 @@ const ROMAN = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"];
 const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
 const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
 const BUNDLE = /\bbundle\b/i;
-const PACK_SUFFIX = /\s+(?:pack|bundle|collection)$/i;
+const PACK_END = /\b(?:pack|bundle|collection|trilogy)\W*$/i;
 const COUNT = String.raw`(?:two|three|four|five|\d{1,2})`;
 // "Double Pack" and "2-Pack" hold games. "Season 2 Pack" and "Deluxe Pack" can be add-ons.
 const PACK_SIZE = String.raw`(?:(?:double|twin|dual|duo|triple|trio|quad|combo|franchise|${COUNT}[\s-](?:games?|in[\s-](?:one|1)))[\s-]+|${COUNT}-)`;
 const PACK_LABEL = String.raw`(?:${PACK_SIZE}?(?:pack|bundle|collection)|(?:${EDITION_WORD}\s+){1,3}(?:bundle|collection)|trilogy)`;
 const LABEL_SUFFIX = new RegExp(
-  String.raw`(?:\s+(?:[-–—|]\s+)?|\s*[:,]\s+)(?:${PACK_LABEL}|[([]\s*(?:${COUNT}\s+)?${PACK_LABEL}\s*[)\]])$`,
+  String.raw`\s+(?:${PACK_LABEL}|[([]\s*(?:${COUNT}\s+)?${PACK_LABEL}\s*[)\]])$`,
   "i",
 );
 const LABEL_PREFIX = new RegExp(String.raw`^${PACK_LABEL}(?:\s*:|\s+[-–—|])\s+`, "i");
@@ -197,21 +197,28 @@ function namesOf(parts: string[], edition: string | undefined): string[] {
       const next = parts.slice(n + 1, n + 2);
       return [part, `${part}+`, ...next.flatMap((end) => [`${part} + ${end}`, `${part}+${end}`])];
     })
-    .flatMap((name) => [
-      name,
-      // "Blaster Twin Pack" can be a pack with Blaster Twin.
-      withoutEdition(name, edition).replace(PACK_SUFFIX, ""),
-      withoutLabel(name, edition),
-    ])
+    .flatMap((name) => [name, withoutLabel(name, edition)])
     .flatMap((name) => [
       searchName(name),
       ...titleTiers(name, edition).flatMap((tier) => tier.names),
     ]);
 }
 
+/** The names of what a part starts with, longest first, when it ends in any label of a pack: "Briar Saga Mega Pack". One word is not enough, because "Season Pass Bundle" is an add-on. */
+function namesBeforeLabel(part: string, edition: string | undefined): string[][] {
+  const labelled = withoutEdition(withoutTags(part), edition);
+  if (!PACK_END.test(labelled)) return [];
+  const all = labelled.split(" ");
+  return all.slice(2).map((_, n) => namesOf([all.slice(0, -1 - n).join(" ")], edition));
+}
+
 /** The names that `shareOf` needs to tell a second game in a title from an add-on. */
 export function partNames({ parts, edition }: Contents): string[] {
-  return parts.length > 1 ? namesOf(parts, edition) : [];
+  if (parts.length < 2) return [];
+  return [
+    ...namesOf(parts, edition),
+    ...parts.flatMap((part) => namesBeforeLabel(part, edition).flat()),
+  ];
 }
 
 /** How much of a listing this game is: one part of a pack, or the whole with any add-ons. Undefined when the title does not name it. A pack that names one release of a game has every release of it as a part. */
@@ -245,10 +252,16 @@ export function shareOf(
   // The id of this game may have been merged into the one that its name leads to.
   const same = new Set([game.id, ...namesakes]);
   const others = starts.flatMap((start) => [
-    ...namesOf(parts.slice(0, start), edition),
-    ...namesOf(parts.slice(start + wanted.length), edition),
+    parts.slice(0, start),
+    parts.slice(start + wanted.length),
   ]);
-  return others.some((other) => {
+  const names = others.flatMap((side) => [
+    ...namesOf(side, edition),
+    ...side.flatMap(
+      (part) => namesBeforeLabel(part, edition).find((all) => all.some((n) => named.has(n))) ?? [],
+    ),
+  ]);
+  return names.some((other) => {
     const ids = [...(named.get(other) ?? [])];
     return ids.length > 0 && !ids.some((id) => same.has(id));
   })
