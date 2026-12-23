@@ -328,8 +328,11 @@ export async function resolveCatalogMatches(
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title) ?? "";
+    const name = bySlug.found.get(slug)?.name ?? "";
+    // A store can write the pack "Quillon + Cinder Vale" with any other separator.
     const sameName =
-      title === slug || unslugged(bySlug.found.get(slug)?.name ?? "") === unslugged(title);
+      title === slug ||
+      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
     return [...(byName.games.get(searchName(title)) ?? []), ...(sameName ? slugGames(title) : [])];
   };
 
