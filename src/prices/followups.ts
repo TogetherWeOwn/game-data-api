@@ -28,6 +28,24 @@ export function settleFollowup(
     .bind(followupName(store, job), now);
 }
 
+export async function unsettledPages(
+  db: D1Database,
+  store: string,
+  sweep: Omit<FollowupJob, "entry">,
+  pages: PlanEntry[],
+): Promise<PlanEntry[]> {
+  if (pages.length === 0) return pages;
+  const names = pages.map((entry) => followupName(store, { ...sweep, entry }));
+  const { results } = await db
+    .prepare(
+      "SELECT name FROM ingest_followup WHERE name IN (SELECT value FROM json_each(?1)) AND settled_at IS NOT NULL",
+    )
+    .bind(JSON.stringify(names))
+    .all<{ name: string }>();
+  const settled = new Set(results.map((row) => row.name));
+  return pages.filter((_, index) => !settled.has(names[index]));
+}
+
 const NEWER_SWEEP =
   "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
 

@@ -897,6 +897,81 @@ describe("ingest follow-up re-issue (Epic)", () => {
   });
 });
 
+describe("ingest pages planned by two parents of one sweep (Humble)", () => {
+  const at = t0 + HOUR_MS;
+  const target = { ...ingestEnv, INGEST_KEY_HUMBLE: collectorKey };
+  const productKey = (slug: string) => `humble:us:product:${slug}`;
+  const searchPage = (...slugs: string[]) =>
+    `<html>${slugs.map((slug) => `<div data-testid="product-card"><a href="/store/${slug}"></a></div>`).join("")}<p>${slugs.length} of ${slugs.length} products viewed</p></html>`;
+  const relay = async (ticket: string, body: string, overrides = {}) =>
+    (
+      await ingest(
+        { type: "page", ticket, status: 200, body },
+        { store: "humble", at, target: { ...target, ...overrides } },
+      )
+    ).body as { result: string; next: Work["pages"] };
+  const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
+
+  async function sortTickets() {
+    await env.DATA.delete([
+      "ingest/outstanding/humble.json",
+      "ingest/outstanding-canary/humble.json",
+    ]);
+    await openGate("humble");
+    const due = (await ingest({ type: "due" }, { store: "humble", at, target })).body as Work;
+    return ["bestselling", "newest"].map(
+      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
+    );
+  }
+
+  it("hands the second parent only the pages without a used read", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game", "waiting-game"));
+    expect(keys(first.next)).toEqual([productKey("read-game"), productKey("waiting-game")]);
+    const read = await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>");
+    expect(read).toMatchObject({ result: "unchanged", next: [] });
+
+    const second = await relay(newest, searchPage("read-game", "waiting-game", "new-game"));
+    expect(keys(second.next)).toEqual([productKey("waiting-game"), productKey("new-game")]);
+    const waiting = await relay(
+      second.next[0].ticket,
+      "<html><title>Age Verification</title></html>",
+    );
+    expect(waiting).toMatchObject({ result: "unchanged" });
+  });
+
+  it("hands out every planned page when D1 fails right after the claim", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game"));
+    await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>");
+    let failNext = false;
+    const db = new Proxy(env.DB, {
+      get(source, property) {
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await source.batch(statements);
+            const claimed = await source
+              .prepare(
+                "SELECT 1 AS sent FROM listing_dispatch WHERE name LIKE '%:newest:1:%' AND sent_at IS NOT NULL",
+              )
+              .first("sent");
+            failNext = claimed !== null;
+            return results;
+          };
+        }
+        if (property === "prepare" && failNext) {
+          failNext = false;
+          throw new Error("d1 down");
+        }
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const second = await relay(newest, searchPage("read-game", "new-game"), { DB: db });
+    expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
+  });
+});
+
 describe("ingest observation order (Epic)", () => {
   it("refuses a relay after its ticket's 30-minute window, so a late older page cannot roll back a newer price", async () => {
     await openGate();
