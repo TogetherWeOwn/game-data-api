@@ -127,9 +127,9 @@ open_proof() {
 # event, so while health still reports this deploy unverified a fresh session opens after 30, 60
 # and 120 more seconds, none in the last minute: at most four. Sleeps and health requests end by
 # the deadline, and only a health answer received before it counts.
-# One stale answer can be a passing read from another deploy, so it is rechecked. The proof stops
-# at a stale answer 30 seconds or more after the first one. Only a matching answer clears that
-# time: an error or no answer does not.
+# During a rollout the previous version can still answer health, so a stale answer is rechecked.
+# The proof stops at a stale answer 30 seconds or more after the first one. Only a matching answer
+# clears that time: an error or no answer does not.
 deadline=$(($(now) + 300))
 attempt=1
 wait=30

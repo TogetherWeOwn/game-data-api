@@ -363,6 +363,30 @@ test("a stale health answer after Checkout opens is rechecked, and one session s
   assert.deepEqual(twice.opened, [0, 50]);
 });
 
+test("when the previous version takes the event and a health read, the scheduled retry proves the deploy", () => {
+  // as in production run 51334047961: stale at 5 s, then this deploy's own answer is unverified
+  const r = prove({ stale: [[5, 6]], deliveries: ["lost", 4] });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.opened, [0, 30]);
+  assert.equal(r.seconds, 35);
+  assert.match(r.out, /Stripe webhook verified after 2 proof Checkout sessions/);
+  // stale again when the retry is due: the next matching unverified answer opens it
+  const due = prove({
+    stale: [
+      [5, 6],
+      [30, 31],
+    ],
+    deliveries: ["lost", 4],
+  });
+  assert.equal(due.code, 0, due.out);
+  assert.deepEqual(due.opened, [0, 35]);
+  // with every event lost, the retries keep their times and their limit
+  const lost = prove({ stale: [[5, 6]] });
+  assert.equal(lost.code, 1, lost.out);
+  assert.deepEqual(lost.opened, [0, 30, 90, 210]);
+  assert.ok(lost.window <= 300, String(lost.window));
+});
+
 test("a stale answer never credits another commit or deploy, nor opens a session", () => {
   for (const other of [
     { commit: "d".repeat(40), deploy: "900.1" },
