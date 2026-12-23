@@ -856,3 +856,143 @@ it("builds PS Plus tiers from all three validated lists and rejects missing grou
     ),
   ).rejects.toThrow("subscription_conflicting_concept");
 });
+
+it("maps PS Plus SKUs to games through PlayStation concept IDs on both keyed routes", async () => {
+  const sku = (title: string, edition = 0) =>
+    `UP0001-${title}_00-FIXTURE${String(edition).padStart(9, "0")}`;
+  const psn = (external_id: string) => ({ provider: "psn" as const, external_id });
+  const game = (external_id: string, ...ids: string[]) => ({
+    external_id,
+    name: `PS Plus fixture ${external_id}`,
+    metadata: { first_release_date: null, genres: [], platforms: [] },
+    external_ids: ids.map(psn),
+  });
+  const big = game("76001", "8800001");
+  const linkedTwice = game("76002", "8800002", sku("PPSA00201"));
+  await importIgdbGames(env.DB, [
+    big,
+    linkedTwice,
+    game("76003", sku("PPSA00202")),
+    game("76004", sku("PPSA00203")),
+    game("76005", "8800005"),
+    game("76006", "8800006", "8800007"),
+    game("76007", "8800009", sku("PPSA00208")),
+  ]);
+  const catalogId = async (igdbId: string) =>
+    (await resolveExternalGameId(env.DB, "igdb", igdbId))!;
+  // A store-only placeholder has no IGDB identity, so TWO web cannot join it.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source)
+      VALUES ('00000000-0000-4000-8000-000000000076', 'ps-plus-placeholder', 'Placeholder', 'placeholder', 'igdb')`),
+    env.DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
+      VALUES ('psn', '8800008', '00000000-0000-4000-8000-000000000076')`),
+  ]);
+
+  type Product = { productId: string; conceptId: number; device: string[] };
+  const product = (productId: string, conceptId: number, device = ["PS5"]): Product => ({
+    productId,
+    conceptId,
+    device,
+  });
+  const editions = Array.from({ length: 101 }, (_, n) => product(sku("PPSA00001", n), 8800001));
+  const ps4Edition = product(sku("CUSA00001"), 8800001, ["PS4"]);
+  const feed =
+    (games: Product[], classics: Product[]): typeof fetch =>
+    async (input) => {
+      const list = new URL(String(input)).searchParams.get("categoryList");
+      const rows = list === "plus-classics-list" ? classics : games;
+      return Response.json(
+        [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0-9"].map((catalogKey, group) => ({
+          catalogKey,
+          count: group === 0 ? rows.length : 0,
+          games: group === 0 ? rows.map((row) => ({ ...row, streamingSupported: true })) : [],
+        })),
+      );
+    };
+  await refreshSubscriptions(
+    env,
+    { kind: SUBSCRIPTION_REFRESH, service: "ps-plus", slot: START },
+    feed(
+      [
+        ...editions,
+        ps4Edition,
+        product(sku("PPSA00201"), 8800002), // SKU and concept agree
+        product(sku("PPSA00202"), 8800005), // SKU and concept name different games
+        product(sku("PPSA00203"), 8899999), // only the SKU is linked
+        product(sku("PPSA00204"), 8899998), // nothing is linked
+        product(sku("PPSA00205"), 8800008), // concept leads to a game without an IGDB identity
+        product(sku("PPSA00206"), 8800006, ["PS4"]),
+        // One concept, two PS5 titles: they are different games, so its PS4 title is unclear too.
+        product(sku("PPSA00207"), 8800009),
+        product(sku("PPSA00208"), 8800009),
+        product(sku("CUSA00207"), 8800009, ["PS4"]),
+      ],
+      [product(sku("PPSA00206"), 8800007, ["PS5"])], // one SKU reported under two concepts
+    ),
+    () => START + 10,
+  );
+  // An unrelated store may use a concept's number as its own product ID.
+  await env.DB.prepare(`INSERT INTO subscription_memberships (service, region, platform, plan, provider,
+    store_id, source_url, store_concept_id, first_seen, last_verified, slot)
+    VALUES ('game-pass', 'US', 'pc', 'pc', 'xbox', '8800001', 'https://example.com', '8800001', 1, 1, 1)`).run();
+
+  type Row = { store_id: string; igdb_id: string; plan: string; store_concept_id: string };
+  const read = async (path: string) =>
+    (await call(path, { key })).json<{ data: Row[]; next: string | null }>();
+  const list = "/v1/subscriptions/ps-plus/games?platform=ps5";
+  const rows: Row[] = [];
+  const pages: number[] = [];
+  let next: string | null = "";
+  while (next !== null) {
+    const page: { data: Row[]; next: string | null } = await read(
+      next ? `${list}&cursor=${next}` : list,
+    );
+    rows.push(...page.data);
+    pages.push(page.data.length);
+    next = page.next;
+  }
+  expect(pages).toEqual([100, 100, 8]);
+  const expected = ["extra", "premium"].flatMap((plan) => [
+    ...editions.map(({ productId }) => [plan, productId, "76001", "8800001"]),
+    [plan, sku("PPSA00201"), "76002", "8800002"],
+    [plan, sku("PPSA00203"), "76004", "8899999"],
+    [plan, sku("PPSA00208"), "76007", "8800009"], // its own SKU link still counts
+  ]);
+  const facts = (data: Row[]) =>
+    data.map((row) => [row.plan, row.store_id, row.igdb_id, row.store_concept_id]);
+  expect(facts(rows)).toEqual(expected);
+  const ps4 = await read("/v1/subscriptions/ps-plus/games?platform=ps4");
+  expect(facts(ps4.data)).toEqual(
+    ["extra", "premium"].map((plan) => [plan, ps4Edition.productId, "76001", "8800001"]),
+  );
+  expect((await read("/v1/subscriptions/game-pass/games")).data).toEqual([]);
+
+  const perGame = async (igdbId: string) =>
+    (await read(`/v1/games/${await catalogId(igdbId)}/subscriptions`)).data;
+  for (const igdbId of ["76001", "76002", "76003", "76004", "76005", "76006", "76007"]) {
+    expect(await perGame(igdbId)).toEqual(
+      [...ps4.data, ...rows].filter((row) => row.igdb_id === igdbId),
+    );
+  }
+  const unmapped = await env.DB.prepare(
+    "SELECT DISTINCT store_id FROM unmapped_subscription_memberships WHERE service = 'ps-plus' ORDER BY store_id",
+  ).all<{ store_id: string }>();
+  expect(unmapped.results.map((row) => row.store_id)).toEqual(
+    ["CUSA00207", "PPSA00202", "PPSA00204", "PPSA00205", "PPSA00206", "PPSA00207"].map((title) =>
+      sku(title),
+    ),
+  );
+
+  await env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?")
+    .bind(await catalogId("76002"), await catalogId("76001"))
+    .run();
+  expect(await perGame("76001")).toHaveLength(206);
+  expect((await perGame("76001")).every((row) => row.igdb_id === "76002")).toBe(true);
+
+  await importIgdbGames(env.DB, [game("76002", sku("PPSA00201"))]);
+  await env.DB.prepare("DELETE FROM game_external_ids WHERE external_id = '8800001'").run();
+  expect(facts(await perGame("76002"))).toEqual([
+    ["extra", sku("PPSA00201"), "76002", "8800002"],
+    ["premium", sku("PPSA00201"), "76002", "8800002"],
+  ]);
+});
