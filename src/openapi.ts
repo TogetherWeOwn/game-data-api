@@ -1239,7 +1239,9 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                       required: ["status", "last_verified"],
                       properties: {
                         status: {
-                          enum: ["pending", "ready", "pending_confirmation", "incomplete"],
+                          enum: ["pending", "ready", "pending_confirmation", "incomplete", "stale"],
+                          description:
+                            "`stale` means the last accepted refresh is more than two refresh intervals old.",
                         },
                         last_verified: { type: ["string", "null"], format: "date-time" },
                       },

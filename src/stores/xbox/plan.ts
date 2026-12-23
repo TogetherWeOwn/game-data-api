@@ -138,14 +138,6 @@ export const XBOX_SUBSCRIPTION_ORDERS = [
   "Title Asc",
 ] as const;
 
-export function emeraldSubscriptionProductEntry(productId: string, market: XboxMarket): PlanEntry {
-  return {
-    key: `xbox:subscription-product:${market.code}:${productId}`,
-    url: `https://emerald.xboxservices.com/xboxcomfd/products/${productId}?locale=${market.locale}`,
-    init: { headers: { "x-ms-api-version": "1.0", "ms-cv": "gda.0" } },
-  };
-}
-
 export function emeraldSubscriptionEntry(
   plan: keyof typeof XBOX_SUBSCRIPTION_SKU,
   platform: string,
