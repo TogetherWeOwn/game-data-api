@@ -1,4 +1,4 @@
-import { normalizeNumericExternalId } from "../catalog/model";
+import { normalizeNumericExternalId, searchName } from "../catalog/model";
 import { cappedText, CatalogSourceError, object, sourceJson } from "../catalog/stores";
 import type { PlanEntry } from "../prices/types";
 import { eaSubscriptionProductIds } from "../stores/ea/parse";
@@ -417,6 +417,18 @@ async function ubisoftPlus(fetcher: typeof fetch): Promise<Membership[]> {
   return memberships;
 }
 
+// What PlayStation adds to a title without naming another edition. Every other edition word stays,
+// because IGDB lists many premium editions and remasters as games of their own.
+const PSN_TITLE_TAG =
+  /(?:\s*[-–—:|([]\s*|\s+)(?:PS[1-5](?:\s*(?:&|and|\+)\s*PS[1-5])?(?: version| emulation)?|PlayStation ?[45] Edition|PlayStation Plus|Standard Edition)\s*[)\]]?\s*$/i;
+
+/** A title for an exact comparison with `games.search_name` in mapped_subscription_memberships. */
+export function psnTitleKey(title: string): string {
+  let name = title.replace(/[™®©℠]/g, "");
+  while (PSN_TITLE_TAG.test(name)) name = name.replace(PSN_TITLE_TAG, "");
+  return searchName(name).replace(/[ '‘’:\-–—.,!?]/g, "");
+}
+
 const PSN_GROUPS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0-9"];
 
 async function psPlusCatalog(fetcher: typeof fetch, catalog: string): Promise<Membership[]> {
@@ -436,7 +448,7 @@ async function psPlusCatalog(fetcher: typeof fetch, catalog: string): Promise<Me
       "psn_subscription_group",
     );
     for (const game of games) {
-      const { productId, conceptId, device, streamingSupported } = object(game);
+      const { productId, conceptId, name, device, streamingSupported } = object(game);
       insist(
         typeof productId === "string" &&
           PSN_PRODUCT_ID.test(productId) &&
@@ -454,6 +466,7 @@ async function psPlusCatalog(fetcher: typeof fetch, catalog: string): Promise<Me
           platform: platform === "PS4" ? ("ps4" as const) : ("ps5" as const),
           storeId: productId,
           conceptId: String(conceptId),
+          titleKey: typeof name === "string" ? psnTitleKey(name) : undefined,
           streamingSupported,
           sourceUrl,
         };
