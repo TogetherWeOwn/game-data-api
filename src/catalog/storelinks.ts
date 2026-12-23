@@ -106,15 +106,18 @@ export async function linkStoreProducts(
     );
     const named = await gamesNamed(db, [...sold.values()].flat().flatMap(partNames));
     const bySlugGame = new Map<string, string>();
-    const match = (product: StoreProduct) => {
-      const id = matchProduct(product, bySlug);
+    const link = (productId: string, id: string | null) => {
       if (id === null) return;
       const game = { id, name: names.get(id)! };
-      if (sold.get(product.productId)!.some((listing) => shareOf(listing, game, named) === "part"))
-        return;
-      bySlugGame.set(product.productId, id);
+      if (sold.get(productId)!.some((listing) => shareOf(listing, game, named) === "part")) return;
+      bySlugGame.set(productId, id);
     };
-    for (const product of chunk) match({ ...product, parentSlug: undefined });
+    const only = (games: (string | null)[]) => (new Set(games).size === 1 ? games[0] : null);
+    // Titles that do not all name one game are compared below.
+    for (const id of ids) {
+      const own = rows.get(id)!;
+      link(id, only(own.map((row) => matchProduct({ ...row, parentSlug: undefined }, bySlug))));
+    }
     const byTitle = await resolveCatalogMatches(
       db,
       chunk.flatMap((product) =>
@@ -132,10 +135,17 @@ export async function linkStoreProducts(
       storePlatform(provider),
     );
     // An edition with an entry of its own is not its parent.
-    for (const product of chunk) {
-      const own = byTitle.mapped.get(product.productId)?.method;
-      if (own !== undefined && own !== "edition_base" && own !== "platform") continue;
-      if (!bySlugGame.has(product.productId)) match(product);
+    for (const id of ids) {
+      const method = byTitle.mapped.get(id)?.method;
+      if (method !== undefined && method !== "edition_base" && method !== "platform") continue;
+      if (bySlugGame.has(id)) continue;
+      const own = rows.get(id)!;
+      const parent = only(
+        own.flatMap((row) => matchProduct({ ...row, title: undefined }, bySlug) ?? []),
+      );
+      // Titles that name other games leave the choice to a review.
+      const offered = own.length > 1 ? byTitle.ambiguous.get(id)?.candidates : undefined;
+      if (offered === undefined || offered.includes(parent ?? "")) link(id, parent);
     }
     for (const [productId, gameId] of bySlugGame) {
       byTitle.mapped.set(productId, { gameId, method: "title" });
