@@ -26,8 +26,9 @@ export interface ParentHint {
 
 /** The product's own page, which a shopper opens. */
 export interface PageHint {
+  /** The slug, without a tag or an edition if it names no game with them. */
   slug: string;
-  /** The games that the slug names. */
+  /** The games that this slug names. */
   gameIds: string[];
 }
 

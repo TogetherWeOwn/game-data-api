@@ -1,4 +1,4 @@
-import type { CatalogHint, OfferMeta } from "../prices/types";
+import type { CatalogHint, OfferMeta, PageHint } from "../prices/types";
 import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 import {
   type Contents,
@@ -9,6 +9,7 @@ import {
   plainNames,
   shareOf,
   slugKey,
+  slugKeys,
   tidy,
   titleTiers,
   type VariantMethod,
@@ -396,10 +397,10 @@ export async function resolveCatalogMatches(
       [...titles].some((title) => only(new Set(titleGames(title, exact))) === id)
     );
   };
-  /** The slug of a product's own page names its game, whatever its parent is. */
-  const isSlugOf = (slug: string | undefined, name: string) => {
-    const key = slugKey(slug ?? "");
-    return key !== "" && key === slugKey(name);
+  /** The slug of a product's own page names its game, also by a former name, whatever its parent is. */
+  const isPageOf = (page: PageHint | undefined, id: string) => {
+    if (page === undefined) return false;
+    return slugKeys(nameOf(id)).has(slugKey(page.slug)) || gamesOfSource(page.gameIds).includes(id);
   };
   /** Whether everything that is known of a product besides the games of its titles can mean this game. */
   const fitsRest = (productId: string, id: string) => {
@@ -411,7 +412,7 @@ export async function resolveCatalogMatches(
         .get(productId)!
         .sources.every(
           ({ page, parent }) =>
-            isSlugOf(page?.slug, nameOf(id)) ||
+            isPageOf(page, id) ||
             isNamed(productId, id, parent?.gameIds) ||
             [page, parent].every((source) => isFor(id, source?.gameIds)),
         )

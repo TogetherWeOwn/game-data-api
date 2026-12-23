@@ -80,9 +80,25 @@ export function tidy(title: string): string {
   return title.replace(MARKS, "").normalize("NFKC").replace(SPACES, " ").trim();
 }
 
-/** What the slugs of a name have in common. "Briar's Saga" is "briars-saga" in a store and "briar-s-saga" here. */
-export function slugKey(name: string): string {
-  return titleSlug(tidy(name), Infinity).replaceAll("-", "");
+/** What the slugs of one spelling have in common. "Briar's Saga" is "briars-saga" in a store and "briar-s-saga" here. */
+export function slugKey(slug: string): string {
+  return titleSlug(slug, Infinity).replaceAll("-", "");
+}
+
+/** This lower-case name with its numbers as digits and as numerals. */
+export function renumbered(name: string): string[] {
+  return [
+    name,
+    name.replace(ROMAN_NUMBER, (roman) => String(ROMAN.indexOf(roman) + 2)),
+    name.replace(DIGIT_NUMBER, (digit) => ROMAN[Number(digit) - 2]),
+  ];
+}
+
+/** The keys of all slugs that a store can give this name. "Tom & Wren IV" is "tom-wren-iv" or "tom-and-wren-4". */
+export function slugKeys(name: string): Set<string> {
+  const plain = searchName(tidy(name));
+  const forms = [plain, plain.replaceAll("&", " and ")].flatMap(renumbered);
+  return new Set(forms.map(slugKey));
 }
 
 function withoutTags(title: string, tags = TAGS): string {
@@ -110,6 +126,15 @@ function withoutEdition(title: string, edition: string | undefined, ends = EDITI
   let out = title;
   for (const end of [...ends, TRAILING_SEPARATOR]) out = out.replace(end, "");
   return out.trim();
+}
+
+/** A slug as it is, then without the tags and then without the edition that a title can end in: "veilbound-deluxe-edition-eu", "veilbound-deluxe-edition", "veilbound". */
+export function slugReadings(slug = ""): string[] {
+  // A slug has no brackets, and without them "eu" is no tag of a title.
+  const bracketed = withoutTags(slug.replaceAll("-", " ").replace(/ (\S+)$/, " ($1)"));
+  const name = withoutTags(bracketed.replace(/ \((\S+)\)$/, " $1"));
+  const readings = [slug, name, withoutEdition(name, undefined)];
+  return [...new Set(readings.map((own) => titleSlug(own, Infinity)))].filter((own) => own !== "");
 }
 
 /** The name of the game that a remaster or edition is a release of. Other names stay the same. */
@@ -321,13 +346,7 @@ function respellings(title: string, edition: string | undefined): string[] {
   const release = title.slice(base.length).replace(/^[\s\-–—:|,]+/, "");
   const forms = [title.replace(SEPARATOR, " ")];
   if (release !== "") forms.push(...[": ", " - ", " "].map((mark) => base + mark + release));
-  const names = forms
-    .flatMap((form) => spellings(searchName(form)))
-    .flatMap((name) => [
-      name,
-      name.replace(ROMAN_NUMBER, (roman) => String(ROMAN.indexOf(roman) + 2)),
-      name.replace(DIGIT_NUMBER, (digit) => ROMAN[Number(digit) - 2]),
-    ]);
+  const names = forms.flatMap((form) => spellings(searchName(form))).flatMap(renumbered);
   return [...new Set(names)].filter((name) => name.length > 1);
 }
 
