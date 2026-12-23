@@ -22,8 +22,13 @@ export interface ParentHint {
   gameIds: string[];
   /** Whether the product may link to it. A parent that is only known by name can just rule games out. */
   linkable: boolean;
-  /** The slug of the product's own page. */
-  pageSlug?: string;
+}
+
+/** The product's own page, which a shopper opens. */
+export interface PageHint {
+  slug: string;
+  /** The games that the slug names. */
+  gameIds: string[];
 }
 
 export interface CatalogHint {
@@ -35,6 +40,7 @@ export interface CatalogHint {
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
   noPcOffer?: true;
+  page?: PageHint;
   parent?: ParentHint;
 }
 

@@ -1,4 +1,4 @@
-import type { Offer, ParentHint } from "../prices/types";
+import type { Offer, PageHint, ParentHint } from "../prices/types";
 import { resolveCatalogMatches, storePlatform, unslugged } from "../stores/catalog-map";
 import { slugKey } from "../stores/title-variants";
 import { publishCatalogLinks } from "./listing-links";
@@ -47,8 +47,8 @@ interface SlugGame {
 
 const slugOf = (name: string | undefined) => titleSlug(name ?? "");
 
-/** What can stand between the first two words of a name where its slug has a hyphen. */
-const GAPS = [" ", "-", ": ", " - ", " & ", " + ", "'", "’"];
+/** What can stand in a name where its slug has the first hyphen. A store writes "3D Chess" as "3-d-chess". */
+const GAPS = ["", " ", "-", ": ", " - ", " & ", " + ", "'", "’"];
 
 /** The index ranges of the names that can make this slug, by its first word and two letters of the next. */
 function nameRanges(slug: string): [from: string, to: string][] {
@@ -129,16 +129,27 @@ export async function linkStoreProducts(
       .all<SlugGame>();
     const bySlug = new Map(games.results.map((row) => [row.slug, row]));
     const gameOf = (slug: string | undefined) => bySlug.get(slugOf(slug));
-    const parentSlugs = chunk.map(({ parentSlug }) => slugOf(parentSlug));
+    // A page with the slug of the title says no more than the title.
+    const saysMore = ({ title, slug }: StoreProduct) =>
+      slugKey(slug ?? "") !== slugKey(title ?? "");
     const byName = await gamesBySlugKey(
       db,
-      parentSlugs.filter((slug) => slug !== "" && !bySlug.has(slug)),
+      chunk
+        .flatMap((row) => [saysMore(row) ? row.slug : undefined, row.parentSlug])
+        .map(slugOf)
+        .filter((slug) => slug !== "" && !bySlug.has(slug)),
     );
-    const parentOf = ({ slug, parentSlug }: StoreProduct): ParentHint | undefined => {
+    const pageOf = (row: StoreProduct): PageHint | undefined => {
+      if (row.slug === undefined) return undefined;
+      const game = gameOf(row.slug);
+      const named = saysMore(row) ? byName.get(slugKey(row.slug)) : undefined;
+      return { slug: row.slug, gameIds: game ? [game.game_id] : (named ?? []) };
+    };
+    const parentOf = ({ parentSlug }: StoreProduct): ParentHint | undefined => {
       const game = gameOf(parentSlug);
-      if (game) return { gameIds: [game.game_id], linkable: game.same_name <= 1, pageSlug: slug };
+      if (game) return { gameIds: [game.game_id], linkable: game.same_name <= 1 };
       const gameIds = byName.get(slugKey(parentSlug ?? ""));
-      return gameIds && { gameIds, linkable: false, pageSlug: slug };
+      return gameIds && { gameIds, linkable: false };
     };
 
     const bySlugGame = new Map<string, string>();
@@ -158,7 +169,14 @@ export async function linkStoreProducts(
       chunk.flatMap((row) => {
         const { productId, title, edition } = row;
         if (bySlugGame.has(productId)) return [];
-        return { productId, title, edition, exactTitle: true, parent: parentOf(row) };
+        return {
+          productId,
+          title,
+          edition,
+          exactTitle: true,
+          page: pageOf(row),
+          parent: parentOf(row),
+        };
       }),
       storePlatform(provider),
     );
