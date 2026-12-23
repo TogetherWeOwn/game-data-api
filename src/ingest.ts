@@ -22,7 +22,12 @@ import {
   type EntryFetcher,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
-import { PAGE_TICKET_MS, sweepStartStatements, type FollowupJob } from "./prices/followups";
+import {
+  PAGE_TICKET_MS,
+  sweepStartStatements,
+  unsettledPages,
+  type FollowupJob,
+} from "./prices/followups";
 import { CanaryGateClosed, readBounded } from "./prices/refresh";
 import { planSteamSaleRefresh } from "./prices/steam-sale-ingest";
 import { STEAM_SALE_COLLECTOR, steamSaleFacts } from "./prices/steam-sale-source";
@@ -583,6 +588,12 @@ async function handlePage(
           crossCheckKeys: eshopCheckKeys(ticket.r),
         }),
       },
+    );
+    outcome.next = await unsettledPages(
+      env.DB,
+      adapter.store,
+      { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
+      outcome.next,
     );
   } catch (error) {
     if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {

@@ -903,9 +903,13 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
   const productKey = (slug: string) => `humble:us:product:${slug}`;
   const searchPage = (...slugs: string[]) =>
     `<html>${slugs.map((slug) => `<div data-testid="product-card"><a href="/store/${slug}"></a></div>`).join("")}<p>${slugs.length} of ${slugs.length} products viewed</p></html>`;
-  const relay = async (ticket: string, body: string) =>
-    (await ingest({ type: "page", ticket, status: 200, body }, { store: "humble", at, target }))
-      .body as { result: string; next: Work["pages"] };
+  const relay = async (ticket: string, body: string, overrides = {}) =>
+    (
+      await ingest(
+        { type: "page", ticket, status: 200, body },
+        { store: "humble", at, target: { ...target, ...overrides } },
+      )
+    ).body as { result: string; next: Work["pages"] };
   const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
 
   async function sortTickets() {
@@ -934,6 +938,34 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
       "<html><title>Age Verification</title></html>",
     );
     expect(waiting).toMatchObject({ result: "unchanged" });
+  });
+
+  it("lets a parent be relayed again when D1 fails after its follow-ups are claimed", async () => {
+    const [bestselling] = await sortTickets();
+    let failNext = false;
+    const db = new Proxy(env.DB, {
+      get(source, property) {
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await source.batch(statements);
+            failNext =
+              (await source
+                .prepare("SELECT 1 AS sent FROM listing_dispatch WHERE sent_at IS NOT NULL")
+                .first("sent")) !== null;
+            return results;
+          };
+        }
+        if (property === "prepare" && failNext) {
+          failNext = false;
+          throw new Error("d1 down");
+        }
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const body = searchPage("waiting-game");
+    await expect(relay(bestselling, body, { DB: db })).rejects.toThrow("d1 down");
+    expect(keys((await relay(bestselling, body)).next)).toEqual([productKey("waiting-game")]);
   });
 });
 
