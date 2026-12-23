@@ -160,8 +160,8 @@ export async function snapshotBlend(
     const [steam, igdb] = await db.batch([
       db
         .prepare(`
-        SELECT ${packed("appid, game_id")} FROM (
-          SELECT a.appid, ids.game_id FROM global_app AS a
+        SELECT ${packed("appid, game_id, peak_24h")} FROM (
+          SELECT a.appid, ids.game_id, a.peak_24h FROM global_app AS a
           LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(a.appid AS TEXT)
           WHERE a.peak_24h > 0 AND a.sampled_at >= ?1 ORDER BY a.peak_24h DESC, a.appid LIMIT ?2
         )
@@ -174,11 +174,10 @@ export async function snapshotBlend(
       return;
     }
     const entries = blend(
-      unpack<[number, string | null]>(steam).map(([appid, game_id], index) => ({
-        appid,
-        game_id,
-        rank: index + 1,
-      })),
+      // SQLite does not promise the order of a packed list. Sorting it there reads 2,000 more rows.
+      unpack<[number, string | null, number]>(steam)
+        .sort((a, b) => b[2] - a[2] || a[0] - b[0])
+        .map(([appid, game_id], index) => ({ appid, game_id, rank: index + 1 })),
       igdbInputs(igdb),
     );
     const statements = await snapshotWrites(db, at, entries, done);
