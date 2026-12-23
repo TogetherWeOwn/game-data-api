@@ -245,7 +245,7 @@ async function recoverXboxProduct(
   // Emerald on the membership before we use the list to authorize removals.
   if ([...ids].some((productId) => observed.has(productId) && !observed.get(productId)?.membership))
     return;
-  const listings = await Promise.all(
+  const details = await Promise.allSettled(
     missing.map(async (productId) => {
       const { productSummaries } = object(
         await read(fetcher, emeraldSubscriptionProductEntry(productId, xboxMarket(US))),
@@ -260,6 +260,18 @@ async function recoverXboxProduct(
       );
       return xboxProduct(productSummaries[0], catalog);
     }),
+  );
+  const failures = details.flatMap((detail) =>
+    detail.status === "rejected" ? [detail.reason] : [],
+  );
+  // A wrong ID rejects the refresh even when another read failed first.
+  if (failures.length > 0)
+    throw (
+      failures.find(({ code }) => code === "xbox_subscription_product_detail_identity") ??
+      failures[0]
+    );
+  const listings = details.flatMap((detail) =>
+    detail.status === "fulfilled" ? [detail.value] : [],
   );
   // The list also carries add-ons, which browse leaves out of both its pages and its total.
   const browsedKinds = new Set([...observed.values()].map(({ kind }) => kind));

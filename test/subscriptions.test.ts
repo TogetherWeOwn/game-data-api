@@ -758,6 +758,18 @@ it("publishes Game Pass when the last page holds only a hidden product and the l
     ).rejects.toMatchObject({ code });
     expect(await reads()).toEqual(verified(next));
   }
+  const listed = feed(visible, 26, [hidden, ...addOns]);
+  const mismatchAfterFailure: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes(`/products/${addOns[0]}`)) return new Response(null, { status: 503 });
+    if (!url.includes(`/products/${hidden}`)) return listed(input, init);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return Response.json({ productSummaries: [summary(secondGame)] });
+  };
+  await expect(refresh(next + 6 * HOUR, mismatchAfterFailure)).rejects.toMatchObject({
+    code: "xbox_subscription_product_detail_identity",
+  });
+  expect(await reads()).toEqual(verified(next));
   for (const [index, unbrowsed] of [[hidden, secondGame, ...addOns], addOns].entries()) {
     const slot = next + (index + 1) * 6 * HOUR;
     expect(await refresh(slot, feed(visible, 26, unbrowsed))).toMatchObject({
