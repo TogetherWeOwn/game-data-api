@@ -65,6 +65,7 @@ const XBOX_EA_PLAY_SKU = "CFQ7TTC0K5DH";
 const XBOX_UNVERIFIED_GAME_LIMIT = 2;
 const XBOX_MAX_CONTINUATION_GAP = 4;
 const XBOX_MAX_UNACCOUNTED_PRODUCTS = 1;
+const XBOX_MAX_UNBROWSED_LISTINGS = 15;
 
 export interface MembershipSnapshot {
   rows: Membership[];
@@ -151,7 +152,6 @@ async function scanXboxCatalog(
         Array.isArray(products) &&
         Array.isArray(productSummaries) &&
         products.length === productSummaries.length &&
-        products.length > 0 &&
         products.length <= EMERALD_PAGE_SIZE &&
         skip + products.length <= totalItems,
       "xbox_subscription_page",
@@ -240,24 +240,31 @@ async function recoverXboxProduct(
     ids.add(id);
   }
   const missing = [...ids].filter((productId) => !observed.has(productId));
-  if (missing.length !== 1 || ids.size < 2) return;
-  const [candidate] = missing;
+  if (missing.length > XBOX_MAX_UNBROWSED_LISTINGS || missing.length === ids.size) return;
   // The scoped list can omit games, but every overlapping ID should agree with
   // Emerald on the membership before we use the list to authorize removals.
-  if ([...ids].some((productId) => productId !== candidate && !observed.get(productId)?.membership))
+  if ([...ids].some((productId) => observed.has(productId) && !observed.get(productId)?.membership))
     return;
-  const { productSummaries } = object(
-    await read(fetcher, emeraldSubscriptionProductEntry(candidate, xboxMarket(US))),
+  const listings = await Promise.all(
+    missing.map(async (productId) => {
+      const { productSummaries } = object(
+        await read(fetcher, emeraldSubscriptionProductEntry(productId, xboxMarket(US))),
+      );
+      insist(
+        Array.isArray(productSummaries) && productSummaries.length === 1,
+        "xbox_subscription_product_detail",
+      );
+      insist(
+        object(productSummaries[0]).productId === productId,
+        "xbox_subscription_product_detail_identity",
+      );
+      return xboxProduct(productSummaries[0], catalog);
+    }),
   );
-  insist(
-    Array.isArray(productSummaries) && productSummaries.length === 1,
-    "xbox_subscription_product_detail",
-  );
-  insist(
-    object(productSummaries[0]).productId === candidate,
-    "xbox_subscription_product_detail_identity",
-  );
-  return xboxProduct(productSummaries[0], catalog).membership;
+  // The list also carries add-ons, which browse leaves out of both its pages and its total.
+  const browsedKinds = new Set([...observed.values()].map(({ kind }) => kind));
+  const candidates = listings.filter(({ kind }) => browsedKinds.has(kind));
+  return candidates.length === 1 ? candidates[0].membership : undefined;
 }
 
 async function gamePassCatalog(
