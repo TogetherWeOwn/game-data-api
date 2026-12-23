@@ -131,7 +131,7 @@ it("publishes a complete snapshot and projects verified membership facts through
   expect((await call(eaPath.replace("region=US", "region=GB"), { key })).status).toBe(400);
   expect(
     await env.DB.prepare(
-      "SELECT store_id FROM unmatched_subscription_memberships WHERE service = 'ea-play'",
+      "SELECT store_id FROM unmapped_subscription_memberships WHERE service = 'ea-play'",
     ).first("store_id"),
   ).toBe(eaId(102));
 
@@ -734,7 +734,7 @@ it("accepts exact App Store links and tracks unmatched Arcade editions without t
   });
   expect(
     await env.DB.prepare(
-      "SELECT count(*) AS n FROM unmatched_subscription_memberships WHERE service = 'apple-arcade'",
+      "SELECT count(*) AS n FROM unmapped_subscription_memberships WHERE service = 'apple-arcade'",
     ).first("n"),
   ).toBe(196);
   expect((await call("/v1/games/external/appstore/90001", { key: paidKey })).status).toBe(400);
