@@ -272,6 +272,25 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
     THEN excluded.changed_at ELSE price_current.low_since END
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
+// SQLite rewrites the entry of every index with a column in SET, even when the value is equal. For a change that leaves
+// the price as it was, this sets no indexed column but changed_at, and CURRENT_SQL then finds the row already current.
+// changes() counts what SNAPSHOT_SQL just stored in the same batch, so a group without changes looks nothing up.
+const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_ends_at, state_key, source_route,
+  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at) = (
+    SELECT s.observed_at, s.initial_minor, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.source_ref,
+      s.member_program, s.member_price_minor, s.member_price_ends_at
+    FROM game_price_snapshot s
+    WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
+WHERE store = ?2 AND region = ?3
+  AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
+  AND status = 'priced' AND changed_at < ?4 AND EXISTS (
+    SELECT 1 FROM game_price_snapshot s
+    WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4
+      AND s.source_ref = ?5 AND s.state_key != price_current.state_key
+      AND s.status = 'priced' AND s.currency = price_current.currency AND s.final_minor = price_current.final_minor
+      AND s.discount_percent = price_current.discount_percent AND s.api_sellable = price_current.api_sellable
+      AND s.currency = price_current.low_currency AND s.final_minor >= price_current.low_minor)`;
+
 const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(*) FROM (
       SELECT id, CAST(?4 AS INTEGER) AS at FROM fresh
@@ -456,7 +475,8 @@ function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
   };
 }
 
-const PRICE_GROUP_SIZE = 250;
+// Every group compiles its own statements, so few large groups keep a full page cheap. Its JSON must stay under D1's 2 MB.
+const PRICE_GROUP_SIZE = 1000;
 
 function priceGroups(offers: readonly Offer[]): Offer[][] {
   const groups: Offer[][] = [];
@@ -550,9 +570,11 @@ export async function applyOffers(
       });
     }
   };
+  const groupStarts: number[] = [];
   if (groups.length > 0) {
     await ensureSource();
     const snapshot = db.prepare(SNAPSHOT_SQL);
+    const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     // A batch can still echo the HOT discount after its published end without reporting a new end.
     const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
@@ -566,6 +588,7 @@ export async function applyOffers(
       const otherCheckKeys = shared
         ? (lists[0] ?? [])
         : [...new Set(lists.flatMap((keys) => keys ?? []))];
+      groupStarts.push(statements.length);
       statements.push(
         snapshot.bind(
           JSON.stringify(incoming),
@@ -582,15 +605,23 @@ export async function applyOffers(
           input.pageProductUuid ?? null,
           keepExpiredSaleEnd ? 1 : 0,
         ),
-        upsert.bind(
-          JSON.stringify(group.map((offer) => offer.productId)),
-          adapter.store,
-          input.region,
-          input.fetchedAt,
-          sourceRef,
-        ),
+      );
+      const stored = [adapter.store, input.region, input.fetchedAt, sourceRef];
+      const dated = group.filter(
+        (offer) =>
+          offer.status === "priced" &&
+          offer.finalMinor < offer.initialMinor &&
+          offer.saleEndsAt !== undefined,
+      );
+      if (dated.length > 0)
+        statements.push(
+          saleEnd.bind(JSON.stringify(dated.map((offer) => offer.productId)), ...stored),
+        );
+      statements.push(
+        upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), ...stored),
       );
     }
+    groupStarts.push(statements.length);
   }
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
@@ -644,12 +675,11 @@ export async function applyOffers(
     checkRowsWritten: check?.meta.rows_written ?? 0,
     changedProductIds: [],
   };
-  const priceStart = before.length + (gated ? 1 : 0);
+  const offset = gated ? 1 : 0;
   for (let index = 0; index < groups.length; index += 1) {
-    const snapshot = results[priceStart + index * 2];
-    const current = results[priceStart + index * 2 + 1];
-    result.priceRowsWritten += (snapshot.meta.rows_written ?? 0) + (current.meta.rows_written ?? 0);
-    const changed = new Set(snapshot.results.map((row) => row.product_id));
+    const written = results.slice(groupStarts[index] + offset, groupStarts[index + 1] + offset);
+    for (const { meta } of written) result.priceRowsWritten += meta.rows_written ?? 0;
+    const changed = new Set(written[0].results.map((row) => row.product_id));
     result.changes += changed.size;
     for (const offer of groups[index]) {
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
