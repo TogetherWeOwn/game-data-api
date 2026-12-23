@@ -275,7 +275,7 @@ export async function resolveCatalogMatches(
     if (hint.title && searchName(hint.title)) {
       product.titles.add(hint.title);
       const sold = contents(hint.title, hint.edition);
-      if (sold.several || sold.parts.length > 1) product.packs.push(sold);
+      if (sold.bundle || sold.parts.length > 1) product.packs.push(sold);
     }
     if (hint.edition) product.edition = hint.edition;
     products.set(hint.productId, product);

@@ -160,8 +160,9 @@ export interface Contents {
   title: string;
   /** What a plus joins. "Dunes I + II" sells "Dunes I" and "Dunes II". */
   parts: string[];
-  /** Whether the title alone says that it is more than one game. */
+  /** Whether the plus joins numbers of one series, so the title alone names several games. */
   several: boolean;
+  bundle: boolean;
   edition?: string;
 }
 
@@ -183,7 +184,8 @@ export function contents(title: string, edition?: string): Contents {
   return {
     title,
     parts: [first, ...later.map((part, n) => (sequels[n] ? `${series} ${sequels[n]}` : part))],
-    several: BUNDLE.test(title) || sequels.some(Boolean),
+    several: sequels.some(Boolean),
+    bundle: BUNDLE.test(title),
     edition,
   };
 }
@@ -218,7 +220,7 @@ export function shareOf(
   game: { id: string; name: string },
   named: ReadonlyMap<string, ReadonlySet<string>>,
 ): "part" | "whole" | undefined {
-  const { parts, several, edition } = listing;
+  const { parts, several, bundle, edition } = listing;
   const own = contents(game.name);
   const [sold, wanted] = [parts.map(words), own.parts.map(words)];
   const starts = [...parts.keys()].filter((start) =>
@@ -227,17 +229,29 @@ export function shareOf(
   const original = withoutRelease(game.name);
   if (starts.length === 0 && original !== game.name) {
     const id = [...(named.get(searchName(original)) ?? [])][0] ?? game.id;
-    // Without a plus, "bundle" can be the store's word for an edition.
-    const joined = { ...listing, several: several && parts.length > 1 };
-    return shareOf(joined, { id, name: original }, named) === "part" ? "part" : undefined;
+    // "Bundle" can be the store's word for an edition.
+    const release = { ...listing, bundle: false };
+    return shareOf(release, { id, name: original }, named) === "part" ? "part" : undefined;
   }
   if (starts.length === 0) return undefined;
   if (several && !own.several) return "part";
+  // "Cinder Vale Bundle" does not say what else it holds. "Cinder Vale + Soundtrack Bundle" does.
+  const start = parts.slice(0, wanted.length).join(" ");
+  if (bundle && !own.bundle && starts.includes(0) && BUNDLE.test(start)) return "part";
+  const name = searchName(game.name);
+  const namesakes = named.get(name) ?? new Set();
+  const calls = parts.filter((part) => namesOf([part], edition).includes(name));
+  if (namesakes.size > 1 && calls.length > 1) return "part";
+  // The id of this game may have been merged into the one that its name leads to.
+  const same = new Set([game.id, ...namesakes]);
   const others = starts.flatMap((start) => [
     ...namesOf(parts.slice(0, start), edition),
     ...namesOf(parts.slice(start + wanted.length), edition),
   ]);
-  return others.some((name) => [...(named.get(name) ?? [])].some((id) => id !== game.id))
+  return others.some((other) => {
+    const ids = [...(named.get(other) ?? [])];
+    return ids.length > 0 && !ids.some((id) => same.has(id));
+  })
     ? "part"
     : "whole";
 }
