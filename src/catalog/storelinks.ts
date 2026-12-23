@@ -1,5 +1,6 @@
-import type { Offer } from "../prices/types";
-import { resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
+import type { Offer, ParentHint } from "../prices/types";
+import { resolveCatalogMatches, storePlatform, unslugged } from "../stores/catalog-map";
+import { slugKey } from "../stores/title-variants";
 import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
@@ -46,6 +47,44 @@ interface SlugGame {
 
 const slugOf = (name: string | undefined) => titleSlug(name ?? "");
 
+/** What can stand between the first two words of a name where its slug has a hyphen. */
+const GAPS = [" ", "-", ": ", " - ", " & ", " + ", "'", "’"];
+
+/** The index ranges of the names that can make this slug, by its first word and two letters of the next. */
+function nameRanges(slug: string): [from: string, to: string][] {
+  const [first, second] = slug.split("-");
+  if (second === undefined)
+    return [
+      [first, `${first} `],
+      [`${first}!`, `${first}0`],
+    ];
+  // A store writes "Briar's Saga" and "Don't Blink" as "briars-saga" and "dont-blink".
+  const words = ["$&", "'$&", "’$&"].map((end) => first.replace(/(?<=..)[st]$/, end));
+  return [...new Set(words)]
+    .flatMap((word) => GAPS.map((gap) => word + gap + second.slice(0, 2)))
+    .map((start) => [start, `${start}\u{10ffff}`]);
+}
+
+/** The games whose name makes one of these slugs, "Moss" before "Moss+". Only games from Steam and GOG have theirs in `game_slugs`. */
+async function gamesBySlugKey(db: D1Database, slugs: string[]): Promise<Map<string, string[]>> {
+  if (slugs.length === 0) return new Map();
+  const { results } = await db
+    .prepare(`
+    SELECT games.id, games.display_name AS name FROM json_each(?) AS range
+    CROSS JOIN games INDEXED BY games_search_name_all
+      ON games.search_name >= range.value->>0 AND games.search_name < range.value->>1
+  `)
+    .bind(JSON.stringify([...new Map(slugs.flatMap(nameRanges))]))
+    .all<{ id: string; name: string }>();
+  const named = Map.groupBy(results, ({ name }) => slugKey(name));
+  return new Map(
+    [...named].map(([key, games]) => {
+      const whole = games.filter(({ name }) => unslugged(name) === "");
+      return [key, (whole.length > 0 ? whole : games).map(({ id }) => id)];
+    }),
+  );
+}
+
 /** The game with the name of this product and the slug of its page or its title. */
 export function matchProduct(
   product: StoreProduct,
@@ -90,6 +129,17 @@ export async function linkStoreProducts(
       .all<SlugGame>();
     const bySlug = new Map(games.results.map((row) => [row.slug, row]));
     const gameOf = (slug: string | undefined) => bySlug.get(slugOf(slug));
+    const parentSlugs = chunk.map(({ parentSlug }) => slugOf(parentSlug));
+    const byName = await gamesBySlugKey(
+      db,
+      parentSlugs.filter((slug) => slug !== "" && !bySlug.has(slug)),
+    );
+    const parentOf = ({ slug, parentSlug }: StoreProduct): ParentHint | undefined => {
+      const game = gameOf(parentSlug);
+      if (game) return { gameIds: [game.game_id], linkable: game.same_name <= 1, pageSlug: slug };
+      const gameIds = byName.get(slugKey(parentSlug ?? ""));
+      return gameIds && { gameIds, linkable: false, pageSlug: slug };
+    };
 
     const bySlugGame = new Map<string, string>();
     for (const id of ids) {
@@ -97,24 +147,18 @@ export async function linkStoreProducts(
       const [game, ...others] = new Set(own.map((row) => matchProduct(row, bySlug)));
       if (game === null || others.length > 0) continue;
       // Next to a parent that is another game, only the slug of the product's own page proves the title.
-      const proven = own.every(({ slug, parentSlug }) => {
-        const parent = gameOf(parentSlug)?.game_id ?? game;
-        return parent === game || gameOf(slug)?.game_id === game;
+      const proven = own.every((row) => {
+        const parents = parentOf(row)?.gameIds ?? [game];
+        return parents.includes(game) || gameOf(row.slug)?.game_id === game;
       });
       if (proven) bySlugGame.set(id, game);
     }
     const byTitle = await resolveCatalogMatches(
       db,
-      chunk.flatMap(({ productId, title, edition, parentSlug }) => {
+      chunk.flatMap((row) => {
+        const { productId, title, edition } = row;
         if (bySlugGame.has(productId)) return [];
-        const parent = gameOf(parentSlug);
-        return {
-          productId,
-          title,
-          edition,
-          exactTitle: true,
-          parent: parent && { gameId: parent.game_id, unique: parent.same_name <= 1 },
-        };
+        return { productId, title, edition, exactTitle: true, parent: parentOf(row) };
       }),
       storePlatform(provider),
     );

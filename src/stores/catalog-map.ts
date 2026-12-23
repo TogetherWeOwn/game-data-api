@@ -1,4 +1,4 @@
-import type { CatalogHint, OfferMeta } from "../prices/types";
+import type { CatalogHint, OfferMeta, ParentHint } from "../prices/types";
 import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 import {
   type Contents,
@@ -8,6 +8,7 @@ import {
   partNames,
   plainNames,
   shareOf,
+  slugKey,
   tidy,
   titleTiers,
   type VariantMethod,
@@ -125,7 +126,7 @@ function catalogSlug(title: string): string | null {
 }
 
 // A slug drops "+" and every letter outside a-z, so "Cave Story+" and "Cave Story" share one.
-function unslugged(name: string): string {
+export function unslugged(name: string): string {
   const letters = name
     .normalize("NFKD")
     .replace(/\p{Mark}/gu, "")
@@ -246,7 +247,7 @@ interface Product {
   titles: Set<string>;
   /** The titles that may sell more than one game. */
   packs: Contents[];
-  parents: Map<string, { unique: boolean }>;
+  parents: ParentHint[];
   exact: boolean;
   noPcOffer: boolean;
   edition?: string;
@@ -271,7 +272,7 @@ export async function resolveCatalogMatches(
       ids: new Set(),
       titles: new Set(),
       packs: [],
-      parents: new Map(),
+      parents: [],
       exact: false,
       noPcOffer: true,
     };
@@ -285,7 +286,7 @@ export async function resolveCatalogMatches(
       if (sold.bundle || sold.parts.length > 1) product.packs.push(sold);
     }
     if (hint.edition) product.edition = hint.edition;
-    if (hint.parent) product.parents.set(hint.parent.gameId, hint.parent);
+    if (hint.parent) product.parents.push(hint.parent);
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
@@ -314,12 +315,13 @@ export async function resolveCatalogMatches(
     ],
     known,
   );
-  const parentIds = all.flatMap((product) => [...product.parents.keys()]);
+  const parentIds = all.flatMap((product) => product.parents.flatMap(({ gameIds }) => gameIds));
   const parentGames = (await matches(db, GAME_SQL, parentIds, known)).games;
   const parentsOf = (productId: string) =>
-    [...products.get(productId)!.parents].flatMap(([gameId, { unique }]) =>
-      [...(parentGames.get(gameId) ?? [])].map((id) => ({ gameId, id, unique })),
-    );
+    products.get(productId)!.parents.map((parent) => ({
+      ...parent,
+      games: parent.gameIds.flatMap((id) => [...(parentGames.get(id) ?? [])]),
+    }));
   const nameOf = (id: string) => known.get(id)!.name;
   const share = (pack: Contents, id: string) =>
     shareOf(pack, { id, name: nameOf(id) }, byName.games);
@@ -378,14 +380,23 @@ export async function resolveCatalogMatches(
     if (parts.length > 0) return parts.every((part) => isIn(id, [part]));
     return named.length === 0 || isIn(id, named) || isVersionIn(id, named);
   };
+  /** The slug of a product's own page names its game, whatever its parent is. */
+  const isSlugOf = (slug: string | undefined, name: string) => {
+    const key = slugKey(slug ?? "");
+    return key !== "" && key === slugKey(name);
+  };
   /** Whether everything that is known of a product besides the games of its titles can mean this game. */
   const fitsRest = (productId: string, id: string) => {
     const part = partIds.get(productId);
     return (
       (part === undefined || isIn(id, [part])) &&
       products.get(productId)!.packs.every((pack) => fitsPack(pack, id)) &&
-      parentsOf(productId).every((parent) =>
-        [isVersionOf, isPackWith].some((fits) => fits(nameOf(id), nameOf(parent.id))),
+      parentsOf(productId).every(
+        ({ games, pageSlug }) =>
+          isSlugOf(pageSlug, nameOf(id)) ||
+          games.some((game) =>
+            [isVersionOf, isPackWith].some((fits) => fits(nameOf(id), nameOf(game))),
+          ),
       )
     );
   };
@@ -393,14 +404,15 @@ export async function resolveCatalogMatches(
     fitsTitles(productId, id) && fitsRest(productId, id);
   /** Links the parent if every title can mean it. An edition can be one of the remaster that is its parent. */
   const takesParent = (productId: string) => {
-    const [parent, ...others] = parentsOf(productId);
-    if (!parent?.unique || others.length > 0 || !fitsRest(productId, parent.id)) return false;
+    const parents = parentsOf(productId);
+    const parent = only(new Set(parents.flatMap(({ games }) => games)));
+    if (parent === undefined || !parents.every(({ linkable }) => linkable)) return false;
+    if (!fitsRest(productId, parent)) return false;
     const fitting = leads
       .get(productId)!
-      .every(
-        ({ games, edition }) => games.has(parent.id) || (edition && isVersionIn(parent.id, games)),
-      );
-    if (fitting) resolution.mapped.set(productId, { gameId: parent.gameId, method: "title" });
+      .every(({ games, edition }) => games.has(parent) || (edition && isVersionIn(parent, games)));
+    if (fitting)
+      resolution.mapped.set(productId, { gameId: parents[0].gameIds[0], method: "title" });
     return fitting;
   };
   /** Without a method, the title does not prove the game and the platform has to. */

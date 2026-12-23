@@ -1,4 +1,4 @@
-import { searchName } from "../catalog/model";
+import { searchName, titleSlug } from "../catalog/model";
 
 export type VariantMethod = "cleaned" | "respelled" | "edition_base";
 
@@ -78,6 +78,11 @@ const STORE_EDITION = /^(?!standard )[\p{L}\p{N}'’]+ edition$/iu;
 
 export function tidy(title: string): string {
   return title.replace(MARKS, "").normalize("NFKC").replace(SPACES, " ").trim();
+}
+
+/** What the slugs of a name have in common. "Briar's Saga" is "briars-saga" in a store and "briar-s-saga" here. */
+export function slugKey(name: string): string {
+  return titleSlug(tidy(name), Infinity).replaceAll("-", "");
 }
 
 function withoutTags(title: string, tags = TAGS): string {

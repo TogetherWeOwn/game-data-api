@@ -16,6 +16,16 @@ export interface OfferMeta {
   productUuid?: string;
 }
 
+/** What the store calls the parent of a product. */
+export interface ParentHint {
+  /** The games that it can be. */
+  gameIds: string[];
+  /** Whether the product may link to it. A parent that is only known by name can just rule games out. */
+  linkable: boolean;
+  /** The slug of the product's own page. */
+  pageSlug?: string;
+}
+
 export interface CatalogHint {
   productId: string;
   steamAppId?: string;
@@ -25,8 +35,7 @@ export interface CatalogHint {
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
   noPcOffer?: true;
-  /** The game that the store calls the parent of the product. It is unique if no other game has its name. */
-  parent?: { gameId: string; unique: boolean };
+  parent?: ParentHint;
 }
 
 export interface PricedOffer {
