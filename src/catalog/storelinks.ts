@@ -1,6 +1,5 @@
 import type { Offer } from "../prices/types";
-import { gamesNamed, resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
-import { contents, partNames, shareOf } from "../stores/title-variants";
+import { resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
 import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
@@ -45,26 +44,17 @@ interface SlugGame {
   same_name: number;
 }
 
-function candidates(product: StoreProduct): { slug: string; name: string | null }[] {
-  const out: { slug: string; name: string | null }[] = [];
-  const name = product.title ? searchName(product.title) : null;
-  if (name !== null) {
-    if (product.slug) out.push({ slug: titleSlug(product.slug), name });
-    if (product.title) out.push({ slug: titleSlug(product.title), name });
-  }
-  if (product.parentSlug) out.push({ slug: titleSlug(product.parentSlug), name: null });
-  return out.filter((candidate) => candidate.slug !== "");
-}
+const slugOf = (name: string | undefined) => titleSlug(name ?? "");
 
+/** The game with the name of this product and the slug of its page or its title. */
 export function matchProduct(
   product: StoreProduct,
   bySlug: ReadonlyMap<string, SlugGame>,
 ): string | null {
-  for (const candidate of candidates(product)) {
-    const game = bySlug.get(candidate.slug);
-    if (game === undefined) continue;
-    if (game.same_name > 1) continue;
-    if (candidate.name === null || game.search_name === candidate.name) return game.game_id;
+  for (const slug of [slugOf(product.slug), slugOf(product.title)]) {
+    const game = bySlug.get(slug);
+    if (game === undefined || game.same_name > 1) continue;
+    if (game.search_name === searchName(product.title ?? "")) return game.game_id;
   }
   return null;
 }
@@ -84,11 +74,11 @@ export async function linkStoreProducts(
   for (let start = 0; start < listed.length; start += CHUNK) {
     const ids = listed.slice(start, start + CHUNK);
     const chunk = ids.flatMap((id) => rows.get(id)!);
-    const slugs = [
-      ...new Set(
-        chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)),
+    const slugs = new Set(
+      chunk.flatMap(({ title, slug, parentSlug }) =>
+        [title && slug, title, parentSlug].map(slugOf).filter((own) => own !== ""),
       ),
-    ];
+    );
     const games = await db
       .prepare(`
       SELECT s.slug, s.game_id, g.search_name,
@@ -96,61 +86,40 @@ export async function linkStoreProducts(
       FROM game_slugs AS s JOIN games AS g ON g.id = s.game_id
       WHERE s.slug IN (SELECT value FROM json_each(?))
     `)
-      .bind(JSON.stringify(slugs))
+      .bind(JSON.stringify([...slugs]))
       .all<SlugGame>();
     const bySlug = new Map(games.results.map((row) => [row.slug, row]));
+    const gameOf = (slug: string | undefined) => bySlug.get(slugOf(slug));
 
-    const names = new Map(games.results.map((row) => [row.game_id, row.search_name]));
-    const sold = new Map(
-      ids.map((id) => [id, rows.get(id)!.map((row) => contents(row.title ?? "", row.edition))]),
-    );
-    const named = await gamesNamed(db, [...sold.values()].flat().flatMap(partNames));
     const bySlugGame = new Map<string, string>();
-    const link = (productId: string, id: string | null) => {
-      if (id === null) return;
-      const game = { id, name: names.get(id)! };
-      if (sold.get(productId)!.some((listing) => shareOf(listing, game, named) === "part")) return;
-      bySlugGame.set(productId, id);
-    };
-    const only = (games: (string | null)[]) => (new Set(games).size === 1 ? games[0] : null);
-    // Titles that do not all name one game are compared below.
     for (const id of ids) {
       const own = rows.get(id)!;
-      link(id, only(own.map((row) => matchProduct({ ...row, parentSlug: undefined }, bySlug))));
+      const [game, ...others] = new Set(own.map((row) => matchProduct(row, bySlug)));
+      if (game === null || others.length > 0) continue;
+      // Next to a parent that is another game, only the slug of the product's own page proves the title.
+      const proven = own.every(({ slug, parentSlug }) => {
+        const parent = gameOf(parentSlug)?.game_id ?? game;
+        return parent === game || gameOf(slug)?.game_id === game;
+      });
+      if (proven) bySlugGame.set(id, game);
     }
     const byTitle = await resolveCatalogMatches(
       db,
-      chunk.flatMap((product) =>
-        !bySlugGame.has(product.productId) && product.title
-          ? [
-              {
-                productId: product.productId,
-                title: product.title,
-                edition: product.edition,
-                exactTitle: true,
-              },
-            ]
-          : [],
-      ),
+      chunk.flatMap(({ productId, title, edition, parentSlug }) => {
+        if (bySlugGame.has(productId)) return [];
+        const parent = gameOf(parentSlug);
+        return {
+          productId,
+          title,
+          edition,
+          exactTitle: true,
+          parent: parent && { gameId: parent.game_id, unique: parent.same_name <= 1 },
+        };
+      }),
       storePlatform(provider),
     );
-    // An edition with an entry of its own is not its parent.
-    for (const id of ids) {
-      const method = byTitle.mapped.get(id)?.method;
-      if (method !== undefined && method !== "edition_base" && method !== "platform") continue;
-      if (bySlugGame.has(id)) continue;
-      const own = rows.get(id)!;
-      const parent = only(
-        own.flatMap((row) => matchProduct({ ...row, title: undefined }, bySlug) ?? []),
-      );
-      // Titles that name other games leave the choice to a review.
-      const offered = own.length > 1 ? byTitle.ambiguous.get(id)?.candidates : undefined;
-      if (offered === undefined || offered.includes(parent ?? "")) link(id, parent);
-    }
-    for (const [productId, gameId] of bySlugGame) {
+    for (const [productId, gameId] of bySlugGame)
       byTitle.mapped.set(productId, { gameId, method: "title" });
-      byTitle.ambiguous.delete(productId);
-    }
     const result = await publishCatalogLinks(db, provider, ids, byTitle, () => at);
     outcome.linked += result.linked;
     outcome.written += result.written;

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { searchName } from "../../src/catalog/model";
-import { contents, shareOf, titleVariants } from "../../src/stores/title-variants";
+import {
+  contents,
+  isPackWith,
+  isVersionOf,
+  shareOf,
+  titleVariants,
+} from "../../src/stores/title-variants";
 
 const names = (title: string, edition?: string) =>
   titleVariants(title, edition).map((variant) => `${variant.method}:${variant.name}`);
@@ -94,6 +100,56 @@ describe("store title variants", () => {
       "cleaned:assassin’s creed unity",
       "cleaned:assassin's creed unity",
     ]);
+  });
+});
+
+describe("the names of two games", () => {
+  it.each([
+    ["Cinder Vale", "Cinder Vale"],
+    ["Briar Saga I", "Briar Saga"],
+    ["Cinder Vale Remastered", "Cinder Vale"],
+    ["Cinder Vale Remastered: Gold Edition", "Cinder Vale"],
+    ["Cinder Vale Remastered: Gold Edition", "Cinder Vale Remastered"],
+    ["Veilbound: Ultimate Edition", "Veilbound: Ultimate Edition"],
+  ])("reads %s as a version of %s", (name, original) => {
+    expect(isVersionOf(name, original)).toBe(true);
+  });
+
+  it.each([
+    ["Cinder Vale", "Cinder Vale Remastered"],
+    ["Briar Saga II", "Briar Saga"],
+    ["Reed+", "Reed"],
+    ["霧の王国", "星の海"],
+    ["!!!", "???"],
+  ])("does not read %s as a version of %s", (name, other) => {
+    expect(isVersionOf(name, other)).toBe(false);
+  });
+
+  it.each([
+    ["Quillon + Cinder Vale", "Cinder Vale"],
+    ["Quillon + Cinder Vale", "Cinder Vale Remastered"],
+    ["Quillon + Cinder Vale Remastered", "Cinder Vale"],
+    ["Quillon + Cinder Vale Double Pack", "Cinder Vale"],
+    ["Double Pack: Quillon + Cinder Vale", "Quillon"],
+    ["Briar Saga I + II", "Briar Saga II"],
+    ["Quillon + Reed+", "Reed+"],
+    ["Reed+ + Quillon", "Reed+"],
+    ["Reed+ + Quillon", "Quillon"],
+    ["Otters + Robots + Quillon", "Otters + Robots"],
+    ["Quillon + Otters + Robots", "Otters + Robots"],
+  ])("finds in the pack %s the game %s", (name, game) => {
+    expect(isPackWith(name, game)).toBe(true);
+  });
+
+  it.each([
+    ["Quillon + Cinder Vale", "Briar Saga"],
+    ["Quillon Adventures + Cinder Vale", "Quillon"],
+    ["Quillon + Cinder Vale", "Quillon + Cinder Vale"],
+    ["Reed+ + Quillon", "Reed"],
+    ["Quillon", "Quillon"],
+    ["Reed+", "Reed+"],
+  ])("does not find in %s the game %s", (name, game) => {
+    expect(isPackWith(name, game)).toBe(false);
   });
 });
 

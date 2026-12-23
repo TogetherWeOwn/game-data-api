@@ -158,6 +158,41 @@ function words(name: string): string {
     .join(" ");
 }
 
+/** Whether two games have the same name. "Moss" and "Moss+" are not the same. */
+function sameName(one: string, other: string): boolean {
+  const [a, b] = [one, other].map((name) => {
+    const plain = words(name).replace(/(?<=\S) 1$/, "");
+    return plain === "" ? searchName(name) : `${plain}${/\+\W*$/.test(name) ? "+" : ""}`;
+  });
+  return a === b;
+}
+
+/** Whether this is the name of the other game, or of a remaster or an edition of it. */
+export function isVersionOf(name: string, original: string): boolean {
+  return [name, withoutEdition(name, undefined), withoutRelease(name)].some((base) =>
+    sameName(base, original),
+  );
+}
+
+/** Whether this is the name of a pack that holds the other game in any version. The plus of "Moss+" or "Otters + Robots" can belong to one name. */
+export function isPackWith(name: string, game: string): boolean {
+  const { parts, several } = contents(name);
+  const joined = withoutTags(name)
+    .replace(LABEL_PREFIX, "")
+    .split(/\+(?=\s*[^\s+])/);
+  const held = joined.flatMap((_, start) =>
+    joined.slice(start).map((_, n) => joined.slice(start, start + n + 1)),
+  );
+  return [
+    ...held.filter((names) => names.length < joined.length).map((names) => names.join("+")),
+    ...(several ? parts : []),
+  ].some((part) =>
+    [part, withoutLabel(part, undefined)].some(
+      (own) => isVersionOf(game, own) || isVersionOf(own, game),
+    ),
+  );
+}
+
 /** What a listing sells, by its title. */
 export interface Contents {
   title: string;

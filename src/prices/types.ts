@@ -25,6 +25,8 @@ export interface CatalogHint {
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
   noPcOffer?: true;
+  /** The game that the store calls the parent of the product. It is unique if no other game has its name. */
+  parent?: { gameId: string; unique: boolean };
 }
 
 export interface PricedOffer {
