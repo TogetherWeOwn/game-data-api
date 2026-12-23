@@ -6,7 +6,7 @@ Measured on December 22 and 23, 2026 with generated data. Nothing here ran in pr
 
 **100 times is out of reach.** Reading the 2,000 Steam peaks and writing 1,000 finished rows, with no ranking at all, is only 10.9 times cheaper than a whole rebuild on `main` in a warm Worker. The leanest redesign I could write is 59 times cheaper warm and 23 times cheaper in a new process, and the API could not read its result.
 
-**This does not make rankings fresher by itself.** The schedule decides that: Steam ranks are rebuilt every hour and IGDB lists once a day. D1 bills rows read and written, and both stay the same, so the saving is CPU time.
+**This does not make rankings fresher by itself.** The schedule decides that: Steam ranks are rebuilt every hour and IGDB lists once a day. No saving on the D1 bill is claimed either. D1 bills rows, and a full rebuild writes exactly as many as on `main` and reads four fewer of about 28,500. The proven saving is in instructions.
 
 ## Compute of one rebuild
 
@@ -39,6 +39,8 @@ The server has 32 cores and had a load between 36 and 68 during this run. The ru
 | D1 round trips  |     10 |           9 |
 | D1 rows read    | 28,488 |      28,484 |
 | D1 rows written |  5,209 |       5,209 |
+
+The table shows seed 1. The other seeds have other totals and the same differences. Seed 2 goes from 28,565 to 28,561 rows read and writes 5,244. Seed 3 goes from 28,540 to 28,536 and writes 5,221. All 30 pairs in `counts.jsonl` agree, which is five warm and five new-process rounds for each seed. Four rows are 0.014 percent, too few to call a saving. The round trip saved did not show up as a shorter elapsed time above the noise.
 
 ## What changed
 
