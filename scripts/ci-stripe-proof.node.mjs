@@ -69,8 +69,11 @@ if (health) {
     reply(status, typeof body === "string" && !body.startsWith("<")
       ? { error: { code: body, message: "synthetic", referenceId: "req_test" } } : body);
   }
-  const live = w.driftAt !== undefined && t >= w.driftAt ? { commit: "d".repeat(40), deploy: "other.1" } : w.worker;
-  const webhook = w.verified || w.sessions.some(delivered) ? "verified" : "unverified";
+  // stale: [from, to, answer] windows in which health answers for another commit or deploy
+  const stale = (w.stale ?? []).find(([from, to]) => t >= from && t < to);
+  const drifted = w.driftAt !== undefined && t >= w.driftAt;
+  const live = stale || drifted ? { commit: "d".repeat(40), deploy: "other.1", ...stale?.[2] } : w.worker;
+  const webhook = live.webhook ?? (w.verified || w.sessions.some(delivered) ? "verified" : "unverified");
   reply(200, { commit: live.commit, billing: w.billingOffAt <= t ? { mode: "off" } : { mode: "live", deploy: live.deploy, webhook } });
 }
 const path = url.pathname.replace(/^\\/v1/, "");
@@ -209,10 +212,14 @@ test("it proves only the intended deployment and stops when another one serves",
   assert.equal(wrong.code, 1);
   assert.equal(wrong.creates, 0);
   assert.match(wrong.out, /reports billing 'stale'/);
-  const drift = prove({ driftAt: 20 });
-  assert.equal(drift.code, 1);
-  assert.deepEqual(drift.opened, [0]);
-  assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+  // drift that lasts stops 30 s after its first answer, though the event is due and a retry falls due
+  for (const deliveries of [["lost"], [22]]) {
+    const drift = prove({ driftAt: 20, deliveries });
+    assert.equal(drift.code, 1);
+    assert.equal(drift.seconds, 50);
+    assert.deepEqual(drift.opened, [0]);
+    assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+  }
   const off = prove({ billingOffAt: 20 });
   assert.equal(off.code, 1);
   assert.deepEqual(off.opened, [0]);
@@ -322,11 +329,72 @@ test("a health error neither stops nor credits the proof, and only a fresh unver
   const early = prove({ errors: [[0, 20, 503, "schema_unavailable"]], deliveries: [3] });
   assert.equal(early.code, 0, early.out);
   assert.deepEqual(early.opened, [20]);
-  // drift after an error still stops at once
-  const drift = prove({ errors: [busy], driftAt: 15 });
-  assert.equal(drift.code, 1);
-  assert.equal(drift.seconds, 15);
-  assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+  // drift after an error, or around one, still stops 30 s after its first answer
+  for (const errors of [[busy], [[20, 40, 503, "temporarily_unavailable"]]]) {
+    const drift = prove({ errors, driftAt: 15 });
+    assert.equal(drift.code, 1);
+    assert.equal(drift.seconds, 45);
+    assert.deepEqual(drift.opened, [0]);
+    assert.match(drift.out, /no longer serves commit c{40} with deploy 900\.1/);
+  }
+});
+
+test("a stale health answer after Checkout opens is rechecked, and one session still proves the deploy", () => {
+  // unverified at 5 s, stale at 10 s, verified at 15 s
+  const once = prove({ stale: [[10, 11]], deliveries: [12] });
+  assert.equal(once.code, 0, once.out);
+  assert.equal(once.seconds, 15);
+  assert.deepEqual(once.opened, [0]);
+  assert.match(once.out, /Stripe webhook verified after 1 proof Checkout session:/);
+  // the first answer after Checkout, as in production run 51334047961
+  const first = prove({ stale: [[5, 6]], deliveries: [3] });
+  assert.equal(first.code, 0, first.out);
+  assert.equal(first.seconds, 10);
+  assert.deepEqual(first.opened, [0]);
+  // a matching answer ends the recheck, so a later stale answer gets its own
+  const twice = prove({
+    stale: [
+      [5, 25],
+      [30, 50],
+    ],
+    deliveries: ["lost", 4],
+  });
+  assert.equal(twice.code, 0, twice.out);
+  assert.deepEqual(twice.opened, [0, 50]);
+});
+
+test("a stale answer never credits another commit or deploy, nor opens a session", () => {
+  for (const other of [
+    { commit: "d".repeat(40), deploy: "900.1" },
+    { commit: COMMIT, deploy: "899.1" },
+  ]) {
+    const credited = prove({ stale: [[5, 1000, { ...other, webhook: "verified" }]] });
+    assert.equal(credited.code, 1, credited.out);
+    assert.equal(credited.seconds, 35);
+    assert.doesNotMatch(credited.out, /verified after/);
+    // the retry is due at 30 s, but waits for this deploy's own unverified answer
+    const held = prove({
+      stale: [[25, 45, { ...other, webhook: "unverified" }]],
+      deliveries: ["lost", 4],
+    });
+    assert.equal(held.code, 0, held.out);
+    assert.deepEqual(held.opened, [0, 45]);
+  }
+});
+
+test("stale answers cannot extend the five minutes or the four sessions", () => {
+  const late = prove({ driftAt: 285 });
+  assert.equal(late.code, 1, late.out);
+  assert.ok(late.window <= 300, String(late.window));
+  assert.equal(late.creates, 4);
+  assert.match(late.out, /last \/v1\/health answer before the deadline reported billing 'stale'/);
+  // answers that alternate between this deploy and another
+  const flapping = prove({
+    stale: Array.from({ length: 40 }, (_, i) => [i * 10 + 5, i * 10 + 10]),
+  });
+  assert.equal(flapping.code, 1, flapping.out);
+  assert.ok(flapping.window <= 300, String(flapping.window));
+  assert.equal(flapping.creates, 4);
 });
 
 test("persistent health errors fail inside the deadline, naming the answer, without crediting it", () => {
