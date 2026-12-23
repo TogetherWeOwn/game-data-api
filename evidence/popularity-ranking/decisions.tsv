@@ -14,4 +14,5 @@ ts	phase	decision	why	evidence	result
 2026-12-22T23:50:00Z	equality	First equality run hit its time limit and wrote nothing	Disk syncs on a busy server	benchmark.mjs	moved to memory, options side by side, and a time limit now counts as a failure
 2026-12-22T23:50:45Z	equality	Compared every stored row of 2,000 edge snapshots and 8 full-size ones	The claim needs the same score, tie order and rank	parity.jsonl	no difference in four combinations of code and schema
 2026-12-22T23:56:00Z	verdict	100 times is a miss	Reading the peaks and writing finished rows alone leaves at most about 11 times warm	counts.jsonl	smaller proven gain
-2026-12-23T00:11:26Z	publish	Opened the pull request before the timing run had its turn	Instruction counts carry the claim, and CI can test the source meanwhile	README.md	time is added when the run is done
+2026-12-23T00:11:26Z	publish	Prepared the pull request before the timing run had its turn	Instruction counts carry the claim, and CI can test the source meanwhile	README.md	time is added when the run is done
+2026-12-23T00:15:10Z	time	Timed base, a second copy of base and the change in one turn of the shared lock	Time is what people feel, but a busy server distorts it	timings.jsonl	faster in 9 of 9 warm pairs, noise nearly as big as the gain, so the claim stays on instructions

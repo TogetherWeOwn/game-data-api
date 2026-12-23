@@ -23,7 +23,16 @@ Millions of instructions of the `workerd` process, which runs the Worker and D1.
 
 A second copy of `main` came out between 0.97 and 1.03 times `main` for the full rebuild in user mode, and between 0.97 and 1.05 with the kernel. That is the noise.
 
-Elapsed time and CPU time are not here yet. They need a turn on a shared server without other timing runs. The instruction counts above do not depend on that.
+**Time points the same way, but the noise is nearly as big as the gain.** The table compares each full rebuild with the `main` run of the same seed and round, nine pairs in all. Read it as a direction, not a size.
+
+| Full rebuild              | `main`, ms | This change, ms |        Times faster | Second copy of `main` | Faster in |
+| ------------------------- | ---------: | --------------: | ------------------: | --------------------: | --------: |
+| CPU time, warm            |       66.9 |            39.5 | 1.60 (1.23 to 2.58) |   1.09 (0.90 to 1.47) |    9 of 9 |
+| CPU time, new process     |      100.0 |            62.2 | 1.37 (1.01 to 2.63) |   1.04 (0.83 to 1.24) |    9 of 9 |
+| Elapsed time, warm        |       85.0 |            48.9 | 1.75 (1.49 to 3.23) |   1.10 (0.84 to 1.43) |    9 of 9 |
+| Elapsed time, new process |      131.2 |            61.0 | 1.72 (0.73 to 3.77) |   1.04 (0.83 to 1.39) |    8 of 9 |
+
+The server has 32 cores and had a load between 33 and 48 during this run, with this repository's own push checks running for part of it. Each version ran first, second and third equally often.
 
 | Full rebuild    | `main` | This change |
 | --------------- | -----: | ----------: |
@@ -84,7 +93,7 @@ cd evidence/popularity-ranking
 node benchmark.mjs run --next bbb1f354 --options base,control,next --seeds 1,2,3 --rounds 0,1,2,3,4 --out counts.jsonl
 node benchmark.mjs report --in counts.jsonl
 # Before and after, in time. Run it alone.
-node benchmark.mjs run --next bbb1f354 --options base,control,next --parts full --stubs "" --jobs 1 --seeds 1,2,3 --rounds 0,1,2,3,4 --out timings.jsonl
+node benchmark.mjs run --next bbb1f354 --options base,control,next --parts full --stubs "" --jobs 1 --seeds 1,2,3 --rounds 0,1,2 --out timings.jsonl
 node benchmark.mjs report --in timings.jsonl --keys cpuMs,ms
 # Same stored rows
 node benchmark.mjs parity --next bbb1f354 --options base,next,545b4ffe+bbb1f354,bbb1f354+545b4ffe --edges 2000 --seeds 1,2,3,4,5,6,7,8
