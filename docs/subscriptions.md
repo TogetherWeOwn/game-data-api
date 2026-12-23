@@ -2,13 +2,13 @@
 
 The existing internal API key can read both routes. Region defaults to `US`.
 
-| Service parameter | Plans | Platforms | Refresh |
-| --- | --- | --- | --- |
-| `game-pass` | `pc`, `ultimate` | `pc`, `xbox-one`, `xbox-series` | Every six hours |
-| `ea-play` | `ea-play`, `ea-play-pro` | `pc` (EA App) | Daily |
-| `ubisoft-plus` | `premium`, `classics` | `pc` (Ubisoft Store) | Daily |
-| `ps-plus` | `extra`, `premium` | `ps4`, `ps5` | Daily |
-| `apple-arcade` | `arcade` | `iphone`, `ipad`, `mac`, `apple-tv` | Daily |
+| Service parameter | Plans                    | Platforms                           | Refresh         |
+| ----------------- | ------------------------ | ----------------------------------- | --------------- |
+| `game-pass`       | `pc`, `ultimate`         | `pc`, `xbox-one`, `xbox-series`     | Every six hours |
+| `ea-play`         | `ea-play`, `ea-play-pro` | `pc` (EA App)                       | Daily           |
+| `ubisoft-plus`    | `premium`, `classics`    | `pc` (Ubisoft Store)                | Daily           |
+| `ps-plus`         | `extra`, `premium`       | `ps4`, `ps5`                        | Daily           |
+| `apple-arcade`    | `arcade`                 | `iphone`, `ipad`, `mac`, `apple-tv` | Daily           |
 
 - `GET /v1/subscriptions/{service}/games?region=US` returns `{ data, next }`. Supply `platform` to filter and use `next` as `cursor` with the same service and platform. Continue until `next` is null.
 - `GET /v1/games/{id}/subscriptions?region=US` returns `{ data }` for a Game Data API UUID and follows catalog merges. An existing game can have an empty `data` array.
