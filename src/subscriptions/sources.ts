@@ -18,7 +18,6 @@ import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_PRODUCT_ID } from "../stores/ubisoft/si
 import {
   EMERALD_PAGE_SIZE,
   emeraldSubscriptionEntry,
-  emeraldSubscriptionProductEntry,
   entrySkip,
   nextContinuation,
   PRODUCT_ID,
@@ -40,32 +39,20 @@ const read = (fetcher: typeof fetch, entry: PlanEntry) =>
   sourceJson(fetcher, entry.url, entry.init, MAX_BYTES);
 
 const XBOX_CATALOGS = [
-  { plan: "pc", platform: "pc", filter: "PC", availableOn: "PC", platformContext: "pc" },
-  {
-    plan: "ultimate",
-    platform: "xbox-one",
-    filter: "XboxOne",
-    availableOn: "XboxOne",
-    platformContext: "ConsoleGen8",
-  },
+  { plan: "pc", platform: "pc", filter: "PC", availableOn: "PC" },
+  { plan: "ultimate", platform: "xbox-one", filter: "XboxOne", availableOn: "XboxOne" },
   {
     plan: "ultimate",
     platform: "xbox-series",
     filter: "XboxSeriesX|S",
     availableOn: "XboxSeriesX",
-    platformContext: "ConsoleGen9",
   },
 ] as const;
-const XBOX_GAME_PASS_LISTS = {
-  pc: "609d944c-d395-4c0a-9ea4-e9f39b52c1ad",
-  ultimate: "97c6c862-d28a-4907-a3d5-c401f2296a53",
-};
 const XBOX_SUBSCRIPTION_PRODUCT_LIMIT = 1_000;
 const XBOX_EA_PLAY_SKU = "CFQ7TTC0K5DH";
 const XBOX_UNVERIFIED_GAME_LIMIT = 2;
 const XBOX_MAX_CONTINUATION_GAP = 4;
 const XBOX_MAX_UNACCOUNTED_PRODUCTS = 1;
-const XBOX_MAX_UNBROWSED_LISTINGS = 15;
 
 export interface MembershipSnapshot {
   rows: Membership[];
@@ -130,7 +117,6 @@ async function scanXboxCatalog(
   const { plan, filter } = catalog;
   const market = xboxMarket(US);
   const seen = new Set<string>();
-  let returned = 0;
   let continuation: EmeraldContinuation | undefined;
   let unverifiedGames = [...observations.values()].filter(
     ({ kind, membership }) => kind === "Game" && !membership,
@@ -157,7 +143,6 @@ async function scanXboxCatalog(
       "xbox_subscription_page",
     );
     total = totalItems;
-    returned += products.length;
 
     const pageIds = new Set(products.map((product) => object(product).productId));
     for (const raw of productSummaries) {
@@ -200,83 +185,7 @@ async function scanXboxCatalog(
     }
     continuation = next ?? undefined;
   } while (continuation);
-  return { total, count: seen.size, distinct: seen.size === returned };
-}
-
-async function recoverXboxProduct(
-  fetcher: typeof fetch,
-  catalog: XboxCatalog,
-  observed: ReadonlyMap<string, XboxObservation>,
-  total: number,
-) {
-  const id = XBOX_GAME_PASS_LISTS[catalog.plan];
-  const query = new URLSearchParams({
-    id,
-    language: "en-us",
-    market: "US",
-    platformContext: catalog.platformContext,
-    subscriptionContext: XBOX_SUBSCRIPTION_SKU[catalog.plan].toLowerCase(),
-  });
-  const list = await sourceJson(
-    fetcher,
-    `https://catalog.gamepass.com/sigls/v3?${query}`,
-    undefined,
-    MAX_BYTES,
-  );
-  insist(
-    Array.isArray(list) &&
-      list.length > 1 &&
-      list.length <= total + 1 &&
-      object(list[0]).siglId === id,
-    "xbox_subscription_list",
-  );
-  const ids = new Set<string>();
-  for (const row of list.slice(1)) {
-    const { id } = object(row);
-    insist(
-      typeof id === "string" && PRODUCT_ID.test(id) && !ids.has(id),
-      "xbox_subscription_list_product",
-    );
-    ids.add(id);
-  }
-  const missing = [...ids].filter((productId) => !observed.has(productId));
-  if (missing.length > XBOX_MAX_UNBROWSED_LISTINGS || missing.length === ids.size) return;
-  // The scoped list can omit games, but every overlapping ID should agree with
-  // Emerald on the membership before we use the list to authorize removals.
-  if ([...ids].some((productId) => observed.has(productId) && !observed.get(productId)?.membership))
-    return;
-  const details = await Promise.allSettled(
-    missing.map(async (productId) => {
-      const { productSummaries } = object(
-        await read(fetcher, emeraldSubscriptionProductEntry(productId, xboxMarket(US))),
-      );
-      insist(
-        Array.isArray(productSummaries) && productSummaries.length === 1,
-        "xbox_subscription_product_detail",
-      );
-      insist(
-        object(productSummaries[0]).productId === productId,
-        "xbox_subscription_product_detail_identity",
-      );
-      return xboxProduct(productSummaries[0], catalog);
-    }),
-  );
-  const failures = details.flatMap((detail) =>
-    detail.status === "rejected" ? [detail.reason] : [],
-  );
-  // A wrong ID rejects the refresh even when another read failed first.
-  if (failures.length > 0)
-    throw (
-      failures.find(({ code }) => code === "xbox_subscription_product_detail_identity") ??
-      failures[0]
-    );
-  const listings = details.flatMap((detail) =>
-    detail.status === "fulfilled" ? [detail.value] : [],
-  );
-  // The list also carries add-ons, which browse leaves out of both its pages and its total.
-  const browsedKinds = new Set([...observed.values()].map(({ kind }) => kind));
-  const candidates = listings.filter(({ kind }) => browsedKinds.has(kind));
-  return candidates.length === 1 ? candidates[0].membership : undefined;
+  return { total, count: seen.size };
 }
 
 async function gamePassCatalog(
@@ -284,51 +193,19 @@ async function gamePassCatalog(
   catalog: XboxCatalog,
 ): Promise<MembershipSnapshot> {
   const observations = new Map<string, XboxObservation>();
-  const [first, second, third] = XBOX_SUBSCRIPTION_ORDERS;
-  const firstScan = await scanXboxCatalog(fetcher, catalog, first, observations);
-  const { total } = firstScan;
-  let complete = firstScan.count === total;
-  if (!complete) {
-    const secondScan = await scanXboxCatalog(fetcher, catalog, second, observations, total);
-    complete = secondScan.count === total;
-    if (!complete) {
-      if (
-        total > EMERALD_PAGE_SIZE &&
-        observations.size === total - 1 &&
-        firstScan.count === observations.size &&
-        secondScan.count === observations.size &&
-        firstScan.distinct &&
-        secondScan.distinct
-      ) {
-        const membership = await recoverXboxProduct(fetcher, catalog, observations, total).catch(
-          (error: unknown) => {
-            if (
-              !(error instanceof CatalogSourceError) ||
-              error.code === "xbox_subscription_product_detail_identity"
-            )
-              throw error;
-            console.warn({
-              event: "xbox_subscription_recovery_incomplete",
-              platform: catalog.platform,
-              code: error.code,
-            });
-            return undefined;
-          },
-        );
-        if (membership) {
-          observations.set(membership.storeId, { kind: "Game", membership });
-          complete = true;
-        }
-      } else {
-        complete =
-          (await scanXboxCatalog(fetcher, catalog, third, observations, total)).count === total;
-      }
-    }
+  let total: number | undefined;
+  let complete = false;
+  let unaccounted = Infinity;
+  for (const order of XBOX_SUBSCRIPTION_ORDERS) {
+    const known = observations.size;
+    const scan = await scanXboxCatalog(fetcher, catalog, order, observations, total);
+    total = scan.total;
+    complete = scan.count === total;
+    unaccounted = total - observations.size;
+    if (complete || (observations.size === known && unaccounted <= XBOX_MAX_UNACCOUNTED_PRODUCTS))
+      break;
   }
-  insist(
-    total - observations.size <= XBOX_MAX_UNACCOUNTED_PRODUCTS,
-    "xbox_subscription_incomplete",
-  );
+  insist(unaccounted <= XBOX_MAX_UNACCOUNTED_PRODUCTS, "xbox_subscription_incomplete");
   const rows = [...observations.values()].flatMap(({ membership }) =>
     membership ? [membership] : [],
   );
