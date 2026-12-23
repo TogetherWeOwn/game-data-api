@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  renameSync,
   rmSync,
   writeFileSync,
   writeSync,
@@ -43,7 +44,7 @@ const NAMES = { base: BASE, control: BASE, next: take("next", "tree") };
 /** `a+b` runs the code of revision a on the schema of revision b. */
 const codeOf = (option) => NAMES[option] ?? option.split("+")[0];
 const schemaOf = (option) => NAMES[option] ?? option.split("+").at(-1);
-const OPTIONS = take("options", "base,control").split(",");
+const OPTIONS = take("options", "base,control,next").split(",");
 const median = (values) => {
   const sorted = values.toSorted((a, b) => a - b);
   const middle = sorted.length >> 1;
@@ -83,11 +84,19 @@ function sourceOf(revision) {
     return target;
   }
   if (!existsSync(target)) {
-    mkdirSync(target, { recursive: true });
+    // Runs side by side share this folder, so it appears only when it is complete.
+    mkdirSync(join(cache, "src"), { recursive: true });
+    const partial = mkdtempSync(join(cache, "src", "partial-"));
     const archive = execFileSync("git", ["-C", root, "archive", revision, "src", "migrations"], {
       maxBuffer: 1e9,
     });
-    execFileSync("tar", ["-x", "-C", target], { input: archive });
+    execFileSync("tar", ["-x", "-C", partial], { input: archive });
+    try {
+      renameSync(partial, target);
+    } catch (error) {
+      if (!existsSync(target)) throw error;
+      rmSync(partial, { recursive: true });
+    }
   }
   return target;
 }
@@ -566,6 +575,7 @@ async function parity() {
   const count = Number(take("edges", "500"));
   const first = Number(take("from", "1"));
   const options = OPTIONS.filter((option) => option !== "control");
+  assert(options.includes("base") && options.length > 1, "--options needs base and another one");
   const totals = { places: 0, scoreTies: 0, valueTies: 0, unmapped: 0, empty: 0, noEarlierDay: 0 };
   let differences = Object.fromEntries(options.map((option) => [option, 0]));
   let failed = false;
@@ -654,6 +664,8 @@ function report() {
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
+  const samples = rows.map((row) => [row.seed, row.round, row.op, row.state, row.option].join());
+  assert.equal(new Set(samples).size, rows.length, "the file holds the same run twice");
   const keys = take("keys", "instructions,kernel").split(",");
   const scale = (key) => (["instructions", "kernel"].includes(key) ? 1e6 : 1);
   const show = (values, digits) =>
@@ -691,4 +703,6 @@ function report() {
   }
 }
 
+// A second run in the same file would be compared with the `base` of the first.
+if (command !== "report" && take("out")) writeFileSync(take("out"), "", { flag: "wx" });
 if (import.meta.main) await { run, parity, report }[command]();
