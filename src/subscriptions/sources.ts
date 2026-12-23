@@ -202,8 +202,8 @@ async function gamePassCatalog(
     total = scan.total;
     complete = scan.count === total;
     unaccounted = total - observations.size;
-    if (complete || (observations.size === known && unaccounted <= XBOX_MAX_UNACCOUNTED_PRODUCTS))
-      break;
+    const repeated = scan.count === known && observations.size === known;
+    if (complete || (repeated && unaccounted <= XBOX_MAX_UNACCOUNTED_PRODUCTS)) break;
   }
   insist(unaccounted <= XBOX_MAX_UNACCOUNTED_PRODUCTS, "xbox_subscription_incomplete");
   const rows = [...observations.values()].flatMap(({ membership }) =>

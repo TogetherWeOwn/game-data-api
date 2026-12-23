@@ -440,6 +440,14 @@ it("recovers real Xbox games skipped by continuation tokens and retains the snap
   );
   const message = { kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot: START } as const;
   await refreshSubscriptions(env, message, feed(true), () => START + 10);
+  const streaming = await env.DB.prepare(
+    "SELECT DISTINCT platform, streaming_supported FROM subscription_memberships ORDER BY platform",
+  ).all();
+  expect(streaming.results).toEqual([
+    { platform: "pc", streaming_supported: null },
+    { platform: "xbox-one", streaming_supported: 1 },
+    { platform: "xbox-series", streaming_supported: 1 },
+  ]);
   const next = START + 6 * HOUR;
   expect(
     await refreshSubscriptions(env, { ...message, slot: next }, feed(false), () => next + 20),
@@ -591,16 +599,21 @@ it("keeps every unconfirmed Game Pass row when Xbox counts a product it never re
   expect(await refresh(later, churn)).toMatchObject({ result: "published_partial", observed: 78 });
   expect(churn).toHaveBeenCalledTimes(18);
 
-  const skipped = feed(
-    { ids: returned, total: 27 },
-    { "Title Asc": { ids: [...returned, "000000000025", "000000000026"], total: 27 } },
-  );
-  const last = later + 6 * HOUR;
-  expect(await refresh(last, skipped)).toMatchObject({ result: "published", observed: 81 });
-  expect(await times()).toEqual([verified(last, last)[0]]);
-  expect(await healthAt(last + 10)).toMatchObject({
-    subscriptions: { "game-pass": { status: "ready" } },
-  });
+  const full = { ids: [...returned, "000000000025", "000000000026"], total: 27 };
+  const skippedTwice = { ids: returned, total: 27 };
+  const skippedOnce = { ids: full.ids.slice(0, -1), total: 27 };
+  for (const [index, [first, second]] of [
+    [skippedTwice, skippedTwice],
+    [skippedOnce, skippedTwice],
+  ].entries()) {
+    const slot = later + (index + 1) * 6 * HOUR;
+    const source = feed(first, { "MostPopular desc": second, "Title Asc": full });
+    expect(await refresh(slot, source)).toMatchObject({ result: "published", observed: 81 });
+    expect(await times()).toEqual([verified(slot, slot)[0]]);
+    expect(await healthAt(slot + 10)).toMatchObject({
+      subscriptions: { "game-pass": { status: "ready" } },
+    });
+  }
 });
 
 it("reports a snapshot as stale once it is two refresh intervals old and keeps its verification time", async () => {
