@@ -905,6 +905,21 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         igdb("4025", "Marrow’s Edge", [PC]),
         igdb("4026", LONG_NAME, [PC]),
         igdb("4027", "3D Harbor", [PC]),
+        igdb("4028", "Tom & Wren", [PC]),
+        igdb("4029", "Écluse Nord", [PC]),
+        igdb("4030", "Rue Écluse", [PC]),
+        igdb("4031", "Côté", [PC]),
+        igdb("4032", "Święto Lasu", [PC]),
+        igdb("4033", "Iron Quay IV", [PC]),
+        igdb("4034", "Stone VII", [PC]),
+        igdb("4035", "Sand and Shoal", [PC]),
+        igdb("4036", "Sand & Shoal", [PC]),
+        igdb("4037", "Sand & Shoal Remastered", [PC]),
+        igdb("4038", "Q&A", [PC]),
+        igdb("4039", "Fern & Fell", [PC]),
+        igdb("4040", "Fern & Fell+", [PC]),
+        igdb("4041", "Dune Fall: Ultimate Edition", [PC]),
+        igdb("4042", "!!!", [PC]),
       ]);
     });
 
@@ -1161,6 +1176,8 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         ["Orrery + Dune Fall (EU)", "kestrel"],
         ["Kao", "kestrel"],
         ["Dated Deluxe Edition", "kestrel"],
+        ["Dune Fall (EU)", "dune-fall-ultimate-edition"],
+        ["Dune Fall (EU)", "dune-fall-ultimate-edition-steam-key"],
       ])("gives %s on the unrelated page %s no game and no review", async (title, slug) => {
         expect(await results([{ title, slug }], sure("g1"))).toEqual([[]]);
         expect(await results([{ title, slug }, { title }], sure("g1"))).toEqual([[]]);
@@ -1178,20 +1195,100 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         ["Kestrel + Orrery Double Pack (EU)", "kestrel", "Kestrel + Orrery Double Pack"],
         ["3D Harbor (EU)", "3-d-harbor", "3D Harbor"],
         ["Otters + Robots (EU)", "otters-robots", "Otters + Robots"],
+        ["Reed+ Deluxe Edition", "reed-deluxe-edition", "Reed+"],
+        ["Reed+ (EU)", "reed-pc", "Reed+"],
+        ["Kestrel+ Deluxe Edition", "kestrel-deluxe-edition", "Kestrel+"],
       ])("links %s on the page %s to %s", async (title, slug, name) => {
         expect(await results([{ title, slug }])).toEqual([name]);
         expect(await results([{ title, slug }, { title }])).toEqual([name]);
       });
 
-      it.each(["orrery", "kestrel", "dune-fall-remastered"])(
-        "keeps the game that a title names exactly on the page %s",
-        async (slug) => {
-          const row = { title: "Dune Fall", slug };
-          expect(await results([row])).toEqual(["Dune Fall"]);
-          expect(await results([{ ...row, parentSlug: "dune-fall" }])).toEqual(["Dune Fall"]);
-          expect(await results([{ ...row, parentSlug: "reed" }], sure("g1"))).toEqual([[]]);
-        },
-      );
+      it.each([
+        ["Dune Fall", "dune-fall", "orrery"],
+        ["Dune Fall", "dune-fall", "kestrel"],
+        ["Dune Fall", "dune-fall", "dune-fall-remastered"],
+        ["Kestrel", "kestrel", "orrery"],
+        ["Kestrel", "kestrel", "kestrel-harbor-edition"],
+      ])("keeps the exact title %s of the game %s on the page %s", async (title, own, slug) => {
+        const row = { title, slug };
+        expect(await results([row])).toEqual([title]);
+        expect(await results([{ ...row, parentSlug: own }])).toEqual([title]);
+        expect(await results([{ ...row, parentSlug: "reed" }], sure("g1"))).toEqual([[]]);
+      });
+
+      // Each slug is one that a store can give the name. The names are only in IGDB.
+      it.each([
+        ["Tom & Wren", "tom-and-wren"],
+        ["Tom & Wren", "tom-wren"],
+        ["Q&A", "q-and-a"],
+        ["Écluse Nord", "ecluse-nord"],
+        ["Rue Écluse", "rue-ecluse"],
+        ["Côté", "cote"],
+        ["Święto Lasu", "swieto-lasu"],
+        ["Iron Quay IV", "iron-quay-4"],
+        ["Stone VII", "stone-7"],
+        ["Kestrel", "kestrel-eu"],
+        ["Kestrel", "kestrel-steam-key"],
+        ["Kestrel", "kestrel-deluxe-edition"],
+        ["Orrery", "orrery-eu"],
+      ])("finds %s by the slug %s", async (name, slug) => {
+        const other = { title: "Dune Fall (EU)" };
+        expect(await results([{ ...other, slug }], sure("g1"))).toEqual([[]]);
+        expect(await results([{ ...other, parentSlug: slug }], sure("g1"))).toEqual([[]]);
+        const own = { title: `${name} (EU)` };
+        expect(await results([{ ...own, slug }])).toEqual([name]);
+        expect(await results([{ ...own, parentSlug: slug }])).toEqual([name]);
+      });
+
+      it.each([
+        ["Tom & Wren", "tom-and-wren"],
+        ["Écluse Nord", "ecluse-nord"],
+        ["Iron Quay IV", "iron-quay-4"],
+        ["Dune Fall", "dune-fall-eu"],
+        ["Dune Fall", "dune-fall-deluxe-edition"],
+        ["Reed+", "reed"],
+        ["Reed+", "reed-deluxe-edition"],
+        ["Fern & Fell+", "fern-and-fell"],
+        ["Dune Fall: Ultimate Edition", "dune-fall-ultimate-edition-steam-key"],
+      ])("takes %s on its own page %s before an unrelated parent", async (title, slug) => {
+        const parentSlug = "kestrel";
+        expect(await results([{ title, slug, parentSlug }])).toEqual([title]);
+        expect(await results([{ title: `${title} (EU)`, slug, parentSlug }])).toEqual([title]);
+      });
+
+      it("fits a page to any of the games that its slug can name", async () => {
+        const slug = "sand-and-shoal";
+        for (const name of ["Sand and Shoal", "Sand & Shoal", "Sand & Shoal Remastered"])
+          expect(await results([{ title: `${name} (EU)`, slug }])).toEqual([name]);
+        expect(await results([{ title: "Dune Fall (EU)", slug }], sure("g1"))).toEqual([[]]);
+      });
+
+      it("reads a slug whole before it drops a tag or an edition", async () => {
+        const row = { title: "Orrery: Gold Edition (EU)", slug: "orrery-eu" };
+        const add = "INSERT INTO game_slugs (slug, game_id) VALUES ('orrery-eu', ?)";
+        await env.DB.prepare(add)
+          .bind(await game("4010"))
+          .run();
+        expect(await results([row], sure("g1"))).toEqual([[]]);
+        await env.DB.prepare("DELETE FROM game_slugs WHERE slug = 'orrery-eu'").run();
+        expect(await results([row])).toEqual(["Orrery: Gold Edition"]);
+      });
+
+      it("finds a listed slug behind a tag", async () => {
+        const row = { title: "Dune Fall (EU)", slug: "zephyr-lane-eu" };
+        expect(await results([row])).toEqual(["Dune Fall"]);
+        const add = "INSERT INTO game_slugs (slug, game_id) VALUES ('zephyr-lane', ?)";
+        await env.DB.prepare(add)
+          .bind(await game("4010"))
+          .run();
+        expect(await results([row], sure("g1"))).toEqual([[]]);
+        await env.DB.prepare("DELETE FROM game_slugs WHERE slug = 'zephyr-lane'").run();
+      });
+
+      it("does not take a page for one of a game if neither has a letter in its slug", async () => {
+        const row = { title: "雪国", slug: "東方", parentSlug: "kestrel" };
+        expect(await results([row], sure("g1"))).toEqual([[]]);
+      });
 
       it("compares the page with the title and with the parent", async () => {
         const slug = "kestrel";
@@ -1222,6 +1319,19 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
             ]);
         },
       );
+
+      it("reads every page of a list that needs more than one query", async () => {
+        const word = (n: number) => String.fromCharCode(97 + (n % 26), 97 + Math.floor(n / 26));
+        const many = Array.from({ length: 390 }, (_, n) => ({
+          productId: `many-${n}`,
+          title: `Zephyr ${word(n)} (EU)`,
+          slug: `${word(n)}zephyrs-${word(n)}lane`,
+        }));
+        newProduct();
+        const row = { productId: id, title: "Dune Fall (EU)", slug: "kestrel" };
+        await linkStoreProducts(env.DB, store, [...many, row], t0);
+        expect(await result()).toEqual([]);
+      });
 
       it("judges a page the same whatever other products it is matched with", async () => {
         const row = { title: "Dune Fall (EU)", slug: "kestrel" };
@@ -1279,6 +1389,9 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
           expect(await results([{ ...row, title: "Dune Fall (EU)" }], sure("g1"))).toEqual([[]]);
           expect(await results([{ ...row, title: "Kestrel (EU)" }])).toEqual(["Kestrel"]);
         }
+        const own = { slug: "windhover", parentSlug: "dune-fall" };
+        for (const title of ["Windhover", "Windhover (EU)"])
+          expect(await results([{ ...own, title }])).toEqual(["Kestrel"]);
       });
 
       it("does not link a parent that one of the rows only knows by name", async () => {
