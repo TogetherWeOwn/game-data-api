@@ -27,6 +27,7 @@ import {
   stageListingPages,
   stagePsnDetails,
 } from "./listing-dispatch";
+import { brokenSignal, countCanaryFailures, countRejections } from "./log-reasons";
 import {
   addRefreshDay,
   applyOffers,
@@ -226,7 +227,7 @@ export async function refreshListingEntry(
         store: adapter.store,
         region: region.code,
         key: entry.key,
-        signal: error.signal,
+        signal: brokenSignal(error.signal),
       });
       return { ...outcome, result: "broken" };
     }
@@ -366,7 +367,7 @@ export async function refreshListingEntry(
       store: adapter.store,
       region: region.code,
       checkKey: entry.key,
-      rejected: parsed.rejected.slice(0, 20),
+      rejected: countRejections(parsed.rejected),
       count: parsed.rejected.length,
     });
   }
@@ -1254,7 +1255,7 @@ async function probeAndRecord(
     console.error({
       event: "price_canary_failed",
       store: adapter.store,
-      failures: failures.slice(0, 20),
+      failures: countCanaryFailures(failures),
       scheduledAt: message.scheduledAt,
     });
   } else if (previous?.enabled_at == null && next.enabled_at !== null) {
