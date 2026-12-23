@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readIgdbGame } from "../src/catalog/igdb";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { handleQueue } from "../src/queue";
@@ -53,6 +53,16 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM subscription_refreshes"),
   ]);
 });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function healthAt(time: number) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(time);
+  return (await call("/v1/health")).json();
+}
 
 function eaFeed(ids: number[], respond?: (offset: number) => Response | undefined): typeof fetch {
   return async (input) => {
@@ -297,7 +307,7 @@ it("keeps the previous service snapshot when a later page fails or is truncated 
     await refreshSubscriptions(env, eaMessage(next), eaFeed([1]), () => next + 30),
   ).toMatchObject({ result: "pending_confirmation" });
   expect(await (await call(eaPath, { key })).json()).toEqual(before);
-  expect(await (await call("/v1/health")).json()).toMatchObject({
+  expect(await healthAt(next + 30)).toMatchObject({
     subscriptions: {
       "ea-play": {
         status: "pending_confirmation",
@@ -453,7 +463,7 @@ it("recovers real Xbox games skipped by continuation tokens and retains the snap
     "ultimate/xbox-one": 27,
     "ultimate/xbox-series": 27,
   });
-  expect(await (await call("/v1/health")).json()).toMatchObject({
+  expect(await healthAt(next + 20)).toMatchObject({
     subscriptions: { "game-pass": { status: "incomplete" } },
   });
   const finalSlot = next + 6 * HOUR;
@@ -626,7 +636,7 @@ it("reconciles an identical one-ID gap with the scoped Game Pass list and exact 
         .bind(previous[0], START + 10)
         .first("n"),
     ).toBe(3);
-    expect(await (await call("/v1/health")).json()).toMatchObject({
+    expect(await healthAt(slot + 20)).toMatchObject({
       subscriptions: { "game-pass": { status: "incomplete" } },
     });
   }
@@ -636,7 +646,7 @@ it("reconciles an identical one-ID gap with the scoped Game Pass list and exact 
     await refreshSubscriptions(env, { ...message, slot }, churn, () => slot + 20),
   ).toMatchObject({ result: "published_partial", observed: 81 });
   expect(churn).toHaveBeenCalledTimes(18);
-  expect(await (await call("/v1/health")).json()).toMatchObject({
+  expect(await healthAt(slot + 20)).toMatchObject({
     subscriptions: { "game-pass": { status: "incomplete" } },
   });
   const pages = vi.fn(feed("complete"));
@@ -655,9 +665,142 @@ it("reconciles an identical one-ID gap with the scoped Game Pass list and exact 
     { platform: "xbox-one", store_id: candidates.ConsoleGen8, streaming_supported: 1 },
     { platform: "xbox-series", store_id: candidates.ConsoleGen9, streaming_supported: 1 },
   ]);
-  expect(await (await call("/v1/health")).json()).toMatchObject({
+  expect(await healthAt(finalSlot + 30)).toMatchObject({
     subscriptions: { "game-pass": { status: "ready" } },
   });
+});
+
+it("publishes Game Pass when the last page holds only a hidden product and the list adds add-ons", async () => {
+  const visible = Array.from({ length: 25 }, (_, i) => String(i).padStart(12, "0"));
+  const [hidden, secondGame] = ["9NK9K07FDPJV", "BZKZFMQG2K2K"];
+  const addOns = ["9N77PDNB7CWZ", "C1C88LBLFLPM"];
+  const summary = (productId: string) => ({
+    productId,
+    productKind: addOns.includes(productId) ? "Durable" : "Game",
+    availableOn: ["PC", "XboxOne", "XboxSeriesX"],
+    includedWithPassesProductIds: ["CFQ7TTC0KGQ8", "CFQ7TTC0KHS0"],
+  });
+  const feed =
+    (returned: string[], total: number, unbrowsed: string[]): typeof fetch =>
+    async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "catalog.gamepass.com") {
+        const list = [returned[0], ...unbrowsed].map((id) => ({ id }));
+        return Response.json([{ siglId: url.searchParams.get("id") }, ...list]);
+      }
+      if (url.pathname.startsWith("/xboxcomfd/products/")) {
+        return Response.json({ productSummaries: [summary(url.pathname.split("/").at(-1)!)] });
+      }
+      const second = JSON.parse(String(init?.body)).EncodedCT !== undefined;
+      const products = second ? returned.slice(25) : returned.slice(0, 25);
+      return Response.json({
+        channels: {
+          BROWSE: {
+            totalItems: total,
+            products: products.map((productId) => ({ productId })),
+            encodedCT: second
+              ? undefined
+              : btoa(JSON.stringify({ HasMore: true, SkipCount: 25, TotalCount: total })),
+          },
+        },
+        productSummaries: products.map(summary),
+      });
+    };
+  await importIgdbGames(env.DB, [
+    {
+      ...readIgdbGame({ id: 406, name: "Hidden fixture" }),
+      external_ids: [{ provider: "xbox", external_id: hidden }],
+    },
+  ]);
+  const id = await resolveExternalGameId(env.DB, "igdb", 406);
+  const reads = async () => {
+    const paths = ["/v1/subscriptions/game-pass/games", `/v1/games/${id}/subscriptions`];
+    return Promise.all(
+      paths.map(async (path) => {
+        const { data } = await (
+          await call(path, { key })
+        ).json<{ data: { store_id: string; last_verified: string }[] }>();
+        return data.map(({ store_id, last_verified }) => [store_id, last_verified]);
+      }),
+    );
+  };
+  const refresh = (slot: number, source: typeof fetch) =>
+    refreshSubscriptions(
+      env,
+      { kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot },
+      source,
+      () => slot + 10,
+    );
+  const verified = (slot: number) =>
+    Array(2).fill(Array(3).fill([hidden, new Date(slot + 10).toISOString()]));
+
+  await refresh(START, feed([...visible, hidden], 26, []));
+  expect(await reads()).toEqual(verified(START));
+
+  const next = START + 6 * HOUR;
+  expect(await refresh(next, feed(visible, 26, [hidden, ...addOns]))).toMatchObject({
+    result: "published",
+    observed: 78,
+  });
+  expect(await reads()).toEqual(verified(next));
+  expect(await healthAt(next + 10)).toMatchObject({
+    subscriptions: {
+      "game-pass": { status: "ready", last_verified: new Date(next + 10).toISOString() },
+    },
+  });
+
+  for (const [total, code] of [
+    [27, "xbox_subscription_incomplete"],
+    [30, "xbox_subscription_truncated"],
+  ] as const) {
+    await expect(
+      refresh(next + 6 * HOUR, feed(visible, total, [hidden, ...addOns])),
+    ).rejects.toMatchObject({ code });
+    expect(await reads()).toEqual(verified(next));
+  }
+  for (const [index, unbrowsed] of [[hidden, secondGame, ...addOns], addOns].entries()) {
+    const slot = next + (index + 1) * 6 * HOUR;
+    expect(await refresh(slot, feed(visible, 26, unbrowsed))).toMatchObject({
+      result: "published_partial",
+      observed: 75,
+    });
+    expect(await reads()).toEqual(verified(next));
+  }
+});
+
+it("reports a snapshot as stale once it is two refresh intervals old and keeps its verification time", async () => {
+  const at = START + 10;
+  await env.DB.batch(
+    (
+      [
+        ["game-pass", 1, null],
+        ["ps-plus", 0, null],
+        ["ea-play", 1, null],
+        ["ubisoft-plus", 1, at],
+      ] as const
+    ).map(([service, complete, pendingAt]) =>
+      env.DB.prepare(`
+        INSERT INTO subscription_refreshes (service, region, slot, run_token, counts, last_verified, complete, pending_at)
+        VALUES (?, 'US', ?, 'fixture', '{}', ?, ?, ?)
+      `).bind(service, START, at, complete, pendingAt),
+    ),
+  );
+  const last_verified = new Date(at).toISOString();
+  const statuses = async (time: number, expected: string[]) => {
+    const [xbox, psn, ea, ubisoft] = expected.map((status) => ({ status, last_verified }));
+    expect(await healthAt(time)).toMatchObject({
+      subscriptions: {
+        "game-pass": xbox,
+        "ps-plus": psn,
+        "ea-play": ea,
+        "ubisoft-plus": ubisoft,
+        "apple-arcade": { status: "pending", last_verified: null },
+      },
+    });
+  };
+  await statuses(at + 12 * HOUR, ["ready", "incomplete", "ready", "pending_confirmation"]);
+  await statuses(at + 12 * HOUR + 1, ["stale", "incomplete", "ready", "pending_confirmation"]);
+  await statuses(at + 2 * DAY + 1, ["stale", "stale", "stale", "stale"]);
 });
 
 it("keeps explicit Ultimate and bundled EA Play entitlements and rejects an unfiltered Xbox catalog", async () => {
