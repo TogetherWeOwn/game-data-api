@@ -114,22 +114,18 @@ function prove(world, env = {}) {
       chmodSync(join(dir, name), 0o755);
     };
     bin("curl", fakeCurl);
+    const clock = `#!/usr/bin/env bash
+world="$(<"$FAKE_WORLD")"
+[[ "$world" =~ \\"clock\\":([0-9]+)[,}] ]] || { echo "fake clock is not an integer" >&2; exit 2; }
+now="\${BASH_REMATCH[1]}"
+`;
     bin(
       "sleep",
-      `#!/usr/bin/env node
-const fs = require("node:fs");
-const w = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, "utf8"));
-w.clock += Number(process.argv[2]);
-fs.writeFileSync(process.env.FAKE_WORLD, JSON.stringify(w));
+      `${clock}[[ "$1" =~ ^[0-9]+$ ]] || exit 2
+printf %s "\${world/\\"clock\\":$now/\\"clock\\":$((now + $1))}" > "$FAKE_WORLD"
 `,
     );
-    bin(
-      "date",
-      `#!/usr/bin/env node
-if (process.argv[2] !== "+%s") process.exit(2);
-console.log(JSON.parse(require("node:fs").readFileSync(process.env.FAKE_WORLD, "utf8")).clock);
-`,
-    );
+    bin("date", `${clock}[[ "$1" == +%s ]] || exit 2\necho "$now"\n`);
     const result = spawnSync("bash", [script, BASE], {
       encoding: "utf8",
       timeout: 60_000,
