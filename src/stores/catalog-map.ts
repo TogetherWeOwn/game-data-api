@@ -324,7 +324,9 @@ export async function resolveCatalogMatches(
     known,
     (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
-  const slugGames = (title: string) => bySlug.games.get(catalogSlug(title) ?? "") ?? new Set();
+  /** Exact titles are not read as slugs, even if another product of the batch has the same one. */
+  const slugGames = (title: string, exact: boolean) =>
+    (exact ? undefined : bySlug.games.get(catalogSlug(title) ?? "")) ?? new Set();
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title) ?? "";
@@ -333,15 +335,29 @@ export async function resolveCatalogMatches(
     const sameName =
       title === slug ||
       [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
-    return [...(byName.games.get(searchName(title)) ?? []), ...(sameName ? slugGames(title) : [])];
+    return [
+      ...(byName.games.get(searchName(title)) ?? []),
+      ...(sameName ? slugGames(title, exact) : []),
+    ];
   };
 
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
   const unmatched: string[] = [];
   const several = new Map<string, Set<string>>();
-  const settle = (productId: string, candidates: Set<string>, method: MatchMethod) => {
+  // The game of an id that is one part of a pack. Only the entry of that pack agrees with it.
+  const partIds = new Map<string, string>();
+  /** Without a method, the title does not prove the game and the platform has to. */
+  const settle = (productId: string, found: Set<string>, method?: MatchMethod) => {
+    const part = partIds.get(productId);
+    const agrees = (id: string) =>
+      part === undefined ||
+      (share(contents(known.get(id)!.name), part) !== undefined &&
+        products
+          .get(productId)!
+          .packs.every((pack) => share(pack, part) !== "part" || share(pack, id) === "whole"));
+    const candidates = new Set([...found, ...([...found].every(agrees) ? [] : [part!])]);
     const game = only(candidates);
-    if (game !== undefined && !inPack(productId, game) && !onlyRetired(known.get(game)!))
+    if (method && game && !inPack(productId, game) && !onlyRetired(known.get(game)!))
       resolution.mapped.set(productId, { gameId: game, method });
     else several.set(productId, candidates);
   };
@@ -355,12 +371,18 @@ export async function resolveCatalogMatches(
         resolution.mapped.set(productId, { gameId: game, method: "id" });
         continue;
       }
+      partIds.set(productId, game);
     }
-    const candidates = new Set(
-      [...product.titles].flatMap((title) => titleGames(title, product.exact)),
-    );
-    if (candidates.size > 0) settle(productId, candidates, "title");
-    else if (product.titles.size > 0) unmatched.push(productId);
+    const titles = [...product.titles];
+    const named = titles.map((title) => titleGames(title, product.exact));
+    const candidates = new Set(named.flat());
+    const agreed =
+      named.every((games) => games.length > 0) ||
+      titles.every((title) =>
+        [...slugGames(title, product.exact)].every((id) => candidates.has(id)),
+      );
+    if (candidates.size > 0 && agreed) settle(productId, candidates, "title");
+    else if (titles.length > 0) unmatched.push(productId);
   }
 
   const tiers = new Map(
@@ -379,15 +401,33 @@ export async function resolveCatalogMatches(
     known,
   );
   for (const [productId, lists] of tiers) {
-    const { edition } = products.get(productId)!;
+    const { edition, exact, titles } = products.get(productId)!;
     const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
-    const byTitle = lists.map((list) => list.flatMap(({ names }) => names.flatMap(gamesOf)));
+    // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
+    const byTitle = lists.map(
+      (list) =>
+        list.map(({ names }) => names.flatMap(gamesOf)).find((games) => games.length > 0) ?? [],
+    );
+    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, exact)));
+    // The slug of "Cinder Vale Remastered 豪華版" does not prove the remaster. It still speaks
+    // against "Quillon" next to it, unless every title leads to Quillon.
+    const spoken = new Set([
+      ...exactGames,
+      ...[...titles].flatMap((title) => [...slugGames(title, exact)]),
+    ]);
+    const disputed = (games: Set<string>) =>
+      [...spoken].some((id) => !games.has(id)) &&
+      !byTitle.every((own) => own.some((id) => games.has(id)));
+    if (exactGames.size > 0) {
+      settle(productId, disputed(exactGames) ? spoken : exactGames, "title");
+      continue;
+    }
     // "Cinder Vale (Remastered)" only resembles the remaster. Next to a title that names anything
     // else, such as "Cinder Vale + Moss Grove Bundle", it does not say what the product is.
     const counts = (id: string, name: string, title: string) =>
       byTitle.every((games) => games.includes(id)) ||
       plainNames(title, edition).has(name) ||
-      slugGames(title).has(id);
+      slugGames(title, exact).has(id);
     const depth = Math.max(...lists.map((list) => list.length));
     for (let step = 0; step < depth; step++) {
       const hits = lists
@@ -404,10 +444,13 @@ export async function resolveCatalogMatches(
           year === undefined ? games : ofYear(games, year, known),
         ),
       );
-      // A year in the title is the store's word, so the platform has to agree with it.
-      if (hits.every(({ year }) => year === undefined))
-        settle(productId, candidates, hits[0].method);
-      else if (candidates.size > 0) several.set(productId, candidates);
+      if (disputed(candidates)) {
+        if (spoken.size > 1) settle(productId, spoken);
+      } else if (candidates.size > 0) {
+        // A year in the title is the store's word, so the platform has to agree with it.
+        const dated = hits.some(({ year }) => year !== undefined);
+        settle(productId, candidates, dated ? undefined : hits[0].method);
+      }
       break;
     }
   }
