@@ -10,10 +10,15 @@ import {
   scheduleMapDecisions,
 } from "../../src/catalog/mapdecide";
 import { publishCatalogLinks } from "../../src/catalog/listing-links";
-import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
+import {
+  importIgdbGames,
+  importStoreGames,
+  resolveExternalGameId,
+} from "../../src/catalog/repository";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { linkStoreProducts, storeProductsFromOffers } from "../../src/catalog/storelinks";
 import type { WorkerEnv } from "../../src/env";
+import { resolveCatalogMatches } from "../../src/stores/catalog-map";
 import { migrate } from "../helpers";
 
 const PC = "PC (Microsoft Windows)";
@@ -793,6 +798,188 @@ describe.each(["fortuna", "fanatical"] as const)(
       expect(await link(store, "pack")).toBeNull();
       await runMapDecisions(sure("none"), t0 + 3);
       expect(await link(store, "pack")).toBe(await game("9003"));
+    });
+  },
+);
+
+describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
+  "a product that %s calls by several games",
+  (store) => {
+    let id = "";
+    let lastId = 0;
+    const newProduct = () => (id = `9-${++lastId}`);
+    type Row = { title: string; steamAppId?: string; parentSlug?: string };
+    const sweep = (rows: (string | Row)[], at: number) => {
+      const own = rows.map((row) => ({
+        productId: id,
+        ...(typeof row === "string" ? { title: row } : row),
+      }));
+      return store === "fanatical"
+        ? linkStoreProducts(env.DB, store, own, at)
+        : linkResellerProducts(env.DB, store, own, at);
+    };
+    const nameOf = (gameId: string) =>
+      env.DB.prepare("SELECT display_name AS name FROM games WHERE id = ?")
+        .bind(gameId)
+        .first("name");
+    /** The linked game, or the games that a review can choose from. */
+    const result = async () => {
+      const gameId = await link(store, id);
+      if (gameId !== null) return nameOf(gameId);
+      const offered = await env.DB.prepare(
+        "SELECT candidates FROM catalog_map_review WHERE provider = ? AND external_id = ?",
+      )
+        .bind(store, id)
+        .first<string>("candidates");
+      const names = (JSON.parse(offered ?? "[]") as string[]).map(nameOf);
+      return (await Promise.all(names)).sort();
+    };
+    const unsure = withAi(
+      fakeAi(() => ({ answers: { game: { choice: "none", probabilities: { none: 0.99 } } } })).ai,
+    );
+    /** Every result in both orders of the rows, after matching, review and matching again. */
+    const results = async (rows: (string | Row)[]) => {
+      const seen = new Set<string>();
+      for (const own of [rows, rows.toReversed()]) {
+        newProduct();
+        for (const at of [t0, t0 + 2]) {
+          await sweep(own, at);
+          seen.add(JSON.stringify(await result()));
+          await runMapDecisions(unsure, at + 1);
+          seen.add(JSON.stringify(await result()));
+        }
+      }
+      return [...seen].map((one) => JSON.parse(one));
+    };
+
+    beforeAll(async () => {
+      // The slugs of these games fit their names. The slug of a game that only IGDB has does not.
+      await importStoreGames(
+        env.DB,
+        "steam",
+        [
+          "Dune Fall",
+          "Dune Fall Remastered",
+          "Orrery",
+          "Reed",
+          "Reed+",
+          "Orrery: Gold Edition",
+        ].map((name, n) => ({
+          external_id: String(520001 + n),
+          name,
+        })),
+      );
+      await importIgdbGames(env.DB, [
+        igdb("4001", "Kestrel", [PC]),
+        igdb("4002", "Orrery + Dune Fall", [PC]),
+      ]);
+    });
+
+    it.each([
+      [["Dune Fall", "Orrery"]],
+      [["Dune Fall", "Kestrel"]],
+      [["Dune Fall", "Dune Fall Remastered"]],
+      [["Reed", "Reed+"]],
+      [["Dune Fall", "Kestrel", "Orrery"]],
+    ])("leaves %j to a review of these games", async (titles) => {
+      expect(await results(titles)).toEqual([titles.toSorted()]);
+    });
+
+    it.each<[string[], string]>([
+      [["Reed+"], "Reed+"],
+      [["Reed+", "Reed+ (PC)"], "Reed+"],
+      [["Reed+ Deluxe Edition", "Reed+"], "Reed+"],
+      [["Orrery", "Orrery Deluxe Edition"], "Orrery"],
+      [["Orrery", "ORRERY"], "Orrery"],
+      [["Dune Fall Remastered", "Dune Fall + Season Pass Bundle"], "Dune Fall Remastered"],
+      [["Orrery + Dune Fall", "Dune Fall"], "Orrery + Dune Fall"],
+    ])("links %j to %s", async (titles, name) => {
+      expect(new Set((await results(titles)).flat())).toEqual(new Set([name]));
+    });
+
+    it("does not link a game next to its edition with an entry of its own", async () => {
+      expect(await results(["Orrery (EU)", "Orrery: Gold Edition (EU)"])).toEqual([[]]);
+      expect(await results(["Orrery Deluxe Edition (EU)", "Orrery: Gold Edition (EU)"])).toEqual([
+        [],
+      ]);
+    });
+
+    it("takes the link back when a second title names another game", async () => {
+      newProduct();
+      await sweep(["Orrery"], t0);
+      expect(await result()).toBe("Orrery");
+      await sweep(["Dune Fall", "Orrery"], t0 + 2);
+      expect(await result()).toEqual(["Dune Fall", "Orrery"]);
+    });
+
+    it("drops the choice of a review when a second title names another game", async () => {
+      newProduct();
+      await sweep(["Reed", "Reed+"], t0);
+      await runMapDecisions(sure("g1"), t0 + 1);
+      expect(["Reed", "Reed+"]).toContain(await result());
+      await sweep(["Reed", "Reed+", "Orrery"], t0 + 2);
+      expect(await result()).toEqual(["Orrery", "Reed", "Reed+"]);
+    });
+
+    if (store === "fanatical") {
+      it("asks for a review when titles and parent name three games", async () => {
+        const row = { title: "Orrery", parentSlug: "dune-fall" };
+        expect(await results([row, "Kestrel"])).toEqual([["Kestrel", "Orrery"]]);
+      });
+
+      it("takes a parent that one of the titles names", async () => {
+        const row = { title: "Orrery", parentSlug: "orrery" };
+        expect(await results([row, "Kestrel"])).toEqual(["Orrery"]);
+      });
+
+      it("takes the parent of a single title that several games have", async () => {
+        const row = { title: "Kao", parentSlug: "orrery" };
+        expect(await results([row])).toEqual(["Orrery"]);
+      });
+
+      it("reads an exact title the same whatever other products it is matched with", async () => {
+        const exact = ["Dune Fall 完全版", "Orrery"].map((title) => ({
+          productId: "exact",
+          title,
+          exactTitle: true,
+        }));
+        const other = { productId: "other", title: "Dune Fall 完全版" };
+        for (const batch of [exact, [...exact, other]]) {
+          const match = (await resolveCatalogMatches(env.DB, batch)).mapped.get("exact");
+          expect(await nameOf(match?.gameId ?? "")).toBe("Orrery");
+        }
+      });
+      return;
+    }
+
+    it.each([
+      ["Dune Fall Remastered 豪華版", "Orrery", ["Dune Fall Remastered", "Orrery"]],
+      ["Dune Fall 完全版", "Orrery", ["Dune Fall", "Orrery"]],
+      ["Dune Fall 完全版", "Kestrel", ["Dune Fall", "Kestrel"]],
+      ["Reed+", "Orrery Deluxe Edition", ["Reed", "Reed+"]],
+    ])("leaves %s next to %s to a review", async (title, other, offered) => {
+      expect(await results([title, other])).toEqual([offered]);
+    });
+
+    it("takes no title for the product when its slug leads to another game", async () => {
+      expect(await results(["Dune Fall 完全版", "Orrery Steam Key"])).toEqual([[]]);
+      expect(await results(["Dune Fall 完全版", "Reed 完全版", "Orrery Steam Key"])).toEqual([
+        ["Dune Fall", "Reed"],
+      ]);
+    });
+
+    it("counts the id of a game in a pack against any other title", async () => {
+      const pack = { title: "Dune Fall + Orrery Double Pack", steamAppId: "520001" };
+      expect(await results([pack, "Kestrel"])).toEqual([[]]);
+      expect(await results([pack, "Kestrel (2015)"])).toEqual([[]]);
+      expect(
+        await results([{ ...pack, title: "Dune Fall + Kestrel" }, "Orrery + Dune Fall"]),
+      ).toEqual([[]]);
+      const part = { title: "Dune Fall + Orrery Isle Bundle", steamAppId: "520003" };
+      expect(await results([part, "Dune Fall"])).toEqual([["Dune Fall"]]);
+      expect(await results([{ ...pack, title: "Orrery + Dune Fall" }])).toEqual([
+        "Orrery + Dune Fall",
+      ]);
     });
   },
 );
