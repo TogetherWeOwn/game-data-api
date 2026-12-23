@@ -37,7 +37,10 @@ async function subscriptionState(db: D1Database) {
   return new Map(results.map((state) => [state.service, state]));
 }
 
+const refreshInterval = (service: Service) => (service === "game-pass" ? 6 : 24) * HOUR;
+
 export async function subscriptionHealth(db: D1Database) {
+  const now = Date.now();
   const states = await subscriptionState(db);
   return Object.fromEntries(
     SERVICES.map((service) => {
@@ -47,11 +50,13 @@ export async function subscriptionHealth(db: D1Database) {
         {
           status: !state
             ? "pending"
-            : state.pending_at !== null
-              ? "pending_confirmation"
-              : state.complete
-                ? "ready"
-                : "incomplete",
+            : now - state.last_verified > 2 * refreshInterval(service)
+              ? "stale"
+              : state.pending_at !== null
+                ? "pending_confirmation"
+                : state.complete
+                  ? "ready"
+                  : "incomplete",
           last_verified: state ? new Date(state.last_verified).toISOString() : null,
         },
       ];
@@ -62,7 +67,7 @@ export async function subscriptionHealth(db: D1Database) {
 export async function scheduleSubscriptions(env: RefreshEnv, now: number): Promise<void> {
   const states = await subscriptionState(env.DB);
   const messages = SERVICES.flatMap((service) => {
-    const interval = (service === "game-pass" ? 6 : 24) * HOUR;
+    const interval = refreshInterval(service);
     const slot = Math.floor(now / interval) * interval;
     const state = states.get(service);
     const due = (state?.slot ?? -1) < slot && !awaitingConfirmation(state, now);
