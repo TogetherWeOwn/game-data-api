@@ -897,6 +897,46 @@ describe("ingest follow-up re-issue (Epic)", () => {
   });
 });
 
+describe("ingest pages planned by two parents of one sweep (Humble)", () => {
+  const at = t0 + HOUR_MS;
+  const target = { ...ingestEnv, INGEST_KEY_HUMBLE: collectorKey };
+  const productKey = (slug: string) => `humble:us:product:${slug}`;
+  const searchPage = (...slugs: string[]) =>
+    `<html>${slugs.map((slug) => `<div data-testid="product-card"><a href="/store/${slug}"></a></div>`).join("")}<p>${slugs.length} of ${slugs.length} products viewed</p></html>`;
+  const relay = async (ticket: string, body: string) =>
+    (await ingest({ type: "page", ticket, status: 200, body }, { store: "humble", at, target }))
+      .body as { result: string; next: Work["pages"] };
+  const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
+
+  async function sortTickets() {
+    await env.DATA.delete([
+      "ingest/outstanding/humble.json",
+      "ingest/outstanding-canary/humble.json",
+    ]);
+    await openGate("humble");
+    const due = (await ingest({ type: "due" }, { store: "humble", at, target })).body as Work;
+    return ["bestselling", "newest"].map(
+      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
+    );
+  }
+
+  it("hands the second parent only the pages without a used read", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game", "waiting-game"));
+    expect(keys(first.next)).toEqual([productKey("read-game"), productKey("waiting-game")]);
+    const read = await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>");
+    expect(read).toMatchObject({ result: "unchanged", next: [] });
+
+    const second = await relay(newest, searchPage("read-game", "waiting-game", "new-game"));
+    expect(keys(second.next)).toEqual([productKey("waiting-game"), productKey("new-game")]);
+    const waiting = await relay(
+      second.next[0].ticket,
+      "<html><title>Age Verification</title></html>",
+    );
+    expect(waiting).toMatchObject({ result: "unchanged" });
+  });
+});
+
 describe("ingest observation order (Epic)", () => {
   it("refuses a relay after its ticket's 30-minute window, so a late older page cannot roll back a newer price", async () => {
     await openGate();
