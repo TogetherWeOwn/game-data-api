@@ -1072,3 +1072,69 @@ it("maps a PS Plus SKU only to the edition that its title or its own link proves
   await refreshPsPlus(single, single, START + DAY);
   expect(await psPlusOf("76105")).toHaveLength(2);
 });
+
+it("matches a PS Plus sequel written in digits or Roman numerals and keeps other titles apart", async () => {
+  const numerals: [string, number][] = [
+    ["II", 2],
+    ["III", 3],
+    ["IV", 4],
+    ["VI", 6],
+    ["VII", 7],
+    ["VIII", 8],
+    ["IX", 9],
+    ["XI", 11],
+    ["XII", 12],
+    ["XIII", 13],
+    ["XIV", 14],
+    ["XV", 15],
+    ["XVI", 16],
+    ["XVII", 17],
+    ["XVIII", 18],
+    ["XIX", 19],
+    ["XX", 20],
+  ];
+  // [PlayStation's title, the title of the concept's game, whether they are one game]
+  const pairs: [string, string, boolean][] = [
+    ...numerals.flatMap(([roman, digits]): [string, string, boolean][] => [
+      [`Numeral Fixture ${digits}`, `Numeral Fixture ${roman}`, true],
+      [`Numeral Fixture ${roman}™ PS4 & PS5`, `Numeral Fixture ${digits}`, true],
+      [`Numeral Fixture ${roman}`, `Numeral Fixture ${roman}`, true],
+      [`Numeral Fixture ${digits + 1}`, `Numeral Fixture ${roman}`, false],
+    ]),
+    ["Death fixture reQuest", "Death Fixture Re;Quest", true],
+    ["Numeral Fixture", "Numeral Fixture II", false],
+    ["Numeral Fixture 2: Gold Edition", "Numeral Fixture II", false],
+    // Letters inside a word are not a numeral.
+    ["Pirate Fixture in Hawaii", "Pirate Fixture in Hawaii", true],
+    ["Pirate Fixture in Hawa 2", "Pirate Fixture in Hawaii", false],
+    ["Pirate Fixture in Hawaii", "Pirate Fixture in Hawa 2", false],
+    // A single letter can be part of the name.
+    ["Mega Fixture 10", "Mega Fixture X", false],
+    ["Mega Fixture X", "Mega Fixture X", true],
+    ["Fixture Fighter 5", "Fixture Fighter V", false],
+    // Two numbers do not join into another one.
+    ["Mega Fixture 2 II", "Mega Fixture 22", false],
+    ["Mega Fixture 22", "Mega Fixture 2 II", false],
+  ];
+  await importIgdbGames(
+    env.DB,
+    pairs.map(([, name], n) => psnGame(String(77000 + n), name, String(8810000 + n))),
+  );
+  const products = pairs.map(([name], n) => ({
+    productId: psnSku(`PPSA${String(n).padStart(5, "0")}`),
+    conceptId: 8810000 + n,
+    name,
+    device: ["PS5"],
+  }));
+  await refreshPsPlus(products);
+
+  const { rows } = await psPlusPages("ps5");
+  const found = new Set(rows.map(({ store_id, igdb_id }) => `${store_id} ${igdb_id}`));
+  for (const [n, [title, game, same]] of pairs.entries()) {
+    const igdbId = String(77000 + n);
+    expect(found.has(`${products[n].productId} ${igdbId}`), `${title} / ${game}`).toBe(same);
+    expect(await psPlusOf(igdbId), `${title} / ${game}`).toEqual(
+      rows.filter((row) => row.igdb_id === igdbId),
+    );
+  }
+});

@@ -422,11 +422,35 @@ async function ubisoftPlus(fetcher: typeof fetch): Promise<Membership[]> {
 const PSN_TITLE_TAG =
   /(?:\s*[-–—:|([]\s*|\s+)(?:PS[1-5](?:\s*(?:&|and|\+)\s*PS[1-5])?(?: version| emulation)?|PlayStation ?[45] Edition|PlayStation Plus|Standard Edition)\s*[)\]]?\s*$/i;
 
+// IGDB and PlayStation can write one sequel as "2" and "II". A single letter is not here, because it
+// can be part of the name: Mega Man X is not Mega Man 10.
+const ROMAN_DIGITS = new Map([
+  ["ii", 2],
+  ["iii", 3],
+  ["iv", 4],
+  ["vi", 6],
+  ["vii", 7],
+  ["viii", 8],
+  ["ix", 9],
+  ["xi", 11],
+  ["xii", 12],
+  ["xiii", 13],
+  ["xiv", 14],
+  ["xv", 15],
+  ["xvi", 16],
+  ["xvii", 17],
+  ["xviii", 18],
+  ["xix", 19],
+  ["xx", 20],
+]);
+
 /** A title for an exact comparison with `games.search_name` in mapped_subscription_memberships. */
 export function psnTitleKey(title: string): string {
   let name = title.replace(/[™®©℠]/g, "");
   while (PSN_TITLE_TAG.test(name)) name = name.replace(PSN_TITLE_TAG, "");
-  return searchName(name).replace(/[ '‘’:\-–—.,!?]/g, "");
+  return searchName(name)
+    .replace(/(?<=[^0-9] )[ivx]+$/, (roman) => String(ROMAN_DIGITS.get(roman) ?? roman))
+    .replace(/[ '‘’:;\-–—.,!?]/g, "");
 }
 
 const PSN_GROUPS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0-9"];
