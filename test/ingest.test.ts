@@ -940,18 +940,22 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
     expect(waiting).toMatchObject({ result: "unchanged" });
   });
 
-  it("lets a parent be relayed again when D1 fails after its follow-ups are claimed", async () => {
-    const [bestselling] = await sortTickets();
+  it("hands out every planned page when D1 fails right after the claim", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game"));
+    await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>");
     let failNext = false;
     const db = new Proxy(env.DB, {
       get(source, property) {
         if (property === "batch") {
           return async (statements: D1PreparedStatement[]) => {
             const results = await source.batch(statements);
-            failNext =
-              (await source
-                .prepare("SELECT 1 AS sent FROM listing_dispatch WHERE sent_at IS NOT NULL")
-                .first("sent")) !== null;
+            const claimed = await source
+              .prepare(
+                "SELECT 1 AS sent FROM listing_dispatch WHERE name LIKE '%:newest:1:%' AND sent_at IS NOT NULL",
+              )
+              .first("sent");
+            failNext = claimed !== null;
             return results;
           };
         }
@@ -963,9 +967,8 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
         return typeof value === "function" ? value.bind(source) : value;
       },
     });
-    const body = searchPage("waiting-game");
-    await expect(relay(bestselling, body, { DB: db })).rejects.toThrow("d1 down");
-    expect(keys((await relay(bestselling, body)).next)).toEqual([productKey("waiting-game")]);
+    const second = await relay(newest, searchPage("read-game", "new-game"), { DB: db });
+    expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
   });
 });
 

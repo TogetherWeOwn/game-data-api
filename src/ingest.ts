@@ -589,12 +589,6 @@ async function handlePage(
         }),
       },
     );
-    outcome.next = await unsettledPages(
-      env.DB,
-      adapter.store,
-      { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
-      outcome.next,
-    );
   } catch (error) {
     if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
       await unclaimDispatch(env.DB, adapter.store, ticket);
@@ -606,11 +600,25 @@ async function handlePage(
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
+  const planned = outcome.next;
+  const pages = await unsettledPages(
+    env.DB,
+    adapter.store,
+    { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
+    planned,
+  ).catch((error: unknown) => {
+    console.error({
+      event: "ingest_settled_lookup_failed",
+      store: adapter.store,
+      error: String(error).slice(0, 200),
+    });
+    return planned;
+  });
   const next = await pageTickets(
     secret,
     adapter,
     [
-      ...outcome.next.map((entry) => ({
+      ...pages.map((entry) => ({
         kind: "listing" as const,
         region: ticket.r,
         sweep: ticket.w,
