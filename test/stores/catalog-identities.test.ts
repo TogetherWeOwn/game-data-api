@@ -358,6 +358,22 @@ it.each([
   expect(await linksOf({ title: "Briar Saga I + II", igdbId })).toEqual([null]);
 });
 
+it.each([
+  "Quillon & Cinder Vale",
+  "Quillon | Cinder Vale",
+  "Quillon - Cinder Vale",
+  "Quillon Cinder Vale",
+  "Quillon+Cinder Vale",
+])("knows the entry of a pack that a store writes as %s", async (title) => {
+  await importStoreGames(env.DB, "steam", [
+    { external_id: "510099", name: "Quillon + Cinder Vale" },
+  ]);
+  const entry = ["Quillon + Cinder Vale"];
+  expect(await linksOf({ title })).toEqual(entry);
+  for (const plain of ["Cinder Vale Remastered Steam Key", "Cinder Vale Deluxe Edition"])
+    expect(await linksOf({ title }, { title: plain })).toEqual(entry);
+});
+
 it("keeps a Japanese edition whose slug is that of the game next to an add-on row", async () => {
   const edition = { title: "Cinder Vale Remastered 豪華版" };
   for (const title of ["Cinder Vale + Season Pass", "Cinder Vale Remastered + Soundtrack Bundle"])
