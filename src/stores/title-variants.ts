@@ -245,9 +245,11 @@ export function shareOf(
   }
   if (starts.length === 0) return undefined;
   if (several && !own.several) return "part";
-  // "Cinder Vale Bundle" does not say what else it holds. "Cinder Vale + Soundtrack Bundle" does.
+  // "Cinder Vale Bundle" does not say what else it holds. "Cinder Vale + Soundtrack Bundle" does, and
+  // "Quillon + Cinder Vale Bundle" is the pack of these two games.
   const start = parts.slice(0, wanted.length).join(" ");
-  if (bundle && !own.bundle && starts.includes(0) && BUNDLE.test(start)) return "part";
+  const pack = own.parts.length > 1 && own.parts.every((part) => named.has(searchName(part)));
+  if (bundle && !own.bundle && !pack && starts.includes(0) && BUNDLE.test(start)) return "part";
   const name = searchName(game.name);
   const namesakes = named.get(name) ?? new Set();
   const calls = parts.filter((part) => namesOf([part], edition).includes(name));
