@@ -2,7 +2,7 @@
 
 Measured on December 22 and 23, 2026 with generated data. Nothing here ran in production.
 
-**Result.** A full rebuild now needs 1.53 times fewer instructions in a warm Worker and 1.40 times fewer in a new one. Counting the kernel's page writes too, it is 1.75 and 1.65 times. Every stored score, tie order and rank is the same as on `main`.
+**Result.** A full rebuild now needs 1.52 times fewer instructions in a warm Worker and 1.38 times fewer in a new one. Counting the kernel's page writes too, it is 1.73 and 1.61 times. Every stored score, tie order and rank is the same as on `main`.
 
 **100 times is out of reach.** Reading the 2,000 Steam peaks and writing 1,000 finished rows, with no ranking at all, is only 10.9 times cheaper than a whole rebuild on `main` in a warm Worker. The leanest redesign I could write is 59 times cheaper warm and 23 times cheaper in a new process, and the API could not read its result.
 
@@ -14,16 +14,16 @@ Millions of instructions of the `workerd` process, which runs the Worker and D1.
 
 | Part                          |           `main`, user |      This change, user |             Times fewer | Times fewer, with kernel |
 | ----------------------------- | ---------------------: | ---------------------: | ----------------------: | -----------------------: |
-| Full rebuild, warm            | 297.6 (294.7 to 304.6) | 193.8 (193.4 to 201.5) | **1.53** (1.49 to 1.57) |      1.75 (1.62 to 1.79) |
-| Full rebuild, new process     | 379.4 (374.2 to 389.5) | 271.4 (266.7 to 274.8) | **1.40** (1.38 to 1.45) |      1.65 (1.62 to 1.73) |
-| Hourly ranking, warm          | 228.2 (227.2 to 239.2) | 154.3 (153.6 to 173.5) |     1.48 (1.32 to 1.56) |      1.76 (1.59 to 1.84) |
-| Hourly ranking, new process   | 312.3 (303.9 to 318.5) | 229.8 (221.4 to 234.7) |     1.36 (1.32 to 1.42) |      1.66 (1.63 to 1.75) |
-| Daily IGDB lists, warm        |    69.9 (69.7 to 70.4) |    41.3 (40.9 to 42.0) |     1.69 (1.67 to 1.71) |      1.65 (1.64 to 1.69) |
-| Daily IGDB lists, new process |    73.7 (73.5 to 78.7) |    45.5 (45.1 to 50.7) |     1.63 (1.45 to 1.74) |      1.58 (1.40 to 1.69) |
+| Full rebuild, warm            | 297.6 (296.1 to 307.7) | 195.7 (195.3 to 205.3) | **1.52** (1.44 to 1.57) |      1.73 (1.60 to 1.79) |
+| Full rebuild, new process     | 378.3 (373.3 to 382.2) | 274.0 (268.3 to 282.9) | **1.38** (1.33 to 1.41) |      1.61 (1.55 to 1.66) |
+| Hourly ranking, warm          | 231.5 (228.0 to 239.0) | 156.0 (155.0 to 164.9) |     1.49 (1.40 to 1.54) |      1.76 (1.66 to 1.82) |
+| Hourly ranking, new process   | 309.1 (306.0 to 316.1) | 230.2 (227.0 to 238.7) |     1.35 (1.29 to 1.37) |      1.63 (1.58 to 1.65) |
+| Daily IGDB lists, warm        |    69.9 (69.8 to 70.2) |    41.2 (40.9 to 41.6) |     1.70 (1.68 to 1.71) |      1.66 (1.64 to 1.67) |
+| Daily IGDB lists, new process |    73.6 (73.4 to 78.7) |    50.1 (45.0 to 50.5) |     1.47 (1.45 to 1.74) |      1.46 (1.38 to 1.68) |
 
-A second copy of `main` came out between 0.97 and 1.03 times `main` for the full rebuild in user mode, and between 0.97 and 1.05 with the kernel. That is the noise.
+A second copy of `main` came out between 0.97 and 1.03 times `main` for the full rebuild in user mode, and between 0.97 and 1.02 with the kernel. That is the noise.
 
-**Time points the same way, but the noise is nearly as big as the gain.** The table compares each full rebuild with the `main` run of the same seed and round, nine pairs in all. Read it as a direction, not a size.
+**Time points the same way, but the noise is nearly as big as the gain.** The table compares each full rebuild with the `main` run of the same seed and round, nine pairs in all. Read it as a direction, not a size. It was measured on `bbb1f354`, one commit before the final code, which needs 1 percent more instructions.
 
 | Full rebuild              | `main`, ms | This change, ms |        Times faster | Second copy of `main` | Faster in |
 | ------------------------- | ---------: | --------------: | ------------------: | --------------------: | --------: |
@@ -44,12 +44,15 @@ The server has 32 cores and had a load between 33 and 48 during this run, with t
 
 Each step is one commit, measured on top of the one before it. The numbers are the full rebuild against `main`.
 
-| Step                                                                                                    | Warm, user | New process, user | Warm, with kernel |
-| ------------------------------------------------------------------------------------------------------- | ---------: | ----------------: | ----------------: |
-| `8e4138a7`: `storePopularity` sends arrays, so SQLite does not parse an object again for each field     |       1.10 |              1.08 |              1.07 |
-| `756f653d`: D1 returns each input as one JSON value, not about 7,250 rows. One round trip fewer         |       1.40 |              1.30 |              1.30 |
-| `c6ea4e7c`: a `LIMIT` makes SQLite build the JSON text of a row once, not once for each of nine columns |       1.50 |              1.35 |              1.37 |
-| `bbb1f354`: `global_blend_subject` starts with the hour, so one ranking writes neighbouring pages       |       1.53 |              1.40 |              1.75 |
+| Step                                                                                                                  | Warm, user | New process, user | Warm, with kernel |
+| --------------------------------------------------------------------------------------------------------------------- | ---------: | ----------------: | ----------------: |
+| `8e4138a7`: `storePopularity` sends arrays, so SQLite does not parse an object again for each field                   |       1.10 |              1.08 |              1.07 |
+| `756f653d`: D1 returns each input as one JSON value, not about 7,250 rows. One round trip fewer                       |       1.40 |              1.30 |              1.30 |
+| `c6ea4e7c`: a `LIMIT` makes SQLite build the JSON text of a row once, not once for each of nine columns               |       1.50 |              1.35 |              1.37 |
+| `bbb1f354`: `global_blend_subject` starts with the hour, so one ranking writes neighbouring pages                     |       1.53 |              1.40 |              1.75 |
+| `0cdd0718`: the Worker sorts the Steam list itself, because SQLite does not promise the order of rows in an aggregate |       1.52 |              1.38 |              1.73 |
+
+The last row is the first table's run. The others are an earlier run, kept in `steps.jsonl` with the stubs below.
 
 ## Why 100 times is out of reach
 
@@ -73,7 +76,7 @@ Every column of every row in `global_igdb_popularity`, `global_igdb_popularity_f
 - 8 snapshots of the real size: 20,000 tracked apps, 60,000 games, four lists of 500 and eight days of hourly rankings.
 - The old code on the new index and the new code on the old index, because a deploy and a rollback pass through both.
 
-The snapshots also hold equal peaks, zero peaks, old samples, games with several apps, IGDB ids without a game, and short, empty, missing and expired lists. Five planted mistakes, such as a reversed tie order, were all found (`planted.jsonl`).
+The snapshots also hold equal peaks, zero peaks, old samples, games with several apps, IGDB ids without a game, and short, empty, missing and expired lists. Five planted mistakes, such as a reversed tie order, were all found. Handing the Steam list to the Worker backwards changed nothing (`planted.jsonl`).
 
 ## Costs and limits
 
@@ -90,15 +93,17 @@ You need Linux, `npm ci`, and `sudo` rights for `perf`.
 ```sh
 cd evidence/popularity-ranking
 # Before and after, in instructions
-node benchmark.mjs run --next bbb1f354 --options base,control,next --seeds 1,2,3 --rounds 0,1,2,3,4 --out counts.jsonl
+node benchmark.mjs run --next 0cdd0718 --options base,control,next --seeds 1,2,3 --stubs "" --rounds 0,1,2,3,4 --out counts.jsonl
 node benchmark.mjs report --in counts.jsonl
+# The single steps and the stubs
+node benchmark.mjs run --next bbb1f354 --options base,8e4138a7,756f653d,c6ea4e7c,next --parts full --seeds 1,2,3 --rounds 0,1,2,3,4 --out steps.jsonl
 # Before and after, in time. Run it alone.
 node benchmark.mjs run --next bbb1f354 --options base,control,next --parts full --stubs "" --jobs 1 --seeds 1,2,3 --rounds 0,1,2 --out timings.jsonl
 node benchmark.mjs report --in timings.jsonl --keys cpuMs,ms
 # Same stored rows
-node benchmark.mjs parity --next bbb1f354 --options base,next,545b4ffe+bbb1f354,bbb1f354+545b4ffe --edges 2000 --seeds 1,2,3,4,5,6,7,8
+node benchmark.mjs parity --next 0cdd0718 --options base,next,545b4ffe+0cdd0718,0cdd0718+545b4ffe --edges 2000 --seeds 1,2,3,4,5,6,7,8
 # The planted mistakes. This one has to fail.
-node benchmark.mjs parity --next bbb1f354 --options base,next,wrong-tie,wrong-rank,wrong-floor,wrong-window,wrong-order --edges 60 --seeds 1
+node benchmark.mjs parity --next 0cdd0718 --options base,next,any-order,wrong-tie,wrong-rank,wrong-floor,wrong-window,wrong-order --edges 60 --seeds 1
 ```
 
 `--next tree` measures the working tree. `base` is `main` at `545b4ffe`. The [plan](plan.md) has the definitions and the rule, and lists what changed in it.

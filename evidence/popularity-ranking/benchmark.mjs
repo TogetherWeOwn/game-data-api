@@ -56,13 +56,15 @@ const emit = (line) => {
   if (take("out")) appendFileSync(take("out"), `${text}\n`);
 };
 
-/** Mistakes in the code of `next`, to see that the equality check finds them. */
+/** Edits to the code of `next`, to see that the equality check finds mistakes. */
 const PLANTED = {
   "wrong-tie": ["blend.ts", "a.subject < b.subject ? -1 : 1", "a.subject < b.subject ? 1 : -1"],
   "wrong-rank": ["popularity.ts", "key + 1", "key + 2"],
   "wrong-floor": ["blend.ts", "score: floor", "score: null"],
   "wrong-window": ["blend.ts", "at <= ?1 AND at >= ?2", "at < ?1 AND at >= ?2"],
-  "wrong-order": ["blend.ts", "DESC, a.appid LIMIT", "DESC, a.appid DESC LIMIT"],
+  "wrong-order": ["blend.ts", "|| a[0] - b[0]", "|| b[0] - a[0]"],
+  // Not a mistake: D1 may return the packed list in any order, so this one has to stay equal.
+  "any-order": ["blend.ts", ".sort((a, b) => b[2]", ".reverse().sort((a, b) => b[2]"],
 };
 
 /** A folder with src and migrations of a revision. `tree` is the working tree. */

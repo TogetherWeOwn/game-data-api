@@ -55,3 +55,5 @@ These changes came after the first measurement of `main`. The claim and the deci
 - **Tighter stubs.** `floor` now writes with the cheapest statement I found. `packed` first copied 160 KB of text. It now keeps only game numbers, about 25 KB, and ranks them with the cheapest code I could write. Both changes lower the stubs and so raise the limit they show.
 - **One more stub.** `score` runs only the arithmetic, grouping and sort of `blend()` on inputs that are already in memory.
 - **Mixed revisions.** Equality is also checked for the old code on the new index and for the new code on the old index, because a deploy and a rollback pass through these states.
+- **One more step after the first full measurement.** The ranks came from the order of rows inside a SQLite aggregate, which SQLite calls arbitrary. Commit `0cdd0718` sorts that list in the Worker. The comparison with `main` and the equality check were run again on that commit. The older counts of the single steps and the stubs are in `steps.jsonl`. The times are also from the commit before it.
+- **A shuffled input.** `any-order` hands that list to the Worker backwards. It has to store the same rows.
