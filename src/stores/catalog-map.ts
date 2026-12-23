@@ -4,6 +4,7 @@ import {
   type Contents,
   contents,
   partNames,
+  plainNames,
   shareOf,
   tidy,
   titleTiers,
@@ -323,15 +324,13 @@ export async function resolveCatalogMatches(
     known,
     (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
+  const slugGames = (title: string) => bySlug.games.get(catalogSlug(title) ?? "") ?? new Set();
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title) ?? "";
     const sameName =
       title === slug || unslugged(bySlug.found.get(slug)?.name ?? "") === unslugged(title);
-    return [
-      ...(byName.games.get(searchName(title)) ?? []),
-      ...(sameName ? (bySlug.games.get(slug) ?? []) : []),
-    ];
+    return [...(byName.games.get(searchName(title)) ?? []), ...(sameName ? slugGames(title) : [])];
   };
 
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
@@ -364,7 +363,10 @@ export async function resolveCatalogMatches(
   const tiers = new Map(
     unmatched.map((productId) => {
       const { titles, edition } = products.get(productId)!;
-      return [productId, [...titles].map((title) => titleTiers(title, edition))];
+      return [
+        productId,
+        [...titles].map((title) => titleTiers(title, edition).map((tier) => ({ ...tier, title }))),
+      ];
     }),
   );
   const byTier = await matches(
@@ -374,14 +376,23 @@ export async function resolveCatalogMatches(
     known,
   );
   for (const [productId, lists] of tiers) {
+    const { edition } = products.get(productId)!;
+    const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
+    const byTitle = lists.map((list) => list.flatMap(({ names }) => names.flatMap(gamesOf)));
+    // "Cinder Vale (Remastered)" only resembles the remaster. Next to a title that names anything
+    // else, such as "Cinder Vale + Moss Grove Bundle", it does not say what the product is.
+    const counts = (id: string, name: string, title: string) =>
+      byTitle.every((games) => games.includes(id)) ||
+      plainNames(title, edition).has(name) ||
+      slugGames(title).has(id);
     const depth = Math.max(...lists.map((list) => list.length));
     for (let step = 0; step < depth; step++) {
       const hits = lists
         .flatMap((list) => list[step] ?? [])
-        .map(({ method, names, year }) => ({
+        .map(({ title, method, names, year }) => ({
           method,
           year,
-          games: names.flatMap((name) => [...(byTier.games.get(name) ?? [])]),
+          games: names.flatMap((name) => gamesOf(name).filter((id) => counts(id, name, title))),
         }))
         .filter(({ games }) => games.length > 0);
       if (hits.length === 0) continue;

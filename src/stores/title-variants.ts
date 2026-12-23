@@ -27,6 +27,8 @@ const REGION_TAG =
 const BARE_REGION = /(?<=\p{Ll}.*)\s+(?:EU|EMEA|ROW|LATAM|APAC)\s*$/u;
 const YEAR_TAG = /\s*[([]((?:19|20)\d\d)[)\]]/;
 const TRAILING_SEPARATOR = /\s*[-–—:|,]\s*$/;
+const STORE_TAGS = [STORE_TAG, PLATFORM_TAG];
+const TAGS = [...STORE_TAGS, REGION_TAG, BARE_REGION];
 // Remaster names ("Definitive", "Special", "Anniversary", "Legendary", "Enhanced", "Remastered",
 // "Director's Cut") are left alone: IGDB lists those as games of their own, and their base is a
 // different, older game.
@@ -41,6 +43,7 @@ const EDITION_SUFFIX = new RegExp(
 // Not 完全版 ("complete version"), which can be a new release.
 const JAPANESE_EDITION =
   /\s*[【「(]?(?:(?:豪華|通常|限定)版|(?:デジタル)?デラックス[・ ]?(?:エディション|版))[】」)]?\s*$/u;
+const EDITIONS = [EDITION_SUFFIX, JAPANESE_EDITION];
 const RELEASE_END = String.raw`(?:edition|cut|remaster(?:ed)?|remake|redux|reforged|hd|goty|deluxe)`;
 const BRACKETED_RELEASE = new RegExp(String.raw`\s*[([]([^()[\]]*\b${RELEASE_END})\s*[)\]]$`, "i");
 const REMASTER_SUFFIX = new RegExp(
@@ -77,22 +80,17 @@ export function tidy(title: string): string {
   return title.replace(MARKS, "").normalize("NFKC").replace(SPACES, " ").trim();
 }
 
-function withoutTags(title: string): string {
+function withoutTags(title: string, tags = TAGS): string {
   let out = tidy(title).replace(PROMO_PREFIX, "");
   for (let previous = ""; previous !== out;) {
     previous = out;
-    out = out
-      .replace(STORE_TAG, "")
-      .replace(PLATFORM_TAG, "")
-      .replace(REGION_TAG, "")
-      .replace(BARE_REGION, "")
-      .replace(TRAILING_SEPARATOR, "")
-      .trim();
+    for (const tag of [...tags, TRAILING_SEPARATOR]) out = out.replace(tag, "");
+    out = out.trim();
   }
   return out;
 }
 
-function withoutEdition(title: string, edition: string | undefined): string {
+function withoutEdition(title: string, edition: string | undefined, ends = EDITIONS): string {
   const lower = title.toLowerCase();
   const own = edition ? tidy(edition).toLowerCase() : "";
   if (
@@ -104,11 +102,9 @@ function withoutEdition(title: string, edition: string | undefined): string {
     const rest = title.slice(0, title.length - own.length);
     if (/[\s\-–—:|,]$/.test(rest)) return rest.replace(TRAILING_SEPARATOR, "").trim();
   }
-  return title
-    .replace(EDITION_SUFFIX, "")
-    .replace(JAPANESE_EDITION, "")
-    .replace(TRAILING_SEPARATOR, "")
-    .trim();
+  let out = title;
+  for (const end of [...ends, TRAILING_SEPARATOR]) out = out.replace(end, "");
+  return out.trim();
 }
 
 /** The name of the game that a remaster or edition is a release of. Other names stay the same. */
@@ -139,6 +135,13 @@ export function titleVariants(title: string, edition?: string): TitleVariant[] {
   if (base !== cleaned) add(withoutTags(base), "edition_base");
   const own = searchName(title);
   return out.filter((variant) => variant.name !== own);
+}
+
+/** The names of a title without its store tags and its English edition. A title only resembles any other name in its `titleTiers`. */
+export function plainNames(title: string, edition?: string): Set<string> {
+  const cleaned = withoutTags(title, STORE_TAGS);
+  const base = withoutTags(withoutEdition(cleaned, edition, [EDITION_SUFFIX]), STORE_TAGS);
+  return new Set([cleaned, base].flatMap((name) => spellings(searchName(name))));
 }
 
 /** The words of a name, for a comparison that ignores case, accents, punctuation and numerals. */
@@ -221,7 +224,7 @@ export function partNames({ parts, edition }: Contents): string[] {
   ];
 }
 
-/** How much of a listing this game is: one part of a pack, or the whole with any add-ons. Undefined when the title does not name it. A pack that names one release of a game has every release of it as a part. */
+/** How much of a listing this game is: one part of a pack, or the whole with anything that is not known to be a game. Undefined when the title does not name it. A pack that names one release of a game has every release of it as a part. */
 export function shareOf(
   listing: Contents,
   game: { id: string; name: string },
