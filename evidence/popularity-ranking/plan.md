@@ -46,3 +46,12 @@ Stubs show the least work that any design has to do. They are not rebuilds.
 - **Impossible:** a stub that every design has to pay for is less than 100 times cheaper than `base`.
 - **Missed:** the best option with equal rows stays under 100.
 - **Smaller proven gain:** an option with equal rows is cheaper than `base` by more than three times the distance of `control` in every seed, warm and cold, and costs no more in elapsed time, trips, rows read or rows written. Only then does code under `src/` change.
+
+## Changes to this plan
+
+These changes came after the first measurement of `main`. The claim and the decision rule stayed the same.
+
+- **Kernel instructions.** The first numbers counted user-mode work only. The write of the ranking turned out to spend most of its CPU time on pages in the kernel, so kernel instructions are now counted too. The verdict uses the user-mode number, which is the smaller gain.
+- **Tighter stubs.** `floor` now writes with the cheapest statement I found. `packed` first copied 160 KB of text. It now keeps only game numbers, about 25 KB, and ranks them with the cheapest code I could write. Both changes lower the stubs and so raise the limit they show.
+- **One more stub.** `score` runs only the arithmetic, grouping and sort of `blend()` on inputs that are already in memory.
+- **Mixed revisions.** Equality is also checked for the old code on the new index and for the new code on the old index, because a deploy and a rollback pass through these states.

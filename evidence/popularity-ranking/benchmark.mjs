@@ -8,6 +8,7 @@ import {
   closeSync,
   constants,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,10 +17,11 @@ import {
   readFileSync,
   readSync,
   rmSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import http from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
@@ -27,15 +29,20 @@ import { AT, DAY, edge, HOUR, NOW, random, standard } from "./snapshot.mjs";
 
 const here = import.meta.dirname;
 const root = resolve(here, "../..");
-const work = join(root, ".wrangler/popularity-ranking");
 const [command, ...argv] = process.argv.slice(2);
 const take = (name, fallback) => {
   const at = argv.indexOf(`--${name}`);
   return at < 0 ? fallback : argv[at + 1];
 };
+const cache = join(root, ".wrangler/popularity-ranking");
+/** Runs that share a computer at the same time need a folder each. */
+const work = resolve(cache, take("work", "work"));
 const seeds = take("seeds", "1").split(",").map(Number);
 const BASE = "545b4ffe";
-const REVISIONS = { base: BASE, control: BASE, next: take("next", "tree") };
+const NAMES = { base: BASE, control: BASE, next: take("next", "tree") };
+/** `a+b` runs the code of revision a on the schema of revision b. */
+const codeOf = (option) => NAMES[option] ?? option.split("+")[0];
+const schemaOf = (option) => NAMES[option] ?? option.split("+").at(-1);
 const OPTIONS = take("options", "base,control").split(",");
 const median = (values) => {
   const sorted = values.toSorted((a, b) => a - b);
@@ -49,18 +56,38 @@ const emit = (line) => {
   if (take("out")) appendFileSync(take("out"), `${text}\n`);
 };
 
-/** The src folder of a revision. `tree` is the working tree. */
+/** Mistakes in the code of `next`, to see that the equality check finds them. */
+const PLANTED = {
+  "wrong-tie": ["blend.ts", "a.subject < b.subject ? -1 : 1", "a.subject < b.subject ? 1 : -1"],
+  "wrong-rank": ["popularity.ts", "key + 1", "key + 2"],
+  "wrong-floor": ["blend.ts", "score: floor", "score: null"],
+  "wrong-window": ["blend.ts", "at <= ?1 AND at >= ?2", "at < ?1 AND at >= ?2"],
+  "wrong-order": ["blend.ts", "DESC, a.appid LIMIT", "DESC, a.appid DESC LIMIT"],
+};
+
+/** A folder with src and migrations of a revision. `tree` is the working tree. */
 function sourceOf(revision) {
-  if (revision === "tree") return join(root, "src");
-  const target = join(work, "src", revision);
+  if (revision === "tree") return root;
+  const target = join(cache, "src", revision);
+  if (revision in PLANTED) {
+    const [name, right, wrong] = PLANTED[revision];
+    rmSync(target, { recursive: true, force: true });
+    for (const part of ["src", "migrations"])
+      cpSync(join(sourceOf(NAMES.next), part), join(target, part), { recursive: true });
+    const path = join(target, "src/global", name);
+    const code = readFileSync(path, "utf8");
+    assert(code.includes(right), `${revision} has nothing to change`);
+    writeFileSync(path, code.replace(right, wrong));
+    return target;
+  }
   if (!existsSync(target)) {
     mkdirSync(target, { recursive: true });
-    const archive = execFileSync("git", ["-C", root, "archive", revision, "src"], {
+    const archive = execFileSync("git", ["-C", root, "archive", revision, "src", "migrations"], {
       maxBuffer: 1e9,
     });
     execFileSync("tar", ["-x", "-C", target], { input: archive });
   }
-  return join(target, "src");
+  return target;
 }
 
 mkdirSync(work, { recursive: true });
@@ -68,7 +95,7 @@ mkdirSync(work, { recursive: true });
 const bundles = new Map();
 async function bundle(option) {
   if (bundles.has(option)) return bundles.get(option);
-  const source = sourceOf(REVISIONS[option]);
+  const source = sourceOf(codeOf(option));
   const { outputFiles } = await build({
     entryPoints: [join(here, "worker.mjs")],
     write: false,
@@ -84,7 +111,7 @@ async function bundle(option) {
         name: "ranking",
         setup: (builder) =>
           builder.onResolve({ filter: /^ranking\// }, ({ path }) => ({
-            path: join(source, "global", `${path.slice("ranking/".length)}.ts`),
+            path: join(source, "src/global", `${path.slice("ranking/".length)}.ts`),
           })),
       },
     ],
@@ -102,7 +129,7 @@ const workerPids = () =>
 let d1File;
 let starting = Promise.resolve();
 /** One start at a time, because a new process is found by comparing the list of children. */
-function start(option, from) {
+export function start(option, from) {
   const started = starting.then(() => startNow(option, from));
   starting = started.catch(() => {});
   return started;
@@ -184,9 +211,27 @@ function schema(path) {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys = OFF; PRAGMA page_size = 4096");
-  for (const name of readdirSync(join(root, "migrations")).sort())
-    db.exec(readFileSync(join(root, "migrations", name), "utf8"));
+  for (const name of migrationsOf("base")) db.exec(readFileSync(name, "utf8"));
   return db;
+}
+const migrationsOf = (option) => {
+  const folder = join(sourceOf(schemaOf(option)), "migrations");
+  return readdirSync(folder)
+    .toSorted()
+    .map((name) => join(folder, name));
+};
+
+/** The same data for every option. An option with newer migrations applies them to a copy. */
+function finish(path) {
+  const done = new Set(migrationsOf("base").map((name) => basename(name)));
+  for (const option of new Set(["base", ...OPTIONS])) {
+    copyFileSync(path, `${path}.${option}`);
+    const db = new DatabaseSync(`${path}.${option}`);
+    for (const name of migrationsOf(option))
+      if (!done.has(basename(name))) db.exec(readFileSync(name, "utf8"));
+    db.exec("ANALYZE; PRAGMA wal_checkpoint(TRUNCATE)");
+    db.close();
+  }
 }
 
 const quote = (value) =>
@@ -260,8 +305,9 @@ function load({ games, ids, apps, yesterday, ages = {}, rowAges = {}, fresh = {}
   ];
 }
 
-const file = (seed) => join(work, `standard-${seed}.sqlite`);
-const RESET = [
+const made = (seed) => join(work, `standard-${seed}.sqlite`);
+export const file = (seed, option = "base") => `${made(seed)}.${option}`;
+export const RESET = [
   `DELETE FROM global_blend WHERE at = ${AT}`,
   `DELETE FROM global_blend_meta WHERE at = ${AT}`,
   "DELETE FROM job_lease",
@@ -272,16 +318,15 @@ const RESET = [
 ];
 
 /** A database with eight days of hourly rankings. They are the ranking `main` makes, with other scores. */
-async function prepare(seed) {
+export async function prepare(seed) {
   const snapshot = standard(seed);
-  const db = schema(file(seed));
+  const db = schema(made(seed));
   db.exec(`BEGIN; ${load(snapshot).join(";")};
     CREATE TABLE bench_popularity AS SELECT * FROM global_igdb_popularity;
     CREATE TABLE bench_freshness AS SELECT * FROM global_igdb_popularity_freshness;
     CREATE TABLE bench_packed (id INTEGER PRIMARY KEY, value TEXT); COMMIT`);
-  db.prepare("INSERT INTO bench_packed VALUES (1, ?1), (2, ?1)").run(packedInputs(db, snapshot));
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  const worker = await start("base", file(seed));
+  const worker = await start("base", made(seed));
   await worker.send({ op: "lists", lists: snapshot.lists });
   await worker.send({ op: "full" });
   const { answer } = await worker.send({
@@ -290,23 +335,46 @@ async function prepare(seed) {
   });
   await worker.stop();
   history(db, answer[0], random(seed + 500_000));
-  db.exec("ANALYZE; PRAGMA wal_checkpoint(TRUNCATE)");
+  const inputs = inputsOf(db);
+  db.prepare("INSERT INTO bench_packed VALUES (1, ?1), (2, ?1)").run(packedInputs(inputs));
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   db.close();
-  return snapshot;
+  finish(made(seed));
+  return { lists: snapshot.lists, inputs };
 }
 
-const packedInputs = (db, { lists }) =>
-  JSON.stringify([
-    db
-      .prepare(
-        `SELECT a.appid, a.peak_24h, i.game_id FROM global_app AS a LEFT JOIN game_external_ids AS i
-         ON i.provider = 'steam' AND i.external_id = CAST(a.appid AS TEXT)
-         ORDER BY a.peak_24h DESC LIMIT 2000`,
-      )
-      .all()
-      .map(Object.values),
-    lists,
-  ]);
+/** What `blend` gets once the inputs are out of D1. */
+const inputsOf = (db) => [
+  db
+    .prepare(
+      `SELECT a.appid, i.game_id FROM global_app AS a LEFT JOIN game_external_ids AS i
+       ON i.provider = 'steam' AND i.external_id = CAST(a.appid AS TEXT)
+       WHERE a.peak_24h > 0 AND a.sampled_at >= ? ORDER BY a.peak_24h DESC, a.appid LIMIT 2000`,
+    )
+    .all(NOW - 26 * HOUR)
+    .map((row, n) => ({ ...row, rank: n + 1 })),
+  db
+    .prepare(
+      `SELECT p.popularity_type, p.rank, i.game_id FROM global_igdb_popularity AS p
+       JOIN game_external_ids AS i ON i.provider = 'igdb' AND i.external_id = CAST(p.igdb_id AS TEXT)`,
+    )
+    .all(),
+];
+
+/** The least a redesign could keep: for each source, the game numbers in rank order. */
+function packedInputs([steam, igdb]) {
+  const numbers = new Map();
+  const numberOf = (key) => numbers.get(key) ?? (numbers.set(key, numbers.size), numbers.size - 1);
+  const sources = [steam.map((row) => numberOf(row.game_id ?? row.appid))];
+  for (const type of [1, 2, 3, 4])
+    sources.push(
+      igdb
+        .filter((row) => row.popularity_type === type)
+        .toSorted((a, b) => a.rank - b.rank)
+        .map((row) => numberOf(row.game_id)),
+    );
+  return JSON.stringify([numbers.size, sources]);
+}
 
 /** Every hour of the last eight days: scores move by up to a tenth, and some games had another name. */
 function history(db, ranking, rng) {
@@ -354,10 +422,10 @@ function history(db, ranking, rng) {
 
 // ------------------------------------------------------------------------------------- counters
 
-const EVENTS = ["instructions:u", "cycles:u", "task-clock"];
+const EVENTS = ["instructions:u", "instructions:k", "task-clock"];
 const pause = new Int32Array(new SharedArrayBuffer(4));
 /** Counts a process with perf, only between `on` and `off`. */
-async function counter(pid) {
+export async function counter(pid) {
   const dir = mkdtempSync(join(work, "perf-"));
   const [control, reply, output] = ["control", "reply", "output"].map((name) => join(dir, name));
   execFileSync("mkfifo", [control, reply]);
@@ -425,14 +493,14 @@ async function measure(worker, op, count) {
   return {
     runs: count,
     instructions: Math.round(totals["instructions:u"] / count),
-    cycles: Math.round(totals["cycles:u"] / count),
+    kernel: Math.round(totals["instructions:k"] / count),
     cpuMs: Number((totals["task-clock"] / count).toFixed(3)),
     ms: Number(median(ms).toFixed(3)),
     ...counts,
   };
 }
 
-const TOUCH = [
+export const TOUCH = [
   "SELECT count(*), max(recent) FROM global_app",
   "SELECT count(*), max(store_game_id) FROM game_external_ids",
   "SELECT count(*) FROM game_external_ids INDEXED BY game_external_ids_game WHERE game_id > ''",
@@ -441,11 +509,11 @@ const TOUCH = [
 ];
 
 const WARMUPS = 30;
-async function one({ seed, round, option, op }, lists) {
-  const worker = await start(option, file(seed));
+async function one({ seed, round, option, op }, given) {
+  const worker = await start(option, file(seed, option));
   try {
     await worker.send({ op: "sql", sql: TOUCH });
-    await worker.send({ op: "lists", lists });
+    await worker.send({ op: "lists", ...given });
     emit({ seed, round, option, op, state: "cold", ...(await measure(worker, op, 1)) });
     for (let n = 0; n < WARMUPS; n++) {
       await worker.send({ op: "sql", sql: RESET });
@@ -460,20 +528,20 @@ async function one({ seed, round, option, op }, lists) {
 /** `--jobs 1` for elapsed time. Instruction counts can run side by side. */
 async function run() {
   const parts = take("parts", "full,store,blend").split(",").filter(Boolean);
-  const stubs = take("stubs", "floor,packed,trip,none").split(",").filter(Boolean);
-  const rounds = Number(take("rounds", "3"));
+  const stubs = take("stubs", "floor,packed,score,trip,none").split(",").filter(Boolean);
+  const rounds = take("rounds", "0,1,2").split(",").map(Number);
   const jobs = [
     ...OPTIONS.flatMap((option) => parts.map((op) => ({ option, op }))),
-    ...stubs.map((op) => ({ option: "base", op })),
+    ...stubs.map((op) => ({ option: OPTIONS.at(-1), op })),
   ];
   for (const seed of seeds) {
-    const { lists } = await prepare(seed);
-    const queue = Array.from({ length: rounds }, (_, round) =>
+    const given = await prepare(seed);
+    const queue = rounds.flatMap((round) =>
       rotate(jobs, round * 3 + seed).map((job) => ({ seed, round, ...job })),
-    ).flat();
+    );
     await Promise.all(
       Array.from({ length: Number(take("jobs", "6")) }, async () => {
-        for (let job = queue.shift(); job !== undefined; job = queue.shift()) await one(job, lists);
+        for (let job = queue.shift(); job !== undefined; job = queue.shift()) await one(job, given);
       }),
     );
   }
@@ -494,9 +562,11 @@ const LATEST = STORED.map((sql) =>
 
 async function parity() {
   const count = Number(take("edges", "500"));
+  const first = Number(take("from", "1"));
   const options = OPTIONS.filter((option) => option !== "control");
   const totals = { places: 0, scoreTies: 0, valueTies: 0, unmapped: 0, empty: 0, noEarlierDay: 0 };
-  const differences = Object.fromEntries(options.map((option) => [option, 0]));
+  let differences = Object.fromEntries(options.map((option) => [option, 0]));
+  let failed = false;
   const compare = (label, stored) => {
     const [popularity, , all, meta] = stored.base;
     const ranking = all.filter((row) => row.at === AT);
@@ -518,37 +588,50 @@ async function parity() {
         assert.deepEqual(stored[option], stored.base);
       } catch (error) {
         differences[option]++;
+        failed = true;
         console.error(`${label} ${option}: ${error.message.slice(0, 800)}`);
       }
   };
   const hash = createHash("sha256");
-  schema(join(work, "empty.sqlite")).close();
+  const empty = join(work, "empty.sqlite");
+  schema(empty).close();
+  finish(empty);
   const small = {};
-  for (const option of options) small[option] = await start(option, join(work, "empty.sqlite"));
-  for (let seed = 1; seed <= count; seed++) {
+  for (const option of options) small[option] = await start(option, `${empty}.${option}`);
+  for (let seed = first; seed < first + count; seed++) {
     const snapshot = edge(seed);
     const stored = {};
-    for (const option of options) {
-      const { send } = small[option];
-      await send({
-        op: "sql",
-        sql: [...INPUT_TABLES.map((table) => `DELETE FROM ${table}`), ...load(snapshot)],
-      });
-      await send({ op: "lists", lists: snapshot.lists });
-      await send({ op: "full" });
-      stored[option] = (await send({ op: "sql", sql: STORED })).answer;
-    }
+    await Promise.all(
+      options.map(async (option) => {
+        const { send } = small[option];
+        await send({
+          op: "sql",
+          sql: [...INPUT_TABLES.map((table) => `DELETE FROM ${table}`), ...load(snapshot)],
+        });
+        await send({ op: "lists", lists: snapshot.lists });
+        await send({ op: "full" });
+        stored[option] = (await send({ op: "sql", sql: STORED })).answer;
+      }),
+    );
     compare(`edge ${seed}`, stored);
     hash.update(JSON.stringify(stored.base));
   }
   for (const option of options) await small[option].stop();
-  emit({ result: "edge", snapshots: count, ...totals, differences, baseHash: hash.digest("hex") });
+  emit({
+    result: "edge",
+    first,
+    snapshots: count,
+    ...totals,
+    differences,
+    baseHash: hash.digest("hex"),
+  });
   for (const seed of seeds) {
     for (const key of Object.keys(totals)) totals[key] = 0;
+    differences = Object.fromEntries(options.map((option) => [option, 0]));
     const { lists } = await prepare(seed);
     const stored = {};
     for (const option of options) {
-      const worker = await start(option, file(seed));
+      const worker = await start(option, file(seed, option));
       await worker.send({ op: "lists", lists });
       await worker.send({ op: "full" });
       stored[option] = (await worker.send({ op: "sql", sql: LATEST })).answer;
@@ -558,10 +641,52 @@ async function parity() {
     const baseHash = createHash("sha256").update(JSON.stringify(stored.base)).digest("hex");
     emit({ result: "standard", seed, ...totals, differences, baseHash });
   }
-  assert(
-    Object.values(differences).every((n) => n === 0),
-    "stored rankings differ",
-  );
+  assert(!failed, "stored rankings differ");
 }
 
-await { run, parity }[command]();
+// --------------------------------------------------------------------------------------- report
+
+/** Tables of the medians and ranges in a result file, and of `base` over each option in the same round. */
+function report() {
+  const rows = readFileSync(take("in"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const keys = take("keys", "instructions,kernel").split(",");
+  const scale = (key) => (["instructions", "kernel"].includes(key) ? 1e6 : 1);
+  const show = (values, digits) =>
+    `${median(values).toFixed(digits)} (${Math.min(...values).toFixed(digits)} to ${Math.max(...values).toFixed(digits)})`;
+  const total = (row, key) => (key === "all" ? row.instructions + row.kernel : row[key]);
+  const names = [...new Set(rows.map((row) => `${row.state} ${row.op} ${row.option}`))];
+  const head = [...keys, "base / this, user", "base / this, all"];
+  console.log(`| Run | ${head.join(" | ")} | trips | read | written |`);
+  console.log(`| --- |${" ---: |".repeat(head.length + 3)}`);
+  for (const name of names.toSorted()) {
+    const mine = rows.filter((row) => `${row.state} ${row.op} ${row.option}` === name);
+    const against = (key) =>
+      mine.map((row) => {
+        const op = ["full", "store", "blend"].includes(row.op) ? row.op : "full";
+        const base = rows.find(
+          (other) =>
+            other.option === "base" &&
+            other.op === op &&
+            other.state === row.state &&
+            other.seed === row.seed &&
+            other.round === row.round,
+        );
+        return total(base, key) / total(row, key);
+      });
+    const cells = keys.map((key) =>
+      show(
+        mine.map((row) => row[key] / scale(key)),
+        1,
+      ),
+    );
+    const [{ trips, read, written }] = mine;
+    console.log(
+      `| ${[name, ...cells, show(against("instructions"), 2), show(against("all"), 2), trips, read, written].join(" | ")} |`,
+    );
+  }
+}
+
+if (import.meta.main) await { run, parity, report }[command]();

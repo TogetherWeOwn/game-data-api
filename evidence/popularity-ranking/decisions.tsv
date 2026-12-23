@@ -1,0 +1,17 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T23:16:00Z	plan	Fixed the claim, the counts and the rule before measuring	A rule chosen after the numbers proves nothing	plan.md	committed in 416117ea
+2026-12-22T23:27:00Z	harness	Stopped the first run after ten minutes and gave every wait a deadline	perf stat acknowledges stop but runs on until SIGINT, so the script waited forever and held a lock others needed	benchmark.mjs	a round now takes under a minute
+2026-12-22T23:29:40Z	harness	Rebuilt the earlier hours from the ranking main makes	The first version scored them on another scale, so almost no game was rising and too few index rows were written	snapshot.mjs	rows written per hourly ranking went from 2,124 to 3,115
+2026-12-22T23:31:06Z	read	Return each input as one JSON value instead of a row for each entry	About 7,250 rows left D1 as separate objects	commit 756f653d	kept, equal rows
+2026-12-22T23:34:30Z	store	Send the lists as arrays instead of objects	SQLite parsed each object again for every named field	commit 8e4138a7	kept, equal rows
+2026-12-22T23:37:30Z	write	Put the hour first in global_blend_subject	One hourly ranking changed about 1,000 pages all over the index	commit bbb1f354	kept, equal rows
+2026-12-22T23:40:52Z	radical	Wrote the whole hourly ranking as one SQL statement	No row would leave D1	one prototype, not tuned	rejected: equal rows, but 397M instructions against 145M for the version of that moment
+2026-12-22T23:41:34Z	write	Put a LIMIT on the subquery that feeds the insert	Two thirds of the insert was building the same JSON text for nine columns	commit c6ea4e7c	kept, equal rows, no extra rows read
+2026-12-22T23:41:35Z	write	Tried a materialized jsonb table for the same purpose	It also parses each row once	single runs	rejected: D1 counts 1,000 more rows read
+2026-12-22T23:41:36Z	write	Tried jsonb_each	It was the cheapest form	single runs	rejected: the D1 documentation does not list it
+2026-12-22T23:43:27Z	score	Rewrote blend() without a Map for each game	The scoring alone costs 27.8M instructions warm	ablation, two runs	reverted: 8M warm, nothing in a new process, and a large diff
+2026-12-22T23:48:01Z	equality	Planted five mistakes	A check that cannot fail proves nothing	planted.jsonl	all five caught
+2026-12-22T23:50:00Z	equality	First equality run hit its time limit and wrote nothing	Disk syncs on a busy server	benchmark.mjs	moved to memory, options side by side, and a time limit now counts as a failure
+2026-12-22T23:50:45Z	equality	Compared every stored row of 2,000 edge snapshots and 8 full-size ones	The claim needs the same score, tie order and rank	parity.jsonl	no difference in four combinations of code and schema
+2026-12-22T23:56:00Z	verdict	100 times is a miss	Reading the peaks and writing finished rows alone leaves at most about 11 times warm	counts.jsonl	smaller proven gain
+2026-12-23T00:11:26Z	publish	Opened the pull request before the timing run had its turn	Instruction counts carry the claim, and CI can test the source meanwhile	README.md	time is added when the run is done

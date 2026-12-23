@@ -123,7 +123,9 @@ function drift(rng, entries, igdbIds) {
 /** A tiny snapshot made of edge cases. Peaks and values repeat, so most places are decided by a tie. */
 export function edge(seed) {
   const rng = random(seed + 1_000_000);
-  const games = Array.from({ length: 1 + rng.below(40) }, (_, n) => game(rng.uuid(), `edge ${n}`));
+  const games = Array.from({ length: 1 + rng.below(rng.pick([40, 400])) }, (_, n) =>
+    game(rng.uuid(), `edge ${n}`),
+  );
   const ids = new Map();
   const link = (provider, id) => {
     if (!rng.chance(0.75)) return;
@@ -132,7 +134,7 @@ export function edge(seed) {
     ids.set(`${provider}:${id}`, [provider, String(id), owner, store]);
   };
   for (let id = 1; id <= 60; id++) link("steam", id);
-  for (let id = 1; id <= 60; id++) link("igdb", id);
+  for (let id = 1; id <= 120; id++) link("igdb", id);
   const sampledAt = () =>
     rng.pick([NOW, NOW - HOUR, NOW - RANK_FRESH, NOW - RANK_FRESH - 1, NOW - 3 * DAY]);
   const nothing = rng.chance(0.05);
@@ -165,7 +167,7 @@ export function edge(seed) {
   // Types 2 and 3 weigh the same, so other games in the same places get equal scores.
   if (lists[2] && rng.chance(0.4))
     lists[3] = lists[2].map(({ igdb_id, value }) => ({
-      igdb_id: ((igdb_id + 29) % 60) + 1,
+      igdb_id: igdb_id + 60,
       value,
     }));
   return {
