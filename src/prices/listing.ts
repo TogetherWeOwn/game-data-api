@@ -533,7 +533,7 @@ export async function refreshListingEntry(
     region: region.code,
     checkKey: checkKey ?? entry.key,
     recordCheck: !productPage && !nothingJudged,
-    lateReadsFillRefused: adapter.store === "ea",
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
