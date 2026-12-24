@@ -6,7 +6,9 @@ cd "$root"
 scratch=$(mktemp -d)
 trap 'code=$?; rm -rf "$scratch"; ((code == 0)) || echo "pre-commit: fix the staged copy, then git add the file again. If a tool is missing, run npm ci." >&2' EXIT
 mkdir "$scratch/tree"
-git checkout-index --all --prefix="$scratch/tree/"
+# Exporting from an empty work tree makes Git read the staged .gitattributes, not the edited one.
+index=$(git rev-parse --path-format=absolute --git-path index)
+GIT_INDEX_FILE=$index git --work-tree="$scratch/tree" checkout-index --all
 git diff --cached --name-only --diff-filter=d -z >"$scratch/files"
 ln -s "$root/node_modules" "$scratch/tree/node_modules"
 cd "$scratch/tree"
