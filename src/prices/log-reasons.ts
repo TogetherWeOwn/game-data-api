@@ -85,7 +85,7 @@ const CANARY_FAILURES: Record<string, RegExp> = {
 
 const BROKEN_SIGNALS = [
   /^broken_\d{3}$/,
-  /^broken_(too_many_next|listing_rotated_again|detail_identity_lookup_deadline)/,
+  /^broken_(too_many_next|followup_budget|listing_rotated_again|detail_identity_lookup_deadline)/,
   /^broken_(algolia_result|slice_overflow|solr_total|continuation_page_cap|continuation_invalid)/,
   /^broken_discover_detail_(key|identity_unresolved|identity_missing|identity_mismatch)/,
   /^broken_ea:(list_shape|list_total|detail_shape)/,
