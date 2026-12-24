@@ -259,7 +259,7 @@ describe("GET /v1/health", () => {
         [offer.productId],
         ["de"],
         now,
-        false,
+        "withhold",
         undefined,
         false,
       );
