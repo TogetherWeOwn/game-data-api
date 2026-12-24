@@ -173,8 +173,12 @@ function displayIn(display: string | null | undefined, currency: string): number
 const shownIn = (display: unknown, currency: string) =>
   typeof display !== "string" || !/\d/.test(display) || displayIn(display, currency) !== null;
 
+/** The store's JSON is not checked, so a code can be any type. */
+const codeIs = (code: unknown, currency: string) =>
+  code == null || (typeof code === "string" && code.toUpperCase() === currency);
+
 const pricedIn = (price: CtaPrice, currency: string) =>
-  (price.currencyCode ?? currency).toUpperCase() === currency &&
+  codeIs(price.currencyCode, currency) &&
   shownIn(price.basePrice, currency) &&
   shownIn(price.discountedPrice, currency);
 
