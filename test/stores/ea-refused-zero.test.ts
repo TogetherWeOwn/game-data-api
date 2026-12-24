@@ -369,6 +369,87 @@ describe("EA failures that still pause the store", () => {
   });
 });
 
+describe("an empty game page after a refused zero", () => {
+  const entry = eaDetailRequest(FIRST, US);
+  const siblings = { b: null, c: null, d: null, e: null };
+  /** The same products as editions of the game, or as its add-ons. */
+  const pages = {
+    edition: (prices: Record<string, unknown>) => detail(FIRST, prices),
+    "add-on": (prices: Record<string, unknown>) =>
+      JSON.stringify({
+        ...(JSON.parse(detail(FIRST, {})) as object),
+        addonsInfo: {
+          items: Object.entries(prices).map(([slug, value]) => ({ slug, price: value })),
+        },
+      }),
+  };
+  const ids = { edition: `${FIRST}:a`, "add-on": `${FIRST}/a` };
+  const kinds = ["edition", "add-on"] as const;
+
+  const expectNoPause = async () => {
+    expect(await health()).toBeNull();
+    expect((await readGame(SECOND, { standard: sale }, t0 + 8 * MINUTE)).result).toBe("written");
+    expect(fetched.at(-1)).toBe(eaDetailRequest(SECOND, US).key);
+    expect(await current(`${SECOND}:standard`)).toMatchObject({ final_minor: 499 });
+    expect(await history(`${SECOND}:standard`)).toEqual([[t0 + 8 * MINUTE, 499]]);
+  };
+
+  it.each(kinds)("does not pause other games when the %s had left the page", async (kind) => {
+    const page = pages[kind];
+    await read(entry, page({ a: full, ...siblings }), t0);
+    await read(entry, page(siblings), t0 + MINUTE);
+    const refused = await read(entry, page({ a: refusedZero, ...siblings }), t0 + 2 * MINUTE);
+    expect(refused).toMatchObject({ result: "unchanged", rejected: 1 });
+    expect((await read(entry, page({}), t0 + 3 * MINUTE)).result).toBe("unchanged");
+    expect(await current(ids[kind])).toMatchObject({ final_minor: 1999, changed_at: t0 });
+    expect(await history(ids[kind])).toEqual([[t0, 1999]]);
+    await expectNoPause();
+  });
+
+  it.each(kinds)(
+    "does not pause other games when the page never confirmed the %s",
+    async (kind) => {
+      const page = pages[kind];
+      await read(entry, page({ a: full, ...siblings }), t0);
+      await env.DB.prepare("DELETE FROM price_check").run();
+      await read(entry, page({ a: refusedZero, ...siblings }), t0 + 2 * MINUTE);
+      expect((await read(entry, page({}), t0 + 3 * MINUTE)).result).toBe("unchanged");
+      expect(await current(ids[kind])).toMatchObject({ final_minor: 1999, changed_at: t0 });
+      await expectNoPause();
+    },
+  );
+
+  it.each(
+    kinds.flatMap((kind) => [
+      [kind, "was just confirmed", []] as const,
+      [kind, "was confirmed before it was refused", [refusedZero]] as const,
+      [kind, "came back after it was refused", [undefined, refusedZero, full]] as const,
+    ]),
+  )("still pauses the store when the %s %s", async (kind, _name, later) => {
+    const page = pages[kind];
+    const prices = [full, ...later];
+    for (const [index, value] of prices.entries())
+      await read(
+        entry,
+        page(value === undefined ? siblings : { a: value, ...siblings }),
+        t0 + index * MINUTE,
+      );
+    expect(await health()).toBeNull();
+    const at = t0 + prices.length * MINUTE;
+    expect((await read(entry, page({}), at)).result).toBe("blocked");
+    expect(await health()).toMatchObject({
+      state: "blocked",
+      last_signal: "empty_previously_priced_page",
+      blocked_until: at + 15 * MINUTE,
+    });
+    expect((await readGame(SECOND, { standard: sale }, at + 5 * MINUTE)).result).toBe(
+      "skipped_backoff",
+    );
+    expect(fetched).not.toContain(eaDetailRequest(SECOND, US).key);
+    expect(await current(ids[kind])).toMatchObject({ final_minor: 1999, changed_at: t0 });
+  });
+});
+
 describe("a late read of an EA list page", () => {
   const GAME = "f/game-4";
   const CA = { code: "ca", currency: "CAD" };
