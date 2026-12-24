@@ -1,14 +1,29 @@
 #!/bin/sh
-# scripts/install-git-hooks.sh copies this file once per hook name into the clone's Git directory.
+# Installed by scripts/install-git-hooks.sh.
 set -eu
 name=${0##*/}
-# Skip the paths that lead back here. The retired installer's gda-hooks can wrap this hook.
-previous=$(git config --path --get-all core.hooksPath | grep -vE '^\.githooks$|/gda(-setup)?-hooks$' | tail -n 1)
-hook=${previous:-$(git rev-parse --git-common-dir)/hooks}/$name
+installed=${0%/*}
+previous=$(git rev-parse --git-common-dir)/hooks
+set -f
+IFS='
+'
+for path in $(git config --path --get-all core.hooksPath); do
+  case $path in "$installed" | .githooks) continue ;; esac
+  # The retired installer can record this directory as its previous one. Running its hook would loop.
+  [ "$(cat "$path/previous-hooks" 2>/dev/null)" = "$installed" ] || previous=$path
+done
+hook=$previous/$name
 if [ "$name" != pre-commit ]; then
   [ -x "$hook" ] || exit 0
   exec "$hook" "$@"
 fi
-if [ -x "$hook" ]; then "$hook" "$@"; fi
+if [ -x "$hook" ]; then
+  GDA_CHECKED_TREE=$(mktemp)
+  trap 'rm -f "$GDA_CHECKED_TREE"' EXIT
+  export GDA_CHECKED_TREE
+  "$hook" "$@"
+  # The hook may have run the staged check already.
+  if [ -s "$GDA_CHECKED_TREE" ] && [ "$(cat "$GDA_CHECKED_TREE")" = "$(git write-tree)" ]; then exit 0; fi
+fi
 # Older branches in linked worktrees may not have the check.
-if [ -x .githooks/pre-commit ]; then exec .githooks/pre-commit; fi
+if [ -x .githooks/pre-commit ]; then .githooks/pre-commit; fi

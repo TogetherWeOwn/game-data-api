@@ -18,3 +18,7 @@ ln -s "$root/node_modules" "$scratch/tree/node_modules"
 cd "$scratch/tree"
 xargs -0r node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern -- <../files
 xargs -0r node_modules/.bin/eslint --no-warn-ignored -- <../files
+if [[ -n ${GDA_CHECKED_TREE:-} ]]; then
+  cd "$root"
+  git write-tree >"$GDA_CHECKED_TREE"
+fi
