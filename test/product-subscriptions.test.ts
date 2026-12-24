@@ -308,25 +308,32 @@ describe("a PlayStation product page with a tier offer", () => {
   const EXTRA = "PS_PLUS_EXTRA";
   const SALE = { discountedPrice: "$7.49", discountedValue: 749, discountText: "-50%" };
 
-  const readProduct = (at: number, purchase: object, tier: object, code = "us") => {
+  const later = next + 3 * HOUR_MS;
+
+  const productBody = (purchase: object, tier: object) => {
     const body = structuredClone(plusCatalog);
     for (const { type, price } of body.data.productRetrieve.webctas)
       Object.assign(price, type === "ADD_TO_CART" ? purchase : tier);
-    const region = psnAdapter.regions.find((candidate) => candidate.code === code)!;
-    return refreshListingEntry(
+    return body;
+  };
+  const message = (sweepAt: number, code = "us") => ({
+    kind: "price.detail" as const,
+    store: "psn" as const,
+    region: code,
+    entry: psnAdapter.detailRequest(
+      id,
+      psnAdapter.regions.find((candidate) => candidate.code === code)!,
+    ),
+    sweepAt,
+  });
+  const readProduct = (at: number, purchase: object, tier: object, code = "us") =>
+    refreshListingEntry(
       env,
       psnAdapter,
-      {
-        kind: "price.detail",
-        store: "psn",
-        region: code,
-        entry: psnAdapter.detailRequest(id, region),
-        sweepAt: at,
-      },
-      async () => Response.json(body),
+      message(at, code),
+      async () => Response.json(productBody(purchase, tier)),
       () => at,
     );
-  };
   const tiers = (code = "us") => readLastObservedSubscriptions(env.DB, "psn", code, id);
   const seen = (first: number, last = first) => [
     { subscription: EXTRA, first_observed_at: first, last_observed_at: last },
@@ -378,11 +385,85 @@ describe("a PlayStation product page with a tier offer", () => {
     ["another word", { discountedPrice: "Incluido" }],
     ["$0.00", { discountedPrice: "$0.00" }],
     ["$0.00 without a value", { discountedPrice: "$0.00", discountedValue: null }],
-    ["no currency code", { currencyCode: null }],
+    ["a null currency code", { currencyCode: null }],
+    ["no currency code", { currencyCode: undefined }],
+    ["a lower-case currency code", { currencyCode: "usd" }],
   ])("keeps a tier shown with %s", async (_, tier) => {
     await readProduct(t0, {}, tier);
-    await readProduct(next, SALE, tier);
+    await readProduct(next, {}, tier);
     expect(await tiers()).toEqual(seen(t0, next));
+    await readProduct(later, SALE, tier);
+    expect(await tiers()).toEqual(seen(t0, later));
+  });
+
+  describe.each([[840], [["USD"]], [{}], [true], [""]])("whose currency code is %j", (code) => {
+    const malformed = { currencyCode: code };
+    const saved = async () => ({
+      current: await rows("price_current"),
+      history: (await rows("game_price_snapshot")).map((row) => row.final_minor).sort(),
+    });
+
+    it("stores the sale and keeps the tier at its last valid read", async () => {
+      await readProduct(t0, {}, {});
+      await readProduct(next, {}, {});
+      expect(await readProduct(later, SALE, malformed)).toMatchObject({ rejected: 0 });
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: 749, low_minor: 749 })],
+        history: [1499, 749],
+      });
+      expect(await tiers()).toEqual(seen(t0, next));
+    });
+
+    it.each([
+      ["flat", {}, 1499],
+      ["sale", SALE, 749],
+    ])("stores a first %s price and no tier", async (_, purchase, minor) => {
+      await readProduct(t0, purchase, malformed);
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: minor, low_minor: minor })],
+        history: [minor],
+      });
+      expect(await tiers()).toEqual([]);
+    });
+
+    it("acknowledges four deliveries of the sale without a retry", async () => {
+      await env.DB.prepare(
+        `INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at)
+         VALUES ('psn', ?1, ?1, 6, 6, ?1)`,
+      )
+        .bind(t0)
+        .run();
+      await readProduct(t0, {}, {});
+      const settled: string[] = [];
+      for (const attempts of [1, 2, 3, 4])
+        await handleQueue(
+          {
+            queue: "test",
+            messages: [
+              {
+                id: `delivery-${attempts}`,
+                body: message(next),
+                attempts,
+                timestamp: new Date(next),
+                ack: () => settled.push("ack"),
+                retry: () => settled.push("retry"),
+              },
+            ],
+          } as unknown as MessageBatch<unknown>,
+          env,
+          {
+            fetcher: () => Promise.reject(new Error("offline")),
+            now: () => next,
+            fetchEntry: async () => Response.json(productBody(SALE, malformed)),
+          },
+        );
+      expect(settled).toEqual(["ack", "ack", "ack", "ack"]);
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: 749, low_minor: 749 })],
+        history: [1499, 749],
+      });
+      expect(await tiers()).toEqual(seen(t0));
+    });
   });
 
   it.each([
