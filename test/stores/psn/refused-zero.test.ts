@@ -258,6 +258,24 @@ describe("a PlayStation product page that is not proven to be sound", () => {
     ["shows the zero in another currency", price({ discountedPrice: "R$0.00" })],
     ["shows the zero as a number", price({ discountedPrice: 0 })],
     ["is marked free with a full price", price({ isFree: true })],
+    // \d matches only 0 to 9, not the digits of another script.
+    ["shows full-width digits beside the zero", price({ discountedPrice: "$７.４９" })],
+    ["shows Arabic digits beside the zero", price({ discountedPrice: "$٧.٤٩" })],
+    ["shows an amount without digits beside the zero", price({ discountedPrice: "$--" })],
+    ["shows a full price that its amount contradicts", price({ basePrice: "$７.４９" })],
+    [
+      "shows a price that its amount contradicts",
+      price({ discountedPrice: "$７.４９", discountedValue: 1499 }),
+    ],
+    [
+      "is marked free beside a price",
+      price({
+        isFree: true,
+        basePrice: "$７.４９",
+        basePriceValue: 0,
+        discountedPrice: "$７.４９",
+      }),
+    ],
   ])("blocks the store when it %s", async (_, fault) => {
     const id = nextGame();
     await deliver(t0, [[id, shows(id, zero, fault)]]);

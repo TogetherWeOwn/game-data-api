@@ -197,10 +197,16 @@ describe("parseProduct", () => {
   it.each<[shown: string | null, tiers: string[] | undefined]>([
     ["Included", ["PS_PLUS_EXTRA"]],
     ["Im Abo enthalten", ["PS_PLUS_EXTRA"]],
+    ["구독 지원", ["PS_PLUS_EXTRA"]],
     [null, ["PS_PLUS_EXTRA"]],
     ["$0.00", ["PS_PLUS_EXTRA"]],
     ["$7.49", undefined],
     ["R$0.00", undefined],
+    ["$７.４９", undefined],
+    ["$٧.٤٩", undefined],
+    ["$--", undefined],
+    ["--円", undefined],
+    ["--원", undefined],
   ])("reads the tiers of an offer with value 0 that shows %s", (shown, tiers) => {
     const page = structuredClone(prodPlusCatalog);
     const { price } = page.data.productRetrieve.webctas.find(
