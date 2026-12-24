@@ -11,13 +11,15 @@ if [[ -f $active/pre-commit && -x $active/pre-commit && $(git hash-object --no-f
   exit 0
 fi
 
-signature=$(sed -n '2{p;q;}' scripts/git-hooks/dispatch)
-# Succeeds when the directory holds nothing except copies of the dispatcher.
+written=$(git hash-object --no-filters scripts/git-hooks/dispatch)
+known=$(git config --get-all gda.setupHooksBlob || :)$'\n'$written
+# Succeeds when the directory holds nothing except files that setup wrote and nobody changed.
 is_ours() {
-  local file
+  local file blob
   [[ -d $1 && ! -L $1 ]] || return 1
   while IFS= read -r -d '' file; do
-    [[ -f $file && ! -L $file ]] && sed -n '2{p;q;}' "$file" | grep -qxF -- "$signature" || return 1
+    [[ -f $file && ! -L $file ]] && blob=$(git hash-object --no-filters "$file") || return 1
+    grep -qxF -- "$blob" <<<"$known" || return 1
   done < <(find "$1" -mindepth 1 -maxdepth 1 -print0)
 }
 installed=$common/gda-setup-hooks
@@ -55,6 +57,7 @@ if [[ $active != "$installed" ]]; then
   git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$old"
 fi
 if [[ $recorded != "$installed" ]]; then git config "$scope" gda.setupHooksPath "$installed"; fi
+if [[ $(git config --get gda.setupHooksBlob) != "$written" ]]; then git config "$scope" gda.setupHooksBlob "$written"; fi
 if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2
 fi
