@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# Checks the staged copy, because that is what Git commits.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-exec make staged
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+scratch=$(mktemp -d)
+trap 'code=$?; rm -rf "$scratch"; ((code == 0)) || echo "pre-commit: fix the staged copy, then git add the file again. If a tool is missing, run npm ci." >&2' EXIT
+mkdir "$scratch/tree"
+git checkout-index --all --prefix="$scratch/tree/"
+git diff --cached --name-only --diff-filter=d -z >"$scratch/files"
+ln -s "$root/node_modules" "$scratch/tree/node_modules"
+cd "$scratch/tree"
+xargs -0r node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern -- <../files
+xargs -0r node_modules/.bin/eslint --no-warn-ignored -- <../files
