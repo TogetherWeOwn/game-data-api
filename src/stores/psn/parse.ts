@@ -169,6 +169,15 @@ function displayIn(display: string | null | undefined, currency: string): number
   return displayPriceToMinor(display, currency);
 }
 
+/** Text without an amount, such as "Included", is in every currency. */
+const shownIn = (display: unknown, currency: string) =>
+  typeof display !== "string" || !/\d/.test(display) || displayIn(display, currency) !== null;
+
+const pricedIn = (price: CtaPrice, currency: string) =>
+  (price.currencyCode ?? currency).toUpperCase() === currency &&
+  shownIn(price.basePrice, currency) &&
+  shownIn(price.discountedPrice, currency);
+
 function subscriptionLabel(
   service: string | undefined,
   upsellText: string | null | undefined,
@@ -548,7 +557,7 @@ export function parseProduct(
     if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
       continue;
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
-    if (!service) continue;
+    if (!service || !pricedIn(c.price, currency)) continue;
     const cp = c.price;
     if (cp.isTiedToSubscription && amount(cp.discountedValue, cp.discountedPrice, currency) === 0) {
       const label = subscriptionLabel(service, cp.upsellText);
