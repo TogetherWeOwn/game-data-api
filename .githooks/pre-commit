@@ -9,7 +9,11 @@ mkdir "$scratch/tree"
 # Exporting from an empty work tree makes Git read the staged .gitattributes, not the edited one.
 index=$(git rev-parse --path-format=absolute --git-path index)
 GIT_INDEX_FILE=$index git --work-tree="$scratch/tree" checkout-index --all
-git diff --cached --name-only --diff-filter=d -z >"$scratch/files"
+# Mode 100 is a regular file. Links are left out, as they can dangle or lead to files outside this commit.
+git diff --cached --raw --no-renames -z |
+  while IFS= read -r -d '' entry && IFS= read -r -d '' file; do
+    if [[ $entry == :??????" 100"* ]]; then printf '%s\0' "$file"; fi
+  done >"$scratch/files"
 ln -s "$root/node_modules" "$scratch/tree/node_modules"
 cd "$scratch/tree"
 xargs -0r node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern -- <../files
