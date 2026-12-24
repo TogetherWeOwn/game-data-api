@@ -369,23 +369,141 @@ describe("EA failures that still pause the store", () => {
   });
 });
 
+/** The same products as editions of the game, or as its add-ons. */
+const pages = {
+  edition: (prices: Record<string, unknown>) => detail(FIRST, prices),
+  "add-on": (prices: Record<string, unknown>) =>
+    JSON.stringify({
+      ...(JSON.parse(detail(FIRST, {})) as object),
+      addonsInfo: {
+        items: Object.entries(prices).map(([slug, value]) => ({ slug, price: value })),
+      },
+    }),
+};
+const ids = { edition: `${FIRST}:a`, "add-on": `${FIRST}/a` };
+const kinds = ["edition", "add-on"] as const;
+type Kind = (typeof kinds)[number];
+
+describe("several late reads of an EA game page", () => {
+  const entry = eaDetailRequest(FIRST, US);
+  const others = { b: full, c: full, d: full, e: full };
+  const listed = (value: unknown) => ({ a: value, ...others });
+  const reads: Record<number, Record<string, unknown>> = {
+    0: listed(full),
+    5: listed(sale),
+    20: others,
+    25: listed(sale),
+    30: listed(refusedZero),
+  };
+
+  /** Starts every read in the order the store answered, then lets them arrive in the given order. */
+  async function arrive(kind: Kind, order: number[], bodies = reads) {
+    const held = new Map(
+      [...order]
+        .sort((a, b) => a - b)
+        .map((minute) => {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const body = pages[kind](bodies[minute]);
+          return [
+            minute,
+            { finish: resolve, done: read(entry, body, t0 + minute * MINUTE, promise) },
+          ];
+        }),
+    );
+    for (const minute of order) {
+      const { finish, done } = held.get(minute)!;
+      finish();
+      await done;
+    }
+    return {
+      price: await current(ids[kind]),
+      history: await history(ids[kind]),
+      check: (await check(FIRST)) as { confirmed: Record<string, number> } | null,
+    };
+  }
+  const unchanged = {
+    price: { final_minor: 1999, low_minor: 1999, changed_at: t0 },
+    history: [[t0, 1999]],
+    check: { last_success_at: t0 + 30 * MINUTE, last_error: null, confirmed_count: 4 },
+  };
+  const filledAt = (minute: number) => ({
+    price: { final_minor: 499, low_minor: 499, changed_at: t0 + minute * MINUTE },
+    history: [
+      [t0, 1999],
+      [t0 + minute * MINUTE, 499],
+    ],
+    check: { last_success_at: t0 + 30 * MINUTE, last_error: null, confirmed_count: 5 },
+  });
+
+  it.each(kinds)("keep an old sale out when a read between dropped the %s", async (kind) => {
+    await arrive(kind, [0]);
+    const state = await arrive(kind, [30, 20, 5]);
+    expect(state).toMatchObject(unchanged);
+    expect(state.check!.confirmed[ids[kind]]).toBe(-(t0 + 20 * MINUTE));
+    expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("blocked");
+    expect(await health()).toMatchObject({ last_signal: "empty_previously_priced_page" });
+  });
+
+  it.each(kinds)("end the same when the read that dropped the %s is on time", async (kind) => {
+    await arrive(kind, [0]);
+    const state = await arrive(kind, [20, 30, 5]);
+    expect(state).toMatchObject(unchanged);
+    expect(state.check!.confirmed[ids[kind]]).toBe(-(t0 + 20 * MINUTE));
+  });
+
+  it.each(kinds)("fill the refused %s when no read dropped it", async (kind) => {
+    await arrive(kind, [0]);
+    expect(await arrive(kind, [30, 5])).toMatchObject(filledAt(5));
+  });
+
+  it.each(kinds)("fill the refused %s from a read after the one that dropped it", async (kind) => {
+    await arrive(kind, [0]);
+    const state = await arrive(kind, [30, 20, 25, 5]);
+    expect(state).toMatchObject(filledAt(25));
+    expect(state.check!.confirmed[ids[kind]]).toBe(t0 + 25 * MINUTE);
+  });
+
+  it.each(kinds)("fill the %s when a read between refused it as well", async (kind) => {
+    await arrive(kind, [0]);
+    const bodies = { ...reads, 20: listed(refusedZero) };
+    expect(await arrive(kind, [30, 20, 5], bodies)).toMatchObject(filledAt(5));
+  });
+
+  it.each(kinds)("keep an old sale out when the first check refused the %s", async (kind) => {
+    expect((await arrive(kind, [30, 20, 5])).price).toBeNull();
+  });
+
+  it.each(kinds)("keep an old sale out after an empty read before the first %s", async (kind) => {
+    const bodies = { ...reads, 20: {} };
+    expect((await arrive(kind, [30, 20, 5], bodies)).price).toBeNull();
+  });
+
+  it.each(kinds.flatMap((kind) => [[kind, [20, 30]] as const, [kind, [30, 20]] as const]))(
+    "let an empty page follow the last priced %s being dropped, arriving %j",
+    async (kind, order) => {
+      const none = { b: null, c: null, d: null, e: null };
+      const bodies = { 0: { a: full, ...none }, 20: none, 30: { a: refusedZero, ...none } };
+      await arrive(kind, [0], bodies);
+      await arrive(kind, [...order], bodies);
+      expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("unchanged");
+      expect(await health()).toBeNull();
+    },
+  );
+
+  it.each(kinds)("do not take a late empty page as proof that the %s is gone", async (kind) => {
+    const lone = (value: unknown) => ({ a: value, b: null, c: null, d: null, e: null });
+    const bodies = { 0: lone(full), 20: {}, 30: lone(refusedZero) };
+    await arrive(kind, [0], bodies);
+    await arrive(kind, [30, 20], bodies);
+    expect(await health()).toBeNull();
+    expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("blocked");
+    expect(await health()).toMatchObject({ last_signal: "empty_previously_priced_page" });
+  });
+});
+
 describe("an empty game page after a refused zero", () => {
   const entry = eaDetailRequest(FIRST, US);
   const siblings = { b: null, c: null, d: null, e: null };
-  /** The same products as editions of the game, or as its add-ons. */
-  const pages = {
-    edition: (prices: Record<string, unknown>) => detail(FIRST, prices),
-    "add-on": (prices: Record<string, unknown>) =>
-      JSON.stringify({
-        ...(JSON.parse(detail(FIRST, {})) as object),
-        addonsInfo: {
-          items: Object.entries(prices).map(([slug, value]) => ({ slug, price: value })),
-        },
-      }),
-  };
-  const ids = { edition: `${FIRST}:a`, "add-on": `${FIRST}/a` };
-  const kinds = ["edition", "add-on"] as const;
-
   const expectNoPause = async () => {
     expect(await health()).toBeNull();
     expect((await readGame(SECOND, { standard: sale }, t0 + 8 * MINUTE)).result).toBe("written");
