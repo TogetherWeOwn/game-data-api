@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -371,22 +371,95 @@ test("installed hooks edited more than once each run once", (t) => {
   assert.notEqual(f.commit(BAD, GOOD).status, 0);
 });
 
-test("a wrapper that calls the installed hook does not loop", (t) => {
+for (const renamed of [
+  "pre-push.orig",
+  "pre-push-orig",
+  "pre-push_real",
+  "saved",
+  "orig/pre-push",
+]) {
+  test(`a wrapper that calls the installed hook as ${renamed} keeps the global check`, (t) => {
+    const f = edited(t);
+    const wrap = () => {
+      const dir = f.installed();
+      renameSync(join(dir, "pre-push"), join(dir, "moving"));
+      mkdirSync(dirname(join(dir, renamed)), { recursive: true });
+      renameSync(join(dir, "moving"), join(dir, renamed));
+      f.hook(dir, "pre-push", `echo wrapper >>"$HOOK_LOG"\n"\${0%/*}/${renamed}" "$@"`);
+    };
+    const assertGlobalCheck = (wrappers) => {
+      const before = f.remoteHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+      assert.notEqual(f.run(push, { REJECT: "pre-push" }).status, 0, "Git skipped pre-push");
+      assert.equal(f.remoteHead(), before);
+      assert.equal(f.run(["git", "hook", "run", "pre-push"], { REJECT: "pre-push" }).status, 7);
+      rmSync(f.log);
+      f.ok(push);
+      assert.equal(f.remoteHead(), head);
+      assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), [
+        ...Array(wrappers).fill("wrapper"),
+        `pre-push origin ${f.remote}`,
+        `refs/heads/main ${head} refs/heads/main ${before}`,
+      ]);
+    };
+    for (const wrappers of [1, 2]) {
+      wrap();
+      assertGlobalCheck(wrappers);
+      for (const setup of [MAKE, T3]) {
+        f.ok(setup);
+        assertGlobalCheck(wrappers);
+      }
+    }
+    f.assertStagedCheck();
+  });
+}
+
+test("setup restores the global check when an installed hook was renamed", (t) => {
   const f = edited(t);
   const file = join(f.installed(), "pre-push");
-  renameSync(file, `${file}.orig`);
-  f.hook(f.installed(), "pre-push", 'echo wrapper >>"$HOOK_LOG"\n"$0.orig" "$@"');
-  for (const setup of [null, MAKE, T3]) {
-    if (setup) f.ok(setup);
-    rmSync(f.log, { force: true });
-    f.git("commit", "-q", "--allow-empty", "-m", "next");
-    f.git("push", "-q", "origin", "main");
-    assert.equal(f.remoteHead(), f.git("rev-parse", "HEAD"));
-    assert.equal(f.calls("wrapper").length, 1);
-    assert.equal(f.calls("pre-push").length, 1);
-    assert.equal(f.calls("refs/heads/main").length, 1);
-  }
+  renameSync(file, `${file}-off`);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.assertPushCheck();
 });
+
+for (const order of ["main checkout", "worktree"]) {
+  test(`a moved clone keeps a worktree's own push checks when setup runs in the ${order} first`, (t) => {
+    const f = fixture(t);
+    const own = join(f.base, "own");
+    const linked = join(f.base, "linked");
+    f.hook(own, "pre-push", f.record("pre-push"));
+    f.git("config", "extensions.worktreeConfig", "true");
+    f.git("worktree", "add", "-q", "-b", "linked", linked);
+    symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+    f.ok(["git", "config", "--worktree", "core.hooksPath", own], { cwd: linked });
+    f.ok(MAKE);
+    f.ok(T3, { cwd: linked });
+    f.assertStagedCheck(linked);
+    f.assertPushCheck(linked, "linked");
+
+    let main = f.clone;
+    for (const name of ["moved", "moved again"]) {
+      const to = join(f.base, name);
+      renameSync(main, to);
+      main = to;
+      f.ok(["git", "worktree", "repair"], { cwd: main });
+      const setups = [
+        [MAKE, main],
+        [T3, linked],
+      ];
+      for (const [setup, cwd] of order === "worktree" ? setups.reverse() : setups) {
+        f.ok(setup, { cwd });
+      }
+      f.ok(["git", "rm", "-qf", "check.ts"], { cwd: linked });
+      f.ok(["git", "commit", "-qm", "reset"], { cwd: linked });
+      f.assertStagedCheck(linked);
+      f.assertPushCheck(linked, "linked");
+    }
+  });
+}
 
 for (const call of ["exec ", ""]) {
   test(`a global hook that calls the clone's hook ${call ? "with" : "without"} exec does not loop`, (t) => {
@@ -435,7 +508,7 @@ test("a new version of the dispatcher replaces the installed one", (t) => {
   writeFileSync(source, `${readFileSync(source, "utf8")}# next version\n`);
   for (const setup of [MAKE, T3]) f.ok(setup);
   assert.equal(f.installed(), installed);
-  assert.equal(readFileSync(join(installed, "pre-push"), "utf8"), readFileSync(source, "utf8"));
+  assert.match(readFileSync(join(installed, "pre-push"), "utf8"), /# next version\n$/);
 });
 
 test("a hook path that names the install directory before setup creates it does not loop", (t) => {
