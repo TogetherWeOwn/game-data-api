@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -51,6 +52,7 @@ function fixture(t) {
       cwd,
       env: { ...env, ...extra },
       encoding: "utf8",
+      timeout: 60_000,
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
@@ -114,7 +116,7 @@ function fixture(t) {
     assert.notEqual(ok(["git", "rev-parse", "HEAD"], { cwd }), before);
   };
   const remoteHead = (branch = "main") =>
-    run(["git", "--git-dir", remote, "rev-parse", "--verify", "-q", branch]).output.trim();
+    run(["git", "rev-parse", "--verify", "-q", branch], { cwd: remote }).output.trim();
   const assertPushCheck = (cwd = clone, branch = "main") => {
     const before = remoteHead(branch);
     const head = ok(["git", "rev-parse", "HEAD"], { cwd });
@@ -242,32 +244,108 @@ test("existing hooks run once with their arguments and exit status", (t) => {
   assert.equal(f.calls("post-commit").length, 1, "Git skipped a hook added after setup");
 });
 
-test("setup leaves a dispatcher that already runs the staged check", (t) => {
+for (const [scope, name] of [
+  ["--global", "gda-hooks"],
+  ["--global", "gda-setup-hooks"],
+  ["--local", "gda-hooks"],
+  ["--local", "gda-setup-hooks"],
+]) {
+  test(`push checks in an unrelated ${scope} ${name} directory still run`, (t) => {
+    const f = fixture(t);
+    const own = join(f.base, name);
+    f.hook(own, "pre-push", f.record("pre-push"));
+    f.git("config", scope, "core.hooksPath", own);
+    f.ok(MAKE);
+    f.ok(MAKE);
+    f.assertStagedCheck();
+    f.assertPushCheck();
+  });
+}
+
+for (const [mention, line] of [
+  ["a comment", "# scripts/git-hooks/pre-commit"],
+  ["a message", "echo 'see scripts/git-hooks/pre-commit'"],
+]) {
+  test(`${mention} that names the staged check does not stop setup`, (t) => {
+    const f = fixture(t);
+    f.hook(f.hooks, "pre-commit", line);
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.assertStagedCheck();
+  });
+}
+
+test("a hook that runs the staged check itself does not make it run twice", (t) => {
   const f = fixture(t);
-  const dispatcher = join(f.clone, ".git/gda-hooks");
   f.hook(
-    dispatcher,
+    f.hooks,
     "pre-commit",
-    'echo dispatcher >>"$HOOK_LOG"\nexec scripts/git-hooks/pre-commit',
+    'scripts/git-hooks/pre-commit "$@" || exit\n[ -z "$EDIT" ] || { cp "$EDIT" check.ts; git add check.ts; }',
   );
-  f.hook(dispatcher, "pre-push", f.record("pre-push"));
-  f.git("config", "core.hooksPath", dispatcher);
+  f.git("config", "core.hooksPath", f.hooks);
   f.ok(MAKE);
-  assert.equal(f.git("config", "--get-all", "core.hooksPath"), dispatcher);
   f.assertStagedCheck();
-  assert.equal(f.calls("dispatcher").length, 2);
-  f.assertPushCheck();
+  const checks = (args) => {
+    const result = f.run(["git", "commit", "-qm", "again", ...args]);
+    assert.equal(result.status, 0, result.output);
+    return result.output.match(/Checking formatting/g).length;
+  };
+  writeFileSync(join(f.clone, "check.ts"), GOOD.replace("1", "2"));
+  assert.equal(checks(["-a"]), 1);
+  writeFileSync(join(f.clone, "check.ts"), GOOD.replace("1", "3"));
+  assert.equal(checks(["check.ts"]), 1);
+
+  const edit = join(f.base, "edit");
+  writeFileSync(edit, BAD);
+  assert.notEqual(
+    f.commit(GOOD, GOOD, { EDIT: edit }).status,
+    0,
+    "Git committed a change made after the check",
+  );
 });
 
-test("the retired installer can wrap these hooks without a loop", (t) => {
+test("a moved clone keeps its push checks after setup runs again", (t) => {
   const f = fixture(t);
   f.hook(f.hooks, "pre-push", f.record("pre-push"));
   f.git("config", "--global", "core.hooksPath", f.hooks);
   f.ok(MAKE);
-  const wrapped = f.git("rev-parse", "--git-path", "hooks");
-  const retired = join(f.clone, ".git/gda-hooks");
-  f.hook(retired, "pre-push", `exec "${wrapped}/pre-push" "$@"`);
-  f.git("config", "core.hooksPath", retired);
-  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  const moved = join(f.base, "moved");
+  renameSync(f.clone, moved);
+  f.ok(MAKE, { cwd: moved });
+  f.assertStagedCheck(moved);
+  f.assertPushCheck(moved);
+});
+
+function retiredDispatcher(f, previous) {
+  const dir = join(f.clone, ".git/gda-hooks");
+  mkdirSync(dir);
+  for (const name of ["pre-commit", "pre-push"]) {
+    cpSync(join(source, "test/fixtures/retired-git-hooks-dispatch.sh"), join(dir, name));
+    chmodSync(join(dir, name), 0o755);
+  }
+  writeFileSync(join(dir, "prepush.sh"), "cat >/dev/null\n");
+  writeFileSync(join(dir, "previous-hooks"), `${previous}\n`);
+  f.git("config", "core.hooksPath", dir);
+  return dir;
+}
+
+test("setup leaves the retired dispatcher, which already runs the staged check", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  const dispatcher = retiredDispatcher(f, f.hooks);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  assert.equal(f.git("config", "--get-all", "core.hooksPath"), dispatcher);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("the retired dispatcher can wrap these hooks without a loop", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  retiredDispatcher(f, f.git("rev-parse", "--git-path", "hooks"));
+  f.ok(MAKE);
+  f.assertStagedCheck();
   f.assertPushCheck();
 });
