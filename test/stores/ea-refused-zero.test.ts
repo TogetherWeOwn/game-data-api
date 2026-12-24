@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { countD1Usage } from "../../src/d1-usage";
 import { refreshListingEntry } from "../../src/prices/listing";
 import { priceHealth, snapshotPriceFreshness } from "../../src/prices/overview";
 import { runScheduler } from "../../src/prices/scheduler";
@@ -54,10 +55,11 @@ function read(
   at: number,
   release?: Promise<void>,
   sweep?: SweepKind,
+  db: D1Database = env.DB,
 ) {
   const job = { store: "ea", region: "us", entry, sweepAt: t0 };
   return refreshListingEntry(
-    env,
+    { ...env, DB: db },
     eaAdapter,
     sweep === undefined
       ? { ...job, kind: "price.detail" }
@@ -363,6 +365,132 @@ describe("EA failures that still pause the store", () => {
       t0,
     );
     expect(outcome.result).toBe("broken");
+  });
+});
+
+describe("a late EA read of a product that another page confirmed", () => {
+  const GAME = "f/game-4";
+  const REGIONS = { us: US, ca: { code: "ca", currency: "CAD" } };
+  const others = [full, full, full, full];
+  const priceIn = (region: keyof typeof REGIONS) =>
+    env.DB.prepare(
+      "SELECT final_minor, low_minor, changed_at FROM price_current WHERE store = 'ea' AND region = ? AND product_id = ?",
+    )
+      .bind(region, GAME)
+      .first();
+  const confirmations = async (sweep: "list" | "recheck") =>
+    JSON.parse(
+      (await env.DB.prepare(
+        "SELECT confirmed FROM price_check WHERE region = 'us' AND check_key = ?",
+      )
+        .bind(eaListingPage(US, 0, sweep).key)
+        .first<string>("confirmed"))!,
+    ) as Record<string, number>;
+
+  /** The page is read at 0 and refuses the game at 10. A read from 5 arrives after `between`. */
+  async function lateSale(between: () => Promise<unknown>) {
+    const list = (prices: unknown[], minute: number, release?: Promise<void>) =>
+      read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, release, "full");
+    await list([...others, full], 0);
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    const late = list([...others, sale], 5, release);
+    await list([...others, refusedZero], 10);
+    await between();
+    finish();
+    return late;
+  }
+  const recheck = (prices: unknown[], minute: number) =>
+    read(eaListingPage(US, 0, "recheck"), listing(prices), t0 + minute * MINUTE, undefined, "hot");
+
+  it.each([
+    ["after it", 20],
+    ["at the same moment", 5],
+  ])("keeps a price the other page confirmed %s", async (_name, minute) => {
+    const late = await lateSale(() => recheck([...others, full], minute));
+
+    expect(late.changes).toBe(0);
+    expect(await priceIn("us")).toEqual({ final_minor: 1999, low_minor: 1999, changed_at: t0 });
+    expect(await history(GAME)).toEqual([[t0, 1999]]);
+    expect((await confirmations("list"))[GAME]).toBe(t0);
+    expect((await confirmations("recheck"))[GAME]).toBe(t0 + minute * MINUTE);
+  });
+
+  it("keeps it too when the other page has refused the game since", async () => {
+    await lateSale(async () => {
+      await recheck([...others, full], 20);
+      await recheck([...others, refusedZero], 30);
+    });
+    expect(await history(GAME)).toEqual([[t0, 1999]]);
+  });
+
+  it.each([
+    ["confirmed it earlier", () => recheck([...others, full], 4)],
+    ["refused it as well", () => recheck([...others, refusedZero], 20)],
+    ["confirmed only other games", () => recheck(others, 20)],
+    [
+      "confirmed it in another region",
+      () =>
+        refreshListingEntry(
+          env,
+          eaAdapter,
+          {
+            kind: "price.listing",
+            store: "ea",
+            region: "ca",
+            entry: eaListingPage(REGIONS.ca, 0),
+            sweep: "full",
+            sweepAt: t0,
+            first: false,
+          },
+          async () =>
+            new Response(
+              listing([...others, full]).replaceAll('"currency":"USD"', '"currency":"CAD"'),
+            ),
+          () => t0 + 20 * MINUTE,
+        ),
+    ],
+  ])("still counts when the other page %s", async (_name, between) => {
+    const late = await lateSale(between);
+
+    expect(late.changes).toBe(1);
+    expect(await priceIn("us")).toEqual({
+      final_minor: 499,
+      low_minor: 499,
+      changed_at: t0 + 5 * MINUTE,
+    });
+    expect(await history(GAME)).toContainEqual([t0 + 5 * MINUTE, 499]);
+    expect((await confirmations("list"))[GAME]).toBe(t0 + 5 * MINUTE);
+  });
+
+  it("looks at the other pages only for a late read", async () => {
+    const rowsRead = async (work: (db: D1Database) => Promise<unknown>) => {
+      const counter = countD1Usage(env.DB);
+      await work(counter.db);
+      return counter.usage().d1_rows_read;
+    };
+    const pageAt = (minute: number, prices: unknown[]) =>
+      rowsRead((db) =>
+        read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, undefined, "full", db),
+      );
+    await pageAt(0, [...others, full]);
+    const few = [
+      await pageAt(1, [...others, full]),
+      await pageAt(2, [...others, refusedZero]),
+      await pageAt(3, [...others, refusedZero]),
+    ];
+    await env.DB.prepare(
+      `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+       SELECT 'ea', 'us', 'ea:game:us:other/' || value, ?1, ?1, json_object('other/' || value, ?1), 1
+       FROM json_each(?2)`,
+    )
+      .bind(t0, JSON.stringify(Array.from({ length: 400 }, (_, index) => index)))
+      .run();
+    const many = [
+      await pageAt(4, [...others, full]),
+      await pageAt(5, [...others, refusedZero]),
+      await pageAt(6, [...others, refusedZero]),
+    ];
+    expect(many).toEqual(few);
   });
 });
 
