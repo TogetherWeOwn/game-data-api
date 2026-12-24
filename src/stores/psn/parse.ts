@@ -591,7 +591,8 @@ export function parseProduct(
     const cp = c.price;
     if (
       cp.isTiedToSubscription &&
-      (cp.discountedValue === 0 || amount(cp.discountedValue, cp.discountedPrice, currency) === 0)
+      (isUnshownZero(cp.discountedValue, cp.discountedPrice) ||
+        amount(cp.discountedValue, cp.discountedPrice, currency) === 0)
     ) {
       const label = subscriptionLabel(service, cp.upsellText);
       if (label) subs.add(label);
