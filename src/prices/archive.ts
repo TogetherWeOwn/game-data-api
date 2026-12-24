@@ -90,7 +90,7 @@ interface DailyConfirmation {
   region: string;
   checkKey: string;
   fetchedAt: number;
-  /** When the answer with each product arrived, for a read of several store calls. */
+  /** For a read of several store calls, when the answer for each product asked for arrived, usable or not. */
   readAt?: Record<string, number>;
   productIds: readonly string[];
   sourceRoute: SourceRoute;

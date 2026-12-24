@@ -14,6 +14,15 @@ let key = "";
 beforeAll(async () => {
   await migrate();
   key = (await createAccount({ plan: "internal" })).key;
+  const { keyId } = await createAccount({ plan: "business" });
+  for (const store of Object.keys(stores))
+    await env.DB.prepare(
+      `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
+         drop_percent, created_at, verified_at)
+       VALUES (?1, ?2, 'https://hooks.example.test/', 'secret', 'challenge', '', ?1, 'us', 'USD', 1, 0, 0)`,
+    )
+      .bind(store, keyId)
+      .run();
 });
 
 /** What a synthetic store charges for a $40 game, in whole dollars, or an answer that cannot be parsed. */
@@ -83,28 +92,35 @@ function bucketIds(store: StoreName, bucket: number, length: number): string[] {
   return ids;
 }
 
-/** Refreshes one bucket. The first store call answers at `firstAt`, each later one a second after the one before. */
-function refresh(
+/**
+ * Refreshes one bucket. The first store call answers at `firstAt`, each later one `callMs` after the one before.
+ * Returns the outcome and what it sent to the price-alert queue.
+ */
+async function refresh(
   store: StoreName,
   bucket: number,
   productIds: string[],
   firstAt: number,
   prices: Record<string, Answer> = {},
-  target: WorkerEnv = env,
+  callMs = CALL_MS,
 ) {
-  let clock = firstAt - CALL_MS;
+  const alerts: unknown[] = [];
+  const queue = { send: async (message: unknown) => alerts.push(message) };
+  const target: WorkerEnv = { ...env, PRICE_ALERT_QUEUE: queue as unknown as Queue };
+  let clock = firstAt - callMs;
   const { requested, body } = stores[store];
   const fetcher: Fetcher = async (url) => {
-    clock += CALL_MS;
+    clock += callMs;
     return Response.json(body(requested(url).map((id) => [id, prices[id] ?? 40])));
   };
-  return refreshBucket(
+  const outcome = await refreshBucket(
     target,
     adapterFor(store) as BatchAdapter,
     { kind: "price.refresh", store, region: "us", bucket, productIds, scheduledAt: firstAt },
     fetcher,
     () => clock,
   );
+  return { ...outcome, alerts };
 }
 
 let limit = 1_000;
@@ -120,6 +136,14 @@ async function served(store: StoreName) {
       { checkedAt: Date.parse(item.checkedAt), changedAt: Date.parse(item.changedAt) },
     ]),
   );
+}
+
+async function product(store: StoreName, id: string) {
+  const response = await call(`/v1/prices/${store}/${id}?region=us`, { key });
+  const { prices } = await response.json<{
+    prices: { checkedAt: string; price: { finalMinor: number } }[];
+  }>();
+  return { price: prices[0].price.finalMinor, checkedAt: Date.parse(prices[0].checkedAt) };
 }
 
 describe.each(["steam", "xbox"] as const)("a %s bucket read in three store calls", (store) => {
@@ -191,60 +215,145 @@ describe.each(["steam", "xbox"] as const)("a %s bucket read in three store calls
   });
 });
 
-describe("a product in the second store call of a bucket", () => {
+describe.each(["steam", "xbox"] as const)("%s reads of one bucket that overlap", (store) => {
+  // When the two store calls of each read were answered, in ms after one moment. The read that asks first ends last.
+  const answered = { A: [0, 3_000], B: [500, 1_500], C: [250, 1_750] };
+  type Read = keyof typeof answered;
+  const orders: Read[][] = [
+    ["A", "B", "C"],
+    ["A", "C", "B"],
+    ["B", "A", "C"],
+    ["B", "C", "A"],
+    ["C", "A", "B"],
+    ["C", "B", "A"],
+  ];
+  const nextBucket = (() => {
+    let bucket = 20;
+    return () => bucket++;
+  })();
+
+  const price = (id: string) =>
+    env.DB.prepare(
+      "SELECT final_minor FROM price_current WHERE store = ? AND region = 'us' AND product_id = ?",
+    )
+      .bind(store, id)
+      .first<number>("final_minor");
+  const check = (bucket: number) =>
+    env.DB.prepare(
+      "SELECT last_success_at, checked_at, confirmed_count FROM price_check WHERE store = ? AND region = 'us' AND check_key = ?",
+    )
+      .bind(store, bucketCheckKey(bucket))
+      .first();
+
+  // Each read's answers for a product of its first call and one of its second call. All others cost $40.
+  it.each<[string, Partial<Record<Read, [Answer, Answer]>>]>([
+    ["every read finds the same price", {}],
+    ["only a superseded read finds another price", { C: [20, 20] }],
+    ["the latest answers bring a new price", { A: [40, 20], B: [20, 40] }],
+    [
+      "the latest answers cannot be parsed",
+      { A: [40, "malformed"], B: ["malformed", 40], C: [20, 20] },
+    ],
+    ["a whole read cannot be parsed for them", { B: ["malformed", "malformed"], C: [20, 20] }],
+    ["a superseded read cannot be parsed for them", { A: [20, 20], C: ["malformed", "malformed"] }],
+  ])("serve each product's latest answer in any commit order when %s", async (_case, answers) => {
+    for (const order of orders) {
+      const bucket = nextBucket();
+      const ids = bucketIds(store, bucket, 101);
+      const ends = [ids[0], ids[100]];
+      // Alerts are looked up by region and time, so no two orders share a time.
+      const start = Date.now() - bucket * 5 * 60_000;
+      await refresh(store, bucket, ids, start - 60_000);
+      for (const read of order) {
+        const [first, last] = answered[read];
+        const [firstPrice, lastPrice] = answers[read] ?? [40, 40];
+        const before = await Promise.all(ends.map(price));
+        const { alerts } = await refresh(
+          store,
+          bucket,
+          ids,
+          start + first,
+          { [ends[0]]: firstPrice, [ends[1]]: lastPrice },
+          last - first,
+        );
+        const after = await Promise.all(ends.map(price));
+        const dropped = after.some((minor, index) => minor! < before[index]!);
+        expect(alerts, `alerts of ${read} in ${order}`).toEqual(
+          dropped ? [{ kind: ALERT_DRAIN }] : [],
+        );
+      }
+
+      for (const [index, id] of ends.entries()) {
+        const valid = order
+          .map((read) => ({
+            at: start + answered[read][index],
+            answer: (answers[read] ?? [40, 40])[index],
+          }))
+          .filter(({ answer }) => answer !== "malformed")
+          .map(({ at, answer }) => ({ at, price: Number(answer) * 100 }))
+          .sort((a, b) => b.at - a.at);
+        expect(await product(store, id), `call ${index + 1} in ${order}`).toEqual({
+          price: valid[0].price,
+          checkedAt: valid[0].at,
+        });
+        const { results: snapshots } = await env.DB.prepare(
+          "SELECT observed_at AS at, final_minor AS price FROM game_price_snapshot WHERE store = ? AND product_id = ? ORDER BY observed_at",
+        )
+          .bind(store, id)
+          .all<{ at: number; price: number }>();
+        const [seed, ...changes] = snapshots;
+        expect(seed.price).toBe(4000);
+        for (const change of changes) expect(valid).toContainEqual(change);
+        expect(snapshots.at(-1)!.price).toBe(valid[0].price);
+      }
+      // The oldest confirmation is B's first answer, the newest is A's last one.
+      expect(await check(bucket), `check after ${order}`).toEqual({
+        last_success_at: start + 500,
+        checked_at: start + 3_000,
+        confirmed_count: 101,
+      });
+    }
+  });
+
+  it("keep a later confirmation of a product that the next read does not ask for", async () => {
+    const bucket = nextBucket();
+    const ids = bucketIds(store, bucket, 101);
+    const last = ids[100];
+    const start = Date.now() - HOUR_MS;
+    await refresh(store, bucket, ids, start - HOUR_MS);
+    await refresh(store, bucket, ids, start, {}, 3_000);
+    await refresh(store, bucket, ids.slice(0, 100), start + 500);
+    await refresh(store, bucket, ids, start + 250, { [last]: 20 }, 1_500);
+    expect(await product(store, last)).toEqual({ price: 4000, checkedAt: start + 3_000 });
+    // A read that does not overlap still drops products that left the bucket.
+    await refresh(store, bucket, ids.slice(0, 100), start + 60_000);
+    expect(await check(bucket)).toMatchObject({ confirmed_count: 100 });
+  });
+});
+
+it("keeps the price a newer read of another bucket confirmed when an older read commits after it", async () => {
   const bucket = 11;
   const ids = bucketIds("steam", bucket, 101);
-  const product = ids[100];
-  const popularBucket = Number(steamCheckKeys(product)[1].slice("bucket:".length));
+  const last = ids[100];
+  const popularBucket = Number(steamCheckKeys(last)[1].slice("bucket:".length));
+  const start = Date.now() - 6 * HOUR_MS;
+  await refresh("steam", bucket, ids, start);
+  const older = start + HOUR_MS;
+  // The reads overlap: the newer one starts before the older one gets its second answer.
+  const newer = older + CALL_MS / 2;
+  await refresh("steam", popularBucket, ids, newer);
+  await refresh("steam", bucket, ids, older, { [last]: 20 });
 
-  it.each([
-    ["the same bucket", bucket, 9],
-    ["another bucket", popularBucket, 6],
-  ])(
-    "keeps the price a newer read of %s confirmed when an older read commits after it",
-    async (_reader, newerBucket, hoursAgo) => {
-      const start = Date.now() - hoursAgo * HOUR_MS;
-      await refresh("steam", bucket, ids, start);
-      const older = start + HOUR_MS;
-      // The reads overlap: the newer one starts before the older one gets its second answer.
-      const newer = older + CALL_MS / 2;
-      await refresh("steam", newerBucket, ids, newer);
-      await refresh("steam", bucket, ids, older, { [product]: 20 });
-
-      const stored = await env.DB.prepare(
-        "SELECT final_minor FROM price_current WHERE store = 'steam' AND product_id = ?",
-      )
-        .bind(product)
-        .first("final_minor");
-      expect(stored).toBe(4000);
-      expect((await served("steam")).get(product)?.checkedAt).toBe(newer + CALL_MS);
-    },
-  );
+  expect(await product("steam", last)).toEqual({ price: 4000, checkedAt: newer + CALL_MS });
 });
 
 it("wakes the price alerts for a drop in any store call of a bucket", async () => {
   const ids = bucketIds("xbox", 13, 201);
-  const { keyId } = await createAccount({ plan: "business" });
-  await env.DB.prepare(
-    `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
-       drop_percent, created_at, verified_at)
-     VALUES ('any-call', ?1, 'https://hooks.example.test/', 'secret', 'challenge', '', 'xbox', 'us', 'USD', 1, 0, 0)`,
-  )
-    .bind(keyId)
-    .run();
   const start = Date.now() - 6 * HOUR_MS;
   await refresh("xbox", 13, ids, start);
   for (const [index, dropped] of [ids[0], ids[100], ids[200]].entries()) {
-    const sent: unknown[] = [];
-    const queue = { send: async (message: unknown) => sent.push(message) };
-    await refresh(
-      "xbox",
-      13,
-      ids,
-      start + (index + 1) * HOUR_MS,
-      { [dropped]: 20 },
-      { ...env, PRICE_ALERT_QUEUE: queue as unknown as Queue },
-    );
-    expect(sent, `call ${index + 1}`).toEqual([{ kind: ALERT_DRAIN }]);
+    const at = start + (index + 1) * HOUR_MS;
+    const { alerts } = await refresh("xbox", 13, ids, at, { [dropped]: 20 });
+    expect(alerts, `call ${index + 1}`).toEqual([{ kind: ALERT_DRAIN }]);
   }
 });
