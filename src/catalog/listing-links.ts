@@ -7,10 +7,21 @@ const KEEP_CONFIRMED_MS = 86_400_000;
 
 const keptSince = `(SELECT max(confirmed_at) - ${KEEP_CONFIRMED_MS} FROM reseller_link_confirmed WHERE provider = ?1)`;
 
+/** What the links were judged by: a listing page, or the stored slug of a product, or its 404. */
+export type LinkEvidence = "page" | "slug" | "gone";
+
 /** The start of each statement below, from what a page says about its products. */
 function queries(observed: string) {
+  // Another read can change the stored slug before this transaction. A slug counts only while it is
+  // still the stored one, and a 404 only while it has left no slug.
   const observations = `
   observed AS (${observed}
+    WHERE CASE value->>'evidence'
+      WHEN 'slug' THEN EXISTS (SELECT 1 FROM store_product_slug
+        WHERE store = ?1 AND product_id = value->>'id' AND observed_at = value->>'at')
+      WHEN 'gone' THEN NOT EXISTS (SELECT 1 FROM store_product_slug
+        WHERE store = ?1 AND product_id = value->>'id')
+      ELSE true END
   ), confirmed AS MATERIALIZED (
     SELECT product.key AS id, max(product.value) AS at
     FROM reseller_link_confirmed AS batch CROSS JOIN json_each(batch.products) AS product
@@ -60,6 +71,7 @@ export function catalogLinkStatements(
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,
+  evidence: LinkEvidence = "page",
 ): D1PreparedStatement[] {
   const values = JSON.stringify(
     ids.map((id) => {
@@ -67,6 +79,7 @@ export function catalogLinkStatements(
       return {
         id,
         at: observedAt(id),
+        evidence,
         gameId: resolution.mapped.get(id)?.gameId,
         title: ambiguous?.title,
         candidates: ambiguous && JSON.stringify(ambiguous.candidates),
@@ -172,9 +185,10 @@ export async function publishCatalogLinks(
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,
+  evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
   const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
-    catalogLinkStatements(db, provider, ids, resolution, observedAt),
+    catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence),
   );
   const linked = counts.results[0].linked;
   return {

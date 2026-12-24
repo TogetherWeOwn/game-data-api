@@ -988,8 +988,12 @@ the way counts as new. Confirmations do not cover that.
 A 2Game link is dated by the redirect its slug came from. The redirect is read again after 30 days,
 and `store_product_slug` keeps the time of that read even when the slug is the same, so an older
 redirect cannot replace it. Once the confirmation row expires, the next sweep moves the time to the
-product's `reseller_link_judged` row, once. Sweeps between those reads write nothing. A 404 drops the
-slug and the link in one transaction.
+product's `reseller_link_judged` row, once. Sweeps between those reads write nothing.
+
+Overlapping redirect reads are ordered when they commit. A 404 drops the slug and the link in one
+transaction, and drops neither if a newer read has stored a slug. A slug changes the link only while
+it is still the stored one. The time until the next read, 30 days after a slug and 7 after anything
+else, also follows the newest read.
 
 #### Rows written for links
 

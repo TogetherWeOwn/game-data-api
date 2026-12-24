@@ -23,6 +23,11 @@ export const SLUG_READ_BUDGET_MS = 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; catalog link)";
 
+// The time of the read that set a lease. An overlapping read is minutes away, so only one of the two
+// lengths can fit.
+const heldReadAt = `(held.leased_until - CASE
+  WHEN held.leased_until > read.at + ${READ_AGAIN_MS + DAY_MS} THEN ${REVALIDATE_MS} ELSE ${READ_AGAIN_MS} END)`;
+
 const readLease = (store: string, productId: string) => `slug-read:${store}:${productId}`;
 const askLease = (store: string, productId: string) => `slug-ask:${store}:${productId}`;
 const cooldownLease = (store: string) => `slug-cooldown:${store}`;
@@ -109,6 +114,7 @@ export async function linkResellerPage(
     store,
     hintsFor(adapter, offers, slugs),
     evidenceTime(slugs, at),
+    adapter.slugRedirect === undefined ? "page" : "slug",
   );
   if (adapter.slugRedirect === undefined || adapter.fetchStep !== "direct") return;
   const busy = await activeLeases(
@@ -179,7 +185,7 @@ export async function readSlugRedirects(
     outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
   const mutations: D1PreparedStatement[] = [];
   const gone = new Map<string, number>();
-  const completed: [name: string, leasedUntil: number][] = [];
+  const completed: [name: string, at: number, leasedFor: number][] = [];
   let rest: string[] = [];
   for (const [index, productId] of toRead.entries()) {
     if (now() - started >= SLUG_READ_BUDGET_MS) {
@@ -217,7 +223,8 @@ export async function readSlugRedirects(
     }
     completed.push([
       readLease(store, productId),
-      at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS),
+      at,
+      slug === null ? READ_AGAIN_MS : REVALIDATE_MS,
     ]);
   }
   if (outcome.stopped !== null && outcome.stopped !== "budget" && outcome.stopped !== "cooldown") {
@@ -235,7 +242,7 @@ export async function readSlugRedirects(
   if (gone.size > 0 && isResellerLinkedProvider(store)) {
     const nothing = { mapped: new Map(), ambiguous: new Map() };
     mutations.push(
-      ...catalogLinkStatements(db, store, [...gone.keys()], nothing, (id) => gone.get(id)!),
+      ...catalogLinkStatements(db, store, [...gone.keys()], nothing, (id) => gone.get(id)!, "gone"),
     );
   }
   if (completed.length > 0) {
@@ -243,8 +250,14 @@ export async function readSlugRedirects(
       ...mutations,
       db
         .prepare(`
+      WITH read AS (
+        SELECT value->>0 AS name, value->>1 AS at, value->>2 AS leased_for FROM json_each(?1)
+      )
       INSERT INTO job_lease (name, leased_until)
-      SELECT value->>0, value->>1 FROM json_each(?) WHERE true
+      SELECT read.name, read.at + read.leased_for
+      FROM read LEFT JOIN job_lease AS held ON held.name = read.name
+      WHERE held.name IS NULL OR ${heldReadAt} < read.at
+        OR (${heldReadAt} = read.at AND read.at + read.leased_for < held.leased_until)
       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until
       WHERE excluded.leased_until IS NOT job_lease.leased_until
     `)
@@ -263,7 +276,13 @@ export async function readSlugRedirects(
       slugs,
     );
     if (hints.length > 0)
-      await linkResellerProducts(db, store, hints, (productId) => slugs.get(productId)!.observedAt);
+      await linkResellerProducts(
+        db,
+        store,
+        hints,
+        (productId) => slugs.get(productId)!.observedAt,
+        "slug",
+      );
   }
   return outcome;
 }
