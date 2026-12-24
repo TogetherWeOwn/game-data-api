@@ -353,6 +353,26 @@ test("a hook that runs the staged check itself does not make it run twice", (t) 
   );
 });
 
+test("a file staged while the check runs is checked before the commit", (t) => {
+  const f = fixture(t);
+  // The check links node_modules after it has read the index.
+  f.hook(
+    f.hooks,
+    "pre-commit",
+    `scripts/git-hooks/pre-commit & check=$!
+until ls -d "$TMPDIR"/*/tree/node_modules >/dev/null 2>&1; do sleep 0.01; done
+if [ -n "$LATE" ]; then cp "$LATE" check.ts; git add check.ts; fi
+wait $check`,
+  );
+  f.git("config", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  const late = join(f.base, "late");
+  writeFileSync(late, BAD);
+  const result = f.commit(GOOD, GOOD, { LATE: late });
+  assert.notEqual(result.status, 0, "Git committed a file staged during the check");
+  assert.equal(f.commit(GOOD, GOOD).status, 0);
+});
+
 test("a moved clone keeps its push checks after setup runs again", (t) => {
   const f = fixture(t);
   f.hook(f.hooks, "pre-push", f.record("pre-push"));
