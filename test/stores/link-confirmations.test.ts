@@ -167,7 +167,7 @@ describe("link confirmations", () => {
       "SELECT count(*) AS n FROM game_external_ids WHERE provider = 'gmg'",
     ).first<number>("n");
 
-  it("cost one row per batch of an unchanged sweep, plus one when it expires", async () => {
+  it("cost one row per chunk of an unchanged sweep, plus one when it expires", async () => {
     await linkResellerProducts(env.DB, "gmg", page("Ashen Causeway"), t0);
     const { meter, db } = metered();
     for (let hour = 1; hour <= 72; hour++) {
@@ -289,13 +289,16 @@ describe("link confirmations", () => {
     await see("Pine Moss Two", t0 + 2 * HOUR);
     await sweep(t0 + 2 * HOUR);
     await newer(t0);
-    for (const day of [2, 4]) {
+    for (const [day, rowsWritten] of [
+      [2, 1],
+      [4, 0],
+      [5, 0],
+    ]) {
       await newer(t0 + day * DAY);
-      await sweep(t0 + day * DAY);
+      const { meter, db } = metered();
+      await sweep(t0 + day * DAY, db);
+      expect(meter).toEqual({ batches: 1, rowsWritten });
     }
-    const { meter, db } = metered();
-    await sweep(t0 + 5 * DAY, db);
-    expect(meter).toEqual({ batches: 1, rowsWritten: 0 });
     await observe("2game", "Ashen Causeway", 1);
     expect(await state("2game", id)).toEqual({ link: null, review: null });
   });

@@ -2,7 +2,7 @@ import type { Resolution } from "../stores/catalog-map";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
-// A read is stamped and published within one Worker run, so a day outlasts any delay.
+// Older evidence than this, such as a stored slug, moves its product's own `judged_at` instead.
 const KEEP_CONFIRMED_MS = 86_400_000;
 
 const keptSince = `(SELECT max(confirmed_at) - ${KEEP_CONFIRMED_MS} FROM reseller_link_confirmed WHERE provider = ?1)`;
@@ -53,13 +53,14 @@ const keeping = queries(`
       AND value->'keep'->>'gameId' IN (kept.game_id, (SELECT merged_into FROM games WHERE id = kept.game_id))
       AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)`);
 
-export async function publishCatalogLinks(
+/** The statements of one transaction, for callers that must commit more with the links. */
+export function catalogLinkStatements(
   db: D1Database,
   provider: ResellerLinkedProvider | StoreLinkedProvider,
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,
-): Promise<LinkOutcome> {
+): D1PreparedStatement[] {
   const values = JSON.stringify(
     ids.map((id) => {
       const ambiguous = resolution.ambiguous.get(id);
@@ -75,7 +76,7 @@ export async function publishCatalogLinks(
   );
   const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
   const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>([
+  return [
     db
       .prepare(`
       WITH ${observations}
@@ -162,7 +163,19 @@ export async function publishCatalogLinks(
         `DELETE FROM reseller_link_confirmed WHERE provider = ?1 AND confirmed_at < ${keptSince}`,
       )
       .bind(provider),
-  ]);
+  ];
+}
+
+export async function publishCatalogLinks(
+  db: D1Database,
+  provider: ResellerLinkedProvider | StoreLinkedProvider,
+  ids: readonly string[],
+  resolution: Resolution,
+  observedAt: (productId: string) => number,
+): Promise<LinkOutcome> {
+  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
+    catalogLinkStatements(db, provider, ids, resolution, observedAt),
+  );
   const linked = counts.results[0].linked;
   return {
     linked,
