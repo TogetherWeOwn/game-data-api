@@ -108,26 +108,33 @@ async function readEntryResponse(
     await response.body?.cancel();
     throw new FetchFailure(`classified_blocked_${response.status}`, true);
   }
-  let body: string;
+  const { status, headers } = response;
+  const location = headers.get("Location");
+  const redirectVerdict =
+    status >= 300 && status < 400 ? adapter.classify({ status, location, body: "" }) : null;
+  if (redirectVerdict !== null) {
+    const signal =
+      challengeSignal(headers, "") ??
+      (redirectVerdict !== "empty" && isLoginUrl(location, url) ? "login_redirect" : null) ??
+      (redirectVerdict === "blocked" ? `classified_blocked_${status}` : null);
+    if (signal !== null) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new FetchFailure(signal, true);
+    }
+  }
+  let body = "";
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+    if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
+    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
+    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
   }
-  const challenge = challengeSignal(response.headers, body);
+  const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
-  const location = response.headers.get("Location");
-  const verdict = adapter.classify({ status: response.status, location, body });
-  if (
-    verdict !== "empty" &&
-    response.status >= 300 &&
-    response.status < 400 &&
-    isLoginUrl(location, url)
-  ) {
-    throw new FetchFailure("login_redirect", true);
-  }
-  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
-  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
+  const verdict = redirectVerdict ?? adapter.classify({ status, location, body });
+  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${status}`, true);
+  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${status}`, false);
   return verdict === "empty" ? null : body;
 }
 
