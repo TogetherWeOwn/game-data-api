@@ -74,6 +74,8 @@ interface AdapterBase {
   productUrlById?: true;
   maxBodyBytes?: number;
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** An "empty" redirect with a body over the size cap fails the read, as an unread challenge page must not count as a recovery. */
+  emptyRedirectNeedsBody?: true;
   replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   hotListingPlan?(region: Region): PlanEntry[];
   hotSweepEveryMs?: number;
