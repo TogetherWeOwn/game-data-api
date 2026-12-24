@@ -937,4 +937,36 @@ describe("storage, read, and consumer boundaries (D1 + HTTP + MCP)", () => {
     );
     expect(lows?.allTime?.finalMinor).toBe(1999);
   });
+
+  it("keeps a product's last confirmation when storage refuses its next price", async () => {
+    const productId = "770004";
+    const paidAt = Date.now() - 60_000;
+    const read = (finalMinor: number, fetchedAt: number) =>
+      applyOffers(env, steamAdapter, {
+        region: "us",
+        checkKey: "steam:us:zg-confirmed",
+        offers: [
+          {
+            productId,
+            status: "priced",
+            currency: "USD",
+            initialMinor: 2999,
+            finalMinor,
+            discountPercent: 0,
+          },
+        ],
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: `zg-confirmed-${finalMinor}`,
+        fetchedAt,
+      });
+    await read(2999, paidAt);
+    await read(0, paidAt + 30_000);
+
+    const check = await env.DB.prepare(
+      "SELECT confirmed, last_success_at FROM price_check WHERE check_key = 'steam:us:zg-confirmed'",
+    ).first<{ confirmed: string; last_success_at: number }>();
+    expect(JSON.parse(check!.confirmed)).toEqual({ [productId]: paidAt });
+    expect(check!.last_success_at).toBe(paidAt + 30_000);
+  });
 });
