@@ -815,7 +815,8 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
          SUM(MAX(0, stored_changes - changes)) AS uncountedChanges, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
          SUM(check_rows_written) AS checkRowsWritten,
-         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
+         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten,
+         SUM(observation_rows_written) AS observationRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
     env.DB.prepare(
@@ -834,13 +835,16 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   ]);
   return json({
     d1RowsWrittenIsEstimate: true,
-    days: (daily.results as Record<string, number | string>[]).map((row) => ({
-      ...row,
-      d1RowsWritten:
-        Number(row.priceRowsWritten) +
-        Number(row.checkRowsWritten) +
-        Number(row.counterRowsWritten),
-    })),
+    days: (daily.results as Record<string, number | string>[]).map(
+      ({ observationRowsWritten, ...row }) => ({
+        ...row,
+        d1RowsWritten:
+          Number(row.priceRowsWritten) +
+          Number(row.checkRowsWritten) +
+          Number(row.counterRowsWritten) +
+          Number(observationRowsWritten),
+      }),
+    ),
     health: health.results,
     freshness: (freshness.results as Record<string, number | string | null>[]).map((row) => ({
       ...row,

@@ -42,6 +42,7 @@ import {
 } from "./refresh";
 import { isObservedSaleOpen } from "./observed-sale";
 import { isStoreSaleActive } from "./sale-calendar";
+import { subscriptionObservations } from "./subscriptions";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -546,6 +547,13 @@ export async function refreshListingEntry(
     ...(productPage && { pageProductUuid: observedEntry.productUuid }),
     before,
     after: after.filter((statement) => statement !== null),
+    observations: subscriptionObservations(
+      db,
+      adapter.store,
+      region.code,
+      parsed.offers,
+      fetchedAt,
+    ),
     unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
     rawResponses,
     conditionalArchive: psnDetail,
@@ -570,6 +578,7 @@ export async function refreshListingEntry(
     failures: 0,
     priceRowsWritten: outcome.priceRowsWritten,
     checkRowsWritten: applied.checkRowsWritten,
+    observationRowsWritten: applied.observationRowsWritten,
     bookkeepingBatches: 1,
     notModifiedReads,
   });

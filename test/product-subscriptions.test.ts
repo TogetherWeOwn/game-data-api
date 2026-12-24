@@ -1,0 +1,427 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { countD1Usage } from "../src/d1-usage";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { refreshListingEntry } from "../src/prices/listing";
+import { readLastObservedSubscriptions } from "../src/prices/subscriptions";
+import type { PlanEntry, PriceListingMessage } from "../src/prices/types";
+import { handleQueue } from "../src/queue";
+import { psnAdapter } from "../src/stores/psn/adapter";
+import { xboxAdapter } from "../src/stores/xbox/adapter";
+import { emeraldBrowseEntry, XBOX_MARKETS, XBOX_PASSES } from "../src/stores/xbox/plan";
+import plusCatalog from "./fixtures/psn/product-en-us-plus-catalog.json";
+import plusDiscount from "./fixtures/psn/product-en-us-plus-discount.json";
+import plusTrial from "./fixtures/psn/product-en-us-plus-trial.json";
+import { admin, migrate } from "./helpers";
+
+const t0 = Date.parse("2026-12-02T12:00:00Z");
+const next = t0 + 3 * HOUR_MS;
+const [us] = XBOX_MARKETS;
+const ULTIMATE = "GAME_PASS_ULTIMATE";
+const PREMIUM = "GAME_PASS_PREMIUM";
+const PC = "GAME_PASS_PC";
+const [A, B, D, H, X] = ["A", "B", "D", "H", "X"].map((letter) => letter.repeat(12));
+
+type Listing = "gamepass" | "sale";
+type Page = Record<string, string[] | null>;
+
+const passId = (name: string) => Object.keys(XBOX_PASSES).find((id) => XBOX_PASSES[id] === name);
+
+function summary(productId: string, passes: string[] | null) {
+  return {
+    productId,
+    title: `Synthetic ${productId}`,
+    productKind: "GAME",
+    ...(passes && { includedWithPassesProductIds: passes.map(passId) }),
+    specificPrices: {
+      purchaseable: [
+        {
+          eligibilityInfo: { eligibility: "None" },
+          currency: "USD",
+          listPrice: 29.99,
+          msrp: 29.99,
+        },
+      ],
+    },
+  };
+}
+
+function snapshot(pages: Page[], total?: number): object[] {
+  const sizes = pages.map((page) => Object.keys(page).length);
+  const count = total ?? sizes.reduce((sum, size) => sum + size, 0);
+  return pages.map((page, index) => ({
+    channels: {
+      BROWSE: {
+        totalItems: count,
+        encodedCT:
+          index === pages.length - 1
+            ? undefined
+            : btoa(
+                JSON.stringify({
+                  HasMore: true,
+                  SkipCount: sizes.slice(0, index + 1).reduce((sum, size) => sum + size, 0),
+                  TotalCount: count,
+                }),
+              ),
+      },
+    },
+    productSummaries: Object.entries(page).map(([id, passes]) => summary(id, passes)),
+  }));
+}
+
+function page(entry: PlanEntry, sweepAt: number): PriceListingMessage {
+  return {
+    kind: "price.listing",
+    store: "xbox",
+    region: "us",
+    entry,
+    sweep: "hot",
+    sweepAt,
+    first: entry.key.endsWith(":p0"),
+  };
+}
+
+const read = (
+  message: PriceListingMessage,
+  body: object | Response,
+  at: number,
+  db: D1Database = env.DB,
+) =>
+  refreshListingEntry(
+    { ...env, DB: db },
+    xboxAdapter,
+    message,
+    async () => (body instanceof Response ? body : Response.json(body)),
+    () => at,
+  );
+
+async function sweep(
+  bodies: object[],
+  at: number,
+  listing: Listing = "gamepass",
+  db: D1Database = env.DB,
+) {
+  let queued: PlanEntry[] = [emeraldBrowseEntry(listing, us)];
+  let changes = 0;
+  for (const [index, body] of bodies.entries()) {
+    const outcome = await read(page(queued[0], at), body, at + index * 1000, db);
+    changes += outcome.changes;
+    queued = outcome.next;
+  }
+  return { changes, queued };
+}
+
+const observed = (id: string, region = "us") =>
+  readLastObservedSubscriptions(env.DB, "xbox", region, id);
+
+const rows = async (table: string) =>
+  (await env.DB.prepare(`SELECT * FROM ${table}`).all()).results;
+
+const OBSERVATIONS = "product_subscription_observation";
+
+beforeAll(migrate);
+
+beforeEach(async () => {
+  await env.DB.batch(
+    [
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "price_refresh_day",
+      "store_canary",
+      "store_health",
+      "listing_dispatch",
+      "product_subscription_observation",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+  );
+});
+
+it("records a game that joins at the same price without a new price snapshot", async () => {
+  expect((await sweep(snapshot([{ [A]: null }]), t0, "sale")).changes).toBe(1);
+  expect(await observed(A)).toEqual([]);
+  expect((await sweep(snapshot([{ [A]: [PC, ULTIMATE] }]), next)).changes).toBe(0);
+  expect(await observed(A)).toEqual([
+    { subscription: PC, first_observed_at: next, last_observed_at: next },
+    { subscription: ULTIMATE, first_observed_at: next, last_observed_at: next },
+  ]);
+  expect(await rows("game_price_snapshot")).toEqual([
+    expect.objectContaining({ observed_at: t0, final_minor: 2999 }),
+  ]);
+  expect(await rows("price_current")).toEqual([expect.objectContaining({ changed_at: t0 })]);
+});
+
+it("keeps a hidden game's times when a join offsets a departure in the store's count", async () => {
+  await sweep(
+    snapshot([{ [A]: [ULTIMATE], [B]: [ULTIMATE], [D]: [ULTIMATE], [H]: [ULTIMATE] }]),
+    t0,
+  );
+  const { queued } = await sweep(
+    snapshot(
+      [
+        { [A]: [ULTIMATE], [D]: [ULTIMATE] },
+        { [B]: [ULTIMATE], [X]: [ULTIMATE] },
+      ],
+      4,
+    ),
+    next,
+  );
+  expect(queued).toEqual([]);
+  expect(await observed(H)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: t0 },
+  ]);
+  expect(await observed(D)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: next },
+  ]);
+  expect(await observed(X)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: next + 1000, last_observed_at: next + 1000 },
+  ]);
+});
+
+it("keeps 199 missing games at their last observation when a listing drops from 200 to 1", async () => {
+  const ids = Array.from({ length: 200 }, (_, index) => `P${String(index).padStart(11, "0")}`);
+  const pages = Array.from({ length: 8 }, (_, index) =>
+    Object.fromEntries(ids.slice(index * 25, index * 25 + 25).map((id) => [id, [ULTIMATE]])),
+  );
+  await sweep(snapshot(pages), t0);
+  const before = await rows(OBSERVATIONS);
+  expect(before).toHaveLength(200);
+  await sweep(snapshot([{ [ids[0]]: [ULTIMATE] }]), next);
+  expect(await rows(OBSERVATIONS)).toEqual(
+    before.map((row) => (row.product_id === ids[0] ? { ...row, last_observed_at: next } : row)),
+  );
+});
+
+it("keeps a PC-only game seen on sale when the Ultimate listing does not have it", async () => {
+  await sweep(snapshot([{ [A]: [PC] }]), t0, "sale");
+  await sweep(snapshot([{ [B]: [ULTIMATE] }]), next);
+  expect(await observed(A)).toEqual([
+    { subscription: PC, first_observed_at: t0, last_observed_at: t0 },
+  ]);
+});
+
+it("times each tier by its own observations", async () => {
+  await sweep(snapshot([{ [A]: [PC, ULTIMATE] }]), t0);
+  await sweep(snapshot([{ [A]: [PREMIUM, ULTIMATE] }]), next);
+  expect(await observed(A)).toEqual([
+    { subscription: PC, first_observed_at: t0, last_observed_at: t0 },
+    { subscription: PREMIUM, first_observed_at: next, last_observed_at: next },
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: next },
+  ]);
+  expect(await observed(A, "gb")).toEqual([]);
+});
+
+it("refreshes nothing from a read that does not report the subscription", async () => {
+  await sweep(snapshot([{ [A]: [ULTIMATE] }]), t0);
+  await sweep(snapshot([{ [A]: null }]), next);
+  await sweep(snapshot([{ [A]: [] }]), next + HOUR_MS);
+  await sweep(snapshot([{}]), next + 2 * HOUR_MS);
+  const entry = emeraldBrowseEntry("gamepass", us);
+  const failed = await read(
+    page(entry, next + 3 * HOUR_MS),
+    new Response("", { status: 500 }),
+    next + 3 * HOUR_MS,
+  );
+  expect(failed.result).toBe("blocked");
+  expect(await observed(A)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: t0 },
+  ]);
+});
+
+it.each([
+  ["price check", "price_check"],
+  ["observation", OBSERVATIONS],
+])(
+  "rolls prices and observations back together when the %s fails, then a retry stores both",
+  async (_, table) => {
+    const message = page(emeraldBrowseEntry("gamepass", us), t0);
+    const [body] = snapshot([{ [A]: [ULTIMATE] }]);
+    await env.DB.exec(
+      `CREATE TRIGGER fail_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`,
+    );
+    try {
+      await expect(read(message, body, t0)).rejects.toThrow("synthetic failure");
+    } finally {
+      await env.DB.exec("DROP TRIGGER fail_write");
+    }
+    for (const name of ["price_current", "game_price_snapshot", "price_check", OBSERVATIONS])
+      expect(await rows(name)).toEqual([]);
+
+    await read(message, body, t0 + 1000);
+    expect(await rows("price_current")).toHaveLength(1);
+    expect(await observed(A)).toEqual([
+      { subscription: ULTIMATE, first_observed_at: t0 + 1000, last_observed_at: t0 + 1000 },
+    ]);
+  },
+);
+
+it("changes nothing on a duplicate delivery and never moves the last observation back", async () => {
+  const [body] = snapshot([{ [A]: [ULTIMATE] }]);
+  const entry = emeraldBrowseEntry("gamepass", us);
+  await read(page(entry, next), body, next);
+  const before = await rows(OBSERVATIONS);
+  await read(page(entry, next), body, next);
+  expect(await rows(OBSERVATIONS)).toEqual(before);
+  await read(page(entry, t0), body, t0);
+  expect(await observed(A)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: next },
+  ]);
+  await read(page(entry, t0), body, t0 + 1000);
+  expect(await observed(A)).toEqual([
+    { subscription: ULTIMATE, first_observed_at: t0, last_observed_at: next },
+  ]);
+});
+
+it("records PlayStation Plus catalog inclusion but not a member discount or a trial", async () => {
+  for (const fixture of [plusCatalog, plusDiscount, plusTrial]) {
+    await refreshListingEntry(
+      env,
+      psnAdapter,
+      {
+        kind: "price.detail",
+        store: "psn",
+        region: "us",
+        entry: psnAdapter.detailRequest(fixture.data.productRetrieve.id, us),
+        sweepAt: t0,
+      },
+      async () => Response.json(fixture),
+      () => t0,
+    );
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT p.product_id, p.final_minor, o.subscription FROM price_current p
+     LEFT JOIN product_subscription_observation o USING (store, region, product_id)
+     WHERE store = 'psn' ORDER BY p.final_minor`,
+  ).all();
+  expect(results).toEqual([
+    { product_id: plusTrial.data.productRetrieve.id, final_minor: 599, subscription: null },
+    {
+      product_id: plusCatalog.data.productRetrieve.id,
+      final_minor: 1499,
+      subscription: "PS_PLUS_EXTRA",
+    },
+    { product_id: plusDiscount.data.productRetrieve.id, final_minor: 2999, subscription: null },
+  ]);
+});
+
+describe("admin D1 estimate", () => {
+  const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+
+  async function usage() {
+    const response = await admin("/v1/prices/status?days=1");
+    const { days } = await response.json<{ days: Record<string, number | string>[] }>();
+    const row = days.find((day) => day.store === "xbox");
+    const value = (name: string) => Number(row?.[name] ?? 0);
+    return {
+      total: value("d1RowsWritten"),
+      price: value("priceRowsWritten"),
+      check: value("checkRowsWritten"),
+      counter: value("counterRowsWritten"),
+      changes: value("changes"),
+    };
+  }
+
+  it("adds one write per observation when 700 games are read again at flat prices", async () => {
+    const PAGES = 28;
+    const tiers = [ULTIMATE, PREMIUM, PC];
+    const bodies = (passes: string[] | null) =>
+      snapshot(
+        Array.from({ length: PAGES }, (_, index) =>
+          Object.fromEntries(
+            Array.from({ length: 25 }, (_, item) => [
+              `P${String(index * 25 + item).padStart(11, "0")}`,
+              passes,
+            ]),
+          ),
+        ),
+      );
+    const run = async (passes: string[] | null, at: number) => {
+      const before = await usage();
+      const counted = countD1Usage(env.DB);
+      expect((await sweep(bodies(passes), at, "gamepass", counted.db)).queued).toEqual([]);
+      const after = await usage();
+      return {
+        actual: counted.usage().d1_rows_written,
+        total: after.total - before.total,
+        price: after.price - before.price,
+        check: after.check - before.check,
+        counter: after.counter - before.counter,
+        changes: after.changes - before.changes,
+      };
+    };
+    await run(tiers, today);
+    const without = await run(null, today + HOUR_MS);
+    const flat = await run(tiers, today + 2 * HOUR_MS);
+    expect(flat).toEqual({
+      ...without,
+      actual: without.actual + 2100,
+      total: without.total + 2100,
+    });
+    expect(flat).toMatchObject({ price: 0, check: PAGES, changes: 0 });
+  });
+
+  it("counts a duplicate's zero writes and a failed batch's none", async () => {
+    const message = page(emeraldBrowseEntry("gamepass", us), today);
+    const [body] = snapshot([{ [A]: [PC, ULTIMATE] }]);
+    const observations = ({ total, price, check, counter }: Awaited<ReturnType<typeof usage>>) =>
+      total - price - check - counter;
+
+    await env.DB.exec(
+      "CREATE TRIGGER fail_write BEFORE INSERT ON product_subscription_observation BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END",
+    );
+    try {
+      await expect(read(message, body, today)).rejects.toThrow("synthetic failure");
+    } finally {
+      await env.DB.exec("DROP TRIGGER fail_write");
+    }
+    expect((await usage()).total).toBe(0);
+
+    await read(message, body, today + 1000);
+    expect(observations(await usage())).toBe(2);
+    await read(message, body, today + 1000);
+    expect(observations(await usage())).toBe(2);
+    expect((await usage()).counter).toBe(2);
+  });
+
+  it("adds up the observations of a queue batch in one counter row", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('xbox', ?1, ?1)",
+    )
+      .bind(today)
+      .run();
+    const bodies: Record<string, object> = {
+      sale: snapshot([{ [A]: [PC], [B]: null }])[0],
+      gamepass: snapshot([{ [A]: [PC, ULTIMATE], [D]: [ULTIMATE] }])[0],
+    };
+    const acked: string[] = [];
+    const deliver = (at: number) =>
+      handleQueue(
+        {
+          queue: "test",
+          messages: (["sale", "gamepass"] as const).map((listing) => ({
+            id: listing,
+            body: page(emeraldBrowseEntry(listing, us), at),
+            attempts: 1,
+            timestamp: new Date(at),
+            ack: () => acked.push(listing),
+            retry: () => {},
+          })),
+        } as unknown as MessageBatch<unknown>,
+        env,
+        {
+          fetcher: (url) => fetch(url),
+          now: () => at,
+          fetchEntry: async (entry) => Response.json(bodies[entry.key.split(":")[1]]),
+        },
+      );
+    await deliver(today);
+    const first = await usage();
+    await deliver(today + HOUR_MS);
+    const second = await usage();
+    expect(acked).toEqual(["sale", "gamepass", "sale", "gamepass"]);
+    expect(second.price - first.price).toBe(0);
+    expect(second.check - first.check).toBe(2);
+    expect(second.counter - first.counter).toBe(1);
+    // A's PC tier is observed at the same time by both pages, so it is written once.
+    expect(second.total - first.total).toBe(2 + 1 + 3);
+  });
+});
