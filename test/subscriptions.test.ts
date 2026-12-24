@@ -141,7 +141,7 @@ it("publishes a complete snapshot and projects verified membership facts through
   expect((await call(eaPath.replace("region=US", "region=GB"), { key })).status).toBe(400);
   expect(
     await env.DB.prepare(
-      "SELECT store_id FROM unmatched_subscription_memberships WHERE service = 'ea-play'",
+      "SELECT store_id FROM unmapped_subscription_memberships WHERE service = 'ea-play'",
     ).first("store_id"),
   ).toBe(eaId(102));
 
@@ -725,7 +725,7 @@ it("accepts exact App Store links and tracks unmatched Arcade editions without t
   });
   expect(
     await env.DB.prepare(
-      "SELECT count(*) AS n FROM unmatched_subscription_memberships WHERE service = 'apple-arcade'",
+      "SELECT count(*) AS n FROM unmapped_subscription_memberships WHERE service = 'apple-arcade'",
     ).first("n"),
   ).toBe(196);
   expect((await call("/v1/games/external/appstore/90001", { key: paidKey })).status).toBe(400);
@@ -846,4 +846,286 @@ it("builds PS Plus tiers from all three validated lists and rejects missing grou
       () => START + 10,
     ),
   ).rejects.toThrow("subscription_conflicting_concept");
+});
+
+interface PsnProduct {
+  productId: string;
+  conceptId: number;
+  name?: string;
+  device: string[];
+}
+const psnSku = (title: string, edition = 0) =>
+  `UP0001-${title}_00-FIXTURE${String(edition).padStart(9, "0")}`;
+const psnGame = (external_id: string, name: string, ...ids: string[]) => ({
+  external_id,
+  name,
+  metadata: { first_release_date: null, genres: [], platforms: [] },
+  external_ids: ids.map((id) => ({ provider: "psn" as const, external_id: id })),
+});
+
+function refreshPsPlus(games: PsnProduct[], classics: PsnProduct[] = games, slot = START) {
+  return refreshSubscriptions(
+    env,
+    { kind: SUBSCRIPTION_REFRESH, service: "ps-plus", slot },
+    async (input) => {
+      const list = new URL(String(input)).searchParams.get("categoryList");
+      const rows = list === "plus-classics-list" ? classics : games;
+      return Response.json(
+        [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0-9"].map((catalogKey, group) => ({
+          catalogKey,
+          count: group === 0 ? rows.length : 0,
+          games: group === 0 ? rows.map((row) => ({ ...row, streamingSupported: true })) : [],
+        })),
+      );
+    },
+    () => slot + 10,
+  );
+}
+
+interface PsnRow {
+  store_id: string;
+  igdb_id: string;
+  plan: string;
+  platform: string;
+}
+
+async function psPlusPages(platform: string) {
+  const rows: PsnRow[] = [];
+  const pages: number[] = [];
+  let cursor = "";
+  do {
+    const response = await call(
+      `/v1/subscriptions/ps-plus/games?platform=${platform}${cursor && `&cursor=${cursor}`}`,
+      { key },
+    );
+    const page = await response.json<{ data: PsnRow[]; next: string | null }>();
+    rows.push(...page.data);
+    pages.push(page.data.length);
+    cursor = page.next ?? "";
+  } while (cursor);
+  return { rows, pages };
+}
+
+async function psPlusOf(igdbId: string) {
+  const id = await resolveExternalGameId(env.DB, "igdb", igdbId);
+  const response = await call(`/v1/games/${id}/subscriptions`, { key });
+  return (await response.json<{ data: PsnRow[] }>()).data;
+}
+
+it("pages PS Plus SKUs by concept and follows catalog merges on both keyed routes", async () => {
+  await importIgdbGames(env.DB, [
+    psnGame("76001", "Paging Fixture", "8800001"),
+    psnGame("76002", "Paging Fixture Two"),
+  ]);
+  // An unrelated store may use a concept's number as its own product ID.
+  await env.DB.prepare(`INSERT INTO subscription_memberships (service, region, platform, plan, provider,
+    store_id, source_url, store_concept_id, title_key, first_seen, last_verified, slot)
+    VALUES ('game-pass', 'US', 'pc', 'pc', 'xbox', '8800001', 'https://example.com', '8800001', 'pagingfixture', 1, 1, 1)`).run();
+  const products = Array.from({ length: 101 }, (_, n) => ({
+    productId: psnSku("PPSA00001", n),
+    conceptId: 8800001,
+    name: "Paging Fixture",
+    device: ["PS5"],
+  }));
+  await refreshPsPlus(products);
+
+  const { rows, pages } = await psPlusPages("ps5");
+  expect(pages).toEqual([100, 100, 2]);
+  expect(rows.map(({ plan, store_id, igdb_id }) => [plan, store_id, igdb_id])).toEqual(
+    ["extra", "premium"].flatMap((plan) =>
+      products.map(({ productId }) => [plan, productId, "76001"]),
+    ),
+  );
+  expect(await psPlusOf("76001")).toEqual(rows);
+  expect(await (await call("/v1/subscriptions/game-pass/games", { key })).json()).toEqual({
+    data: [],
+    next: null,
+  });
+
+  // The title is compared with the game that the merge leads to.
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE games SET merged_into = (SELECT game_id FROM game_external_ids WHERE provider = 'igdb' AND external_id = '76002') WHERE display_name = 'Paging Fixture'",
+    ),
+  ]);
+  expect(await psPlusOf("76001")).toEqual([]);
+  await env.DB.prepare(
+    "UPDATE games SET display_name = 'Paging Fixture', search_name = 'paging fixture' WHERE display_name = 'Paging Fixture Two'",
+  ).run();
+  const merged = await psPlusOf("76001");
+  expect(merged).toHaveLength(202);
+  expect(merged.every(({ igdb_id }) => igdb_id === "76002")).toBe(true);
+});
+
+it("maps a PS Plus SKU only to the edition that its title or its own link proves", async () => {
+  await importIgdbGames(env.DB, [
+    psnGame("76101", "Orbit Strange: Ultimate Edition", "8800101"),
+    psnGame("76102", "Spider Fixture Remastered", "8800102"),
+    psnGame("76103", "Zone Fixture: First Chapter", "8800103"),
+    psnGame("76104", "Zone Fixture: Legends Trilogy", "8800104"),
+    psnGame("76105", "Split Fixture", "8800105"),
+    psnGame("76106", "Rally Fixture: The Official Game", "8800106"),
+    psnGame("76107", "Own Link Fixture", psnSku("PPSA00107")),
+    psnGame("76108", "Own Link Fixture: Gold Edition", "8800108", "8800208"),
+    psnGame("76109", "Contested Fixture", "8800109"),
+    psnGame("76110", "Contested Fixture II", psnSku("PPSA00110")),
+    psnGame("76111", "Two Concept Fixture", "8800111", "8800211"),
+    psnGame("76112", "Untitled Fixture", "8800112"),
+  ]);
+  // A store-only placeholder has no IGDB identity, so TWO web cannot join it.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source)
+      VALUES ('00000000-0000-4000-8000-000000000076', 'ps-plus-placeholder', 'Placeholder', 'placeholder', 'igdb')`),
+    env.DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
+      VALUES ('psn', '8800113', '00000000-0000-4000-8000-000000000076')`),
+  ]);
+  const product = (
+    title: string,
+    conceptId: number,
+    name: string | undefined,
+    device = ["PS5"],
+  ): PsnProduct => ({ productId: psnSku(title), conceptId, name, device });
+  const cases: [PsnProduct, igdbId: string | null][] = [
+    // The concept's game is the premium edition.
+    [product("PPSA00101", 8800101, "Orbit Strange"), null],
+    [product("PPSA00201", 8800101, "Orbit Strange – Standard Edition"), null],
+    [product("PPSA00301", 8800101, "Orbit Strange™ - Ultimate Edition PS4 & PS5"), "76101"],
+    // The concept's game is the remaster.
+    [product("CUSA00102", 8800102, "Spider Fixture: Game of the Year Edition", ["PS4"]), null],
+    [product("PPSA00102", 8800102, "Spider Fixture Remastered"), "76102"],
+    // A bundle is not one of its games.
+    [product("PPSA00103", 8800103, "Zone Fixture: Legends Trilogy PS4 & PS5"), null],
+    [product("PPSA00104", 8800104, "Zone Fixture: Legends Trilogy PS4 & PS5"), "76104"],
+    // One concept can cover a whole series.
+    [product("PPSA00105", 8800105, "Split Fixture"), "76105"],
+    [product("PPSA00205", 8800105, "Split Fixture 2"), null],
+    // Punctuation, platform tags and "Standard Edition" do not name another edition.
+    [product("PPSA00106", 8800106, "Rally Fixture – The Official Game"), "76106"],
+    [product("CUSA00106", 8800106, "RALLY FIXTURE The Official Game (PS4®)", ["PS4"]), "76106"],
+    [
+      product("PPSA00206", 8800106, "Rally Fixture: The Official Game Standard Edition PS4 & PS5"),
+      "76106",
+    ],
+    [product("PPSA00306", 8800106, "Rally Fixture: The Official Game [PS1 Emulation]"), "76106"],
+    // A year can mark another release.
+    [product("PPSA00406", 8800106, "Rally Fixture: The Official Game (2001)"), null],
+    // The SKU's own link decides, also when the concept's game is another edition.
+    [product("PPSA00107", 8800108, "Own Link Fixture"), "76107"],
+    // Two exact matches that disagree.
+    [product("PPSA00110", 8800109, "Contested Fixture"), null],
+    [product("PPSA00112", 8800112, undefined), null],
+    [product("PPSA00113", 8800113, "Placeholder"), null],
+    [product("PPSA00114", 8899999, "Unlinked Fixture"), null],
+  ];
+  // PlayStation lists these SKUs under one concept on PS5 and another on PS4.
+  const twice = (conceptId: number, device: string[]): PsnProduct[] => [
+    product("PPSA00111", conceptId, "Two Concept Fixture", device),
+    product("PPSA00107", conceptId === 8800111 ? 8800108 : 8800208, "Own Link Fixture", device),
+  ];
+  const single = cases.map(([row]) => row).filter((row) => row.productId !== psnSku("PPSA00107"));
+  await refreshPsPlus([...single, ...twice(8800111, ["PS5"])], twice(8800211, ["PS4"]));
+
+  const rows = [...(await psPlusPages("ps4")).rows, ...(await psPlusPages("ps5")).rows];
+  const mapped = new Map(rows.map(({ store_id, igdb_id }) => [store_id, igdb_id]));
+  expect(
+    [...cases, [product("PPSA00111", 8800111, ""), null] as const].map(([{ productId }]) => [
+      productId,
+      mapped.get(productId) ?? null,
+    ]),
+  ).toEqual([
+    ...cases.map(([{ productId }, igdbId]) => [productId, igdbId]),
+    [psnSku("PPSA00111"), null],
+  ]);
+  const ownLink = rows.filter(({ igdb_id }) => igdb_id === "76107");
+  expect(ownLink.map(({ platform, plan }) => [platform, plan])).toEqual([
+    ["ps4", "premium"],
+    ["ps5", "extra"],
+    ["ps5", "premium"],
+  ]);
+  for (let igdbId = 76101; igdbId <= 76112; igdbId++) {
+    expect(await psPlusOf(String(igdbId))).toEqual(
+      rows.filter(({ igdb_id }) => igdb_id === String(igdbId)),
+    );
+  }
+  const unmapped = await env.DB.prepare(
+    "SELECT DISTINCT store_id FROM unmapped_subscription_memberships WHERE service = 'ps-plus' ORDER BY store_id",
+  ).all<{ store_id: string }>();
+  expect(unmapped.results.map(({ store_id }) => store_id)).toEqual(
+    [
+      ...cases.filter(([, igdbId]) => igdbId === null).map(([row]) => row.productId),
+      psnSku("PPSA00111"),
+    ].sort(),
+  );
+
+  // Rows stored before the title column existed map after the next refresh.
+  await env.DB.prepare("UPDATE subscription_memberships SET title_key = NULL").run();
+  expect(await psPlusOf("76105")).toEqual([]);
+  await refreshPsPlus(single, single, START + DAY);
+  expect(await psPlusOf("76105")).toHaveLength(2);
+});
+
+it("matches a PS Plus sequel written in digits or Roman numerals and keeps other titles apart", async () => {
+  const numerals: [string, number][] = [
+    ["II", 2],
+    ["III", 3],
+    ["IV", 4],
+    ["VI", 6],
+    ["VII", 7],
+    ["VIII", 8],
+    ["IX", 9],
+    ["XI", 11],
+    ["XII", 12],
+    ["XIII", 13],
+    ["XIV", 14],
+    ["XV", 15],
+    ["XVI", 16],
+    ["XVII", 17],
+    ["XVIII", 18],
+    ["XIX", 19],
+    ["XX", 20],
+  ];
+  // [PlayStation's title, the title of the concept's game, whether they are one game]
+  const pairs: [string, string, boolean][] = [
+    ...numerals.flatMap(([roman, digits]): [string, string, boolean][] => [
+      [`Numeral Fixture ${digits}`, `Numeral Fixture ${roman}`, true],
+      [`Numeral Fixture ${roman}™ PS4 & PS5`, `Numeral Fixture ${digits}`, true],
+      [`Numeral Fixture ${roman}`, `Numeral Fixture ${roman}`, true],
+      [`Numeral Fixture ${digits + 1}`, `Numeral Fixture ${roman}`, false],
+    ]),
+    ["Death fixture reQuest", "Death Fixture Re;Quest", true],
+    ["Numeral Fixture", "Numeral Fixture II", false],
+    ["Numeral Fixture 2: Gold Edition", "Numeral Fixture II", false],
+    // Letters inside a word are not a numeral.
+    ["Pirate Fixture in Hawaii", "Pirate Fixture in Hawaii", true],
+    ["Pirate Fixture in Hawa 2", "Pirate Fixture in Hawaii", false],
+    ["Pirate Fixture in Hawaii", "Pirate Fixture in Hawa 2", false],
+    // A single letter can be part of the name.
+    ["Mega Fixture 10", "Mega Fixture X", false],
+    ["Mega Fixture X", "Mega Fixture X", true],
+    ["Fixture Fighter 5", "Fixture Fighter V", false],
+    // Two numbers do not join into another one.
+    ["Mega Fixture 2 II", "Mega Fixture 22", false],
+    ["Mega Fixture 22", "Mega Fixture 2 II", false],
+  ];
+  await importIgdbGames(
+    env.DB,
+    pairs.map(([, name], n) => psnGame(String(77000 + n), name, String(8810000 + n))),
+  );
+  const products = pairs.map(([name], n) => ({
+    productId: psnSku(`PPSA${String(n).padStart(5, "0")}`),
+    conceptId: 8810000 + n,
+    name,
+    device: ["PS5"],
+  }));
+  await refreshPsPlus(products);
+
+  const { rows } = await psPlusPages("ps5");
+  const found = new Set(rows.map(({ store_id, igdb_id }) => `${store_id} ${igdb_id}`));
+  for (const [n, [title, game, same]] of pairs.entries()) {
+    const igdbId = String(77000 + n);
+    expect(found.has(`${products[n].productId} ${igdbId}`), `${title} / ${game}`).toBe(same);
+    expect(await psPlusOf(igdbId), `${title} / ${game}`).toEqual(
+      rows.filter((row) => row.igdb_id === igdbId),
+    );
+  }
 });
