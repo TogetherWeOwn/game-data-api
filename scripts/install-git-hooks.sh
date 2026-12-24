@@ -18,7 +18,8 @@ is_ours() {
   local file blob
   [[ -d $1 && ! -L $1 ]] || return 1
   while IFS= read -r -d '' file; do
-    [[ -f $file && ! -L $file ]] && blob=$(git hash-object --no-filters "$file") || return 1
+    [[ -f $file && ! -L $file ]] || return 1
+    blob=$(sed "s/^name=${file##*/}\$/name=HOOK_NAME/" "$file" | git hash-object --stdin) || return 1
     grep -qxF -- "$blob" <<<"$known" || return 1
   done < <(find "$1" -mindepth 1 -maxdepth 1 -print0)
 }
@@ -34,7 +35,7 @@ mkdir -p "$installed"
 stage=$(mktemp -d "$common/gda-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 publish() {
-  cp scripts/git-hooks/dispatch "$stage/$1"
+  sed "s/^name=HOOK_NAME\$/name=$1/" scripts/git-hooks/dispatch >"$stage/$1"
   chmod +x "$stage/$1"
   mv -f "$stage/$1" "$installed/$1"
 }
@@ -44,19 +45,20 @@ for name in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-c
   publish "$name"
 done
 for hook in "$active"/*; do
-  if [[ -f $hook && -x $hook && $hook != *.sample ]]; then publish "${hook##*/}"; fi
+  if [[ -f $hook && -x $hook && ${hook##*/} =~ ^[a-z0-9-]+$ ]]; then publish "${hook##*/}"; fi
 done
 
 scope=--local
 if [[ $(git config --show-scope --get core.hooksPath) == worktree* ]]; then scope=--worktree; fi
-recorded=$(git config --get gda.setupHooksPath || :)
+# Every path that setup has used, so each worktree can recognize its own old value after the clone moves.
+recorded=$(git config --get-all gda.setupHooksPath || :)
 if [[ $active != "$installed" ]]; then
-  # A moved clone still names its old directory. Replace only that value, because the dispatcher needs any other.
+  # Replace only a value that setup wrote, because the dispatcher needs any other.
   old=$installed
-  if [[ $active == "$recorded" ]] && { [[ ! -e $active ]] || is_ours "$active"; }; then old=$active; fi
+  if grep -qxF -- "$active" <<<"$recorded" && { [[ ! -e $active ]] || is_ours "$active"; }; then old=$active; fi
   git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$old"
 fi
-if [[ $recorded != "$installed" ]]; then git config "$scope" gda.setupHooksPath "$installed"; fi
+if ! grep -qxF -- "$installed" <<<"$recorded"; then git config --local --add gda.setupHooksPath "$installed"; fi
 if [[ $(git config --get gda.setupHooksBlob) != "$written" ]]; then git config "$scope" gda.setupHooksBlob "$written"; fi
 if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2

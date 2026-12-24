@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Installed by scripts/install-git-hooks.sh.
 set -euo pipefail
-name=${0##*/}
-# A wrapper may keep this file under a name such as pre-push.orig.
-name=${name%%.*}
+# Setup writes the hook's name here, because a wrapper can keep this file under any name.
+name=HOOK_NAME
 
 # The variables apply only when a hook that this file started calls back. A hook can also start another Git
 # command, whose own hooks must all run.
@@ -19,7 +18,16 @@ called_back() {
 }
 if ! called_back; then unset GDA_RUNNING_HOOKS GDA_CHECKED_TREE; fi
 
+is_running() {
+  local running
+  while IFS= read -r running; do
+    if [[ -n $running && $1 -ef $running ]]; then return 0; fi
+  done <<<"${GDA_RUNNING_HOOKS:-}"
+  return 1
+}
+
 # Run the hook from the path before this directory. If this directory is not listed, the last path called this file.
+recorded=$(git config --get-all gda.setupHooksPath || :)
 hook=$(git rev-parse --git-common-dir)/hooks/$name
 before=
 listed=false
@@ -30,14 +38,15 @@ while IFS= read -r path; do
     continue
   fi
   if ! $listed; then before=$hook; fi
+  candidate=$path/$name
   # The staged check runs below. Earlier setups could hide other hook paths behind .githooks.
-  if [[ $path -ef .githooks && ( $name == pre-commit || ! -x $path/$name ) ]]; then continue; fi
-  hook=$path/$name
+  if [[ $path -ef .githooks && ( $name == pre-commit || ! -x $candidate ) ]]; then continue; fi
+  # Setup added these paths, so what they hide must still run.
+  if grep -qxF -- "$path" <<<"$recorded" && { [[ ! -x $candidate ]] || is_running "$candidate"; }; then continue; fi
+  hook=$candidate
 done < <(git config --path --get-all core.hooksPath)
 hook=$before
-while IFS= read -r running; do
-  if [[ -n $running && $hook -ef $running ]]; then hook=; fi
-done <<<"${GDA_RUNNING_HOOKS:-}"
+if is_running "$hook"; then hook=; fi
 export GDA_HOOK_PID=$$ GDA_RUNNING_HOOKS="${GDA_RUNNING_HOOKS:-}"$'\n'"$hook"
 
 if [[ $name != pre-commit ]]; then

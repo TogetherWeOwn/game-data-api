@@ -12,6 +12,8 @@ npm run dev
 
 `make setup` installs the npm packages and the Git hooks. `npm ci` alone does not install the hooks. The pre-commit hook checks the formatting and lint of the staged files. Your existing Git hooks still run, including the ones from a global `core.hooksPath`. Setup changes only this clone, and its linked worktrees share the hooks. If a worktree sets its own `core.hooksPath` with `git config --worktree`, run `make setup` in that worktree and in the main checkout.
 
+If you move the clone, run `make setup` again before you commit or push. Until then, Git runs no hooks in it. For linked worktrees, run `git worktree repair` first. Then run `make setup` in the main checkout and in each worktree that sets its own `core.hooksPath`.
+
 `npm run dev` starts the Worker with `wrangler dev` on local D1, R2 and Queues. `GET /v1/health` returns the API version, commit and D1 reachability.
 
 Tests authenticate as admin with the literal token `test-admin-token` (see `vitest.config.ts`). Local and staging accept only `gda_test_` keys.
