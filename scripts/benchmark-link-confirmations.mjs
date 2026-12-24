@@ -233,9 +233,10 @@ try {
         JSON.stringify({
           scenario: name,
           version: names[version],
-          batches: measured.length,
+          measuredPages: measured.length,
           rowsWritten: Object.values(written).reduce((a, b) => a + b),
           written,
+          allPages: pages.length,
           latePages: pages.filter(({ isLate }) => isLate).length,
           undoneByLatePages: undone,
           wrongAfterAnyPage: wrong,
