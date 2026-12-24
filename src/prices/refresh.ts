@@ -174,8 +174,15 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
+/** Whether any page of the store and region confirmed the product at or after a time. Reads every such page's check. */
+const confirmedSince = (productId: string, store: string, region: string, at: string) => `EXISTS (
+    SELECT 1 FROM price_check AS page WHERE page.store = ${store} AND page.region = ${region}
+      AND page.last_success_at >= ${at} AND page.confirmed ->> (${productId}) >= ${at}
+  )`;
+
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
-// products that success refused. Those are the ones its `confirmed` map holds with an earlier time.
+// products that success refused. Those are the ones its `confirmed` map holds with an earlier time. No page may have
+// confirmed such a product since. CASE runs that search of the region's pages only for a product that needs it.
 const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
@@ -186,10 +193,10 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
     COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
   ${
     lateReadsFillRefused
-      ? `FROM json_each(?1) AS offer WHERE NOT EXISTS (
-    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?14
-      AND COALESCE(confirmed ->> (offer.value->>'productId'), ?14) >= ?14
-  )`
+      ? `FROM json_each(?1) AS offer WHERE CASE (
+    SELECT COALESCE(confirmed ->> (offer.value->>'productId'), ?14) < ?14 FROM price_check
+    WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?14
+  ) WHEN 0 THEN false WHEN 1 THEN NOT ${confirmedSince("offer.value->>'productId'", "?2", "?3", "?14")} ELSE true END`
       : `FROM json_each(CASE WHEN EXISTS (
     SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?14
   ) THEN '[]' ELSE ?1 END)`
@@ -315,17 +322,21 @@ const mergeRejectedConfirmations = (keepRefused: boolean) => {
   )`;
 };
 
-// A late read confirms only what the page's newer success refused. The page's own times and error stay as they are.
-const LATE_CONFIRM_SQL = `UPDATE price_check SET (confirmed, confirmed_count) = (
+// A late read confirms only what the page's newer success refused and no page has confirmed since. The page's own times
+// and error stay as they are.
+const LATE_CONFIRM_SQL = `WITH late(id) AS MATERIALIZED (
+  SELECT refused.key FROM price_check AS own CROSS JOIN json_each(own.confirmed) AS refused
+  WHERE own.store = ?1 AND own.region = ?2 AND own.check_key = ?3 AND own.last_success_at >= ?4
+    AND CASE WHEN refused.value < ?4 AND refused.key IN (SELECT value FROM json_each(?5))
+      THEN NOT ${confirmedSince("refused.key", "?1", "?2", "?4")} ELSE false END
+)
+UPDATE price_check SET (confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(NULLIF(at, 0)) FROM (
-      SELECT key AS id, CASE WHEN value < ?4 AND key IN (SELECT value FROM json_each(?5)) THEN CAST(?4 AS INTEGER) ELSE value END AS at
+      SELECT key AS id, CASE WHEN key IN (SELECT id FROM late) THEN CAST(?4 AS INTEGER) ELSE value END AS at
       FROM json_each(price_check.confirmed)
     )
   )
-WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at >= ?4 AND EXISTS (
-  SELECT 1 FROM json_each(price_check.confirmed) AS refused
-  WHERE refused.value < ?4 AND refused.key IN (SELECT value FROM json_each(?5))
-)
+WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND EXISTS (SELECT 1 FROM late)
 RETURNING confirmed`;
 
 // ?4 is the first answer's time and ?8 the last one's. ?7 maps products to their own answer's time if those differ.
