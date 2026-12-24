@@ -37,6 +37,8 @@ import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
 import { gamersgatePageEntry } from "../src/stores/gamersgate/plan";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import { macGameStoreAdapter } from "../src/stores/macgamestore/adapter";
+import { macGameStoreDetailEntry } from "../src/stores/macgamestore/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { twoGameShardEntry } from "../src/stores/twogame/plan";
 import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
@@ -1134,6 +1136,96 @@ describe("refreshListingEntry with classify and detail reads", () => {
       }
     },
   );
+
+  it("stops queued PSN details when a redirect's body is a challenge page", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Access Denied</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const results: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "psn",
+        region: "us",
+        sweepAt: t0,
+        entry: psnAdapter.detailRequest(`UP0001-CUSA0000${index}_00-FIXTURE000000000`, us),
+      };
+      const at = t0 + index * 60_000;
+      results.push((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result);
+    }
+    expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare(
+        "SELECT state, consecutive_blocks, blocked_until, last_signal FROM store_health WHERE store = 'psn'",
+      ).first(),
+    ).toEqual({
+      state: "blocked",
+      consecutive_blocks: 1,
+      blocked_until: t0 + 15 * 60_000,
+      last_signal: "challenge_access_denied",
+    });
+  });
+
+  it.each([
+    ["Access Denied", "<html><h1>Access Denied</h1></html>", "challenge_access_denied"],
+    ["Cloudflare", "<html><title>Just a moment...</title></html>", "challenge_cloudflare"],
+    ["ordinary", "<html><h1>Moved</h1></html>", null],
+  ])(
+    "reads a removed MacGameStore product's redirect with an %s page",
+    async (_name, page, signal) => {
+      const region = macGameStoreAdapter.regions[0];
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "macgamestore",
+        region: region.code,
+        sweepAt: t0,
+        entry: macGameStoreDetailEntry("1", region),
+      };
+      const fetcher = vi.fn<EntryFetcher>(
+        async () => new Response(page, { status: 302, headers: { Location: "/" } }),
+      );
+      const read = async (at: number) =>
+        (await refreshListingEntry(env, macGameStoreAdapter, message, fetcher, () => at)).result;
+      expect([await read(t0), await read(t0 + 60_000)]).toEqual(
+        signal === null ? ["unchanged", "unchanged"] : ["blocked", "skipped_backoff"],
+      );
+      expect(fetcher).toHaveBeenCalledTimes(signal === null ? 2 : 1);
+      expect(
+        await env.DB.prepare(
+          "SELECT last_signal FROM store_health WHERE store = 'macgamestore'",
+        ).first("last_signal"),
+      ).toBe(signal);
+    },
+  );
+
+  it("keeps reading PSN after an ordinary redirect", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Moved</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const message: PriceDetailMessage = {
+      kind: "price.detail",
+      store: "psn",
+      region: "us",
+      sweepAt: t0,
+      entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
+    };
+    for (const at of [t0, t0 + 60_000]) {
+      expect((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result).toBe(
+        "broken",
+      );
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+  });
 
   const badBodies = [
     "declares a size over the cap",
