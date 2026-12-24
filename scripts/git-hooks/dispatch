@@ -9,7 +9,7 @@ name=HOOK_NAME
 called_back() {
   local pid=$$ parent command key value
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
-  while [[ $pid != "$GDA_HOOK_PID" ]]; do
+  while :; do
     parent=
     if ! read -r parent command < <(ps -o ppid= -o comm= -p "$pid" 2>/dev/null) && [[ -r /proc/$pid/status ]]; then
       while read -r key value; do
@@ -24,7 +24,10 @@ called_back() {
       exit 1
     fi
     command=${command##*/}
-    if [[ $command == git || $command == git-* || $parent -le 1 ]]; then return 1; fi
+    # Check this first, because a hook can replace its own process with Git through exec.
+    if [[ $command == git || $command == git-* ]]; then return 1; fi
+    if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
+    if [[ $parent -le 1 ]]; then return 1; fi
     pid=$parent
   done
 }
