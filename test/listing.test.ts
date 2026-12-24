@@ -1135,6 +1135,111 @@ describe("refreshListingEntry with classify and detail reads", () => {
     },
   );
 
+  const badBodies = [
+    "declares a size over the cap",
+    "streams past the cap",
+    "fails to read",
+  ] as const;
+
+  function badBody(problem: (typeof badBodies)[number]) {
+    const cancel = vi.fn();
+    const chunk = new Uint8Array(MAX_BODY_BYTES);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (problem === "fails to read") controller.error(new Error("connection lost"));
+          else controller.enqueue(chunk);
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    );
+    const headers: Record<string, string> =
+      problem === "declares a size over the cap"
+        ? { "Content-Length": String(MAX_BODY_BYTES + 1) }
+        : {};
+    return { body, headers, cancel };
+  }
+
+  it.each(
+    badBodies.flatMap((problem) =>
+      (
+        [
+          ["/account/sign-in", "ok", "blocked", "login_redirect"],
+          ["/account/sign-in", "empty", "unchanged", null],
+          ["/", "empty", "unchanged", null],
+          ["/moved", "broken", "broken", null],
+          ["/queue", "blocked", "blocked", "classified_blocked_302"],
+        ] as const
+      ).map(([location, verdict, result, signal]) => ({
+        problem,
+        location,
+        verdict,
+        result,
+        signal,
+      })),
+    ),
+  )(
+    "reads a redirect to $location judged $verdict as $result when its body $problem",
+    async ({ problem, location, verdict, result, signal }) => {
+      const { body, headers, cancel } = badBody(problem);
+      const classify = vi.fn(() => verdict);
+      const outcome = await refreshListingEntry(
+        capturingEnv().env,
+        { ...fakeAdapter, classify },
+        fakeMessage(),
+        async () =>
+          new Response(body, { status: 302, headers: { ...headers, Location: location } }),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ result, changes: 0 });
+      expect(classify).toHaveBeenCalledWith({ status: 302, location, body: "" });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+          "last_signal",
+        ),
+      ).toBe(signal);
+    },
+  );
+
+  it("records a login redirect whose body already failed", async () => {
+    const body = new ReadableStream({
+      start: (controller) => controller.error(new Error("connection lost")),
+    });
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      fakeAdapter,
+      fakeMessage(),
+      async () => new Response(body, { status: 302, headers: { Location: "/login" } }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("login_redirect");
+  });
+
+  it.each(["declares a size over the cap", "streams past the cap"] as const)(
+    "cancels a page that is not a redirect when its body %s",
+    async (problem) => {
+      const { body, headers, cancel } = badBody(problem);
+      await expect(
+        refreshListingEntry(
+          capturingEnv().env,
+          fakeAdapter,
+          fakeMessage(),
+          async () => new Response(body, { headers }),
+          () => t0,
+        ),
+      ).rejects.toThrow("body_too_large");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+    },
+  );
+
   it("blocks an unexplained empty parse of a previously priced page", async () => {
     const { env: queued } = capturingEnv();
     const message = fakeMessage();

@@ -108,22 +108,22 @@ async function readEntryResponse(
     await response.body?.cancel();
     throw new FetchFailure(`classified_blocked_${response.status}`, true);
   }
-  let body: string;
-  try {
-    body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
-  } catch (error) {
-    throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+  const redirect = response.status >= 300 && response.status < 400;
+  let body = "";
+  if (redirect) {
+    await response.body?.cancel().catch(() => undefined);
+  } else {
+    try {
+      body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
+    } catch (error) {
+      throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+    }
   }
   const challenge = challengeSignal(response.headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
   const location = response.headers.get("Location");
   const verdict = adapter.classify({ status: response.status, location, body });
-  if (
-    verdict !== "empty" &&
-    response.status >= 300 &&
-    response.status < 400 &&
-    isLoginUrl(location, url)
-  ) {
+  if (verdict !== "empty" && redirect && isLoginUrl(location, url)) {
     throw new FetchFailure("login_redirect", true);
   }
   if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
