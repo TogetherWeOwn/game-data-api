@@ -5,6 +5,7 @@ import {
   contents,
   isPackWith,
   isVersionOf,
+  ownSlugKeys,
   partNames,
   plainNames,
   shareOf,
@@ -397,11 +398,15 @@ export async function resolveCatalogMatches(
       [...titles].some((title) => only(new Set(titleGames(title, exact))) === id)
     );
   };
-  /** The slug of a product's own page names its game, also by a former name, whatever its parent is. */
-  const isPageOf = (page: PageHint | undefined, id: string) => {
-    if (page === undefined) return false;
-    return slugKeys(nameOf(id)).has(slugKey(page.slug)) || gamesOfSource(page.gameIds).includes(id);
-  };
+  /** Whether the page can be one of this game. "Moss" and "Moss+" share a slug. */
+  const fitsPage = (id: string, page: PageHint | undefined) =>
+    page === undefined || slugKeys(nameOf(id)).has(slugKey(page.slug)) || isFor(id, page.gameIds);
+  /** Whether the page has this game's own slug, also by a former name. Only that outweighs an unrelated parent. A slug with a tag, an edition or another number just repeats the title. */
+  const isOwnPage = (id: string, page: PageHint | undefined) =>
+    page?.ownIds !== undefined &&
+    (ownSlugKeys(nameOf(id)).has(slugKey(page.slug)) || gamesOfSource(page.ownIds).includes(id));
+  const fitsParents = (productId: string, id: string) =>
+    products.get(productId)!.sources.every(({ parent }) => isFor(id, parent?.gameIds));
   /** Whether everything that is known of a product besides the games of its titles can mean this game. */
   const fitsRest = (productId: string, id: string) => {
     const part = partIds.get(productId);
@@ -412,9 +417,8 @@ export async function resolveCatalogMatches(
         .get(productId)!
         .sources.every(
           ({ page, parent }) =>
-            isPageOf(page, id) ||
-            isNamed(productId, id, parent?.gameIds) ||
-            [page, parent].every((source) => isFor(id, source?.gameIds)),
+            (isFor(id, parent?.gameIds) || isOwnPage(id, page)) &&
+            (fitsPage(id, page) || isNamed(productId, id, parent?.gameIds)),
         )
     );
   };
@@ -581,8 +585,10 @@ export async function resolveCatalogMatches(
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;
     }
-    // The question shows only one title, so it offers no game that another title rules out.
-    const offered = [...candidates].filter((id) => fits(productId, id));
+    // The question shows only one title. It offers no game that another title or the parent rules out.
+    const offered = [...candidates].filter(
+      (id) => fits(productId, id) && fitsParents(productId, id),
+    );
     if (offered.length === 0) continue;
     const naming = leads
       .get(productId)!

@@ -94,11 +94,20 @@ export function renumbered(name: string): string[] {
   ];
 }
 
-/** The keys of all slugs that a store can give this name. "Tom & Wren IV" is "tom-wren-iv" or "tom-and-wren-4". */
-export function slugKeys(name: string): Set<string> {
+/** This name as a slug can spell it, with and without "and" for "&". */
+function slugForms(name: string): string[] {
   const plain = searchName(tidy(name));
-  const forms = [plain, plain.replaceAll("&", " and ")].flatMap(renumbered);
-  return new Set(forms.map(slugKey));
+  return [plain, plain.replaceAll("&", " and ")];
+}
+
+/** The keys of the slugs that spell this name with its own number. "Tom & Wren IV" is "tom-wren-iv" or "tom-and-wren-iv". */
+export function ownSlugKeys(name: string): Set<string> {
+  return new Set(slugForms(name).map(slugKey));
+}
+
+/** The keys of all slugs that a store can give this name, "tom-and-wren-4" too. */
+export function slugKeys(name: string): Set<string> {
+  return new Set(slugForms(name).flatMap(renumbered).map(slugKey));
 }
 
 function withoutTags(title: string, tags = TAGS): string {

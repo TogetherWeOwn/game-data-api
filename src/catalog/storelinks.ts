@@ -1,6 +1,6 @@
 import type { Offer, PageHint, ParentHint } from "../prices/types";
 import { resolveCatalogMatches, storePlatform, unslugged } from "../stores/catalog-map";
-import { renumbered, slugKey, slugKeys, slugReadings } from "../stores/title-variants";
+import { ownSlugKeys, renumbered, slugKey, slugKeys, slugReadings } from "../stores/title-variants";
 import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
@@ -79,8 +79,14 @@ function nameRanges(slug: string): Range[] {
     .flatMap((start) => [[start, start + LAST], ...markedRanges(start)]);
 }
 
+interface NamedGame {
+  id: string;
+  /** The slug is the game's own, not one with its number written the other way. */
+  own: boolean;
+}
+
 /** The games whose name makes one of these slugs, "Moss" before "Moss+". Only games from Steam and GOG have theirs in `game_slugs`. */
-async function gamesBySlugKey(db: D1Database, slugs: string[]): Promise<Map<string, string[]>> {
+async function gamesBySlugKey(db: D1Database, slugs: string[]): Promise<Map<string, NamedGame[]>> {
   if (slugs.length === 0) return new Map();
   const ranges = [...new Map(slugs.flatMap(nameRanges))];
   const query = db.prepare(`
@@ -101,7 +107,8 @@ async function gamesBySlugKey(db: D1Database, slugs: string[]): Promise<Map<stri
   return new Map(
     [...named].map(([key, games]) => {
       const whole = games.filter(({ name }) => unslugged(name) === "");
-      return [key, (whole.length > 0 ? whole : games).map(({ id }) => id)];
+      const closest = whole.length > 0 ? whole : games;
+      return [key, closest.map(({ id, name }) => ({ id, own: ownSlugKeys(name).has(key) }))];
     }),
   );
 }
@@ -164,10 +171,18 @@ export async function linkStoreProducts(
     );
     /** The games that a slug names in its first reading that names any. */
     const pageOf = (slug: string | undefined): PageHint | undefined => {
-      for (const own of slugReadings(slug)) {
-        const game = gameOf(own);
-        const gameIds = game ? [game.game_id] : byName.get(slugKey(own));
-        if (gameIds) return { slug: own, gameIds };
+      for (const [n, reading] of slugReadings(slug).entries()) {
+        const game = gameOf(reading);
+        const games = game
+          ? [{ id: game.game_id, own: game.slug === reading }]
+          : byName.get(slugKey(reading));
+        if (games === undefined) continue;
+        const ownIds = games.filter(({ own }) => own).map(({ id }) => id);
+        return {
+          slug: reading,
+          gameIds: games.map(({ id }) => id),
+          ownIds: n === 0 ? ownIds : undefined,
+        };
       }
       return undefined;
     };

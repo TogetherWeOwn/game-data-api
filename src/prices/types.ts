@@ -30,6 +30,8 @@ export interface PageHint {
   slug: string;
   /** The games that this slug names. */
   gameIds: string[];
+  /** Only for the whole slug of the page: the games that are listed with it or have, or had, the name that it spells. */
+  ownIds?: string[];
 }
 
 export interface CatalogHint {
