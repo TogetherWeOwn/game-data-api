@@ -2,13 +2,28 @@ import type { Resolution } from "../stores/catalog-map";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
+// A read is stamped and published within one Worker run, so a day outlasts any delay.
+const KEEP_CONFIRMED_MS = 86_400_000;
+
+const keptSince = `(SELECT max(confirmed_at) - ${KEEP_CONFIRMED_MS} FROM reseller_link_confirmed WHERE provider = ?1)`;
+
 /** The start of each statement below, from what a page says about its products. */
-function queries(observations: string) {
+function queries(observed: string) {
+  const observations = `
+  observed AS (${observed}
+  ), confirmed AS MATERIALIZED (
+    SELECT product.key AS id, max(product.value) AS at
+    FROM reseller_link_confirmed AS batch CROSS JOIN json_each(batch.products) AS product
+    WHERE batch.provider = ?1 AND batch.confirmed_at >= (SELECT min(at) FROM observed)
+    GROUP BY product.key
+  )`;
   const accepted = `
   WITH ${observations}, accepted AS (
     SELECT observed.* FROM observed
     CROSS JOIN reseller_link_judged AS judged
       ON judged.provider = ?1 AND judged.external_id = observed.id AND judged.judged_at <= observed.at
+    LEFT JOIN confirmed ON confirmed.id = observed.id
+    WHERE confirmed.at IS NULL OR confirmed.at <= observed.at
   )`;
   const desired = `
   ${accepted}, desired AS (
@@ -21,17 +36,14 @@ function queries(observations: string) {
 }
 
 const ordinary = queries(`
-  observed AS (
     SELECT value->>'id' AS id, value->>'at' AS at, value->>'gameId' AS game_id,
       value->>'title' AS title, value->>'candidates' AS candidates
-    FROM json_each(?2)
-  )`);
+    FROM json_each(?2)`);
 
 // `kept` is a link that the listing neither proves nor contradicts. Once a product has a review,
 // the review decides. The batch that writes the links also reads them here, so a page that removed
 // one first wins. Only a page with such a product pays for that.
 const keeping = queries(`
-  observed AS (
     SELECT value->>'id' AS id, value->>'at' AS at,
       CASE WHEN kept.provider IS NULL THEN value->>'gameId' ELSE value->'keep'->>'gameId' END AS game_id,
       value->>'title' AS title, CASE WHEN kept.provider IS NULL THEN value->>'candidates' END AS candidates
@@ -39,8 +51,7 @@ const keeping = queries(`
     LEFT JOIN game_external_ids AS kept
       ON kept.provider = ?1 AND kept.external_id = value->'keep'->>'id'
       AND value->'keep'->>'gameId' IN (kept.game_id, (SELECT merged_into FROM games WHERE id = kept.game_id))
-      AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)
-  )`);
+      AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)`);
 
 export async function publishCatalogLinks(
   db: D1Database,
@@ -74,8 +85,11 @@ export async function publishCatalogLinks(
       LEFT JOIN catalog_map_review AS review ON review.provider = ?1 AND review.external_id = observed.id
       LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = observed.id
       LEFT JOIN reseller_link_judged AS judged ON judged.provider = ?1 AND judged.external_id = observed.id
-      WHERE judged.provider IS NULL OR (observed.at > judged.judged_at AND (
-        link.game_id IS NOT coalesce(observed.game_id, CASE
+      LEFT JOIN confirmed ON confirmed.id = observed.id
+      WHERE judged.provider IS NULL OR (observed.at > judged.judged_at
+        AND (confirmed.at IS NULL OR confirmed.at <= observed.at) AND (
+        observed.at < ${keptSince}
+        OR link.game_id IS NOT coalesce(observed.game_id, CASE
           WHEN observed.candidates IS NOT NULL AND review.title IS observed.title
             AND review.candidates IS observed.candidates AND review.decision = 'applied' THEN review.game_id END)
         OR (observed.candidates IS NULL AND review.provider IS NOT NULL)
@@ -127,6 +141,27 @@ export async function publishCatalogLinks(
       CROSS JOIN game_external_ids AS links ON links.provider = ?1 AND links.external_id = observed.id
     `)
       .bind(provider, values),
+    db
+      .prepare(`
+      WITH ${observations}
+      INSERT INTO reseller_link_confirmed (provider, confirmed_at, first_id, products)
+      SELECT ?1, max(observed.at), min(observed.id), json_group_object(observed.id, observed.at)
+      FROM observed
+      CROSS JOIN reseller_link_judged AS judged
+        ON judged.provider = ?1 AND judged.external_id = observed.id AND judged.judged_at < observed.at
+      LEFT JOIN confirmed ON confirmed.id = observed.id
+      WHERE confirmed.at IS NULL OR confirmed.at < observed.at
+      HAVING count(*) > 0
+      ON CONFLICT (provider, confirmed_at, first_id) DO UPDATE SET
+        products = json_patch(products, excluded.products)
+      WHERE reseller_link_confirmed.products IS NOT excluded.products
+    `)
+      .bind(provider, values),
+    db
+      .prepare(
+        `DELETE FROM reseller_link_confirmed WHERE provider = ?1 AND confirmed_at < ${keptSince}`,
+      )
+      .bind(provider),
   ]);
   const linked = counts.results[0].linked;
   return {
