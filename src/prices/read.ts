@@ -2,7 +2,7 @@ import type { D1Reader } from "../env";
 import { errorResponse, HttpError, json } from "../http";
 import { PLANS } from "../plans";
 import { cachedRead, readParams } from "../read-cache";
-import type { BaseContext, RouteContext } from "../routes";
+import type { BaseContext, Principal, RouteContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
@@ -31,6 +31,14 @@ interface CurrentRow {
   source_ref: string;
 }
 
+/** What a read does with a price we may not resell: serve it, withhold its amounts, or omit its row. */
+type UnsellablePrices = "serve" | "withhold" | "omit";
+
+type PriceContext = BaseContext & { principal?: Principal };
+
+const unsellableFor = ({ principal }: PriceContext): UnsellablePrices =>
+  principal?.entitlements.has("display") ? "serve" : "withhold";
+
 type DisplayPriceRow = Pick<
   CurrentRow,
   | "status"
@@ -40,6 +48,7 @@ type DisplayPriceRow = Pick<
   | "discount_percent"
   | "changed_at"
   | "sale_ends_at"
+  | "api_sellable"
 >;
 
 interface StoredCurrentRow extends CurrentRow {
@@ -88,15 +97,21 @@ function checkedAgoSeconds(checkedAt: number, now: number): number {
   return Math.max(0, Math.floor((now - checkedAt) / 1000));
 }
 
-function currentPrice(row: DisplayPriceRow, confirmed: number, now: number) {
+function currentPrice(
+  row: DisplayPriceRow,
+  confirmed: number,
+  now: number,
+  unsellable: UnsellablePrices,
+) {
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const expiresAt = Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
   const stale = expiresAt <= now;
+  const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
   const changedAt = iso(row.changed_at);
   return {
     [priceExpiry]: expiresAt,
-    status: stale ? "stale" : row.status,
-    price: stale ? null : money(row),
+    status: stale ? "stale" : withheld ? "no_price" : row.status,
+    price: stale || withheld ? null : money(row),
     changedAt,
     checkedAt: confirmedAt === row.changed_at ? changedAt : iso(confirmedAt),
     fetched_at: changedAt,
@@ -151,12 +166,12 @@ function productPrice(
   history: HistoryPoint[],
   confirmed: number,
   now: number,
-  sellableOnly: boolean,
+  unsellable: UnsellablePrices,
   windows: boolean,
 ) {
-  const unsellableHistory = sellableOnly && row.unsellable_history === 1;
+  const unsellableHistory = row.unsellable_history === 1;
   const lowCurrency =
-    sellableOnly && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
+    unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
   const lows =
     lowCurrency === null
       ? null
@@ -168,7 +183,7 @@ function productPrice(
             history.length > 0 && history[0].observed_at === row.first_seen_at,
           )
         : { months12: null, months3: null };
-  const current = currentPrice(row, confirmed, now);
+  const current = currentPrice(row, confirmed, now, unsellable);
   return {
     region: row.region,
     ...current,
@@ -178,14 +193,12 @@ function productPrice(
         : {
             currency: lowCurrency,
             trackedSince:
-              unsellableHistory || (sellableOnly && row.first_unsellable === 1)
-                ? null
-                : iso(row.first_seen_at),
+              unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime:
               row.low_currency === lowCurrency &&
               row.low_minor !== null &&
               row.low_since !== null &&
-              row.unsellable_history !== 1
+              !unsellableHistory
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                 : null,
             months12: lowJson(lows.months12),
@@ -244,7 +257,7 @@ export function currentPricesRead(
   productIds: string[],
   regions: string[],
   now: number,
-  sellableOnly = false,
+  unsellable: UnsellablePrices = "withhold",
   pairs?: readonly (readonly [string, string])[],
   windows = true,
 ): CurrentPricesRead {
@@ -258,18 +271,19 @@ export function currentPricesRead(
     const wanted = new Set(ids);
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
-  const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
-  const historyStatus = sellableOnly
-    ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END"
-    : "g.status";
-  const firstUnsellable = sellableOnly
-    ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
-    : "0";
-  const unsellableHistory = sellableOnly
-    ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
-    : "0";
+  const sellable = unsellable === "omit" ? "AND c.api_sellable = 1" : "";
+  const serve = unsellable === "serve";
+  const historyStatus = serve
+    ? "g.status"
+    : "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END";
+  const firstUnsellable = serve
+    ? "0"
+    : `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`;
+  const unsellableHistory = serve
+    ? "0"
+    : `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`;
   const histories: D1PreparedStatement[] = [];
   if (windows) {
     const windowStart = now - WINDOWS.months12;
@@ -305,7 +319,8 @@ export function currentPricesRead(
       );
     }
   }
-  const singleRegionBatch = sellableOnly && !windows && regions.length === 1 && pairs === undefined;
+  const singleRegionBatch =
+    unsellable === "omit" && !windows && regions.length === 1 && pairs === undefined;
   const currentIds = singleRegionBatch ? [...new Set(productIds)] : productIds;
   const currentScope = singleRegionBatch
     ? "c.product_id = wanted.value AND c.region = ?3"
@@ -345,16 +360,7 @@ export function currentPricesRead(
   return {
     statements,
     parse: ([current, checks, ...histories]) =>
-      parseCurrentPrices(
-        adapter,
-        productIds,
-        now,
-        sellableOnly,
-        windows,
-        current,
-        checks,
-        histories,
-      ),
+      parseCurrentPrices(adapter, productIds, now, unsellable, windows, current, checks, histories),
   };
 }
 
@@ -362,7 +368,7 @@ function parseCurrentPrices(
   adapter: StoreAdapter,
   productIds: readonly string[],
   now: number,
-  sellableOnly: boolean,
+  unsellable: UnsellablePrices,
   windows: boolean,
   current: D1Result,
   checks: D1Result,
@@ -406,7 +412,7 @@ function parseCurrentPrices(
         historyByPair.get(key) ?? [],
         confirmedByPair.get(key) ?? 0,
         now,
-        sellableOnly,
+        unsellable,
         windows,
       ),
     );
@@ -419,7 +425,7 @@ function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
 }
 
 async function getProductPrices(
-  c: BaseContext,
+  c: PriceContext,
   adapter: StoreAdapter,
   productId: string,
   now: number,
@@ -433,6 +439,7 @@ async function getProductPrices(
         [productId],
         regionsFor(adapter, region),
         now,
+        unsellableFor(c),
       )
     ).get(productId);
     if (prices === undefined) {
@@ -449,7 +456,7 @@ async function getProductPrices(
   });
 }
 
-async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number) {
+async function getBatchPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
   const { env, db = env.DB, url } = c;
   for (const name of ["after", "limit"]) {
     if (url.searchParams.has(name)) {
@@ -481,7 +488,14 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
     const pricesById =
       valid.length === 0
         ? new Map<string, ProductPrice[]>()
-        : await readCurrentPrices({ DB: db }, adapter, valid, regionsFor(adapter, region), now);
+        : await readCurrentPrices(
+            { DB: db },
+            adapter,
+            valid,
+            regionsFor(adapter, region),
+            now,
+            unsellableFor(c),
+          );
     const items = requested.map((productId) => {
       const prices = pricesById.get(productId);
       if (prices !== undefined) return { store: adapter.store, productId, prices };
@@ -686,11 +700,8 @@ function collectListingConfirmations(
   }
 }
 
-async function listPrices(
-  { env, db = env.DB, url }: BaseContext,
-  adapter: StoreAdapter,
-  now: number,
-) {
+async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
+  const { env, db = env.DB, url } = c;
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "listing needs a region");
@@ -725,7 +736,7 @@ async function listPrices(
     db
       .prepare(
         `SELECT c.product_id, c.status, c.currency, c.initial_minor, c.final_minor,
-           c.discount_percent, c.changed_at, c.sale_ends_at, s.slug AS product_slug
+           c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, s.slug AS product_slug
            FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.region = ?2
@@ -760,11 +771,12 @@ async function listPrices(
       }
     }
   }
+  const unsellable = unsellableFor(c);
   let expiresAt = Infinity;
   const items = (
     rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]
   ).map((row) => {
-    const price = currentPrice(row, confirmedById.get(row.product_id) ?? 0, now);
+    const price = currentPrice(row, confirmedById.get(row.product_id) ?? 0, now, unsellable);
     expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
       productId: row.product_id,
@@ -860,7 +872,7 @@ export function productIdFor(adapter: StoreAdapter, productId: string | undefine
 }
 
 export const priceHandlers = {
-  list: (c: BaseContext) => {
+  list: (c: PriceContext) => {
     const adapter = storeAdapter(c.params.store);
     const now = Date.now();
     return c.url.searchParams.has("ids")
@@ -872,7 +884,7 @@ export const priceHandlers = {
           () => listPrices(c, adapter, now),
         );
   },
-  product: (c: BaseContext) => {
+  product: (c: PriceContext) => {
     const adapter = storeAdapter(c.params.store);
     return getProductPrices(c, adapter, productIdFor(adapter, c.params.productId), Date.now());
   },
