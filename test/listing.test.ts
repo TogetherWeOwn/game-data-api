@@ -37,6 +37,8 @@ import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
 import { gamersgatePageEntry } from "../src/stores/gamersgate/plan";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import { macGameStoreAdapter } from "../src/stores/macgamestore/adapter";
+import { macGameStoreDetailEntry } from "../src/stores/macgamestore/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { twoGameShardEntry } from "../src/stores/twogame/plan";
 import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
@@ -1132,6 +1134,283 @@ describe("refreshListingEntry with classify and detail reads", () => {
       } finally {
         warn.mockRestore();
       }
+    },
+  );
+
+  it("stops queued PSN details when a redirect's body is a challenge page", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Access Denied</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const results: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "psn",
+        region: "us",
+        sweepAt: t0,
+        entry: psnAdapter.detailRequest(`UP0001-CUSA0000${index}_00-FIXTURE000000000`, us),
+      };
+      const at = t0 + index * 60_000;
+      results.push((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result);
+    }
+    expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare(
+        "SELECT state, consecutive_blocks, blocked_until, last_signal FROM store_health WHERE store = 'psn'",
+      ).first(),
+    ).toEqual({
+      state: "blocked",
+      consecutive_blocks: 1,
+      blocked_until: t0 + 15 * 60_000,
+      last_signal: "challenge_access_denied",
+    });
+  });
+
+  it.each([
+    ["Access Denied", "<html><h1>Access Denied</h1></html>", "challenge_access_denied"],
+    ["Cloudflare", "<html><title>Just a moment...</title></html>", "challenge_cloudflare"],
+    ["ordinary", "<html><h1>Moved</h1></html>", null],
+  ])(
+    "reads a removed MacGameStore product's redirect with an %s page",
+    async (_name, page, signal) => {
+      const region = macGameStoreAdapter.regions[0];
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "macgamestore",
+        region: region.code,
+        sweepAt: t0,
+        entry: macGameStoreDetailEntry("1", region),
+      };
+      const fetcher = vi.fn<EntryFetcher>(
+        async () => new Response(page, { status: 302, headers: { Location: "/" } }),
+      );
+      const read = async (at: number) =>
+        (await refreshListingEntry(env, macGameStoreAdapter, message, fetcher, () => at)).result;
+      expect([await read(t0), await read(t0 + 60_000)]).toEqual(
+        signal === null ? ["unchanged", "unchanged"] : ["blocked", "skipped_backoff"],
+      );
+      expect(fetcher).toHaveBeenCalledTimes(signal === null ? 2 : 1);
+      expect(
+        await env.DB.prepare(
+          "SELECT last_signal FROM store_health WHERE store = 'macgamestore'",
+        ).first("last_signal"),
+      ).toBe(signal);
+    },
+  );
+
+  it.each(
+    [
+      { store: "PSN", adapter: psnAdapter, location: "/moved" },
+      { store: "MacGameStore", adapter: macGameStoreAdapter, location: "/" },
+    ].flatMap((target) =>
+      ["<html><h1>Moved</h1></html>", "<html><h1>Access Denied</h1></html>"].map((page) => ({
+        ...target,
+        page,
+      })),
+    ),
+  )(
+    "stops queued $store details when the connection drops partway through a redirect with $page",
+    async ({ adapter, location, page }) => {
+      const region = adapter.regions[0];
+      const fetcher = vi.fn<EntryFetcher>(async () => {
+        const chunks = [new TextEncoder().encode(page)];
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              const chunk = chunks.shift();
+              if (chunk === undefined) controller.error(new Error("connection reset"));
+              else controller.enqueue(chunk);
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, {
+          status: 302,
+          headers: { Location: location, "Content-Length": "5000" },
+        });
+      });
+      const results: string[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        const message: PriceDetailMessage = {
+          kind: "price.detail",
+          store: adapter.store,
+          region: region.code,
+          sweepAt: t0,
+          entry: adapter.detailRequest!(String(index + 1), region),
+        };
+        const at = t0 + index * 60_000;
+        results.push((await refreshListingEntry(env, adapter, message, fetcher, () => at)).result);
+      }
+      expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT blocked_until, last_signal FROM store_health WHERE store = ?")
+          .bind(adapter.store)
+          .first(),
+      ).toEqual({ blocked_until: t0 + 15 * 60_000, last_signal: "body_read_error" });
+    },
+  );
+
+  it("keeps reading PSN after an ordinary redirect", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Moved</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const message: PriceDetailMessage = {
+      kind: "price.detail",
+      store: "psn",
+      region: "us",
+      sweepAt: t0,
+      entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
+    };
+    for (const at of [t0, t0 + 60_000]) {
+      expect((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result).toBe(
+        "broken",
+      );
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+  });
+
+  const badBodies = [
+    "declares a size over the cap",
+    "streams past the cap",
+    "fails to read",
+  ] as const;
+
+  function badBody(problem: (typeof badBodies)[number]) {
+    const cancel = vi.fn();
+    const read = vi.fn();
+    const chunk = new Uint8Array(MAX_BODY_BYTES);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          read();
+          if (problem === "fails to read") controller.error(new Error("connection lost"));
+          else controller.enqueue(chunk);
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    );
+    const headers: Record<string, string> =
+      problem === "declares a size over the cap"
+        ? { "Content-Length": String(MAX_BODY_BYTES + 1) }
+        : {};
+    return { body, headers, cancel, read };
+  }
+
+  it.each(
+    badBodies.flatMap((problem) =>
+      (
+        [
+          ["/account/sign-in", "ok", "blocked", "login_redirect"],
+          ["/account/sign-in", "empty", "unchanged", null],
+          ["/", "empty", "unchanged", null],
+          ["/moved", "broken", "broken", null],
+          ["/queue", "blocked", "blocked", "classified_blocked_302"],
+        ] as const
+      ).map(([location, verdict, result, signal]) => {
+        const decided = result === "blocked";
+        const interrupted = !decided && problem === "fails to read";
+        return {
+          problem,
+          location,
+          verdict,
+          decided,
+          result: interrupted ? "blocked" : result,
+          signal: interrupted ? "body_read_error" : signal,
+        };
+      }),
+    ),
+  )(
+    "reads a redirect to $location judged $verdict as $result when its body $problem",
+    async ({ problem, location, verdict, decided, result, signal }) => {
+      const { body, headers, cancel, read } = badBody(problem);
+      const outcome = await refreshListingEntry(
+        capturingEnv().env,
+        { ...fakeAdapter, classify: () => verdict },
+        fakeMessage(),
+        async () =>
+          new Response(body, { status: 302, headers: { ...headers, Location: location } }),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ result, changes: 0 });
+      if (decided) expect(read).not.toHaveBeenCalled();
+      if (signal !== "body_read_error") expect(cancel).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+          "last_signal",
+        ),
+      ).toBe(signal);
+    },
+  );
+
+  it("records a challenge header on a redirect without reading its body", async () => {
+    const { body, cancel, read } = badBody("fails to read");
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      { ...fakeAdapter, classify: () => "empty" },
+      fakeMessage(),
+      async () =>
+        new Response(body, {
+          status: 302,
+          headers: { Location: "/", "cf-mitigated": "challenge" },
+        }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(read).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("challenge_cloudflare");
+  });
+
+  it("records a login redirect whose body already failed", async () => {
+    const body = new ReadableStream({
+      start: (controller) => controller.error(new Error("connection lost")),
+    });
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      fakeAdapter,
+      fakeMessage(),
+      async () => new Response(body, { status: 302, headers: { Location: "/login" } }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("login_redirect");
+  });
+
+  it.each(["declares a size over the cap", "streams past the cap"] as const)(
+    "cancels a page that is not a redirect when its body %s",
+    async (problem) => {
+      const { body, headers, cancel } = badBody(problem);
+      await expect(
+        refreshListingEntry(
+          capturingEnv().env,
+          fakeAdapter,
+          fakeMessage(),
+          async () => new Response(body, { headers }),
+          () => t0,
+        ),
+      ).rejects.toThrow("body_too_large");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
     },
   );
 
