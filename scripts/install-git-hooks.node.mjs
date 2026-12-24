@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -144,6 +144,7 @@ function fixture(t) {
   return {
     base,
     clone,
+    env,
     globalConfig,
     hooks,
     log,
@@ -425,6 +426,114 @@ test("setup restores the global check when an installed hook was renamed", (t) =
   f.assertPushCheck();
 });
 
+const CUSTOM = `{ echo "custom $*"; } >>"$HOOK_LOG"; [ "$REJECT" != custom ] || exit 7`;
+
+function customize(f, kind) {
+  const file = join(f.installed(), "pre-push");
+  if (kind === "an edited hook") {
+    edit(file, CUSTOM);
+  } else if (kind === "a replaced hook") {
+    writeFileSync(file, `#!/bin/sh\n${CUSTOM}\ncat >>"$HOOK_LOG"\n`);
+  } else {
+    const kept = join(dirname(file), kind.split(" ").at(-1));
+    renameSync(file, `${file}.moving`);
+    mkdirSync(dirname(kept), { recursive: true });
+    renameSync(`${file}.moving`, kept);
+    f.hook(
+      dirname(file),
+      "pre-push",
+      `${CUSTOM}\n"${kept.replace(dirname(file), "${0%/*}")}" "$@"`,
+    );
+  }
+}
+
+for (const kind of [
+  "an edited hook",
+  "a replaced hook",
+  "a wrapper around pre-push-orig",
+  "a wrapper around orig/pre-push",
+]) {
+  for (const between of [false, true]) {
+    test(`${kind} survives a move ${between ? "after" : "without"} another setup`, (t) => {
+      const f = edited(t);
+      customize(f, kind);
+      const name = basename(f.installed());
+      const content = readFileSync(join(f.installed(), "pre-push"), "utf8");
+      if (between) f.ok(MAKE);
+
+      let cwd = f.clone;
+      for (const [to, setup] of [
+        ["moved", MAKE],
+        ["moved again", T3],
+      ]) {
+        const from = cwd;
+        cwd = join(f.base, to);
+        renameSync(from, cwd);
+        f.ok(setup, { cwd });
+        f.ok(setup, { cwd });
+        assert.equal(readFileSync(join(cwd, ".git", name, "pre-push"), "utf8"), content);
+
+        const before = f.remoteHead();
+        f.ok(["git", "commit", "-q", "--allow-empty", "-m", "next"], { cwd });
+        const head = f.ok(["git", "rev-parse", "HEAD"], { cwd });
+        const push = ["git", "push", "-q", "origin", "main"];
+        for (const REJECT of kind === "a replaced hook" ? ["custom"] : ["custom", "pre-push"]) {
+          assert.notEqual(f.run(push, { cwd, REJECT }).status, 0, `Git skipped ${REJECT}`);
+          assert.equal(f.remoteHead(), before);
+          assert.equal(f.run(["git", "hook", "run", "pre-push"], { cwd, REJECT }).status, 7);
+        }
+        rmSync(f.log);
+        f.ok(push, { cwd });
+        assert.equal(f.remoteHead(), head);
+        assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), [
+          `custom origin ${f.remote}`,
+          ...(kind === "a replaced hook" ? [] : [`pre-push origin ${f.remote}`]),
+          `refs/heads/main ${head} refs/heads/main ${before}`,
+        ]);
+      }
+      f.assertStagedCheck(cwd);
+    });
+  }
+}
+
+test("hooks edited more than once keep their order after a move", (t) => {
+  const f = edited(t);
+  for (const label of ["first", "second"]) {
+    edit(join(f.installed(), "pre-push"), `echo ${label} >>"$HOOK_LOG"`);
+    f.ok(MAKE);
+  }
+  const cwd = join(f.base, "moved");
+  renameSync(f.clone, cwd);
+  for (const setup of [MAKE, T3]) f.ok(setup, { cwd });
+  f.ok(["git", "commit", "-q", "--allow-empty", "-m", "next"], { cwd });
+  rmSync(f.log);
+  f.ok(["git", "push", "-q", "origin", "main"], { cwd });
+  assert.deepEqual(readFileSync(f.log, "utf8").split("\n").slice(0, 3), [
+    "second",
+    "first",
+    `pre-push origin ${f.remote}`,
+  ]);
+});
+
+test("a copied clone runs its own edited hook", (t) => {
+  const f = edited(t);
+  edit(join(f.installed(), "pre-push"), CUSTOM);
+  f.ok(MAKE);
+  const cwd = join(f.base, "copy");
+  cpSync(f.clone, cwd, { recursive: true, verbatimSymlinks: true });
+  f.ok(MAKE, { cwd });
+  rmSync(f.clone, { recursive: true });
+  const before = f.remoteHead();
+  f.ok(["git", "commit", "-q", "--allow-empty", "-m", "next"], { cwd });
+  const push = ["git", "push", "-q", "origin", "main"];
+  for (const REJECT of ["custom", "pre-push"]) {
+    assert.notEqual(f.run(push, { cwd, REJECT }).status, 0, `Git skipped ${REJECT}`);
+    assert.equal(f.remoteHead(), before);
+  }
+  f.ok(push, { cwd });
+  assert.notEqual(f.remoteHead(), before);
+});
+
 for (const order of ["main checkout", "worktree"]) {
   test(`a moved clone keeps a worktree's own push checks when setup runs in the ${order} first`, (t) => {
     const f = fixture(t);
@@ -439,6 +548,8 @@ for (const order of ["main checkout", "worktree"]) {
     f.ok(T3, { cwd: linked });
     f.assertStagedCheck(linked);
     f.assertPushCheck(linked, "linked");
+    const installed = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd: linked });
+    edit(join(installed, "pre-push"), '[ "$REJECT" != edited ] || exit 7');
 
     let main = f.clone;
     for (const name of ["moved", "moved again"]) {
@@ -456,14 +567,38 @@ for (const order of ["main checkout", "worktree"]) {
       f.ok(["git", "rm", "-qf", "check.ts"], { cwd: linked });
       f.ok(["git", "commit", "-qm", "reset"], { cwd: linked });
       f.assertStagedCheck(linked);
+      const push = ["git", "push", "-q", "origin", "linked"];
+      const before = f.remoteHead("linked");
+      assert.notEqual(f.run(push, { cwd: linked, REJECT: "edited" }).status, 0);
+      assert.equal(f.remoteHead("linked"), before);
       f.assertPushCheck(linked, "linked");
     }
   });
 }
 
-for (const call of ["exec ", ""]) {
-  test(`a global hook that calls the clone's hook ${call ? "with" : "without"} exec does not loop`, (t) => {
+// Some small Linux images have no ps.
+function withoutPs(base) {
+  const bin = join(base, "bin");
+  for (const dir of process.env.PATH.split(":").filter(existsSync)) {
+    for (const name of readdirSync(dir)) {
+      if (name !== "ps" && !existsSync(join(bin, name))) {
+        rmSync(join(bin, name), { force: true });
+        symlinkSync(join(dir, name), join(bin, name));
+      }
+    }
+  }
+  return { PATH: bin };
+}
+
+for (const [call, ps] of [
+  ["exec ", true],
+  ["", true],
+  ["exec ", false],
+  ["", false],
+]) {
+  test(`a global hook that calls the clone's hook ${call ? "with" : "without"} exec ${ps ? "" : "and without ps "}does not loop`, (t) => {
     const f = fixture(t);
+    if (!ps) Object.assign(f.env, withoutPs(f.base));
     for (const name of ["pre-commit", "pre-push"]) {
       f.hook(
         f.hooks,
@@ -482,24 +617,27 @@ hook=$(git rev-parse --git-path hooks)/${name}
   });
 }
 
-test("a push made by a hook gets its own check", (t) => {
-  const f = fixture(t);
-  f.hook(
-    f.hooks,
-    "pre-push",
-    `[ "$1" != mirror ] || { echo rejecting >&2; exit 7; }
+for (const ps of [true, false]) {
+  test(`a push made by a hook gets its own check ${ps ? "with" : "without"} ps`, (t) => {
+    const f = fixture(t);
+    if (!ps) Object.assign(f.env, withoutPs(f.base));
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `[ "$1" != mirror ] || { echo rejecting >&2; exit 7; }
 git push -q mirror main || echo "mirror rejected" >>"$HOOK_LOG"`,
-  );
-  f.git("config", "--global", "core.hooksPath", f.hooks);
-  const mirror = join(f.base, "mirror.git");
-  f.git("init", "-q", "--bare", mirror);
-  f.git("remote", "add", "mirror", mirror);
-  f.ok(MAKE);
-  f.git("commit", "-q", "--allow-empty", "-m", "next");
-  f.git("push", "-q", "origin", "main");
-  assert.equal(f.calls("mirror rejected").length, 1);
-  assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
-});
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    const mirror = join(f.base, "mirror.git");
+    f.git("init", "-q", "--bare", mirror);
+    f.git("remote", "add", "mirror", mirror);
+    f.ok(MAKE);
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    f.git("push", "-q", "origin", "main");
+    assert.equal(f.calls("mirror rejected").length, 1);
+    assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+  });
+}
 
 test("a new version of the dispatcher replaces the installed one", (t) => {
   const f = edited(t);
