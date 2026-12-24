@@ -134,6 +134,13 @@ function fixture(t) {
     ]);
   };
 
+  const assertPushRejected = () => {
+    const before = remoteHead();
+    git("commit", "-q", "--allow-empty", "--no-verify", "-m", "next");
+    assert.notEqual(run(["git", "push", "-q", "origin", "main"]).status, 0, "Git skipped pre-push");
+    assert.equal(remoteHead(), before);
+  };
+
   return {
     base,
     clone,
@@ -141,6 +148,7 @@ function fixture(t) {
     hooks,
     log,
     assertPushCheck,
+    assertPushRejected,
     assertStagedCheck,
     calls,
     commit,
@@ -148,6 +156,8 @@ function fixture(t) {
     hook,
     ok,
     record,
+    remote,
+    remoteHead,
     run,
   };
 }
@@ -291,6 +301,143 @@ for (const [label, scope, dir, hooksPath] of [
   });
 }
 
+for (const dir of [".githooks", INSTALLED, "gda-hooks"]) {
+  test(`a pre-push in ${dir} with the dispatcher's header line still rejects`, (t) => {
+    const f = fixture(t);
+    const own = join(f.clone, dir);
+    f.hook(
+      own,
+      "pre-push",
+      "# Installed by scripts/install-git-hooks.sh.\necho rejecting >&2\nexit 7",
+    );
+    f.git("config", "--global", "core.hooksPath", dir);
+    const before = readFileSync(join(own, "pre-push"), "utf8");
+    f.assertPushRejected();
+    for (const setup of [MAKE, T3]) {
+      f.ok(setup);
+      assert.equal(readFileSync(join(own, "pre-push"), "utf8"), before);
+      f.assertPushRejected();
+    }
+    assert.equal(f.run(["git", "hook", "run", "pre-push"]).status, 7);
+    f.assertStagedCheck();
+  });
+}
+
+const edit = (file, line) => {
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines.splice(2, 0, line);
+  writeFileSync(file, lines.join("\n"));
+  return readFileSync(file, "utf8");
+};
+
+function edited(t) {
+  const f = fixture(t);
+  for (const name of ["pre-commit", "pre-push"]) f.hook(f.hooks, name, f.record(name));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  return { ...f, installed: () => f.git("rev-parse", "--git-path", "hooks") };
+}
+
+test("a check added to an installed pre-push survives setup", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const before = edit(file, "echo rejecting >&2; exit 7");
+  f.assertPushRejected();
+  for (const setup of [MAKE, T3]) {
+    f.ok(setup);
+    assert.equal(readFileSync(file, "utf8"), before);
+    f.assertPushRejected();
+  }
+});
+
+test("installed hooks edited more than once each run once", (t) => {
+  const f = edited(t);
+  for (const label of ["first", "second"]) {
+    for (const name of ["pre-commit", "pre-push"]) {
+      edit(join(f.installed(), name), `echo "${label} ${name}" >>"$HOOK_LOG"`);
+    }
+    for (const setup of [MAKE, T3]) f.ok(setup);
+  }
+  const good = f.commit(GOOD, BAD);
+  assert.equal(good.status, 0, good.output);
+  assert.equal(good.output.match(/Checking formatting/g).length, 1);
+  f.git("push", "-q", "origin", "main");
+  assert.equal(f.remoteHead(), f.git("rev-parse", "HEAD"));
+  for (const name of ["pre-commit", "pre-push"]) {
+    for (const call of [name, `first ${name}`, `second ${name}`]) {
+      assert.equal(f.calls(call).length, 1, call);
+    }
+  }
+  assert.notEqual(f.commit(BAD, GOOD).status, 0);
+});
+
+test("a wrapper that calls the installed hook does not loop", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  renameSync(file, `${file}.orig`);
+  f.hook(f.installed(), "pre-push", 'echo wrapper >>"$HOOK_LOG"\n"$0.orig" "$@"');
+  for (const setup of [null, MAKE, T3]) {
+    if (setup) f.ok(setup);
+    rmSync(f.log, { force: true });
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    f.git("push", "-q", "origin", "main");
+    assert.equal(f.remoteHead(), f.git("rev-parse", "HEAD"));
+    assert.equal(f.calls("wrapper").length, 1);
+    assert.equal(f.calls("pre-push").length, 1);
+    assert.equal(f.calls("refs/heads/main").length, 1);
+  }
+});
+
+for (const call of ["exec ", ""]) {
+  test(`a global hook that calls the clone's hook ${call ? "with" : "without"} exec does not loop`, (t) => {
+    const f = fixture(t);
+    for (const name of ["pre-commit", "pre-push"]) {
+      f.hook(
+        f.hooks,
+        name,
+        `echo ${name} >>"$HOOK_LOG"
+hook=$(git rev-parse --git-path hooks)/${name}
+[ "$hook" = "$0" ] || ${call}"$hook" "$@"`,
+      );
+    }
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.assertStagedCheck();
+    assert.equal(f.calls("pre-commit").length, 2);
+    f.git("push", "-q", "origin", "main");
+    assert.equal(f.calls("pre-push").length, 1);
+  });
+}
+
+test("a push made by a hook gets its own check", (t) => {
+  const f = fixture(t);
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `[ "$1" != mirror ] || { echo rejecting >&2; exit 7; }
+git push -q mirror main || echo "mirror rejected" >>"$HOOK_LOG"`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.ok(MAKE);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.git("push", "-q", "origin", "main");
+  assert.equal(f.calls("mirror rejected").length, 1);
+  assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+});
+
+test("a new version of the dispatcher replaces the installed one", (t) => {
+  const f = edited(t);
+  const installed = f.installed();
+  const source = join(f.clone, "scripts/git-hooks/dispatch");
+  writeFileSync(source, `${readFileSync(source, "utf8")}# next version\n`);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  assert.equal(f.installed(), installed);
+  assert.equal(readFileSync(join(installed, "pre-push"), "utf8"), readFileSync(source, "utf8"));
+});
+
 test("a hook path that names the install directory before setup creates it does not loop", (t) => {
   const f = fixture(t);
   f.git("config", "--global", "core.hooksPath", INSTALLED);
@@ -344,10 +491,10 @@ test("a hook that runs the staged check itself does not make it run twice", (t) 
   writeFileSync(join(f.clone, "check.ts"), GOOD.replace("1", "3"));
   assert.equal(checks(["check.ts"]), 1);
 
-  const edit = join(f.base, "edit");
-  writeFileSync(edit, BAD);
+  const late = join(f.base, "late");
+  writeFileSync(late, BAD);
   assert.notEqual(
-    f.commit(GOOD, GOOD, { EDIT: edit }).status,
+    f.commit(GOOD, GOOD, { EDIT: late }).status,
     0,
     "Git committed a change made after the check",
   );
