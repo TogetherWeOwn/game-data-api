@@ -204,14 +204,29 @@ describe("an unconfirmed zero price on a PlayStation product page", () => {
     expect(await health()).toBeNull();
   });
 
-  it("does not hide a sale that was read earlier and is stored later", async () => {
+  it.each<[string, Edit[], object]>([
+    [
+      "sale",
+      [price({ discountedPrice: "$7.49", discountedValue: 749, discountText: "-50%" })],
+      {
+        price: 749,
+        history: [
+          [1499, 0],
+          [749, HOUR_MS],
+        ],
+        low: 749,
+        alerts: 1,
+      },
+    ],
+    ["unchanged price", [], {}],
+  ])("keeps the time and history of a %s read earlier and stored later", async (_, edits, sale) => {
     const id = nextGame();
     await deliver(t0, [[id, shows(id)]]);
     const at = t0 + HOUR_MS;
     await deliver(at + 1000, [[id, shows(id, zero)]]);
-    const sale = price({ discountedPrice: "$7.49", discountedValue: 749, discountText: "-50%" });
-    await deliver(at, [[id, shows(id, sale)]]);
-    expect(await stored(id)).toMatchObject({ price: 749, checked: HOUR_MS, low: 749, alerts: 1 });
+    await deliver(at, [[id, shows(id, ...edits)]]);
+    expect(await stored(id)).toEqual({ ...FULL, checked: HOUR_MS, ...sale });
+    expect(await health()).toBeNull();
   });
 
   it("still stores a giveaway with a complete 100% discount", async () => {
