@@ -311,6 +311,11 @@ function unpricedOffer(
   };
 }
 
+/** A zero without an amount beside it: the store shows no price, or only words. */
+function isUnshownZero(value: unknown, display: unknown): boolean {
+  return value === 0 && (display == null || (typeof display === "string" && !/\d/.test(display)));
+}
+
 function freeDisplay(display: string | null | undefined, currency: string): boolean {
   if (typeof display !== "string" || display.trim().length === 0 || display.length > 40)
     return false;
@@ -473,12 +478,12 @@ export function parseProduct(
     };
   }
 
-  const reject = (reason: string): ParseResult => ({
+  const reject = (reason: string, priceOnly?: true): ParseResult => ({
     offers: [],
     next: [],
     seen: 1,
     parsed: 0,
-    rejected: [{ productId: k.productId, reason }],
+    rejected: [{ productId: k.productId, reason, ...(priceOnly && { priceOnly }) }],
   });
   const errors = (body as { errors?: unknown }).errors;
   if (Array.isArray(errors) && errors.length > 0) return reject("graphql_errors");
@@ -519,13 +524,15 @@ export function parseProduct(
       : p.isFree === true
         ? 0
         : amount(p.discountedValue, p.discountedPrice, currency);
-  if (base === null || now === null || currency !== r.currency || now > base)
-    return reject("invalid_amount");
+  if (base === null || currency !== r.currency) return reject("invalid_amount");
+  if (now === null && isUnshownZero(p.discountedValue, p.discountedPrice))
+    return reject("unconfirmed_free_price", true);
+  if (now === null || now > base) return reject("invalid_amount");
   const statedPct = parseDiscountText(p.discountText);
   if (p.isFree !== true) {
-    if (base === 0 && now === 0) return reject("unconfirmed_free_price");
+    if (base === 0 && now === 0) return reject("unconfirmed_free_price", true);
     if (now === 0 && base > 0 && !isFullDiscount(p.discountText))
-      return reject("unconfirmed_free_price");
+      return reject("unconfirmed_free_price", true);
     if (now > 0 && statedPct === 100) return reject("invalid_amount");
   }
   const kind = hint.kind ?? "other";

@@ -346,7 +346,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  // The parse rate finds a store that no longer answers normally. A sound page without a proven price is no such sign.
+  const priceRefused = parsed.rejected.some(({ priceOnly }) => priceOnly);
+  if (!productPage && !priceRefused && parsed.offers.length < MIN_PARSE_RATE * entries) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -537,7 +539,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage,
+    // A refused page would make a good read that arrives late look out of date.
+    recordCheck: !productPage && !priceRefused,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -692,7 +695,8 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, observed.fetchedAt);
+  // Nor does it show that the store recovered.
+  if (!priceRefused) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 

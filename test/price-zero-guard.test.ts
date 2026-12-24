@@ -410,7 +410,11 @@ describe("store parser zero-price safety and giveaway preservation", () => {
     if (psnAdapter.mode === "listing") {
       const entry = psnAdapter.detailRequest!(psnBadProd.data.productRetrieve.id, US);
       expect(psnAdapter.parseDetail!(JSON.stringify(psnBadProd), US, entry, NOW).rejected).toEqual([
-        { productId: psnBadProd.data.productRetrieve.id, reason: "unconfirmed_free_price" },
+        {
+          productId: psnBadProd.data.productRetrieve.id,
+          reason: "unconfirmed_free_price",
+          priceOnly: true,
+        },
       ]);
     }
 
