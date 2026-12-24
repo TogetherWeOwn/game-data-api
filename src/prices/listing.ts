@@ -790,13 +790,14 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
+  // A refused product that this page never confirmed is stored as zero or less.
   return (
     (await db
       .prepare(
         `SELECT 1 FROM price_check c, json_each(c.confirmed) p
      JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
      WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
-       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+       AND p.value > 0 AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
       )
       .bind(store, region, checkKey, at)
       .first()) !== null
