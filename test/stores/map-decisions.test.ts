@@ -920,6 +920,8 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         igdb("4040", "Fern & Fell+", [PC]),
         igdb("4041", "Dune Fall: Ultimate Edition", [PC]),
         igdb("4042", "!!!", [PC]),
+        igdb("4043", "Copper Mile 3", [PC]),
+        igdb("4044", "Tarn Kart", ["Wii"]),
       ]);
     });
 
@@ -1241,20 +1243,74 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
       });
 
       it.each([
+        ["Dune Fall", "dune-fall"],
         ["Tom & Wren", "tom-and-wren"],
+        ["Tom & Wren", "tom-wren"],
         ["Écluse Nord", "ecluse-nord"],
-        ["Iron Quay IV", "iron-quay-4"],
-        ["Dune Fall", "dune-fall-eu"],
-        ["Dune Fall", "dune-fall-deluxe-edition"],
+        ["Don’t Blink", "dont-blink"],
+        ["3D Harbor", "3-d-harbor"],
+        ["Iron Quay IV", "iron-quay-iv"],
+        ["Copper Mile 3", "copper-mile-3"],
         ["Reed+", "reed"],
-        ["Reed+", "reed-deluxe-edition"],
         ["Fern & Fell+", "fern-and-fell"],
-        ["Dune Fall: Ultimate Edition", "dune-fall-ultimate-edition-steam-key"],
+        ["Dune Fall: Ultimate Edition", "dune-fall-ultimate-edition"],
+        ["Marlin", "marlin"],
       ])("takes %s on its own page %s before an unrelated parent", async (title, slug) => {
         const parentSlug = "kestrel";
         expect(await results([{ title, slug, parentSlug }])).toEqual([title]);
         expect(await results([{ title: `${title} (EU)`, slug, parentSlug }])).toEqual([title]);
       });
+
+      // A slug that repeats the tag, the edition or the other number of a title proves no more than the title.
+      it.each([
+        ["Dune Fall", "dune-fall-eu"],
+        ["Dune Fall", "dune-fall-steam-key"],
+        ["Dune Fall", "dune-fall-deluxe-edition"],
+        ["Dune Fall", "dune-fall-deluxe-edition-eu"],
+        ["Dune Fall: Ultimate Edition", "dune-fall-ultimate-edition-steam-key"],
+        ["Tom & Wren", "tom-and-wren-eu"],
+        ["Reed+", "reed-deluxe-edition"],
+        ["Marlin", "marlin-eu"],
+        ["Iron Quay IV", "iron-quay-4"],
+        ["Iron Quay IV", "iron-quay-iv-eu"],
+        ["Stone VII", "stone-7-eu"],
+        ["Copper Mile 3", "copper-mile-iii"],
+      ])("does not take %s on the page %s before an unrelated parent", async (name, slug) => {
+        const other = name.replace("IV", "4").replace("VII", "7").replace("3", "III");
+        for (const title of [name, `${name} (EU)`, `${name} Steam Key`, `${other} (EU)`]) {
+          for (const parentSlug of ["orrery", "kestrel"])
+            expect(await results([{ title, slug, parentSlug }], sure("g1"))).toEqual([[]]);
+          expect(await results([{ title, slug }])).toEqual([name]);
+          expect(await results([{ title, slug, parentSlug: "opaque-parent" }])).toEqual([name]);
+        }
+      });
+
+      it.each([
+        ["Iron Quay 4", "iron-quay-iv", "Iron Quay IV"],
+        ["Copper Mile III (EU)", "copper-mile-3", "Copper Mile 3"],
+      ])("takes %s on the page %s that has the number of the game", async (title, slug, name) => {
+        expect(await results([{ title, slug, parentSlug: "kestrel" }])).toEqual([name]);
+      });
+
+      it.each([
+        ["Kao", "kao", ["Kao", "Kao"]],
+        ["Tarn Kart", "tarn-kart", ["Tarn Kart"]],
+      ])(
+        "does not ask about %s next to an unrelated parent, also on %s",
+        async (name, slug, asked) => {
+          for (const title of [name, `${name} (EU)`]) {
+            for (const page of [slug, `${slug}-eu`, "opaque"]) {
+              const row = { title, slug: page };
+              for (const parentSlug of ["orrery", "kestrel"]) {
+                expect(await results([{ ...row, parentSlug }], sure("g1"))).toEqual([[]]);
+                expect(await results([{ ...row, parentSlug }, row], sure("g1"))).toEqual([[]]);
+              }
+              expect(await results([row])).toEqual([asked]);
+              expect(await results([{ ...row, parentSlug: slug }])).toEqual([asked]);
+            }
+          }
+        },
+      );
 
       it("fits a page to any of the games that its slug can name", async () => {
         const slug = "sand-and-shoal";
@@ -1392,6 +1448,9 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         const own = { slug: "windhover", parentSlug: "dune-fall" };
         for (const title of ["Windhover", "Windhover (EU)"])
           expect(await results([{ ...own, title }])).toEqual(["Kestrel"]);
+        const tagged = { ...own, slug: "windhover-eu" };
+        for (const title of ["Windhover", "Windhover (EU)"])
+          expect(await results([{ ...tagged, title }], sure("g1"))).toEqual([[]]);
       });
 
       it("does not link a parent that one of the rows only knows by name", async () => {
@@ -1405,29 +1464,31 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         expect(await results([row, { ...row, parentSlug: "sandpiper" }])).toEqual([[]]);
       });
 
-      it.each([{ slug: "orrery" }, { slug: "kestrel" }, { parentSlug: "kestrel" }])(
-        "takes back the link and the review of a product with %o",
-        async (source) => {
-          const row = { title: "Dune Fall (EU)", ...source };
-          const gameId = (await resolveExternalGameId(env.DB, "steam", "520001"))!;
-          for (const linked of [true, false]) {
-            newProduct();
-            const mapped = new Map([[id, { gameId, method: "title" as const }]]);
-            const ambiguous = new Map([[id, { title: row.title, candidates: [gameId] }]]);
-            const older = linked
-              ? { mapped, ambiguous: new Map() }
-              : { mapped: new Map(), ambiguous };
-            await publishCatalogLinks(env.DB, store, [id], older, () => t0 - 9);
-            await runMapDecisions(sure("g1"), t0 - 8);
-            expect(await result()).toBe("Dune Fall");
-            await sweep([row], t0);
-            expect(await result()).toEqual([]);
-            await runMapDecisions(sure("g1"), t0 + 1);
-            await sweep([{ title: row.title }], t0 + 2);
-            expect(await result()).toBe("Dune Fall");
-          }
-        },
-      );
+      it.each([
+        { slug: "orrery" },
+        { slug: "kestrel" },
+        { parentSlug: "kestrel" },
+        { slug: "dune-fall-eu", parentSlug: "kestrel" },
+      ])("takes back the link and the review of a product with %o", async (source) => {
+        const row = { title: "Dune Fall (EU)", ...source };
+        const gameId = (await resolveExternalGameId(env.DB, "steam", "520001"))!;
+        for (const linked of [true, false]) {
+          newProduct();
+          const mapped = new Map([[id, { gameId, method: "title" as const }]]);
+          const ambiguous = new Map([[id, { title: row.title, candidates: [gameId] }]]);
+          const older = linked
+            ? { mapped, ambiguous: new Map() }
+            : { mapped: new Map(), ambiguous };
+          await publishCatalogLinks(env.DB, store, [id], older, () => t0 - 9);
+          await runMapDecisions(sure("g1"), t0 - 8);
+          expect(await result()).toBe("Dune Fall");
+          await sweep([row], t0);
+          expect(await result()).toEqual([]);
+          await runMapDecisions(sure("g1"), t0 + 1);
+          await sweep([{ title: row.title }], t0 + 2);
+          expect(await result()).toBe("Dune Fall");
+        }
+      });
 
       it("does not take the pack that is the parent of one of its games", async () => {
         const slug = "SELECT slug FROM games WHERE display_name = 'Orrery + Dune Fall'";
@@ -1459,6 +1520,32 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         const add = "INSERT INTO game_slugs (slug, game_id) VALUES ('orrery-early-access', ?)";
         await env.DB.prepare(add).bind(gameId).run();
         expect(await results([row])).toEqual(["Orrery"]);
+        const tagged = { ...row, slug: "orrery-early-access-eu" };
+        expect(await results([tagged], sure("g1"))).toEqual([[]]);
+      });
+
+      it("takes a slug with another number before an unrelated parent only if it is listed", async () => {
+        const row = { title: "Iron Quay IV (EU)", slug: "iron-quay-4", parentSlug: "dune-fall" };
+        const add = "INSERT INTO game_slugs (slug, game_id) VALUES ('iron-quay-4', ?)";
+        await env.DB.prepare(add)
+          .bind(await game("4033"))
+          .run();
+        expect(await results([row])).toEqual(["Iron Quay IV"]);
+        await env.DB.prepare("DELETE FROM game_slugs WHERE slug = 'iron-quay-4'").run();
+        expect(await results([row], sure("g1"))).toEqual([[]]);
+      });
+
+      it("compares a slug that is too long for the list by the whole name", async () => {
+        const slug = LONG_NAME.replaceAll(/\W+/g, "-").toLowerCase();
+        const listed = slug.slice(0, 72).replace(/-$/, "");
+        const add = "INSERT INTO game_slugs (slug, game_id) VALUES (?, ?)";
+        await env.DB.prepare(add)
+          .bind(listed, await game("4026"))
+          .run();
+        const row = { title: `${LONG_NAME} (EU)`, parentSlug: "dune-fall" };
+        expect(await results([{ ...row, slug }])).toEqual([LONG_NAME]);
+        expect(await results([{ ...row, slug: `${slug}-eu` }], sure("g1"))).toEqual([[]]);
+        await env.DB.prepare("DELETE FROM game_slugs WHERE slug = ?").bind(listed).run();
       });
 
       it.each([
@@ -1502,6 +1589,8 @@ describe.each(["fortuna", "gamesplanet", "fanatical"] as const)(
         );
         expect(await parsed("Dune Fall (EU)", undefined, "orrery")).toEqual([]);
         expect(await parsed("Dune Fall (EU)", undefined, "kestrel")).toEqual([]);
+        expect(await parsed("Dune Fall (EU)", "kestrel", "dune-fall-eu")).toEqual([]);
+        expect(await parsed("Dune Fall (EU)", "kestrel", "dune-fall")).toBe("Dune Fall");
         expect(await parsed("Dune Fall (EU)")).toBe("Dune Fall");
       });
 
