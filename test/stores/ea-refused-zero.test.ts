@@ -1,0 +1,344 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { refreshListingEntry } from "../../src/prices/listing";
+import type { PlanEntry, SweepKind } from "../../src/prices/types";
+import { eaAdapter, eaDetailRequest, eaListingPage } from "../../src/stores/ea";
+
+const US = { code: "us", currency: "USD" };
+const MINUTE = 60_000;
+const t0 = Date.parse("2026-12-24T12:00:00Z");
+const FIRST = "need-for-speed/first-game";
+const SECOND = "need-for-speed/second-game";
+
+const price = (base: string, sale: string, discountPercentage: unknown) => ({
+  displayTotal: base,
+  displayTotalWithDiscount: sale,
+  discountPercentage,
+  currency: "USD",
+});
+const full = price("$19.99", "$19.99", 0);
+const sale = price("$19.99", "$4.99", 75);
+const refusedZero = price("$19.99", "$0.00", 0);
+const unreadable = price("soon", "soon", 0);
+
+const detail = (gameId: string, editions: Record<string, unknown>) =>
+  JSON.stringify({
+    slug: gameId.split("/")[1],
+    name: gameId,
+    platformDetails: [
+      {
+        slug: "EA-APP",
+        editions: Object.entries(editions).map(([slug, value]) => ({ slug, price: value })),
+      },
+    ],
+  });
+const listing = (prices: unknown[]) =>
+  JSON.stringify({
+    totalItems: prices.length,
+    items: prices.map((value, index) => ({
+      slug: `game-${index}`,
+      franchiseSlug: "f",
+      price: value,
+    })),
+  });
+
+let fetched: string[] = [];
+
+/** Reads one page that the store answered at `at`. The answer is held back until `release` resolves. */
+function read(
+  entry: PlanEntry,
+  body: string,
+  at: number,
+  release?: Promise<void>,
+  sweep?: SweepKind,
+) {
+  const job = { store: "ea", region: "us", entry, sweepAt: t0 };
+  return refreshListingEntry(
+    env,
+    eaAdapter,
+    sweep === undefined
+      ? { ...job, kind: "price.detail" }
+      : { ...job, kind: "price.listing", sweep, first: false },
+    async ({ key }) => {
+      fetched.push(key);
+      await release;
+      return new Response(body);
+    },
+    () => at,
+  );
+}
+const readGame = (
+  gameId: string,
+  editions: Record<string, unknown>,
+  at: number,
+  release?: Promise<void>,
+) => read(eaDetailRequest(gameId, US), detail(gameId, editions), at, release);
+
+const current = (productId: string) =>
+  env.DB.prepare(
+    "SELECT status, initial_minor, final_minor, changed_at, low_minor FROM price_current WHERE store = 'ea' AND product_id = ?",
+  )
+    .bind(productId)
+    .first();
+const history = async (productId: string) =>
+  (
+    await env.DB.prepare(
+      "SELECT observed_at, final_minor FROM game_price_snapshot WHERE store = 'ea' AND product_id = ? ORDER BY observed_at",
+    )
+      .bind(productId)
+      .all<{ observed_at: number; final_minor: number }>()
+  ).results.map((row) => [row.observed_at, row.final_minor]);
+const check = async (gameId: string) => {
+  const row = await env.DB.prepare(
+    "SELECT checked_at, last_error, confirmed FROM price_check WHERE store = 'ea' AND check_key = ?",
+  )
+    .bind(eaDetailRequest(gameId, US).key)
+    .first<{ checked_at: number; last_error: string | null; confirmed: string }>();
+  return row === null ? null : { ...row, confirmed: JSON.parse(row.confirmed) as unknown };
+};
+const health = () => env.DB.prepare("SELECT * FROM store_health WHERE store = 'ea'").first();
+const block = (blockedUntil: number) =>
+  env.DB.prepare(
+    `INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, last_signal, updated_at)
+     VALUES ('ea', 'blocked', 1, ?, 'http_503', ?)`,
+  )
+    .bind(blockedUntil, t0 - 20 * MINUTE)
+    .run();
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  fetched = [];
+  await env.DB.batch(
+    [
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "store_health",
+      "listing_dispatch",
+      "price_refresh_day",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+  );
+});
+
+describe("an EA price of zero that the discount does not confirm", () => {
+  it("keeps the game's own price and lets another game be read five minutes later", async () => {
+    await readGame(FIRST, { standard: sale }, t0);
+    const before = [await current(`${FIRST}:standard`), await check(FIRST)];
+
+    const refused = await readGame(FIRST, { standard: refusedZero }, t0 + 60 * MINUTE);
+    const next = await readGame(SECOND, { standard: sale }, t0 + 65 * MINUTE);
+
+    expect(refused).toMatchObject({ result: "unchanged", rejected: 1, changes: 0 });
+    expect(next).toMatchObject({ result: "written", changes: 1 });
+    expect(fetched.at(-1)).toBe(eaDetailRequest(SECOND, US).key);
+    expect(await health()).toBeNull();
+    expect([await current(`${FIRST}:standard`), await check(FIRST)]).toEqual(before);
+    expect(await history(`${FIRST}:standard`)).toEqual([[t0, 499]]);
+    expect(await current(`${SECOND}:standard`)).toMatchObject({
+      status: "priced",
+      initial_minor: 1999,
+      final_minor: 499,
+      low_minor: 499,
+    });
+    expect(await history(`${SECOND}:standard`)).toEqual([[t0 + 65 * MINUTE, 499]]);
+  });
+
+  it("does the same for a game page read by the daily recheck", async () => {
+    const refused = await read(
+      eaDetailRequest(FIRST, US),
+      detail(FIRST, { standard: refusedZero }),
+      t0,
+      undefined,
+      "hot",
+    );
+    expect(refused.result).toBe("unchanged");
+    expect(await health()).toBeNull();
+  });
+
+  it("counts a valid read that finishes after the refused one", async () => {
+    await readGame(FIRST, { standard: full }, t0);
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    const late = readGame(FIRST, { standard: sale }, t0 + 59 * MINUTE, release);
+    await readGame(FIRST, { standard: refusedZero }, t0 + 60 * MINUTE);
+    finish();
+    expect(await late).toMatchObject({ result: "written", changes: 1 });
+
+    expect(await current(`${FIRST}:standard`)).toMatchObject({ final_minor: 499 });
+    expect(await history(`${FIRST}:standard`)).toEqual([
+      [t0, 1999],
+      [t0 + 59 * MINUTE, 499],
+    ]);
+    expect(await check(FIRST)).toMatchObject({
+      checked_at: t0 + 59 * MINUTE,
+      confirmed: { [`${FIRST}:standard`]: t0 + 59 * MINUTE },
+    });
+  });
+
+  it("neither lengthens nor clears an earlier outage", async () => {
+    await block(t0 - 5 * MINUTE);
+    const outage = await health();
+
+    await readGame(FIRST, { standard: refusedZero }, t0);
+    expect(await health()).toEqual(outage);
+
+    await readGame(SECOND, { standard: sale }, t0 + MINUTE);
+    expect(await health()).toMatchObject({ state: "ok", consecutive_blocks: 0 });
+  });
+
+  it("keeps the last failure recorded for the game", async () => {
+    await readGame(FIRST, { standard: unreadable }, t0);
+    const failed = await env.DB.prepare("SELECT * FROM price_check").first();
+    await env.DB.prepare("DELETE FROM store_health").run();
+
+    await readGame(FIRST, { standard: refusedZero }, t0 + 60 * MINUTE);
+    expect(failed).toMatchObject({ last_error: "parse_rate_0_of_1" });
+    expect(await env.DB.prepare("SELECT * FROM price_check").first()).toEqual(failed);
+  });
+});
+
+describe("a game page that mixes a refused zero with other editions", () => {
+  const [good, bad] = [`${FIRST}:good`, `${FIRST}:bad`];
+
+  it("stores the valid edition and keeps the refused one's price and check time", async () => {
+    await readGame(FIRST, { good: full, bad: full }, t0);
+    const at = t0 + 120 * MINUTE;
+    const mixed = await readGame(FIRST, { good: sale, bad: refusedZero }, at);
+
+    expect(mixed).toMatchObject({ result: "written", changes: 1, rejected: 1 });
+    expect(await health()).toBeNull();
+    expect(await current(good)).toMatchObject({ final_minor: 499, changed_at: at });
+    expect(await current(bad)).toMatchObject({ final_minor: 1999, changed_at: t0 });
+    expect(await history(bad)).toEqual([[t0, 1999]]);
+    expect(await check(FIRST)).toMatchObject({
+      checked_at: at,
+      confirmed: { [good]: at, [bad]: t0 },
+    });
+  });
+
+  it.each([
+    ["checked long ago", 240],
+    ["checked minutes ago", 10],
+    ["never seen before", null],
+  ])(
+    "still takes the refused edition from an earlier read, %s",
+    async (_name, minutesSinceCheck) => {
+      const at = t0 + 300 * MINUTE;
+      const early = at - MINUTE;
+      if (minutesSinceCheck !== null)
+        await readGame(FIRST, { good: sale, bad: full }, at - minutesSinceCheck * MINUTE);
+      const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+      // The late read also has an older price for the edition that the newer read confirmed.
+      const late = readGame(FIRST, { good: full, bad: sale }, early, release);
+      await readGame(FIRST, { good: sale, bad: refusedZero }, at);
+      finish();
+      await late;
+
+      expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: early });
+      expect((await history(bad)).at(-1)).toEqual([early, 499]);
+      expect(await current(good)).toMatchObject({ final_minor: 499 });
+      expect(await history(good)).toHaveLength(1);
+      expect(await check(FIRST)).toMatchObject({
+        checked_at: at,
+        confirmed: { [good]: at, [bad]: early },
+      });
+    },
+  );
+
+  it("ignores a mixed read that finishes after a newer full read", async () => {
+    await readGame(FIRST, { good: full, bad: full }, t0 + 10 * MINUTE);
+    const before = [await current(good), await current(bad), await check(FIRST)];
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0);
+    expect([await current(good), await current(bad), await check(FIRST)]).toEqual(before);
+  });
+
+  it.each([
+    ["an unreadable price", { bad: refusedZero, worse: unreadable }, "parse_rate_0_of_2"],
+    ["a missing price field", { bad: refusedZero, worse: undefined }, "parse_rate_0_of_2"],
+    [
+      "a valid edition and an unreadable price",
+      { good: sale, bad: refusedZero, worse: unreadable },
+      "parse_rate_1_of_3",
+    ],
+    [
+      "many refused zeros and an unreadable price",
+      { bad: refusedZero, b: refusedZero, c: refusedZero, d: refusedZero, worse: unreadable },
+      "parse_rate_0_of_5",
+    ],
+  ])("backs off on a refused zero beside %s", async (_name, editions, signal) => {
+    const outcome = await readGame(FIRST, editions, t0);
+    expect(outcome.result).toBe("blocked");
+    expect(await health()).toMatchObject({
+      state: "blocked",
+      last_signal: signal,
+      blocked_until: t0 + 15 * MINUTE,
+    });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_current").first("n")).toBe(0);
+    expect((await readGame(SECOND, { standard: sale }, t0 + 5 * MINUTE)).result).toBe(
+      "skipped_backoff",
+    );
+  });
+});
+
+describe("EA failures that still pause the store", () => {
+  it.each([
+    ["an unreadable sale price", price("$19.99", "free", 0)],
+    ["a zero with no discount field", price("$19.99", "$0.00", undefined)],
+    ["a zero with a discount that is text", price("$19.99", "$0.00", "0")],
+    ["a zero with an impossible discount", price("$19.99", "$0.00", 101)],
+    ["a zero with a negative discount", price("$19.99", "$0.00", -1)],
+    ["a zero with an unreadable list price", price("soon", "$0.00", 0)],
+    ["a paid price that disagrees with its discount", price("$19.99", "$4.99", 10)],
+  ])("%s", async (_name, value) => {
+    expect((await readGame(FIRST, { standard: value }, t0)).result).toBe("blocked");
+    expect(await health()).toMatchObject({ state: "blocked", last_signal: "parse_rate_0_of_1" });
+  });
+
+  it("a block page", async () => {
+    const outcome = await read(eaDetailRequest(FIRST, US), "<html>Access Denied</html>", t0);
+    expect(outcome.result).toBe("blocked");
+    expect(await health()).toMatchObject({ state: "blocked" });
+  });
+
+  it("a cut-off game page is broken, not a refused price", async () => {
+    const outcome = await read(
+      eaDetailRequest(FIRST, US),
+      JSON.stringify({ slug: "first-game" }),
+      t0,
+    );
+    expect(outcome.result).toBe("broken");
+  });
+});
+
+describe("EA listing pages", () => {
+  const page = (prices: unknown[]) =>
+    read(eaListingPage(US, 0), listing(prices), t0, undefined, "full");
+
+  it("take the other prices when one game on a short last page has a refused zero", async () => {
+    expect(await page([sale, sale, sale, refusedZero])).toMatchObject({
+      result: "written",
+      changes: 3,
+    });
+    expect(await health()).toBeNull();
+  });
+
+  it("neither start nor clear an outage when their only game has a refused zero", async () => {
+    await block(t0 - 5 * MINUTE);
+    const outage = await health();
+    expect((await page([refusedZero])).result).toBe("unchanged");
+    expect(await health()).toEqual(outage);
+  });
+
+  it("still back off when several games on the page have a refused zero", async () => {
+    expect((await page([sale, sale, refusedZero, refusedZero])).result).toBe("blocked");
+    expect(await health()).toMatchObject({ last_signal: "parse_rate_2_of_4" });
+  });
+
+  it("still back off when one refused zero joins too many unreadable prices", async () => {
+    expect((await page([sale, sale, sale, refusedZero, unreadable])).result).toBe("blocked");
+    expect(await health()).toMatchObject({ last_signal: "parse_rate_3_of_5" });
+  });
+});

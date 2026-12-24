@@ -526,6 +526,8 @@ export interface ApplyInput {
   fetchedAt: number;
   /** For a read of several store calls, when the answer for each product asked for arrived, usable or not. */
   readAt?: ConfirmedMap;
+  /** Set when a product on the page was refused: reads after this time can still supply its price. */
+  completeAt?: number;
 }
 
 export interface ApplyResult {
@@ -658,10 +660,14 @@ export async function applyOffers(
           adapter.store,
           input.region,
           input.checkKey,
-          input.fetchedAt,
+          input.completeAt ?? input.fetchedAt,
           input.bodyHash,
           JSON.stringify(confirmedIds),
-          input.readAt === undefined ? null : JSON.stringify(input.readAt),
+          input.readAt === undefined && input.completeAt === undefined
+            ? null
+            : JSON.stringify(
+                input.readAt ?? Object.fromEntries(confirmedIds.map((id) => [id, input.fetchedAt])),
+              ),
           lastReadAt,
           ...rejectedBindings,
           ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
