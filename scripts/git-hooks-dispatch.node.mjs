@@ -167,6 +167,40 @@ hook=$(git rev-parse --git-path hooks)/${name}
   }
 }
 
+test("a hook that calls back through a script named like a Git command does not loop", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "git-chain", '"$(git rev-parse --git-path hooks)/pre-push" "$@"');
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `${f.record("pre-push")}\n[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 9 ] || exit 9\n"\${0%/*}/git-chain" "$@"`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.git("push", "-q", "origin", "main");
+  assert.equal(f.calls("pre-push").length, 1);
+});
+
+test("a push started as git-push gets its own check", (t) => {
+  const f = fixture(t);
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+exec "$(git --exec-path)/git-push" -q mirror main`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.ok(MAKE);
+  f.assertPushRejected();
+  assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+  assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+});
+
 test("a new version of the dispatcher replaces the installed one", (t) => {
   const f = edited(t);
   const installed = f.installed();
