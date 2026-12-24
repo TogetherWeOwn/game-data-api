@@ -469,6 +469,37 @@ describe("several late reads of an EA game page", () => {
     expect(await arrive(kind, [30, 20, 5], bodies)).toMatchObject(filledAt(5));
   });
 
+  it.each(kinds)("keep only the dropped one of two refused %ss from an old sale", async (kind) => {
+    const two = (a: unknown, b: unknown) => ({ ...others, a, b });
+    const bodies = {
+      0: two(full, full),
+      5: two(sale, sale),
+      20: { ...others, b: refusedZero },
+      30: two(refusedZero, refusedZero),
+    };
+    await arrive(kind, [0], bodies);
+    const state = await arrive(kind, [30, 20, 5], bodies);
+    expect(state.price).toMatchObject(unchanged.price);
+    const other = ids[kind].replace(/a$/, "b");
+    expect(await current(other)).toMatchObject(filledAt(5).price);
+    expect(state.check!.confirmed).toMatchObject({
+      [ids[kind]]: -(t0 + 20 * MINUTE),
+      [other]: t0 + 5 * MINUTE,
+    });
+  });
+
+  it.each(kinds)("keep a confirmed %s when a late empty page bounds a new one", async (kind) => {
+    const pair = (a: unknown, b?: unknown) => ({ a, ...(b !== undefined && { b }), c: null });
+    const bodies = { 0: pair(full), 20: {}, 30: pair(refusedZero, refusedZero) };
+    await arrive(kind, [0], bodies);
+    const state = await arrive(kind, [30, 20], bodies);
+    expect(state.check!.confirmed).toMatchObject({
+      [ids[kind]]: t0,
+      [ids[kind].replace(/a$/, "b")]: -(t0 + 20 * MINUTE),
+    });
+    expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("blocked");
+  });
+
   it.each(kinds)("keep an old sale out when the first check refused the %s", async (kind) => {
     expect((await arrive(kind, [30, 20, 5])).price).toBeNull();
   });
