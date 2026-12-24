@@ -284,7 +284,9 @@ test("hooks added after setup still run", (t) => {
   reject("reference-transaction");
   assert.notEqual(f.run(["git", "branch", "late"]).status, 0);
   assert.notEqual(f.run(["git", "rev-parse", "-q", "--verify", "late"]).status, 0);
-  assert.equal(f.calls("reference-transaction prepared").length, 1);
+  // Newer Git versions ask in the preparing phase first. The aborted phase that follows cannot refuse.
+  const refusals = f.calls("reference-transaction").filter((call) => / prepar(ing|ed)$/.test(call));
+  assert.equal(refusals.length, 1);
 
   // Git has more hook names than setup installs up front. Another setup run finds them.
   reject("post-index-change");
