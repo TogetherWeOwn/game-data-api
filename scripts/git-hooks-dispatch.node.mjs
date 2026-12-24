@@ -10,7 +10,7 @@ import {
   fixture,
   edit,
   edited,
-  withoutPs,
+  limitPs,
   retiredDispatcher,
 } from "./git-hooks-fixture.mjs";
 
@@ -101,53 +101,70 @@ test("setup restores the global check when an installed hook was renamed", (t) =
   f.assertPushCheck();
 });
 
-for (const [call, ps] of [
-  ["exec ", true],
-  ["", true],
-  ["exec ", false],
-  ["", false],
-]) {
-  test(`a global hook that calls the clone's hook ${call ? "with" : "without"} exec ${ps ? "" : "and without ps "}does not loop`, (t) => {
-    const f = fixture(t);
-    if (!ps) Object.assign(f.env, withoutPs(f.base));
-    for (const name of ["pre-commit", "pre-push"]) {
-      f.hook(
-        f.hooks,
-        name,
-        `echo ${name} >>"$HOOK_LOG"
+for (const ps of ["a working", "no", "a failing"]) {
+  for (const call of ["exec ", ""]) {
+    const how = `${call ? "with" : "without"} exec and with ${ps} ps`;
+
+    test(`a global hook that calls the clone's hook ${how} does not loop`, (t) => {
+      const f = fixture(t);
+      limitPs(f, ps);
+      for (const name of ["pre-commit", "pre-push"]) {
+        f.hook(
+          f.hooks,
+          name,
+          `echo ${name} >>"$HOOK_LOG"
 hook=$(git rev-parse --git-path hooks)/${name}
 [ "$hook" = "$0" ] || ${call}"$hook" "$@"`,
-      );
-    }
-    f.git("config", "--global", "core.hooksPath", f.hooks);
-    f.ok(MAKE);
-    f.assertStagedCheck();
-    assert.equal(f.calls("pre-commit").length, 2);
-    f.git("push", "-q", "origin", "main");
-    assert.equal(f.calls("pre-push").length, 1);
-  });
-}
+        );
+      }
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      f.ok(MAKE);
+      f.assertStagedCheck();
+      assert.equal(f.calls("pre-commit").length, 2);
+      f.git("push", "-q", "origin", "main");
+      assert.equal(f.calls("pre-push").length, 1);
+    });
 
-for (const ps of [true, false]) {
-  test(`a push made by a hook gets its own check ${ps ? "with" : "without"} ps`, (t) => {
-    const f = fixture(t);
-    if (!ps) Object.assign(f.env, withoutPs(f.base));
-    f.hook(
-      f.hooks,
-      "pre-push",
-      `[ "$1" != mirror ] || { echo rejecting >&2; exit 7; }
-git push -q mirror main || echo "mirror rejected" >>"$HOOK_LOG"`,
-    );
-    f.git("config", "--global", "core.hooksPath", f.hooks);
-    const mirror = join(f.base, "mirror.git");
-    f.git("init", "-q", "--bare", mirror);
-    f.git("remote", "add", "mirror", mirror);
-    f.ok(MAKE);
-    f.git("commit", "-q", "--allow-empty", "-m", "next");
-    f.git("push", "-q", "origin", "main");
-    assert.equal(f.calls("mirror rejected").length, 1);
-    assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
-  });
+    test(`a push that a hook starts ${how} gets its own check`, (t) => {
+      const f = fixture(t);
+      limitPs(f, ps);
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `{ echo "pre-push $*"; cat; } >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || ${call}git push -q mirror main`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      const mirror = join(f.base, "mirror.git");
+      f.git("init", "-q", "--bare", mirror);
+      f.git("remote", "add", "mirror", mirror);
+      f.git("push", "-q", "--no-verify", "mirror", "main");
+      f.ok(MAKE);
+      const before = f.remoteHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+      const push = ["git", "push", "-q", "origin", "main"];
+      const refs = `refs/heads/main ${head} refs/heads/main ${before}`;
+      for (const [REJECT, after] of [
+        ["mirror", before],
+        ["", head],
+      ]) {
+        rmSync(f.log, { force: true });
+        assert.equal(f.run(push, { REJECT }).status === 0, !REJECT);
+        assert.equal(f.remoteHead(), after);
+        assert.equal(mirrorHead(), after);
+        assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), [
+          `pre-push origin ${f.remote}`,
+          refs,
+          `pre-push mirror ${mirror}`,
+          refs,
+        ]);
+      }
+      assert.equal(f.run(["git", "hook", "run", "pre-push", "--", "x"], { REJECT: "x" }).status, 7);
+    });
+  }
 }
 
 test("a new version of the dispatcher replaces the installed one", (t) => {

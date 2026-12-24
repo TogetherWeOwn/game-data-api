@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -10,6 +10,8 @@ import {
   INSTALLED,
   T3,
   fixture,
+  edit,
+  edited,
   retiredDispatcher,
 } from "./git-hooks-fixture.mjs";
 
@@ -252,4 +254,40 @@ test("setup leaves the retired dispatcher, which already runs the staged check",
   assert.equal(f.git("config", "--get-all", "core.hooksPath"), dispatcher);
   f.assertStagedCheck();
   f.assertPushCheck();
+});
+
+test(
+  "setup keeps an edited hook in a directory that it cannot list",
+  { skip: process.getuid() === 0 && "root can list every directory" },
+  (t) => {
+    const f = edited(t);
+    const dir = f.installed();
+    const file = join(dir, "pre-push");
+    const before = edit(file, "echo rejecting >&2; exit 7");
+    chmodSync(dir, 0o300);
+    for (const setup of [MAKE, T3]) {
+      f.ok(setup);
+      assert.equal(readFileSync(file, "utf8"), before);
+      f.assertPushRejected();
+    }
+    chmodSync(dir, 0o700);
+    f.assertStagedCheck();
+  },
+);
+
+test("hooks added after setup still run", (t) => {
+  const f = edited(t);
+  const reject = (name) => f.hook(f.hooks, name, `echo "${name} $*" >>"$HOOK_LOG"\nexit 7`);
+  reject("sendemail-validate");
+  assert.equal(f.run(["git", "hook", "run", "sendemail-validate", "--", "x.patch"]).status, 7);
+  assert.deepEqual(f.calls("sendemail-validate"), ["sendemail-validate x.patch"]);
+  reject("reference-transaction");
+  assert.notEqual(f.run(["git", "branch", "late"]).status, 0);
+  assert.notEqual(f.run(["git", "rev-parse", "-q", "--verify", "late"]).status, 0);
+  assert.equal(f.calls("reference-transaction prepared").length, 1);
+
+  // Git has more hook names than setup installs up front. Another setup run finds them.
+  reject("post-index-change");
+  f.ok(MAKE);
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
 });

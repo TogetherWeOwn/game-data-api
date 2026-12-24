@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { cpSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -152,4 +153,34 @@ test("a moved clone keeps its push checks after setup runs again", (t) => {
   f.ok(MAKE, { cwd: moved });
   f.assertStagedCheck(moved);
   f.assertPushCheck(moved);
+});
+
+test("push checks survive an interrupted setup, a move, and another setup", (t) => {
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  // Kills setup right after each of its config writes in turn, until setup ends by itself.
+  for (let stop = 1, killed = true; killed; stop++) {
+    const f = fixture(t);
+    f.hook(f.hooks, "pre-push", f.record("pre-push"));
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.hook(
+      join(f.base, "bin"),
+      "git",
+      `"${git}" "$@"; code=$?
+case "$STOP $1 $*" in
+" "* | *" --get"*) ;;
+*" config config "*)
+  echo write >>"$HOOK_LOG.writes"
+  [ "$(wc -l <"$HOOK_LOG.writes")" -ne "$STOP" ] || kill -KILL $PPID ;;
+esac
+exit $code`,
+    );
+    killed = f.run(["bash", "scripts/install-git-hooks.sh"], { STOP: `${stop}` }).status !== 0;
+    assert.ok(killed || stop > 1, "Nothing interrupted setup");
+    const cwd = join(f.base, "moved");
+    renameSync(f.clone, cwd);
+    f.ok(MAKE, { cwd });
+    f.ok(["git", "commit", "-q", "--allow-empty", "-m", "next"], { cwd });
+    f.assertPushCheck(cwd);
+    f.assertStagedCheck(cwd);
+  }
 });

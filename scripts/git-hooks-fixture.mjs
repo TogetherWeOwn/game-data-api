@@ -203,9 +203,11 @@ export function customize(f, kind) {
   }
 }
 
-// Some small Linux images have no ps.
-export function withoutPs(base) {
-  const bin = join(base, "bin");
+// Some small Linux images have no ps, or one that rejects these options.
+export function limitPs(f, ps) {
+  const bin = join(f.base, "bin");
+  if (ps === "a failing") f.hook(bin, "ps", "exit 1");
+  if (ps !== "no") return;
   for (const dir of process.env.PATH.split(":").filter(existsSync)) {
     for (const name of readdirSync(dir)) {
       if (name !== "ps" && !existsSync(join(bin, name))) {
@@ -214,7 +216,7 @@ export function withoutPs(base) {
       }
     }
   }
-  return { PATH: bin };
+  f.env.PATH = bin;
 }
 
 export function retiredDispatcher(f, previous) {
