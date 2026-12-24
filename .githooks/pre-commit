@@ -12,6 +12,7 @@ export GIT_INDEX_FILE=$scratch/index
 git read-tree "$tree"
 # Exporting from an empty work tree makes Git read the staged .gitattributes, not the edited one.
 git --work-tree="$scratch/tree" checkout-index --all
+bash "$scratch/tree/scripts/lint-workflows.sh" --staged --tree "$tree"
 # Mode 100 is a regular file. Links are left out, as they can dangle or lead to files outside this commit.
 git diff --cached --raw --no-renames -z |
   while IFS= read -r -d '' entry && IFS= read -r -d '' file; do
