@@ -31,7 +31,7 @@ if [ -z "${T3CODE_PROJECT_ROOT:-}" ]; then
 fi
 
 cd "$worktree"
-git config core.hooksPath .githooks
+git config --get core.hooksPath >/dev/null || git config core.hooksPath .githooks
 npm ci --no-audit --no-fund 2>&1 | tee "$log"
 
 source_file="$T3CODE_PROJECT_ROOT/.dev.vars"
