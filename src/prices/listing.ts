@@ -61,8 +61,6 @@ const MAX_NEXT_PER_PAGE = 1000;
 /** Above the largest sweep an adapter's own page limits allow: GameBillet's 1,000 pages with 2 detail reads each. */
 const MAX_PLANNED_PER_SWEEP = 3000;
 const FETCH_TIMEOUT_MS = 20_000;
-/** Longer than a queue consumer may run, so any read that started earlier has finished by then. */
-const LATE_READ_MS = HOUR_MS;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
 export const CANARY_GATE_RUNS = 6;
@@ -328,9 +326,7 @@ export async function refreshListingEntry(
   }
   const { body } = observed;
   const fetchedAt = options.observedAt ?? observed.fetchedAt;
-  // Lets a late EA read update only the products that no newer read of the same page confirmed.
-  const crossCheckKeys =
-    options.crossCheckKeys ?? (adapter.store === "ea" ? [entry.key] : undefined);
+  const { crossCheckKeys } = options;
 
   let parsed: ListingParse = { offers: [], rejected: [] };
   if (body !== null) {
@@ -537,8 +533,7 @@ export async function refreshListingEntry(
     region: region.code,
     checkKey: checkKey ?? entry.key,
     recordCheck: !productPage && !nothingJudged,
-    ...(adapter.store === "ea" &&
-      parsed.rejected.length > 0 && { completeAt: fetchedAt - LATE_READ_MS }),
+    lateReadsFillRefused: adapter.store === "ea",
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,

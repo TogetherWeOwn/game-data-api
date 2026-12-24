@@ -54,7 +54,7 @@ export type Offer = PricedOffer | UnpricedOffer;
 export interface Rejected {
   productId: string;
   reason: string;
-  /** The page is sound and only this price is not confirmed, so it says nothing about the store's health. */
+  /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
   priceOnly?: true;
 }
 

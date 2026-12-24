@@ -2,6 +2,8 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { refreshListingEntry } from "../../src/prices/listing";
+import { priceHealth, snapshotPriceFreshness } from "../../src/prices/overview";
+import { runScheduler } from "../../src/prices/scheduler";
 import type { PlanEntry, SweepKind } from "../../src/prices/types";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../../src/stores/ea";
 
@@ -91,10 +93,10 @@ const history = async (productId: string) =>
   ).results.map((row) => [row.observed_at, row.final_minor]);
 const check = async (gameId: string) => {
   const row = await env.DB.prepare(
-    "SELECT checked_at, last_error, confirmed FROM price_check WHERE store = 'ea' AND check_key = ?",
+    "SELECT checked_at, last_success_at, last_error, confirmed, confirmed_count FROM price_check WHERE store = 'ea' AND check_key = ?",
   )
     .bind(eaDetailRequest(gameId, US).key)
-    .first<{ checked_at: number; last_error: string | null; confirmed: string }>();
+    .first<{ confirmed: string }>();
   return row === null ? null : { ...row, confirmed: JSON.parse(row.confirmed) as unknown };
 };
 const health = () => env.DB.prepare("SELECT * FROM store_health WHERE store = 'ea'").first();
@@ -241,12 +243,63 @@ describe("a game page that mixes a refused zero with other editions", () => {
       expect((await history(bad)).at(-1)).toEqual([early, 499]);
       expect(await current(good)).toMatchObject({ final_minor: 499 });
       expect(await history(good)).toHaveLength(1);
-      expect(await check(FIRST)).toMatchObject({
+      expect(await check(FIRST)).toEqual({
         checked_at: at,
+        last_success_at: at,
+        last_error: null,
         confirmed: { [good]: at, [bad]: early },
+        confirmed_count: 2,
       });
     },
   );
+
+  it("still takes a late read after two refusals in a row, and only the newest one", async () => {
+    await readGame(FIRST, { good: sale, bad: full }, t0);
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + 60 * MINUTE);
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + 70 * MINUTE);
+    expect(await check(FIRST)).toMatchObject({ confirmed: { [bad]: t0 } });
+
+    await readGame(FIRST, { good: sale, bad: sale }, t0 + 65 * MINUTE);
+    await readGame(FIRST, { good: sale, bad: full }, t0 + 64 * MINUTE);
+    expect(await history(bad)).toEqual([
+      [t0, 1999],
+      [t0 + 65 * MINUTE, 499],
+    ]);
+    expect(await check(FIRST)).toMatchObject({
+      last_success_at: t0 + 70 * MINUTE,
+      confirmed: { [good]: t0 + 70 * MINUTE, [bad]: t0 + 65 * MINUTE },
+    });
+  });
+
+  it("takes from a late mixed read only what the newer mixed read refused", async () => {
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + MINUTE);
+    await readGame(FIRST, { good: refusedZero, bad: sale }, t0);
+    expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: t0 });
+    expect(await check(FIRST)).toMatchObject({
+      last_success_at: t0 + MINUTE,
+      confirmed: { [good]: t0 + MINUTE, [bad]: t0 },
+    });
+  });
+
+  it("does not bring back an edition that the newer read no longer lists", async () => {
+    const gone = `${FIRST}:gone`;
+    await readGame(FIRST, { good: sale, gone: sale }, t0);
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + 60 * MINUTE);
+    await readGame(FIRST, { good: sale, gone: full }, t0 + 59 * MINUTE);
+    expect(await history(gone)).toEqual([[t0, 499]]);
+    expect((await check(FIRST))?.confirmed).toEqual({ [good]: t0 + 60 * MINUTE, [bad]: 0 });
+  });
+
+  it("does not count a refused edition that was never confirmed as tracked", async () => {
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0);
+    expect(await check(FIRST)).toMatchObject({ last_success_at: t0, confirmed_count: 1 });
+    await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + MINUTE);
+    expect(await check(FIRST)).toMatchObject({
+      last_success_at: t0 + MINUTE,
+      confirmed_count: 1,
+    });
+    expect(await current(bad)).toBeNull();
+  });
 
   it("ignores a mixed read that finishes after a newer full read", async () => {
     await readGame(FIRST, { good: full, bad: full }, t0 + 10 * MINUTE);
@@ -310,6 +363,51 @@ describe("EA failures that still pause the store", () => {
       t0,
     );
     expect(outcome.result).toBe("broken");
+  });
+});
+
+describe("EA freshness after a page with a refused zero", () => {
+  const HOUR = 60 * MINUTE;
+  const queue = { send: async () => undefined, sendBatch: async () => undefined };
+  const offline = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+  /** What the status page and the stale alert say about EA at `at`. */
+  const observe = async (at: number) => {
+    await snapshotPriceFreshness(env, at);
+    const { ea } = await priceHealth(env, at);
+    const run = (await runScheduler(offline, at)).find(({ store }) => store === "ea")!;
+    return [ea.price_freshness, ea.last_success_at, run.staleRegions];
+  };
+
+  beforeEach(async () => {
+    await env.DB.batch(
+      ["store_canary", "job_lease"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+    );
+    await env.DB.prepare(
+      `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at)
+       VALUES ('ea', ?1, ?2, ?2, 9, 9, ?1)`,
+    )
+      .bind(t0 - 72 * HOUR, t0)
+      .run();
+  });
+
+  it.each([
+    ["with a refused zero", [sale, sale, sale, sale, refusedZero]],
+    ["without one", [sale, sale, sale, sale]],
+  ])("dates a page %s by when it was read, for a full day and no longer", async (_name, prices) => {
+    await read(eaListingPage(US, 0), listing(prices), t0, undefined, "full");
+    const readAt = new Date(t0).toISOString();
+    expect(await observe(t0 + 23.5 * HOUR)).toEqual(["fresh", readAt, []]);
+    expect(await observe(t0 + 24 * HOUR + MINUTE)).toEqual(["stale", readAt, ["us"]]);
+  });
+
+  it("does not take a page with only refused zeros for a fresh one", async () => {
+    await readGame(FIRST, { standard: sale }, t0);
+    await readGame(FIRST, { standard: refusedZero }, t0 + 23 * HOUR);
+    expect(await observe(t0 + 24 * HOUR + MINUTE)).toEqual([
+      "stale",
+      new Date(t0).toISOString(),
+      ["us"],
+    ]);
   });
 });
 
