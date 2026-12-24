@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-installed=$(git rev-parse --path-format=absolute --git-common-dir)/gda-setup-hooks
+common=$(git rev-parse --path-format=absolute --git-common-dir)
 active=$(git rev-parse --git-path hooks)
 # The dispatcher from #231, which already runs the staged check.
 retired=8c3a9d54ed489747a68988719ef6bc21b67e5c9e
@@ -11,9 +11,25 @@ if [[ -f $active/pre-commit && -x $active/pre-commit && $(git hash-object --no-f
   exit 0
 fi
 
+signature=$(sed -n '2{p;q;}' scripts/git-hooks/dispatch)
+# Succeeds when the directory holds nothing except copies of the dispatcher.
+is_ours() {
+  local file
+  [[ -d $1 && ! -L $1 ]] || return 1
+  while IFS= read -r -d '' file; do
+    [[ -f $file && ! -L $file ]] && sed -n '2{p;q;}' "$file" | grep -qxF -- "$signature" || return 1
+  done < <(find "$1" -mindepth 1 -maxdepth 1 -print0)
+}
+installed=$common/gda-setup-hooks
+suffix=0
+while [[ -e $installed || -L $installed ]] && ! is_ours "$installed"; do
+  suffix=$((suffix + 1))
+  installed=$common/gda-setup-hooks-$suffix
+done
+
 mkdir -p "$installed"
 # Other worktrees can run a hook during setup, so move complete files into place.
-stage=$(mktemp -d "$installed/stage.XXXXXX")
+stage=$(mktemp -d "$common/gda-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 publish() {
   cp scripts/git-hooks/dispatch "$stage/$1"
@@ -33,9 +49,9 @@ scope=--local
 if [[ $(git config --show-scope --get core.hooksPath) == worktree* ]]; then scope=--worktree; fi
 recorded=$(git config --get gda.setupHooksPath || :)
 if [[ $active != "$installed" ]]; then
-  # Replace only a value that setup wrote, or add one. The dispatcher still needs any other value.
+  # A moved clone still names its old directory. Replace only that value, because the dispatcher needs any other.
   old=$installed
-  if [[ $active == .githooks || $active == "$recorded" ]]; then old=$active; fi
+  if [[ $active == "$recorded" ]] && { [[ ! -e $active ]] || is_ours "$active"; }; then old=$active; fi
   git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$old"
 fi
 if [[ $recorded != "$installed" ]]; then git config "$scope" gda.setupHooksPath "$installed"; fi

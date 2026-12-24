@@ -1,29 +1,32 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Installed by scripts/install-git-hooks.sh.
-set -eu
+set -euo pipefail
 name=${0##*/}
-installed=${0%/*}
-previous=$(git rev-parse --git-common-dir)/hooks
-set -f
-IFS='
-'
-for path in $(git config --path --get-all core.hooksPath); do
-  case $path in "$installed" | .githooks) continue ;; esac
-  # The retired installer can record this directory as its previous one. Running its hook would loop.
-  [ "$(cat "$path/previous-hooks" 2>/dev/null)" = "$installed" ] || previous=$path
-done
-hook=$previous/$name
-if [ "$name" != pre-commit ]; then
-  [ -x "$hook" ] || exit 0
+signature=$(sed -n '2{p;q;}' "$0")
+hook=$(git rev-parse --git-common-dir)/hooks/$name
+while IFS= read -r path; do
+  candidate=$path/$name
+  if [[ $path -ef .githooks ]]; then
+    # The staged check runs below. Earlier setups could hide other hook paths behind .githooks.
+    if [[ $name == pre-commit || ! -x $candidate ]]; then continue; fi
+  fi
+  # Another copy of this file would loop, whatever its path. So would the retired installer, if it wraps this one.
+  if sed -n '2{p;q;}' "$candidate" 2>/dev/null | grep -qxF -- "$signature"; then continue; fi
+  if [[ $(cat "$path/previous-hooks" 2>/dev/null) -ef ${0%/*} ]]; then continue; fi
+  hook=$candidate
+done < <(git config --path --get-all core.hooksPath)
+
+if [[ $name != pre-commit ]]; then
+  if [[ ! -x $hook ]]; then exit 0; fi
   exec "$hook" "$@"
 fi
-if [ -x "$hook" ]; then
+if [[ -x $hook ]]; then
   GDA_CHECKED_TREE=$(mktemp)
   trap 'rm -f "$GDA_CHECKED_TREE"' EXIT
   export GDA_CHECKED_TREE
   "$hook" "$@"
   # The hook may have run the staged check already.
-  if [ -s "$GDA_CHECKED_TREE" ] && [ "$(cat "$GDA_CHECKED_TREE")" = "$(git write-tree)" ]; then exit 0; fi
+  if [[ -s $GDA_CHECKED_TREE && $(<"$GDA_CHECKED_TREE") == "$(git write-tree)" ]]; then exit 0; fi
 fi
 # Older branches in linked worktrees may not have the check.
-if [ -x .githooks/pre-commit ]; then .githooks/pre-commit; fi
+if [[ -x .githooks/pre-commit ]]; then .githooks/pre-commit; fi
