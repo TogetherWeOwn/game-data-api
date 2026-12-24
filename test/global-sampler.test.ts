@@ -1267,6 +1267,40 @@ describe("Global blend and Twitch", () => {
     expect(await budget(() => blendOfGame(counted, t0, games[0].game_id))).toBeLessThan(5);
   }, 30_000);
 
+  it("writes one row per game and hour, and still finds a game without searching the snapshot", async () => {
+    const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
+    const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
+    const snapshot = (games: string[]) =>
+      games.map((id, i) => ({
+        rank: i + 1,
+        subject: `game:${id}`,
+        game_id: id,
+        steam_appid: i + 1,
+        score: 99 - i / 20,
+      }));
+    await env.DB.batch(await snapshotWrites(env.DB, hour - HOUR_MS, snapshot(ids.slice(0, 1000))));
+    const results = await env.DB.batch(
+      await snapshotWrites(env.DB, hour, snapshot(ids.slice(1).reverse())),
+    );
+    // 1,000 games and the snapshot's own row. An index on the subject would add 1,000 entries.
+    expect(results.reduce((sum, { meta }) => sum + meta.rows_written, 0)).toBe(1_001);
+
+    const ranks = async () => {
+      const found = [];
+      for (const id of [ids[1000], ids[500], ids[1]])
+        found.push((await blendOfGame(env.DB, t0, id))?.rank);
+      return found;
+    };
+    expect(await ranks()).toEqual([1, 501, 1000]);
+    expect(await blendOfGame(env.DB, t0, ids[0])).toBeNull();
+    expect(await blendOfGame(env.DB, t0 + DAY_MS, ids[1])).toBeNull();
+
+    // A Worker from before the map leaves it null.
+    await env.DB.prepare("UPDATE global_blend_meta SET ranks = NULL").run();
+    expect(await ranks()).toEqual([1, 501, 1000]);
+    expect(await blendOfGame(env.DB, t0, ids[0])).toBeNull();
+  });
+
   it("continues a game's history under the store game the catalog merged into it", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "41", name: "Merged Later" }]);
     await importIgdbGames(env.DB, [

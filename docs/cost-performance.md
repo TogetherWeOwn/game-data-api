@@ -300,6 +300,29 @@ no errors:
 
 The dispatcher sets that time, and consumers were busy 5 to 6% of it. All counts are local, not billed.
 
+## Global snapshot writes (2026-12-24)
+
+Each hour's Global snapshot stores 1,000 rows. `global_blend_subject (subject, at)` cost one more write per
+row, and only the lookup behind `GET /v1/games/{id}/rank` read it, for the newest hour. Migration 0058 drops
+the index. The snapshot's one `global_blend_meta` row now holds a map from subject to rank.
+
+Local D1, synthetic ranks, 192 hours stored:
+
+| Per                                    |   Before |    After |
+| -------------------------------------- | -------: | -------: |
+| Hour with no rising game: rows written |    2,001 |    1,001 |
+| Hour: rows read to build the map       |        0 |    1,000 |
+| Hour: CPU of the snapshot's inserts    |  9.69 ms |  4.46 ms |
+| Lookup: rows read                      |        2 |        4 |
+| Lookup: SQLite time                    | 0.021 ms | 0.094 ms |
+
+A full day writes 24,000 fewer rows. D1 does not count index entries for deletes, so the daily cleanup of old
+snapshots costs the same. `global_blend_rising_24h` and `_7d` stay: they hold only games that gained, and
+deployed code names them with `INDEXED BY`.
+
+The Steam sampler has no such write. It sets `peak_24h`, the only indexed column it touches, in a separate
+statement for apps whose peak moved.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)

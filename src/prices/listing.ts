@@ -58,6 +58,8 @@ import {
 
 const MIN_PARSE_RATE = 0.8;
 const MAX_NEXT_PER_PAGE = 1000;
+/** Above the largest sweep an adapter's own page limits allow: GameBillet's 1,000 pages with 2 detail reads each. */
+const MAX_PLANNED_PER_SWEEP = 3000;
 const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
@@ -106,26 +108,33 @@ async function readEntryResponse(
     await response.body?.cancel();
     throw new FetchFailure(`classified_blocked_${response.status}`, true);
   }
-  let body: string;
+  const { status, headers } = response;
+  const location = headers.get("Location");
+  const redirectVerdict =
+    status >= 300 && status < 400 ? adapter.classify({ status, location, body: "" }) : null;
+  if (redirectVerdict !== null) {
+    const signal =
+      challengeSignal(headers, "") ??
+      (redirectVerdict !== "empty" && isLoginUrl(location, url) ? "login_redirect" : null) ??
+      (redirectVerdict === "blocked" ? `classified_blocked_${status}` : null);
+    if (signal !== null) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new FetchFailure(signal, true);
+    }
+  }
+  let body = "";
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+    if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
+    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
+    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
   }
-  const challenge = challengeSignal(response.headers, body);
+  const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
-  const location = response.headers.get("Location");
-  const verdict = adapter.classify({ status: response.status, location, body });
-  if (
-    verdict !== "empty" &&
-    response.status >= 300 &&
-    response.status < 400 &&
-    isLoginUrl(location, url)
-  ) {
-    throw new FetchFailure("login_redirect", true);
-  }
-  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
-  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
+  const verdict = redirectVerdict ?? adapter.classify({ status, location, body });
+  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${status}`, true);
+  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${status}`, false);
   return verdict === "empty" ? null : body;
 }
 
@@ -440,6 +449,11 @@ export async function refreshListingEntry(
         next,
         details,
       });
+      // A collector relays these bodies, so what they plan is held to a budget for the sweep.
+      const relayedSweep =
+        adapter.fetchStep === "home_proxy"
+          ? `${adapter.store}:${region.code}:${message.sweep}:${message.sweepAt}`
+          : null;
       const stage = db
         .prepare(
           identityListing
@@ -458,17 +472,35 @@ export async function refreshListingEntry(
                    )
                  )
                )`
-            : `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
-               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload WHERE listing_dispatch.sent_at IS NULL`,
+            : `INSERT INTO listing_dispatch (name, payload, created_at, sweep, planned)
+               SELECT ?1, ?2, ?3, ?4, ?5 WHERE ?4 IS NULL OR ?5 + (
+                 SELECT coalesce(sum(planned), 0) FROM listing_dispatch WHERE sweep = ?4 AND name <> ?1
+               ) <= ?6
+               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, sweep = excluded.sweep, planned = excluded.planned
+               WHERE listing_dispatch.sent_at IS NULL`,
         )
         .bind(
           dispatchName,
           JSON.stringify(merged),
           fetchedAt,
-          ...(identityListing ? [adapter.store, region.code, entry.key] : []),
+          ...(identityListing
+            ? [adapter.store, region.code, entry.key]
+            : [
+                relayedSweep,
+                relayedSweep === null ? null : merged.next.length + merged.details.length,
+                MAX_PLANNED_PER_SWEEP,
+              ]),
         );
       if (identityListing) before.push(stage);
-      else await stage.run();
+      else if ((await stage.run()).meta.changes === 0 && relayedSweep !== null) {
+        // Nothing staged means the plan was sent before, or it does not fit the budget.
+        const sent = await db
+          .prepare("SELECT 1 AS sent FROM listing_dispatch WHERE name = ?1 AND sent_at IS NOT NULL")
+          .bind(dispatchName)
+          .first<number>("sent");
+        if (sent === null)
+          return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
+      }
     }
   }
 
