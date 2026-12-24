@@ -25,7 +25,9 @@ called_back() {
     fi
     command=${command##*/}
     # Check this first, because a hook can replace its own process with Git through exec.
-    if [[ $command == git || $command == git-* ]]; then return 1; fi
+    if [[ $command == git ]]; then return 1; fi
+    # Linux cuts this name to 15 characters. Other tools also use names that start with git-.
+    if [[ $command == git-* ]] && compgen -G "$(git --exec-path)/$command*" >/dev/null; then return 1; fi
     if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
     if [[ $parent -le 1 ]]; then return 1; fi
     pid=$parent
