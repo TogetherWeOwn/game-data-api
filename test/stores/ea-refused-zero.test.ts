@@ -289,7 +289,8 @@ describe("a game page that mixes a refused zero with other editions", () => {
     await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + 60 * MINUTE);
     await readGame(FIRST, { good: sale, gone: full }, t0 + 59 * MINUTE);
     expect(await history(gone)).toEqual([[t0, 499]]);
-    expect((await check(FIRST))?.confirmed).toEqual({ [good]: t0 + 60 * MINUTE, [bad]: 0 });
+    expect((await check(FIRST))?.confirmed).not.toHaveProperty([gone]);
+    expect(await check(FIRST)).toMatchObject({ confirmed: { [good]: t0 + 60 * MINUTE } });
   });
 
   it("does not count a refused edition that was never confirmed as tracked", async () => {
@@ -368,62 +369,47 @@ describe("EA failures that still pause the store", () => {
   });
 });
 
-describe("a late EA read of a product that another page confirmed", () => {
+describe("a late read of an EA list page", () => {
   const GAME = "f/game-4";
-  const REGIONS = { us: US, ca: { code: "ca", currency: "CAD" } };
+  const CA = { code: "ca", currency: "CAD" };
   const others = [full, full, full, full];
-  const priceIn = (region: keyof typeof REGIONS) =>
-    env.DB.prepare(
-      "SELECT final_minor, low_minor, changed_at FROM price_current WHERE store = 'ea' AND region = ? AND product_id = ?",
-    )
-      .bind(region, GAME)
-      .first();
-  const confirmations = async (sweep: "list" | "recheck") =>
-    JSON.parse(
-      (await env.DB.prepare(
-        "SELECT confirmed FROM price_check WHERE region = 'us' AND check_key = ?",
-      )
-        .bind(eaListingPage(US, 0, sweep).key)
-        .first<string>("confirmed"))!,
-    ) as Record<string, number>;
-
-  /** The page is read at 0 and refuses the game at 10. A read from 5 arrives after `between`. */
-  async function lateSale(between: () => Promise<unknown>) {
-    const list = (prices: unknown[], minute: number, release?: Promise<void>) =>
-      read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, release, "full");
-    await list([...others, full], 0);
-    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
-    const late = list([...others, sale], 5, release);
-    await list([...others, refusedZero], 10);
-    await between();
-    finish();
-    return late;
-  }
-  const recheck = (prices: unknown[], minute: number) =>
-    read(eaListingPage(US, 0, "recheck"), listing(prices), t0 + minute * MINUTE, undefined, "hot");
-
-  it.each([
-    ["after it", 20],
-    ["at the same moment", 5],
-  ])("keeps a price the other page confirmed %s", async (_name, minute) => {
-    const late = await lateSale(() => recheck([...others, full], minute));
-
-    expect(late.changes).toBe(0);
-    expect(await priceIn("us")).toEqual({ final_minor: 1999, low_minor: 1999, changed_at: t0 });
-    expect(await history(GAME)).toEqual([[t0, 1999]]);
-    expect((await confirmations("list"))[GAME]).toBe(t0);
-    expect((await confirmations("recheck"))[GAME]).toBe(t0 + minute * MINUTE);
+  const recheck = (prices: unknown[], minute: number, offset = 0) =>
+    read(
+      eaListingPage(US, offset, "recheck"),
+      listing(prices),
+      t0 + minute * MINUTE,
+      undefined,
+      "hot",
+    );
+  const stored = async () => ({
+    price: (await env.DB.prepare("SELECT * FROM price_current ORDER BY region, product_id").all())
+      .results,
+    history: (await env.DB.prepare("SELECT * FROM game_price_snapshot ORDER BY 1, 2, 3, 4").all())
+      .results,
+    checks: (await env.DB.prepare("SELECT * FROM price_check ORDER BY region, check_key").all())
+      .results,
   });
 
-  it("keeps it too when the other page has refused the game since", async () => {
-    await lateSale(async () => {
-      await recheck([...others, full], 20);
-      await recheck([...others, refusedZero], 30);
-    });
-    expect(await history(GAME)).toEqual([[t0, 1999]]);
-  });
-
-  it.each([
+  // Games move between list pages, so a page that refused a game cannot tell what another page has since seen of it.
+  it.each<[string, () => Promise<unknown>]>([
+    ["confirmed it later", () => recheck([...others, full], 20)],
+    ["confirmed it at the same moment", () => recheck([...others, full], 5)],
+    ["confirmed it at another offset", () => recheck([...others, full], 20, 20)],
+    [
+      "confirmed it and then stopped listing it",
+      async () => {
+        await recheck([...others, full], 20);
+        await recheck(others, 25);
+      },
+    ],
+    [
+      "confirmed it, refused it and then stopped listing it",
+      async () => {
+        await recheck([...others, full], 20);
+        await recheck([...others, refusedZero], 22);
+        await recheck(others, 25);
+      },
+    ],
     ["confirmed it earlier", () => recheck([...others, full], 4)],
     ["refused it as well", () => recheck([...others, refusedZero], 20)],
     ["confirmed only other games", () => recheck(others, 20)],
@@ -437,7 +423,7 @@ describe("a late EA read of a product that another page confirmed", () => {
             kind: "price.listing",
             store: "ea",
             region: "ca",
-            entry: eaListingPage(REGIONS.ca, 0),
+            entry: eaListingPage(CA, 0),
             sweep: "full",
             sweepAt: t0,
             first: false,
@@ -449,48 +435,238 @@ describe("a late EA read of a product that another page confirmed", () => {
           () => t0 + 20 * MINUTE,
         ),
     ],
-  ])("still counts when the other page %s", async (_name, between) => {
-    const late = await lateSale(between);
+  ])(
+    "changes nothing after a newer read refused the game and another page %s",
+    async (_name, between) => {
+      const list = (prices: unknown[], minute: number, release?: Promise<void>) =>
+        read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, release, "full");
+      await list([...others, full], 0);
+      const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+      const late = list([...others, sale], 5, release);
+      await list([...others, refusedZero], 10);
+      await between();
+      const before = await stored();
+      finish();
 
-    expect(late.changes).toBe(1);
-    expect(await priceIn("us")).toEqual({
-      final_minor: 499,
-      low_minor: 499,
-      changed_at: t0 + 5 * MINUTE,
-    });
-    expect(await history(GAME)).toContainEqual([t0 + 5 * MINUTE, 499]);
-    expect((await confirmations("list"))[GAME]).toBe(t0 + 5 * MINUTE);
+      expect((await late).changes).toBe(0);
+      expect(await stored()).toEqual(before);
+      expect(await history(GAME)).toContainEqual([t0, 1999]);
+      expect(await history(GAME)).not.toContainEqual([t0 + 5 * MINUTE, 499]);
+    },
+  );
+
+  it("still counts after a newer read refused the only game on the page", async () => {
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    const late = read(eaListingPage(US, 0), listing([sale]), t0 + 5 * MINUTE, release, "full");
+    await read(eaListingPage(US, 0), listing([refusedZero]), t0 + 10 * MINUTE, undefined, "full");
+    finish();
+    expect((await late).changes).toBe(1);
+    expect(await history("f/game-0")).toEqual([[t0 + 5 * MINUTE, 499]]);
+  });
+});
+
+describe("a late read of an EA game page", () => {
+  const [good, bad] = [`${FIRST}:good`, `${FIRST}:bad`];
+  type Step = [minute: number, editions: Record<string, unknown>];
+
+  /** A read from minute 5 has `bad` on sale and arrives after the steps. */
+  async function lateAfter(steps: Step[], sweep?: SweepKind) {
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    let late: ReturnType<typeof readGame> | undefined;
+    for (const [minute, editions] of steps) {
+      if (minute >= 5)
+        late ??= readGame(FIRST, { good: full, bad: sale }, t0 + 5 * MINUTE, release);
+      await read(
+        eaDetailRequest(FIRST, US),
+        detail(FIRST, editions),
+        t0 + minute * MINUTE,
+        undefined,
+        sweep,
+      );
+    }
+    const before = await check(FIRST);
+    finish();
+    return { changes: (await late!).changes, before };
+  }
+  const refused = { good: full, bad: refusedZero };
+  const both = { good: full, bad: full };
+
+  it.each<[string, Step[]]>([
+    [
+      "confirmed it since",
+      [
+        [0, both],
+        [20, both],
+        [30, refused],
+      ],
+    ],
+    [
+      "confirmed it at the same moment",
+      [
+        [0, both],
+        [5, both],
+        [30, refused],
+      ],
+    ],
+    [
+      "refused it and then stopped listing it",
+      [
+        [0, both],
+        [10, refused],
+        [25, { good: full }],
+      ],
+    ],
+    [
+      "confirmed it, stopped listing it and then refused it",
+      [
+        [0, both],
+        [20, both],
+        [25, { good: full }],
+        [30, refused],
+      ],
+    ],
+    [
+      "did so twice",
+      [
+        [0, both],
+        [20, both],
+        [25, { good: full }],
+        [30, refused],
+        [35, { good: full }],
+        [40, refused],
+      ],
+    ],
+    [
+      "refused it twice after it stopped listing it",
+      [
+        [0, both],
+        [20, both],
+        [25, { good: full }],
+        [30, refused],
+        [40, refused],
+      ],
+    ],
+  ])("changes nothing for an edition when the page %s", async (_name, steps) => {
+    const { changes, before } = await lateAfter(steps);
+    expect(changes).toBe(0);
+    expect(await check(FIRST)).toEqual(before);
+    expect(await current(bad)).toMatchObject({ final_minor: 1999, low_minor: 1999 });
+    expect(await history(bad)).toEqual([[t0, 1999]]);
+    const last = t0 + steps.at(-1)![0] * MINUTE;
+    expect(before).toMatchObject({ last_success_at: last, confirmed: { [good]: last } });
   });
 
-  it("looks at the other pages only for a late read", async () => {
-    const rowsRead = async (work: (db: D1Database) => Promise<unknown>) => {
+  it.each<[string, Step[], SweepKind | undefined]>([
+    [
+      "a detail message",
+      [
+        [0, both],
+        [10, refused],
+      ],
+      undefined,
+    ],
+    [
+      "a recheck message",
+      [
+        [0, both],
+        [10, refused],
+      ],
+      "hot",
+    ],
+    [
+      "a page that first listed the edition after the last check",
+      [
+        [0, { good: full }],
+        [10, refused],
+      ],
+      undefined,
+    ],
+  ])("fills the refused edition after %s", async (_name, steps, sweep) => {
+    const { changes } = await lateAfter(steps, sweep);
+    expect(changes).toBe(1);
+    expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: t0 + 5 * MINUTE });
+    expect(await history(good)).toEqual([[t0, 1999]]);
+    expect(await check(FIRST)).toEqual({
+      checked_at: t0 + 10 * MINUTE,
+      last_success_at: t0 + 10 * MINUTE,
+      last_error: null,
+      confirmed: { [good]: t0 + 10 * MINUTE, [bad]: t0 + 5 * MINUTE },
+      confirmed_count: 2,
+    });
+  });
+
+  it("never dates an unconfirmed edition, even after it was dropped", async () => {
+    await readGame(FIRST, both, t0);
+    await readGame(FIRST, { good: full }, t0 + 25 * MINUTE);
+    await readGame(FIRST, refused, t0 + 30 * MINUTE);
+    const page = await check(FIRST);
+    expect(page).toMatchObject({ confirmed_count: 1 });
+    expect((page!.confirmed as Record<string, number>)[bad]).toBeLessThanOrEqual(0);
+  });
+
+  it("costs the same however many other pages the region has", async () => {
+    const pageAt = async (minute: number, editions: Record<string, unknown>) => {
       const counter = countD1Usage(env.DB);
-      await work(counter.db);
+      const entry = eaDetailRequest(FIRST, US);
+      const at = t0 + minute * MINUTE;
+      await read(entry, detail(FIRST, editions), at, undefined, undefined, counter.db);
       return counter.usage().d1_rows_read;
     };
-    const pageAt = (minute: number, prices: unknown[]) =>
-      rowsRead((db) =>
-        read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, undefined, "full", db),
-      );
-    await pageAt(0, [...others, full]);
-    const few = [
-      await pageAt(1, [...others, full]),
-      await pageAt(2, [...others, refusedZero]),
-      await pageAt(3, [...others, refusedZero]),
+    const reads = async (from: number) => [
+      await pageAt(from + 1, both),
+      await pageAt(from + 10, refused),
+      await pageAt(from + 5, { good: full, bad: sale }),
     ];
+    await reads(0);
+    const few = await reads(100);
     await env.DB.prepare(
       `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
        SELECT 'ea', 'us', 'ea:game:us:other/' || value, ?1, ?1, json_object('other/' || value, ?1), 1
        FROM json_each(?2)`,
     )
-      .bind(t0, JSON.stringify(Array.from({ length: 400 }, (_, index) => index)))
+      .bind(t0 + 9_999 * MINUTE, JSON.stringify(Array.from({ length: 400 }, (_, index) => index)))
       .run();
-    const many = [
-      await pageAt(4, [...others, full]),
-      await pageAt(5, [...others, refusedZero]),
-      await pageAt(6, [...others, refusedZero]),
-    ];
-    expect(many).toEqual(few);
+    expect(await reads(200)).toEqual(few);
+  });
+});
+
+describe("the page that owns an EA product", () => {
+  const entry = eaDetailRequest(FIRST, US);
+
+  it("is one game page for every edition and add-on, and none for a game on a list", () => {
+    const body = JSON.parse(detail(FIRST, { standard: sale })) as Record<string, unknown>;
+    body.addonsInfo = { items: [{ slug: "standard", price: full }] };
+    const ids = eaAdapter.parseDetail!(JSON.stringify(body), US, entry).offers.map(
+      ({ productId }) => productId,
+    );
+    expect(ids).toEqual([`${FIRST}:standard`, `${FIRST}/standard`]);
+    const owned = eaAdapter.ownedProducts!;
+    for (const id of ids) {
+      expect(eaDetailRequest(id, US).key).toBe(entry.key);
+      expect(owned(entry)!(id)).toBe(true);
+      expect(owned(eaDetailRequest(SECOND, US))!(id)).toBe(false);
+    }
+    expect(owned(entry)!(FIRST)).toBe(false);
+    expect(owned(eaListingPage(US, 0))).toBeUndefined();
+    expect(owned(eaListingPage(US, 0, "recheck"))).toBeUndefined();
+  });
+
+  it("is reached by the recheck under the same key", () => {
+    const next = eaAdapter.parseHotListing!(
+      JSON.stringify({
+        totalItems: 1,
+        items: [{ slug: "first-game", franchiseSlug: "need-for-speed", price: sale }],
+      }),
+      US,
+      eaListingPage(US, 0, "recheck"),
+    ).next;
+    expect(next).toEqual([entry]);
+  });
+
+  it("keeps no entry for a rejected edition that has no name of its own", async () => {
+    const editions = Object.fromEntries(["a", "b", "c", "d"].map((slug) => [slug, sale]));
+    await read(entry, detail(FIRST, { ...editions, "Bad Slug": sale }), t0);
+    expect(Object.keys((await check(FIRST))!.confirmed as object)).not.toContain(FIRST);
   });
 });
 
