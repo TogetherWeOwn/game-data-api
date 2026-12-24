@@ -126,10 +126,9 @@ async function readEntryResponse(
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    // An empty or broken redirect needs its body only to look for a challenge page.
-    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") {
-      throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
-    }
+    if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
+    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
+    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
   }
   const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
