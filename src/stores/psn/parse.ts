@@ -134,6 +134,9 @@ function parseDiscountText(t: unknown): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/** A number in any script. `\d` finds only 0 to 9 and would take "$７.４９" for words. */
+const NUMBER = /\p{N}/u;
+
 /**
  * The API's `*Value` fields are ISO minor units in every region we read
  * (USD 6999 = $69.99; JPY 9900 = ¥9,900; KRW 79000 = 79,000원; all eight
@@ -156,7 +159,7 @@ export function valueToMinor(
     if (trimmed.length === 0) return null;
     return PSN_ZERO_WORD.test(trimmed) || displayIn(trimmed, currency) === 0 ? 0 : null;
   }
-  if (!display || !/\d/.test(display)) return value;
+  if (!display || !NUMBER.test(display)) return value;
   return displayIn(display, currency) === value ? value : null;
 }
 
@@ -311,15 +314,20 @@ function unpricedOffer(
   };
 }
 
-/** A zero without an amount beside it: the store shows no price, or only words. */
+/** A number, a currency symbol, or the yen or won sign on its own: a price, even one that cannot be read. */
+const PRICE_SIGN = /[\p{N}\p{Sc}]|(?<!\p{L})[円원](?!\p{L})/u;
+
+/** A zero with no price beside it. */
 function isUnshownZero(value: unknown, display: unknown): boolean {
-  return value === 0 && (display == null || (typeof display === "string" && !/\d/.test(display)));
+  return (
+    value === 0 && (display == null || (typeof display === "string" && !PRICE_SIGN.test(display)))
+  );
 }
 
 function freeDisplay(display: string | null | undefined, currency: string): boolean {
   if (typeof display !== "string" || display.trim().length === 0 || display.length > 40)
     return false;
-  return !/\d/.test(display) || displayIn(display, currency) === 0;
+  return !NUMBER.test(display) || displayIn(display, currency) === 0;
 }
 
 /** Grid status texts verified on the live store to mean "listed, not for
