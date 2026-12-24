@@ -320,17 +320,23 @@ const mergeRejectedConfirmations = (keepRefused: boolean) => {
   )`;
 };
 
-// A late read confirms only what the page's newer success refused. The page's own times and error stay as they are.
+// A late read confirms only what the page's newer success refused. A product it no longer lists is refused from then on, as
+// if this read had arrived in order. An empty read may be an outage, so it takes back no real confirmation. The page's own
+// times and error stay as they are. ?5 holds the products the read confirms and ?6 those it refuses.
 const LATE_CONFIRM_SQL = `UPDATE price_check SET (confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(*) FILTER (WHERE at > 0) FROM (
-      SELECT key AS id, CASE WHEN ABS(value) < ?4 AND key IN (SELECT value FROM json_each(?5))
-        THEN CAST(?4 AS INTEGER) ELSE value END AS at
+      SELECT key AS id, CASE
+        WHEN ABS(value) >= ?4 OR key IN (SELECT value FROM json_each(?6)) THEN value
+        WHEN key IN (SELECT value FROM json_each(?5)) THEN CAST(?4 AS INTEGER)
+        WHEN value > 0 AND json_array_length(?5) = 0 THEN value
+        ELSE -CAST(?4 AS INTEGER) END AS at
       FROM json_each(price_check.confirmed)
     )
   )
 WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at >= ?4 AND EXISTS (
   SELECT 1 FROM json_each(price_check.confirmed) AS refused
-  WHERE ABS(refused.value) < ?4 AND refused.key IN (SELECT value FROM json_each(?5))
+  WHERE ABS(refused.value) < ?4 AND refused.key NOT IN (SELECT value FROM json_each(?6))
+    AND (refused.value <= 0 OR json_array_length(?5) > 0)
 )
 RETURNING confirmed`;
 
@@ -715,8 +721,7 @@ export async function applyOffers(
         ),
     );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
-  const lateIndex =
-    recordCheck && ownsProduct !== undefined && confirmedIds.length > 0 ? statements.length : -1;
+  const lateIndex = recordCheck && ownsProduct !== undefined ? statements.length : -1;
   if (lateIndex !== -1)
     statements.push(
       db
@@ -727,6 +732,7 @@ export async function applyOffers(
           input.checkKey,
           input.fetchedAt,
           JSON.stringify(confirmedIds),
+          JSON.stringify(unconfirmedIds),
         ),
     );
   statements.push(...after);
