@@ -200,6 +200,26 @@ test("a linked worktree and its main checkout both keep every check", (t) => {
   f.assertPushCheck();
 });
 
+test("a hook path set for one worktree keeps its hooks there only", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  const own = join(f.base, "own");
+  f.hook(own, "commit-msg", f.record("commit-msg"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+  f.ok(["git", "config", "--worktree", "core.hooksPath", own], { cwd: linked });
+  f.ok(MAKE);
+  f.ok(MAKE, { cwd: linked });
+  f.assertStagedCheck(linked);
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertStagedCheck();
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertPushCheck();
+});
+
 test("existing hooks run once with their arguments and exit status", (t) => {
   const f = fixture(t);
   for (const name of ["pre-commit", "commit-msg"]) f.hook(f.hooks, name, f.record(name));

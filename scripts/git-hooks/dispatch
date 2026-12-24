@@ -1,0 +1,14 @@
+#!/bin/sh
+# scripts/install-git-hooks.sh copies this file once per hook name into the clone's Git directory.
+set -eu
+name=${0##*/}
+# Skip the paths that lead back here. The retired installer's gda-hooks can wrap this hook.
+previous=$(git config --path --get-all core.hooksPath | grep -vE '^\.githooks$|/gda(-setup)?-hooks$' | tail -n 1)
+hook=${previous:-$(git rev-parse --git-common-dir)/hooks}/$name
+if [ "$name" != pre-commit ]; then
+  [ -x "$hook" ] || exit 0
+  exec "$hook" "$@"
+fi
+if [ -x "$hook" ]; then "$hook" "$@"; fi
+# Older branches in linked worktrees may not have the check.
+if [ -x .githooks/pre-commit ]; then exec .githooks/pre-commit; fi
