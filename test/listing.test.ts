@@ -1203,6 +1203,59 @@ describe("refreshListingEntry with classify and detail reads", () => {
     },
   );
 
+  it.each(
+    [
+      { store: "PSN", adapter: psnAdapter, location: "/moved" },
+      { store: "MacGameStore", adapter: macGameStoreAdapter, location: "/" },
+    ].flatMap((target) =>
+      ["<html><h1>Moved</h1></html>", "<html><h1>Access Denied</h1></html>"].map((page) => ({
+        ...target,
+        page,
+      })),
+    ),
+  )(
+    "stops queued $store details when the connection drops partway through a redirect with $page",
+    async ({ adapter, location, page }) => {
+      const region = adapter.regions[0];
+      const fetcher = vi.fn<EntryFetcher>(async () => {
+        const chunks = [new TextEncoder().encode(page)];
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              const chunk = chunks.shift();
+              if (chunk === undefined) controller.error(new Error("connection reset"));
+              else controller.enqueue(chunk);
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, {
+          status: 302,
+          headers: { Location: location, "Content-Length": "5000" },
+        });
+      });
+      const results: string[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        const message: PriceDetailMessage = {
+          kind: "price.detail",
+          store: adapter.store,
+          region: region.code,
+          sweepAt: t0,
+          entry: adapter.detailRequest!(String(index + 1), region),
+        };
+        const at = t0 + index * 60_000;
+        results.push((await refreshListingEntry(env, adapter, message, fetcher, () => at)).result);
+      }
+      expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT blocked_until, last_signal FROM store_health WHERE store = ?")
+          .bind(adapter.store)
+          .first(),
+      ).toEqual({ blocked_until: t0 + 15 * 60_000, last_signal: "body_read_error" });
+    },
+  );
+
   it("keeps reading PSN after an ordinary redirect", async () => {
     const fetcher = vi.fn<EntryFetcher>(
       async () =>
@@ -1265,17 +1318,22 @@ describe("refreshListingEntry with classify and detail reads", () => {
           ["/moved", "broken", "broken", null],
           ["/queue", "blocked", "blocked", "classified_blocked_302"],
         ] as const
-      ).map(([location, verdict, result, signal]) => ({
-        problem,
-        location,
-        verdict,
-        result,
-        signal,
-      })),
+      ).map(([location, verdict, result, signal]) => {
+        const decided = result === "blocked";
+        const interrupted = !decided && problem === "fails to read";
+        return {
+          problem,
+          location,
+          verdict,
+          decided,
+          result: interrupted ? "blocked" : result,
+          signal: interrupted ? "body_read_error" : signal,
+        };
+      }),
     ),
   )(
     "reads a redirect to $location judged $verdict as $result when its body $problem",
-    async ({ problem, location, verdict, result, signal }) => {
+    async ({ problem, location, verdict, decided, result, signal }) => {
       const { body, headers, cancel, read } = badBody(problem);
       const outcome = await refreshListingEntry(
         capturingEnv().env,
@@ -1286,10 +1344,8 @@ describe("refreshListingEntry with classify and detail reads", () => {
         () => t0,
       );
       expect(outcome).toMatchObject({ result, changes: 0 });
-      if (result === "blocked") expect(read).not.toHaveBeenCalled();
-      if (result === "blocked" || problem !== "fails to read") {
-        expect(cancel).toHaveBeenCalledTimes(1);
-      }
+      if (decided) expect(read).not.toHaveBeenCalled();
+      if (signal !== "body_read_error") expect(cancel).toHaveBeenCalledTimes(1);
       expect(
         await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
           "last_signal",
