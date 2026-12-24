@@ -22,6 +22,7 @@ const source = fileURLToPath(new URL("..", import.meta.url));
 const GOOD = "export const example = { value: 1 };\n";
 const BAD = "export const example={value:1}\n";
 const MAKE = ["make", "setup"];
+const INSTALLED = ".git/gda-setup-hooks";
 const T3 = ["bash", "scripts/setup-worktree.sh"];
 
 function fixture(t) {
@@ -52,7 +53,7 @@ function fixture(t) {
       cwd,
       env: { ...env, ...extra },
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: 20_000,
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
@@ -261,6 +262,54 @@ for (const [scope, name] of [
     f.assertPushCheck();
   });
 }
+
+for (const [label, scope, dir, hooksPath] of [
+  [".githooks", "--global", ".githooks", () => ".githooks"],
+  [".githooks", "--local", ".githooks", () => ".githooks"],
+  ["an absolute .githooks", "--global", ".githooks", (clone) => join(clone, ".githooks")],
+  ["the install directory", "--global", INSTALLED, () => INSTALLED],
+  ["the install directory", "--local", INSTALLED, () => INSTALLED],
+  ["an absolute install directory", "--global", INSTALLED, (clone) => join(clone, INSTALLED)],
+  ["an equivalent install directory", "--global", INSTALLED, () => `.git/../${INSTALLED}/`],
+]) {
+  test(`existing hooks in ${label} (${scope}) stay unchanged and still run`, (t) => {
+    const f = fixture(t);
+    const own = join(f.clone, dir);
+    for (const name of ["pre-push", "commit-msg"]) f.hook(own, name, f.record(name));
+    f.git("config", scope, "core.hooksPath", hooksPath(f.clone));
+    const read = () =>
+      readdirSync(own).map((name) => [name, readFileSync(join(own, name), "utf8")]);
+    const before = read();
+    for (const setup of [MAKE, T3]) f.ok(setup);
+    assert.deepEqual(read(), before);
+    const good = f.commit(GOOD, BAD);
+    assert.equal(good.output.match(/Checking formatting/g)?.length, 1, good.output);
+    assert.equal(f.calls("commit-msg").length, 1);
+    assert.equal(f.run(["git", "hook", "run", "commit-msg"], { REJECT: "commit-msg" }).status, 7);
+    f.assertPushCheck();
+    assert.notEqual(f.commit(BAD, GOOD).status, 0, "Git committed a badly formatted staged file");
+  });
+}
+
+test("a hook path that names the install directory before setup creates it does not loop", (t) => {
+  const f = fixture(t);
+  f.git("config", "--global", "core.hooksPath", INSTALLED);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.assertStagedCheck();
+  f.ok(["git", "push", "-q", "origin", "main"]);
+});
+
+test("a hook that replaced an installed one survives setup", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "commit-msg", f.record("commit-msg"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.hook(f.git("rev-parse", "--git-path", "hooks"), "pre-push", f.record("pre-push"));
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.assertStagedCheck();
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertPushCheck();
+});
 
 for (const [mention, line] of [
   ["a comment", "# scripts/git-hooks/pre-commit"],
