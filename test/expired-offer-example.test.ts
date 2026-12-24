@@ -48,14 +48,16 @@ async function lookup(at: string, productId: string) {
     changes: { observedAt: string; price: { finalMinor: number }; saleEndsAt: string | null }[];
   }>(`${path}/history?region=us&limit=1`);
   const { status, price, changedAt, checkedAt } = prices[0];
-  const change = changes.at(0);
   return {
     current: { status, price, changedAt, checkedAt },
-    latestChange: {
-      observedAt: change?.observedAt ?? null,
-      finalMinor: change?.price.finalMinor ?? null,
-      saleEndsAt: change?.saleEndsAt ?? null,
-    },
+    latestChange:
+      changes
+        .map(({ observedAt, price, saleEndsAt }) => ({
+          observedAt,
+          finalMinor: price.finalMinor,
+          saleEndsAt,
+        }))
+        .at(0) ?? null,
   };
 }
 
@@ -92,6 +94,6 @@ it("shows an unconfirmed offer as stale without a sale end", async () => {
 it("hides the reason once the change is older than the Free history", async () => {
   expect(await lookup("2026-12-08T12:00:00.001Z", UNDATED)).toMatchObject({
     current: { status: "stale" },
-    latestChange: { observedAt: null, finalMinor: null, saleEndsAt: null },
+    latestChange: null,
   });
 });

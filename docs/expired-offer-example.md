@@ -2,27 +2,25 @@
 
 An offer with `status: stale` has no price. The price response does not say why. Compare it with the latest recorded change to find the reason.
 
-The product, prices and dates on this page are synthetic.
+This page follows one sale across its end. You can reproduce every result offline, without an API key or a metered request.
 
-## Look up the offer
+The product IDs `409810001` and `409810002`, their prices and their dates are synthetic. They are test data in a local database, not real tracked products. Do not look them up in the hosted API.
 
-You need Bash, curl, jq and an API key. Set `API` to the API origin and `GDA_API_KEY` to your key. Then define this function:
+## Reproduce the example offline
 
-```bash
-lookup() {
-  local url="$API/v1/prices/$1/$2" auth="Authorization: Bearer $GDA_API_KEY"
-  {
-    curl -fsS -H "$auth" "$url?region=$3"
-    curl -fsS -H "$auth" "$url/history?region=$3&limit=1"
-  } | jq -s '{
-    current: (.[0].prices[0] | {status, price, changedAt, checkedAt}),
-    latestChange: (.[1].changes[0] | {observedAt, finalMinor: .price.finalMinor, saleEndsAt})
-  }'
-}
-lookup steam 409810001 us
+You need Node 24 and a checkout of this repository. `npm ci` downloads the dependencies. The test itself needs no network.
+
+```sh
+npm ci
+npx vitest run test/expired-offer-example.test.ts
 ```
 
-Each run makes two metered requests. Run the same command again at any time to repeat the lookup.
+Expect `3 passed`. The test saves the synthetic offers and sets the clock to each time on this page. At each time, it sends these two requests to a local copy of the API:
+
+- `GET /v1/prices/steam/{productId}?region=us` supplies `current`.
+- `GET /v1/prices/steam/{productId}/history?region=us&limit=1` supplies `latestChange`.
+
+The test fails if a result differs from the JSON on this page.
 
 ## Before the sale ends
 
@@ -52,7 +50,7 @@ At `2026-12-03T17:59:59.999Z`, the sale has one millisecond left. The offer has 
 
 ## When the sale ends
 
-At `2026-12-03T18:00:00.000Z`, the same command returns no price. No store read has happened since, so both `checkedAt` and `latestChange` are the same as before. Only the time has passed `saleEndsAt`.
+At `2026-12-03T18:00:00.000Z`, the same lookup returns no price. No store read has happened since, so both `checkedAt` and `latestChange` are the same as before. Only the time has passed `saleEndsAt`.
 
 ```json
 {
@@ -130,16 +128,37 @@ Use this table when `current.status` is `stale` and `latestChange.observedAt` eq
 
 You cannot tell the reason from these two responses in any other case:
 
-- The values in `latestChange` are null. The last change is older than your plan's price history. Free has 7 days, so a longer sale can end without a visible `saleEndsAt`.
-- The history request returns `404`. The product has no public price history.
+- The history request returns `200` with `changes: []`, so `latestChange` is null. The last change is older than your plan's price history. Free has 7 days, so a longer sale can end without a visible `saleEndsAt`.
+- The history request returns `404`. The product has no public price history in that region.
 - `latestChange.observedAt` is different from `current.changedAt`. The history does not include the change behind the current offer.
 
-## Repeat this example offline
+## Optional: look up your own product
 
-From a checkout with its dependencies installed, run:
+You do not need this step to reproduce the example. It uses the hosted API, and each run makes two metered requests.
+
+You need Bash, curl, jq and an API key. Choose a real product that the API tracks. Replace every value in angle brackets:
 
 ```sh
-npx vitest run test/expired-offer-example.test.ts
+export API='<API origin>'
+export GDA_API_KEY='<your key>'
+export STORE='<store>' PRODUCT_ID='<store product ID>' REGION='<region>'
 ```
 
-The test saves these offers in a local database and sets the clock to each time on this page. It sends the same two requests and compares the results with the JSON on this page. It does not contact a store or the hosted API.
+Then run the lookup:
+
+```bash
+lookup() {
+  local url="$API/v1/prices/$1/$2" auth="Authorization: Bearer $GDA_API_KEY" current history
+  current=$(curl -fsS -H "$auth" "$url?region=$3") || return
+  history=$(curl -fsS -H "$auth" "$url/history?region=$3&limit=1") || return
+  jq -n --argjson current "$current" --argjson history "$history" '{
+    current: ($current.prices[0] | {status, price, changedAt, checkedAt}),
+    latestChange: ($history.changes | map({observedAt, finalMinor: .price.finalMinor, saleEndsAt}) | .[0])
+  }'
+}
+lookup "$STORE" "$PRODUCT_ID" "$REGION"
+```
+
+The function prints a result only when both requests succeed. If a request fails, it prints the curl error, such as `The requested URL returned error: 404`, and returns a nonzero status. A null `latestChange` therefore always means an empty history, not a failed request.
+
+To compare results over time, repeat the last line. Your product's prices and dates differ from the example.
