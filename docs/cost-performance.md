@@ -972,3 +972,24 @@ Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to a
 2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
 completed day on this setting yet, and the read-only token cannot read billing. The full readout
 and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).
+
+### Link confirmations
+
+A page that agrees with the stored links and reviews writes one `reseller_link_confirmed` row, up to
+400 products each, so a delayed older page cannot undo them (`src/catalog/listing-links.ts`). The row
+is deleted once the store has one a day newer, so an unchanged page costs two rows written. A read
+delivered more than a day after a newer one can still undo it. A 2Game link is dated by when its slug
+was first seen, so an unchanged slug costs nothing.
+
+Replay: `node scripts/benchmark-link-confirmations.mjs` runs this version, #337 and the
+per-product confirmations before it on the same synthetic reads in local Miniflare D1. It counts
+`meta.rows_written`, which includes index rows, over the second day of hourly sweeps.
+
+| 240 pages of GMG products                 | Per product |  #337 | One row per page |
+| ----------------------------------------- | ----------: | ----: | ---------------: |
+| Unchanged, 24 a page                      |       5,760 |     0 |              480 |
+| Unchanged, 96 a page                      |      23,040 |     0 |              480 |
+| Unchanged, 400 a page                     |      96,000 |     0 |              480 |
+| 96 a page, 1% changed                     |      23,516 |   716 |            1,196 |
+| 96 a page, 1% changed, 5% of pages late   |      22,730 | 1,192 |            1,145 |
+| Newer readings undone by those late pages |           0 |   262 |                0 |
