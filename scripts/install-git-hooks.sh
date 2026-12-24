@@ -4,6 +4,21 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)
+# Every path that setup has used. The directories move with the clone, but these values and core.hooksPath do not.
+recorded=$(git config --get-all gda.setupHooksPath || :)
+record() {
+  if grep -qxF -- "$1" <<<"$recorded"; then return; fi
+  git config --local --add gda.setupHooksPath "$1"
+  recorded+=$'\n'$1
+}
+while IFS=$'\t' read -r scope path; do
+  moved=$common/${path##*/}
+  if [[ $path != "$moved" && -d $moved && $scope =~ ^(local|worktree)$ ]] && grep -qxF -- "$path" <<<"$recorded"; then
+    record "$moved"
+    git config "--$scope" --fixed-value --replace-all core.hooksPath "$moved" "$path"
+  fi
+done < <(git config --show-scope --get-all core.hooksPath)
+
 active=$(git rev-parse --git-path hooks)
 # The dispatcher from #231, which already runs the staged check.
 retired=8c3a9d54ed489747a68988719ef6bc21b67e5c9e
@@ -50,15 +65,13 @@ done
 
 scope=--local
 if [[ $(git config --show-scope --get core.hooksPath) == worktree* ]]; then scope=--worktree; fi
-# Every path that setup has used, so each worktree can recognize its own old value after the clone moves.
-recorded=$(git config --get-all gda.setupHooksPath || :)
 if [[ $active != "$installed" ]]; then
   # Replace only a value that setup wrote, because the dispatcher needs any other.
   old=$installed
   if grep -qxF -- "$active" <<<"$recorded" && { [[ ! -e $active ]] || is_ours "$active"; }; then old=$active; fi
   git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$old"
 fi
-if ! grep -qxF -- "$installed" <<<"$recorded"; then git config --local --add gda.setupHooksPath "$installed"; fi
+record "$installed"
 if [[ $(git config --get gda.setupHooksBlob) != "$written" ]]; then git config "$scope" gda.setupHooksBlob "$written"; fi
 if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2

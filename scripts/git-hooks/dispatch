@@ -7,10 +7,22 @@ name=HOOK_NAME
 # The variables apply only when a hook that this file started calls back. A hook can also start another Git
 # command, whose own hooks must all run.
 called_back() {
-  local pid=$$ parent command
+  local pid=$$ parent command key value
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
   while [[ $pid != "$GDA_HOOK_PID" ]]; do
-    read -r parent command < <(ps -o ppid= -o comm= -p "$pid")
+    parent=
+    if ! read -r parent command < <(ps -o ppid= -o comm= -p "$pid" 2>/dev/null) && [[ -r /proc/$pid/status ]]; then
+      while read -r key value; do
+        case $key in
+        Name:) command=$value ;;
+        PPid:) parent=$value ;;
+        esac
+      done <"/proc/$pid/status"
+    fi
+    if [[ -z $parent ]]; then
+      echo "$name: cannot read the parent of process $pid, so this hook might loop. Install ps." >&2
+      exit 1
+    fi
     command=${command##*/}
     if [[ $command == git || $command == git-* || $parent -le 1 ]]; then return 1; fi
     pid=$parent
