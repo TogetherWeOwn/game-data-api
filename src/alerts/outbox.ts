@@ -8,17 +8,18 @@ export function alertQueue(env: WorkerEnv): Queue {
   return env.PRICE_ALERT_QUEUE ?? env.REFRESH_QUEUE;
 }
 
-export function priceDropAt(
+export function priceDropBetween(
   db: D1Database,
   store: string,
   region: string,
-  observedAt: number,
+  from: number,
+  to: number,
 ): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT 1 FROM price_alert_drops WHERE store = ? AND region = ? AND observed_at = ? LIMIT 1",
+      "SELECT 1 FROM price_alert_drops WHERE store = ? AND region = ? AND observed_at BETWEEN ? AND ? LIMIT 1",
     )
-    .bind(store, region, observedAt);
+    .bind(store, region, from, to);
 }
 
 export async function notifyPriceDrop(env: WorkerEnv): Promise<void> {

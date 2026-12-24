@@ -1,6 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ALERT_DRAIN } from "../src/alerts/outbox";
+import type { WorkerEnv } from "../src/env";
 import { adapterFor, bucketCheckKey, bucketOf, HOUR_MS } from "../src/prices/engine";
+import { steamCheckKeys } from "../src/prices/heat";
 import { refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { BatchAdapter } from "../src/prices/types";
 import { call, createAccount, migrate } from "./helpers";
@@ -87,6 +90,7 @@ function refresh(
   productIds: string[],
   firstAt: number,
   prices: Record<string, Answer> = {},
+  target: WorkerEnv = env,
 ) {
   let clock = firstAt - CALL_MS;
   const { requested, body } = stores[store];
@@ -95,7 +99,7 @@ function refresh(
     return Response.json(body(requested(url).map((id) => [id, prices[id] ?? 40])));
   };
   return refreshBucket(
-    env,
+    target,
     adapterFor(store) as BatchAdapter,
     { kind: "price.refresh", store, region: "us", bucket, productIds, scheduledAt: firstAt },
     fetcher,
@@ -103,8 +107,10 @@ function refresh(
   );
 }
 
+let limit = 1_000;
 async function served(store: StoreName) {
-  const response = await call(`/v1/prices/${store}?region=us&limit=1000`, { key });
+  // The API caches equal reads for a while, so each read here asks for another page size.
+  const response = await call(`/v1/prices/${store}?region=us&limit=${limit--}`, { key });
   const { items } = await response.json<{
     items: { productId: string; checkedAt: string; changedAt: string }[];
   }>();
@@ -155,6 +161,16 @@ describe.each(["steam", "xbox"] as const)("a %s bucket read in three store calls
       { at: changed + 2 * CALL_MS, products: 1 },
     ]);
     expect(await lastSuccess()).toBe(changed);
+    const { objects } = await env.DATA.list({ prefix: `history/${store}/` });
+    expect(objects).toHaveLength(1);
+    expect(await (await env.DATA.get(objects[0].key))!.json()).toMatchObject({
+      fetchedAt: changed,
+      readAt: {
+        [ids[0]]: changed,
+        [ids[100]]: changed + CALL_MS,
+        [ids[200]]: changed + 2 * CALL_MS,
+      },
+    });
 
     const confirmed = changed + HOUR_MS;
     expect(await refresh(store, bucket, ids, confirmed, { [ids[1]]: "malformed" })).toMatchObject({
@@ -173,4 +189,62 @@ describe.each(["steam", "xbox"] as const)("a %s bucket read in three store calls
     expect(prices.get(ids[1])).toEqual({ checkedAt: changed, changedAt: changed });
     expect(await lastSuccess()).toBe(confirmed);
   });
+});
+
+describe("a product in the second store call of a bucket", () => {
+  const bucket = 11;
+  const ids = bucketIds("steam", bucket, 101);
+  const product = ids[100];
+  const popularBucket = Number(steamCheckKeys(product)[1].slice("bucket:".length));
+
+  it.each([
+    ["the same bucket", bucket, 9],
+    ["another bucket", popularBucket, 6],
+  ])(
+    "keeps the price a newer read of %s confirmed when an older read commits after it",
+    async (_reader, newerBucket, hoursAgo) => {
+      const start = Date.now() - hoursAgo * HOUR_MS;
+      await refresh("steam", bucket, ids, start);
+      const older = start + HOUR_MS;
+      // The reads overlap: the newer one starts before the older one gets its second answer.
+      const newer = older + CALL_MS / 2;
+      await refresh("steam", newerBucket, ids, newer);
+      await refresh("steam", bucket, ids, older, { [product]: 20 });
+
+      const stored = await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE store = 'steam' AND product_id = ?",
+      )
+        .bind(product)
+        .first("final_minor");
+      expect(stored).toBe(4000);
+      expect((await served("steam")).get(product)?.checkedAt).toBe(newer + CALL_MS);
+    },
+  );
+});
+
+it("wakes the price alerts for a drop in any store call of a bucket", async () => {
+  const ids = bucketIds("xbox", 13, 201);
+  const { keyId } = await createAccount({ plan: "business" });
+  await env.DB.prepare(
+    `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
+       drop_percent, created_at, verified_at)
+     VALUES ('any-call', ?1, 'https://hooks.example.test/', 'secret', 'challenge', '', 'xbox', 'us', 'USD', 1, 0, 0)`,
+  )
+    .bind(keyId)
+    .run();
+  const start = Date.now() - 6 * HOUR_MS;
+  await refresh("xbox", 13, ids, start);
+  for (const [index, dropped] of [ids[0], ids[100], ids[200]].entries()) {
+    const sent: unknown[] = [];
+    const queue = { send: async (message: unknown) => sent.push(message) };
+    await refresh(
+      "xbox",
+      13,
+      ids,
+      start + (index + 1) * HOUR_MS,
+      { [dropped]: 20 },
+      { ...env, PRICE_ALERT_QUEUE: queue as unknown as Queue },
+    );
+    expect(sent, `call ${index + 1}`).toEqual([{ kind: ALERT_DRAIN }]);
+  }
 });
