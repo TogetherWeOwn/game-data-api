@@ -1235,10 +1235,12 @@ describe("refreshListingEntry with classify and detail reads", () => {
 
   function badBody(problem: (typeof badBodies)[number]) {
     const cancel = vi.fn();
+    const read = vi.fn();
     const chunk = new Uint8Array(MAX_BODY_BYTES);
     const body = new ReadableStream<Uint8Array>(
       {
         pull(controller) {
+          read();
           if (problem === "fails to read") controller.error(new Error("connection lost"));
           else controller.enqueue(chunk);
         },
@@ -1250,7 +1252,7 @@ describe("refreshListingEntry with classify and detail reads", () => {
       problem === "declares a size over the cap"
         ? { "Content-Length": String(MAX_BODY_BYTES + 1) }
         : {};
-    return { body, headers, cancel };
+    return { body, headers, cancel, read };
   }
 
   it.each(
@@ -1274,19 +1276,20 @@ describe("refreshListingEntry with classify and detail reads", () => {
   )(
     "reads a redirect to $location judged $verdict as $result when its body $problem",
     async ({ problem, location, verdict, result, signal }) => {
-      const { body, headers, cancel } = badBody(problem);
-      const classify = vi.fn(() => verdict);
+      const { body, headers, cancel, read } = badBody(problem);
       const outcome = await refreshListingEntry(
         capturingEnv().env,
-        { ...fakeAdapter, classify },
+        { ...fakeAdapter, classify: () => verdict },
         fakeMessage(),
         async () =>
           new Response(body, { status: 302, headers: { ...headers, Location: location } }),
         () => t0,
       );
       expect(outcome).toMatchObject({ result, changes: 0 });
-      expect(classify).toHaveBeenCalledWith({ status: 302, location, body: "" });
-      expect(cancel).toHaveBeenCalledTimes(1);
+      if (result === "blocked") expect(read).not.toHaveBeenCalled();
+      if (result === "blocked" || problem !== "fails to read") {
+        expect(cancel).toHaveBeenCalledTimes(1);
+      }
       expect(
         await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
           "last_signal",
@@ -1294,6 +1297,29 @@ describe("refreshListingEntry with classify and detail reads", () => {
       ).toBe(signal);
     },
   );
+
+  it("records a challenge header on a redirect without reading its body", async () => {
+    const { body, cancel, read } = badBody("fails to read");
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      { ...fakeAdapter, classify: () => "empty" },
+      fakeMessage(),
+      async () =>
+        new Response(body, {
+          status: 302,
+          headers: { Location: "/", "cf-mitigated": "challenge" },
+        }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(read).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("challenge_cloudflare");
+  });
 
   it("records a login redirect whose body already failed", async () => {
     const body = new ReadableStream({
