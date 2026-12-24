@@ -6,6 +6,8 @@ cd "$root"
 scratch=$(mktemp -d)
 trap 'code=$?; rm -rf "$scratch"; ((code == 0)) || echo "pre-commit: fix the staged copy, then git add the file again. If a tool is missing, run npm ci." >&2' EXIT
 mkdir "$scratch/tree"
+# Read this first, so the dispatcher sees any later change to the index and checks again.
+tree=$(git write-tree)
 # Exporting from an empty work tree makes Git read the staged .gitattributes, not the edited one.
 index=$(git rev-parse --path-format=absolute --git-path index)
 GIT_INDEX_FILE=$index git --work-tree="$scratch/tree" checkout-index --all
@@ -18,7 +20,4 @@ ln -s "$root/node_modules" "$scratch/tree/node_modules"
 cd "$scratch/tree"
 xargs -0r node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern -- <../files
 xargs -0r node_modules/.bin/eslint --no-warn-ignored -- <../files
-if [[ -n ${GDA_CHECKED_TREE:-} ]]; then
-  cd "$root"
-  git write-tree >"$GDA_CHECKED_TREE"
-fi
+if [[ -n ${GDA_CHECKED_TREE:-} ]]; then echo "$tree" >"$GDA_CHECKED_TREE"; fi
