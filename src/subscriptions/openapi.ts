@@ -25,7 +25,8 @@ const properties = {
   first_seen: {
     ...text,
     format: "date-time",
-    description: "First observation in the current membership period.",
+    description:
+      "First observation in the current membership period. For game-pass, the first observation of the retained row, which does not change when a game leaves and returns.",
   },
   last_verified: {
     ...text,
