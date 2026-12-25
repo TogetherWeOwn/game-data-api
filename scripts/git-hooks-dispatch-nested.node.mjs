@@ -565,6 +565,7 @@ test("qemu -chroot value option does not mask the guest git command in cmdline p
   const dispatchSrc = readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8");
   const funcs = dispatchSrc.slice(0, dispatchSrc.indexOf("if ! called_back;"));
   const fakeCmdline = join(f.base, "cmdline");
+  const fakeComm = join(f.base, "comm");
   mkdirSync(join(f.clone, "sub"), { recursive: true });
   copyFileSync(realGit, join(f.clone, "sub/git"));
   chmodSync(join(f.clone, "sub/git"), 0o755);
@@ -573,15 +574,22 @@ test("qemu -chroot value option does not mask the guest git command in cmdline p
     probe,
     `#!/usr/bin/env bash
 set -euo pipefail
-${funcs.replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`).replaceAll("/proc/$pid/cmdline", `${fakeCmdline}`)}
+${funcs
+  .replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`)
+  .replaceAll("/proc/$pid/cmdline", fakeCmdline)
+  .replaceAll('"/proc/$pid/comm"', `"${fakeComm}"`)
+  .replaceAll("/proc/$pid/comm", fakeComm)}
 exec_path=$(git --exec-path)
 git_bins=("${realGit}" "$exec_path/git")
 top="${f.clone}"
 cd "$top"
+printf 'git\\n' >"${fakeComm}"
 printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${realGit}" push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed git after -chroot" >&2; exit 1; }
+printf 'sh\\n' >"${fakeComm}"
 printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${shBin}" /tmp/helper >"${fakeCmdline}"
 if is_git_cmdline $$; then echo "false positive on helper after -chroot" >&2; exit 1; fi
+printf 'git\\n' >"${fakeComm}"
 printf '%s\\0' /usr/bin/qemu-aarch64 ./git ./git -C .. push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed git with binfmt_misc preserved argv0" >&2; exit 1; }
 `,
@@ -614,12 +622,15 @@ test("debian aarch64-binfmt-P OPF cmdline and mapped guest binary identify git p
   const funcs = dispatchSrc.slice(0, dispatchSrc.indexOf("if ! called_back;"));
   const fakeCmdline = join(f.base, "cmdline");
   const fakeSelfCmd = join(f.base, "self-cmdline");
+  const fakeComm = join(f.base, "comm");
   const fakeMaps = join(f.base, "maps");
   const patched = funcs
     .replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`)
     .replaceAll("/proc/$pid/cmdline", fakeCmdline)
     .replaceAll('"/proc/$$/cmdline"', `"${fakeSelfCmd}"`)
     .replaceAll("/proc/$$/cmdline", fakeSelfCmd)
+    .replaceAll('"/proc/$pid/comm"', `"${fakeComm}"`)
+    .replaceAll("/proc/$pid/comm", fakeComm)
     .replaceAll("/proc/$$/exe", "/")
     .replaceAll('"/proc/$pid/maps"', `"${fakeMaps}"`)
     .replaceAll("/proc/$pid/maps", fakeMaps);
@@ -634,18 +645,23 @@ git_bins=("${realGit}" "$exec_path/git")
 top="${f.clone}"
 cd "$top"
 
+printf 'git\\n' >"${fakeComm}"
 printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P "${realGit}" git push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed plain git under debian aarch64-binfmt-P" >&2; exit 1; }
 
+printf 'git\\n' >"${fakeComm}"
 printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P ./git ./git -C ../../../.. push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed X2 deep -C git under debian aarch64-binfmt-P" >&2; exit 1; }
 
+printf 'mycheck\\n' >"${fakeComm}"
 printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P ./mycheck ./mycheck -C .. origin url >"${fakeCmdline}"
 if is_git_cmdline $$; then echo "false positive on mycheck under debian aarch64-binfmt-P" >&2; exit 1; fi
 
+printf 'mycheck\\n' >"${fakeComm}"
 printf '%s\\0' "${subCheck}" "${realGit}" >"${fakeCmdline}"
 if is_git_cmdline $$; then echo "false positive on callback with git arg" >&2; exit 1; fi
 
+printf 'git\\n' >"${fakeComm}"
 printf '%s\\0' /opt/custom-emu/run /bin/bash >"${fakeSelfCmd}"
 printf '%s\\0' /opt/custom-emu/run "${realGit}" git push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed git under custom self_a0 wrapper" >&2; exit 1; }
