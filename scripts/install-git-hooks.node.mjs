@@ -293,3 +293,97 @@ test("hooks added after setup still run", (t) => {
   f.ok(MAKE);
   assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
 });
+
+for (const scope of ["--local", "--worktree"]) {
+  test(`setup restores the staged check after ${scope} --add core.hooksPath`, (t) => {
+    const f = fixture(t);
+    let cwd = f.clone;
+    let branch = "main";
+    if (scope === "--worktree") {
+      f.git("config", "extensions.worktreeConfig", "true");
+      cwd = join(f.base, "linked");
+      branch = "linked";
+      f.git("worktree", "add", "-q", "-b", branch, cwd);
+      symlinkSync(join(source, "node_modules"), join(cwd, "node_modules"));
+      const initial = join(f.base, "initial-wt-hooks");
+      f.hook(initial, "commit-msg", f.record("commit-msg"));
+      f.ok(["git", "config", "--worktree", "core.hooksPath", initial], { cwd });
+    } else {
+      f.hook(f.hooks, "commit-msg", f.record("commit-msg"));
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+    }
+
+    f.ok(MAKE, { cwd });
+    const installed = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd });
+    const added = join(f.base, "added-hooks");
+    f.hook(added, "pre-push", f.record("pre-push"));
+    f.ok(["git", "config", scope, "--add", "core.hooksPath", added], { cwd });
+
+    const outputs = [MAKE, T3].map((setup) => f.ok(setup, { cwd }));
+
+    f.assertStagedCheck(cwd);
+    f.assertPushCheck(cwd, branch);
+    for (const output of outputs) assert.doesNotMatch(output, /not installed/);
+    const entries = f
+      .ok(["git", "config", scope, "--get-all", "core.hooksPath"], { cwd })
+      .split("\n");
+    assert.equal(entries.at(-1), installed);
+    assert.equal(entries.filter((entry) => entry === installed).length, 1);
+  });
+}
+
+test("reverting an edited installed hook and rerunning setup leaves no duplicate config path", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const original = readFileSync(file, "utf8");
+  edit(file, 'echo edited >>"$HOOK_LOG"');
+  f.ok(MAKE);
+  writeFileSync(file, original);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+
+  const entries = f.git("config", "--local", "--get-all", "core.hooksPath").split("\n");
+  assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup preserves a non-default global hook hidden behind local .githooks", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "post-index-change", `${f.record("post-index-change")}\nexit 7`);
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "--local", "core.hooksPath", ".githooks");
+  for (const setup of [MAKE, T3]) f.ok(setup);
+
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
+  assert.equal(f.calls("post-index-change").length, 1);
+  f.assertStagedCheck();
+});
+
+test("main checkout recognizes a dispatcher installed by a worktree with its own hook path", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+  const own = join(f.base, "own");
+  f.hook(own, "pre-push", f.record("pre-push"));
+  f.ok(["git", "config", "--worktree", "core.hooksPath", own], { cwd: linked });
+
+  const wtDispatch = join(linked, "scripts/git-hooks/dispatch");
+  writeFileSync(wtDispatch, `${readFileSync(wtDispatch, "utf8")}# worktree version\n`);
+  f.ok(MAKE, { cwd: linked });
+  const wtInstalled = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd: linked });
+
+  f.ok(MAKE);
+  assert.equal(f.git("rev-parse", "--git-path", "hooks"), wtInstalled);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    ["gda-setup-hooks"],
+  );
+  f.assertStagedCheck();
+  f.assertPushCheck();
+  f.assertStagedCheck(linked);
+  f.assertPushCheck(linked, "linked");
+});
