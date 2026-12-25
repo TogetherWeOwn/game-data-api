@@ -48,5 +48,3 @@ BEGIN
         OR (a.target_minor IS NOT NULL AND previous.final_minor > a.target_minor AND NEW.final_minor <= a.target_minor))
   );
 END;
-
-INSERT INTO schema_version (version) VALUES (67);
