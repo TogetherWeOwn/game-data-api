@@ -1,11 +1,11 @@
 // Runs the price writer (applyOffers) from a base commit and from this checkout on two local D1 databases with
 // every migration, feeds both the same synthetic offers, and compares what they store, serve and cost.
-//   node scripts/benchmark-sale-end-writes.mjs [base] [--json <file>]
+//   node scripts/benchmark-sale-end-writes.mjs [base] [--smoke] [--json <file>]
 // With --time <rounds> it instead times both writers, and the base again as the noise control, over SQLite in this
 // process, in CPU time, which other work on the machine moves less than wall time.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -17,7 +17,11 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
-  options: { json: { type: "string" }, time: { type: "string" } },
+  options: {
+    json: { type: "string" },
+    smoke: { type: "boolean", default: false },
+    time: { type: "string" },
+  },
 });
 const base = execFileSync(
   "git",
@@ -716,7 +720,20 @@ async function costs(start) {
   return rows;
 }
 
+async function workerdVmHwmKb() {
+  let maxKb = 0;
+  for (const pid of (await readdir("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name))) {
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+    if (!status.includes(`PPid:\t${process.pid}\n`) || !status.includes("Name:\tworkerd\n"))
+      continue;
+    const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(status);
+    if (match) maxKb = Math.max(maxKb, Number(match[1]));
+  }
+  return maxKb;
+}
+
 async function compareWriters() {
+  const startedAt = performance.now();
   mf = await worker();
   const migrations = await readD1Migrations("migrations");
   for (const side of SIDES) {
@@ -727,9 +744,11 @@ async function compareWriters() {
   }
 
   let end = await equivalence();
-  end = await randomReads(end, "psn", (n, fields) => psn(100 + n, fields), 40);
-  end = await randomReads(end, "fanatical", fanatical, 40);
-  end = await randomReads(end, "steam", (n, fields) => steam(100 + n, fields), 40);
+  if (!flags.smoke) {
+    end = await randomReads(end, "psn", (n, fields) => psn(100 + n, fields), 40);
+    end = await randomReads(end, "fanatical", fanatical, 40);
+    end = await randomReads(end, "steam", (n, fields) => steam(100 + n, fields), 40);
+  }
   const scenarioSteps = measured.length;
   const stored = await compareTables("scenarios");
   assert.ok(stored.price_alert_drops.length > 0, "alerts fired");
@@ -739,16 +758,18 @@ async function compareWriters() {
   );
   const products = [
     ...[1, 2, 3, 4, 5, 6].map((n) => ({ store: "psn", productId: psn(n).productId, region: "us" })),
-    ...[1, 2, 3, 101, 102].map((n) => ({
+    ...(flags.smoke ? [1, 2, 3] : [1, 2, 3, 101, 102]).map((n) => ({
       store: "steam",
       productId: steam(n).productId,
       region: "us",
     })),
-    ...[1, 2, 3].map((n) => ({
-      store: "fanatical",
-      productId: fanatical(n).productId,
-      region: "us",
-    })),
+    ...(flags.smoke
+      ? []
+      : [1, 2, 3].map((n) => ({
+          store: "fanatical",
+          productId: fanatical(n).productId,
+          region: "us",
+        }))),
   ];
   const request = {
     kind: "read",
@@ -764,7 +785,7 @@ async function compareWriters() {
     else if (name.startsWith("deals ")) assert.ok(JSON.parse(value), `${name}: ${value}`);
   assert.ok(served.base.export.length > 0, "the price export has rows");
 
-  const rows = await costs(end + 2 * HOUR);
+  const rows = flags.smoke ? [] : await costs(end + 2 * HOUR);
   const indexes = {};
   const operations = {};
   for (const side of SIDES) {
@@ -776,28 +797,36 @@ async function compareWriters() {
   console.log(
     `${scenarioSteps} scenario steps: same results, rows in ${TABLES.length + 1} tables, ${Object.keys(served.base).length} reads, ${served.base.export.length} export rows, ${served.base.objects.length} stored objects, ${stored.price_alert_drops.length} alert drops`,
   );
-  console.table(
-    measured
-      .slice(0, scenarioSteps)
-      .filter(
-        ({ label, base: b, candidate: c }) =>
-          !label.startsWith("random") && b.rowsWritten !== c.rowsWritten,
-      )
-      .map(({ label, base: b, candidate: c }) => ({
-        label,
-        "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
-      })),
-  );
-  console.table(
-    rows.map(({ label, changes, base: b, candidate: c }) => ({
+  if (flags.smoke) {
+    const rssUnit = process.platform === "darwin" ? 1_048_576 : 1024;
+    const nodeMb = (process.resourceUsage().maxRSS / rssUnit).toFixed(1);
+    const workerdKb = await workerdVmHwmKb();
+    const workerd = workerdKb > 0 ? `, workerd VmHWM ${(workerdKb / 1024).toFixed(1)} MB` : "";
+    const elapsed = ((performance.now() - startedAt) / 1000).toFixed(2);
+    console.log(`smoke: ${elapsed} s (node maxRSS ${nodeMb} MB${workerd})`);
+  }
+  const diffs = measured
+    .slice(0, scenarioSteps)
+    .filter(
+      ({ label, base: b, candidate: c }) =>
+        !label.startsWith("random") && b.rowsWritten !== c.rowsWritten,
+    )
+    .map(({ label, base: b, candidate: c }) => ({
       label,
-      changes,
-      statements: `${b.statements} -> ${c.statements}`,
-      "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
       "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
-      "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
-    })),
-  );
+    }));
+  if (diffs.length > 0) console.table(diffs);
+  if (rows.length > 0)
+    console.table(
+      rows.map(({ label, changes, base: b, candidate: c }) => ({
+        label,
+        changes,
+        statements: `${b.statements} -> ${c.statements}`,
+        "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
+        "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
+        "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
+      })),
+    );
   for (const side of SIDES)
     for (const { indexDeletesPerUpdate, plan } of operations[side])
       console.log(
