@@ -3,7 +3,7 @@ import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
-import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
+import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, productCheckKeys, STEAM_OPENING_BUCKET } from "./heat";
 import { countRejections } from "./log-reasons";
@@ -174,7 +174,15 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-// One group of offers that one store call returned at ?4 to check ?9, whose last call answered at ?14. ?15, when set,
+// Whether a check's row describes its last success: code from before 0052 (or a rollback to it) reads on without it.
+const TRACED = "source_read_at = last_success_at";
+// A read can take several store calls, and its first answer names it. Whether the check already holds the read that
+// began at `at`: it is one of its last three. An older response of the check that is not among them is new, and takes
+// its own place (olderReadSql).
+const heldRead = (at: string) => `((last_success_at = ${at} OR (${TRACED}
+  AND ${at} IN (previous_success_at, previous_read ->> 'previousSuccessAt'))) IS TRUE)`;
+
+// One group of offers that one store call returned at ?4, in the read of check ?9 that began at ?14. ?15, when set,
 // lists product IDs handled as late readings.
 const INCOMING = `incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
@@ -185,13 +193,12 @@ const INCOMING = `incoming AS (
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
     COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
   FROM json_each(CASE WHEN EXISTS (
-    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?14
+    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND ${heldRead("?14")}
   ) THEN '[]' ELSE ?1 END)
   WHERE ?15 IS NULL OR value->>'productId' NOT IN (SELECT value FROM json_each(?15))
 )`;
 
-// Reads of one check can overlap and commit in any order. An answer older than the one this check already
-// confirmed for the product writes nothing.
+// An answer of a private reader older than the one its check already confirmed for the product writes nothing.
 const OWN_CHECK = `own_check AS MATERIALIZED (
   SELECT confirmed FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND checked_at >= ?4
 )`;
@@ -211,35 +218,60 @@ const publicAt = (
       WHERE g.store = ?2 AND g.region = ?3 AND g.product_id = i.product_id AND g.observed_at ${op} ?4
         AND ${isPublic("g")})`;
 
-// Other readers' checks that may have succeeded at or after ?4: the keys an offer names, or with ?16 every non-bucket
-// key. Their source and previous success are unknown (NULL) unless written by the read that set last_success_at, and
-// when that read overlapped an earlier one.
-const known = (column: string) =>
-  `CASE WHEN source_read_at = last_success_at THEN ${column} END AS ${column}`;
+// The checks that answered at or after `at` and can order a reading: its own check, the ones it names, and with `scan`
+// every non-bucket one. They are read by key range, so the store's other bucket checks cost nothing.
+const CAN_ORDER = "api_sellable IS NOT 0 AND source_route IS NOT 'affiliate_feed'";
+const orderingChecks = (
+  columns: string,
+  [at, own, named, scan]: readonly [at: string, own: string, named: string, scan: string],
+  [store, region]: readonly [store: string, region: string],
+) => {
+  const rows = (keys: string) => `SELECT ${columns} FROM price_check
+  WHERE store = ${store} AND region = ${region} AND ${keys}
+    AND last_success_at IS NOT NULL AND checked_at >= ${at} AND ${CAN_ORDER}`;
+  const namedOrOwn = `(SELECT ${own} UNION SELECT value FROM json_each(${named}))`;
+  return [
+    rows(`check_key IN ${namedOrOwn}`),
+    rows(`${scan} AND check_key < 'bucket:' AND check_key NOT IN ${namedOrOwn}`),
+    rows(`${scan} AND check_key >= 'bucket;' AND check_key NOT IN ${namedOrOwn}`),
+  ].join("\n  UNION ALL ");
+};
+
+// `confirmed` holds each product's last confirmation and previous_read the one before it, in the order the store gave
+// them. A product confirmed at or after traced_since is in one of them. From complete_since on, they miss none of its
+// confirmations. The sources and previous_read are unknown (NULL) unless written by the read that set last_success_at,
+// and then any confirmation up to the last one can be missing.
+const known = (column: string) => `CASE WHEN ${TRACED} THEN ${column} END AS ${column}`;
+const since = (field: "tracedSince" | "completeSince") => `CASE WHEN ${TRACED}
+  THEN COALESCE(previous_read ->> '${field}', 0)
+  ELSE MAX(COALESCE(last_success_at, 0), COALESCE((SELECT MAX(value) FROM json_each(confirmed)), 0)) END`;
 const LATER_CHECKS = `later_checks AS MATERIALIZED (
-  SELECT check_key, confirmed, last_success_at, ${["previous_success_at", "previous_read", "source_ref", "source_route", "fetch_step", "api_sellable"].map(known).join(", ")}
-  FROM price_check
-  WHERE store = ?2 AND region = ?3 AND check_key != ?9 AND checked_at >= ?4
-    AND api_sellable IS NOT 0 AND source_route IS NOT 'affiliate_feed'
-    AND (check_key IN (SELECT value FROM json_each(?11)) OR (?16 AND check_key NOT LIKE 'bucket:%'))
+  ${orderingChecks(
+    `check_key, confirmed, last_success_at, ${["previous_read", "source_ref", "source_route", "fetch_step", "api_sellable"].map(known).join(", ")},
+    ${TRACED} AS traced, ${since("tracedSince")} AS traced_since, ${since("completeSince")} AS complete_since`,
+    ["?4", "?9", "?11", "?16"],
+    ["?2", "?3"],
+  )}
 )`;
 
 const otherReader = (
   offer: string,
 ) => `(later.check_key IN (SELECT value FROM json_each(${offer}.other_check_keys))
-    OR (?16 AND later.check_key NOT LIKE 'bucket:%'))`;
+    OR (?16 AND later.check_key != ?9 AND later.check_key NOT LIKE 'bucket:%'))`;
+// Another reader, or a newer read of this check.
+const laterReader = (offer: string) => `(later.check_key = ?9 OR ${otherReader(offer)})`;
 
 const confirmedAt = (map: string, offer: string) =>
   `json_extract(${map}, '$."' || ${offer}.product_id || '"')`;
 const previousAt = (offer: string) =>
   confirmedAt("json_extract(later.previous_read, '$.confirmed')", offer);
-// Another reader confirmed the product at or after ?4, in its last read or the read before it.
+// A later check confirmed the product at or after ?4, in its last read or as its trace keeps it.
 const confirmedSince = (offer: string) =>
   `(${confirmedAt("later.confirmed", offer)} >= ?4 OR ${previousAt(offer)} >= ?4)`;
-// The first answer of the other reader's read before its last. Every answer of a read with a known source came after
-// all earlier ones, so a confirmation at or after a read's first answer is that read's own.
-const PREVIOUS_FIRST_AT = "later.previous_read ->> 'firstAt'";
-// The recorded source of the other reader's read that answered at `at`: its last read or the one before, else NULL.
+// A later check may have confirmed the price recorded before ?4 in a read its trace no longer holds.
+const UNTRACED = "later.traced_since > ?4";
+// The recorded source of the later check's answer at `at`: from its last read or the one before, else NULL. A read
+// keeps the time of each of its answers.
 const readSource = (at: string) =>
   [
     ["sourceRef", "source_ref"],
@@ -248,8 +280,11 @@ const readSource = (at: string) =>
     ["apiSellable", "api_sellable"],
   ]
     .map(
-      ([field, column]) => `CASE WHEN later.last_success_at <= ${at} THEN later.${column}
-        WHEN ${PREVIOUS_FIRST_AT} <= ${at} THEN later.previous_read ->> '${field}' END AS ${column}`,
+      ([
+        field,
+        column,
+      ]) => `CASE WHEN ${at} IN (SELECT value FROM json_each(later.previous_read, '$.lastTimes')) THEN later.${column}
+        WHEN ${at} IN (SELECT value FROM json_each(later.previous_read, '$.times')) THEN later.previous_read ->> '${field}' END AS ${column}`,
     )
     .join(", ");
 
@@ -286,11 +321,11 @@ const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
         ))
     ))`;
 
-// A reading is late when the stored price changed after it or at its instant from another source, or another
-// reader confirmed the product at or after its instant. A late change aborts the batch (json() of a non-JSON
+// A reading is late when the stored price changed after it or at its instant from another source, or a later check
+// confirmed the product at or after its instant or may have. A late change aborts the batch (json() of a non-JSON
 // value raises) so applyOffers can record it in time order or as a point; a late reading that matches the
 // price in effect writes nothing. A second reading of one instant from the same source is the first one again.
-const SNAPSHOT_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible AS (
+const SNAPSHOT_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, c.changed_at > ?4 AS late_order, c.changed_at = ?4 AS same_instant,
     NOT (${isPublic("c")}) AS private_current
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
@@ -298,11 +333,11 @@ const SNAPSHOT_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible 
 ), ${resolvedState("late_order, same_instant, private_current")}, changed AS (
   SELECT *, CASE WHEN late_order OR same_instant OR private_current THEN 1 WHEN previous_key IS state_key THEN 0
     ELSE EXISTS (
-      SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
+      SELECT 1 FROM later_checks AS later WHERE ${laterReader("i")}
+        AND (${confirmedSince("i")} OR (i.previous_key IS NOT NULL AND ${UNTRACED}))
     ) END AS late
   FROM keyed i
-  WHERE CASE WHEN late_order OR private_current OR previous_key IS NOT state_key THEN ${NOT_SUPERSEDED} END
-    AND ${PAGE_GUARD}
+  WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${PAGE_GUARD}
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -336,23 +371,30 @@ WHERE CASE WHEN previous_key IS NOT state_key THEN ${NOT_SUPERSEDED} END AND ${P
 ON CONFLICT DO NOTHING
 RETURNING product_id`;
 
-// Each other reader's first confirmation of the offer `i` after ?4: from the read before its last when that read
-// confirmed the product after ?4, else from its last read. It is complete when that read set the confirmation and no
-// read before it answered after ?4 (or it never confirmed the product after ?4), so no earlier confirmation was lost.
+// A check also lists a reading it kept as a point. That reader read the point's price, not the recorded one.
+const ownPoint = (
+  at: string,
+) => `EXISTS (SELECT 1 FROM price_point p WHERE p.store = ?2 AND p.region = ?3
+        AND p.product_id = i.product_id AND p.observed_at = ${at} AND p.check_key = later.check_key
+        AND p.state_key IS NOT i.previous_key)`;
+// Each later check's first confirmation of the recorded price of the offer `i` after ?4: the one before its last when
+// that is after ?4, else its last, and NULL when neither confirmed that price. It is complete when no earlier
+// confirmation can be missing.
 const FIRSTS = `(
-  SELECT CASE WHEN pa > ?4 THEN pa ELSE la END AS at, ${readSource("CASE WHEN pa > ?4 THEN pa ELSE la END")},
-    COALESCE(CASE WHEN pa > ?4 THEN ${PREVIOUS_FIRST_AT} <= pa AND later.previous_read ->> 'previousSuccessAt' < ?4
-      ELSE later.last_success_at <= la AND (later.previous_success_at < ?4 OR (later.previous_read IS NOT NULL
-        AND (pa IS NULL OR pa <= ?4))) END, 0) AS complete
-  FROM (SELECT later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
-    FROM later_checks AS later WHERE ${otherReader("i")}) AS later
-  WHERE la > ?4 OR pa > ?4
+  SELECT at, ${readSource("at")},
+    COALESCE(later.traced AND CASE WHEN pa > ?4 THEN later.complete_since ELSE later.traced_since END <= ?4, 0) AS complete
+  FROM (SELECT later.*, CASE WHEN pa > ?4 AND NOT ${ownPoint("pa")} THEN pa
+      WHEN la > ?4 AND NOT ${ownPoint("la")} THEN la END AS at
+    FROM (SELECT later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
+      FROM later_checks AS later WHERE ${laterReader("i")}) AS later
+    WHERE la > ?4 OR pa > ?4) AS later
 )`;
 
 // The late readings of one group that SNAPSHOT_SQL cannot place, bound like it: each offer against the snapshot in
-// effect at ?4, the next snapshot after it, the earliest later confirmation by another reader before that, and whether
-// another reader confirmed the product at ?4 itself. An offer that matches the current price needs no decision.
-const LATE_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible AS (
+// effect at ?4, the next snapshot after it, the earliest later confirmation before that, whether another reader
+// confirmed the product at ?4 itself, and whether this check's reading of ?4 is already stored. An offer that matches
+// the current price needs no decision.
+const LATE_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, cur.changed_at AS current_at,
     cur.state_key AS current_key, cur.changed_at > ?4 AS late_order,
     NOT (${isPublic("cur")}) OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.region = ?3
@@ -371,19 +413,25 @@ SELECT i.product_id, i.status, i.currency, i.initial_minor, i.final_minor, i.dis
     WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND observed_at = i.next_at) AS next_key,
   (SELECT json_object('at', at, 'sourceRef', source_ref, 'route', source_route, 'fetchStep', fetch_step,
       'apiSellable', api_sellable)
-    FROM ${FIRSTS} AS f WHERE f.complete
+    FROM ${FIRSTS} AS f WHERE f.complete AND f.at IS NOT NULL
       AND (i.next_at IS NULL OR f.at < i.next_at) ORDER BY f.at LIMIT 1) AS confirmation,
   (SELECT json_group_array(json_object('checkKey', check_key, 'sourceRef', source_ref, 'route', source_route,
       'fetchStep', fetch_step, 'apiSellable', api_sellable))
     FROM (SELECT later.check_key, ${readSource("?4")}
       FROM later_checks AS later WHERE ${otherReader("i")}
         AND (${confirmedAt("later.confirmed", "i")} = ?4 OR ${previousAt("i")} = ?4))) AS same_instant,
-  EXISTS (SELECT 1 FROM ${FIRSTS} AS f WHERE NOT f.complete) AS reread
+  EXISTS (SELECT 1 FROM ${FIRSTS} AS f WHERE NOT f.complete)
+    OR (i.prior_at IS NOT NULL AND EXISTS (
+      SELECT 1 FROM later_checks AS later WHERE ${laterReader("i")} AND ${UNTRACED})) AS unordered,
+  EXISTS (SELECT 1 FROM price_point p WHERE p.store = ?2 AND p.product_id = i.product_id AND p.region = ?3
+      AND p.observed_at = ?4 AND p.check_key = ?9)
+    OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.product_id = i.product_id
+      AND g.region = ?3 AND g.observed_at = ?4 AND g.source_ref = ?8) AS stored
 FROM keyed i
-WHERE CASE WHEN i.late_order OR i.private_current OR i.previous_key IS NOT i.state_key
-    OR i.current_key IS NOT i.state_key THEN ${NOT_SUPERSEDED} END
+WHERE (i.late_order OR i.private_current OR i.previous_key IS NOT i.state_key OR i.current_key IS NOT i.state_key)
   AND ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
-  SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
+  SELECT 1 FROM later_checks AS later WHERE ${laterReader("i")}
+    AND (${confirmedSince("i")} OR (i.prior_at IS NOT NULL AND ${UNTRACED}))
 ))`;
 
 const NEW_PRICED = "excluded.status = 'priced'";
@@ -474,71 +522,154 @@ WHERE store = ?2 AND region = ?3
       AND s.discount_percent = price_current.discount_percent AND s.api_sellable = price_current.api_sellable
       AND s.currency = price_current.low_currency AND s.final_minor >= price_current.low_minor)`;
 
-const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
-    SELECT json_group_object(id, at), COUNT(*) FROM (
-      SELECT id, at FROM fresh
-      UNION ALL
-      SELECT rejected.value, json_extract(price_check.confirmed, '$."' || rejected.value || '"')
-      FROM json_each(?9) AS rejected
-      WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') <= ?4
-    )
-  )`;
-
-// ?4 is the first answer's time and ?8 the last one's. ?7 maps products to their own answer's time if those differ.
-// Reads of one bucket can overlap and commit in any order. `stored` has a row only if one of its confirmations is later
-// than ?4, and `fresh` then keeps the later time of each product.
-// ?11 to ?14 are the source of this read. It is recorded as known only when every answer of this read came after all
-// earlier ones, and previous_success_at is then the time of the last of those.
-const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean) => `
-WITH stored(confirmed) AS MATERIALIZED (
-  SELECT confirmed FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND checked_at > ?4
-    AND last_success_at < ?8 AND EXISTS (SELECT 1 FROM json_each(confirmed) AS later WHERE later.value > ?4)
-), fresh(id, at) AS (
-  SELECT value, MAX(COALESCE(?7 ->> candidate.value, CAST(?4 AS INTEGER)), COALESCE((SELECT confirmed FROM stored) ->> candidate.value, 0))
-  FROM json_each(?6) AS candidate
+// The products a read confirmed, each at its own answer: ?14 maps them to it when the read took several store calls,
+// else all were answered at ?4.
+const freshIds = (matchSignals: boolean) => `
+WITH fresh(id, at, place) AS (
+  SELECT value, COALESCE(?14 ->> value, CAST(?4 AS INTEGER)), id FROM json_each(?6) AS candidate
   ${
     matchSignals
       ? `WHERE EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
-      AND signal.signal_key = (?10 ->> candidate.value)
+      AND signal.signal_key = (?8 ->> candidate.value)
   )`
       : ""
   }
-  UNION ALL
-  SELECT later.key, later.value FROM stored CROSS JOIN json_each(stored.confirmed) AS later
-  WHERE later.value > ?4 AND later.key NOT IN (SELECT value FROM json_each(?6))
-)
+)`;
+
+// What the check confirms after a newer read: that read's products, those it rejected (?7) at their last confirmation,
+// and those that an overlapping older read confirmed after this one began.
+const CONFIRMED_NEXT = `(
+      SELECT id, at, place FROM fresh
+      UNION ALL
+      SELECT rejected.value, json_extract(price_check.confirmed, '$."' || rejected.value || '"'), 1e9 + rejected.id
+      FROM json_each(?7) AS rejected
+      WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
+      UNION ALL
+      SELECT key, value, 2e9 + id FROM json_each(CASE WHEN price_check.checked_at > ?4 THEN price_check.confirmed END)
+      WHERE value > ?4
+    )`;
+
+// Per product, the confirmations the check holds (its last one and the traced one before it) and the one the read
+// brings, 0 for none, in time order. A `listed` product keeps its newest in `confirmed` and the next in the trace.
+// Any other keeps its newest in the trace. What it then loses is the newest one of the rest.
+const newestBelow = (limit: string) =>
+  `MAX(${["last", "traced", "answered"].map((at) => `CASE WHEN ${at} < ${limit} THEN ${at} ELSE 0 END`).join(", ")})`;
+const ranked = (listed: string) => `(
+      SELECT *, CASE WHEN listed THEN second ELSE first END AS traces,
+        CASE WHEN listed THEN ${newestBelow("second")} ELSE second END AS loses
+      FROM (SELECT *, ${newestBelow("first")} AS second
+        FROM (SELECT *, MAX(last, traced, answered) AS first, ${listed} AS listed
+          FROM (SELECT key, MIN(place) AS place, MAX(last) AS last, MAX(traced) AS traced, MAX(answered) AS answered
+            FROM (
+              SELECT key, id AS place, value AS last, 0 AS traced, 0 AS answered FROM json_each(price_check.confirmed)
+              UNION ALL
+              SELECT key, 1e9 + id, 0, value, 0
+              FROM json_each(CASE WHEN ${TRACED} THEN price_check.previous_read -> '$.confirmed' END)
+              UNION ALL
+              SELECT id, 2e9 + place, 0, 0, at FROM fresh
+            ) WHERE key IS NOT NULL GROUP BY key ORDER BY 2)))
+    )`;
+const traceOf = (kept: string) => `json_object(
+      'confirmed', json(json_group_object(key, traces) FILTER (WHERE traces > 0 AND ${kept})),
+      'aged', MAX(traces) FILTER (WHERE NOT listed AND NOT ${kept}),
+      'dropped', MAX(CASE WHEN ${kept} THEN loses ELSE traces END))`;
+
+// The trace a newer read leaves. A product the check has stopped listing stays in it for a day. Usually each read
+// lists the same products in as many store calls, so the two maps differ only in the times of those: comparing them as
+// text reads a row per call, and the new trace is the old map. The merge keeps the listed order, so later reads
+// compare equal again.
+const RETIMED_TRACE = `(WITH RECURSIVE retimed(step, map) AS (
+        SELECT 0, price_check.previous_read ->> '$.confirmed'
+        UNION ALL
+        SELECT step + 1, replace(map, price_check.previous_read ->> ('$.times[' || step || ']'),
+          price_check.previous_read ->> ('$.lastTimes[' || step || ']'))
+        FROM retimed WHERE step < json_array_length(price_check.previous_read, '$.times')
+      ) SELECT map FROM retimed ORDER BY step DESC LIMIT 1)`;
+const NEXT_TRACE = `CASE WHEN price_check.checked_at <= ?4
+      AND (price_check.previous_read -> '$.confirmed' IS NULL OR price_check.confirmed = ${RETIMED_TRACE})
+    THEN json_object('confirmed', json(price_check.confirmed),
+      'dropped', (SELECT MAX(value) FROM json_each(price_check.previous_read, '$.times')))
+    ELSE (SELECT ${traceOf(`(traces = last OR traces > ?4 - ${DAY_MS})`)}
+      FROM ${ranked("answered > 0 OR last > ?4 OR (last > 0 AND key IN (SELECT value FROM json_each(?7)))")}) END`;
+
+const READ_SOURCE = [
+  ["sourceRef", "source_ref", "?9"],
+  ["route", "source_route", "?10"],
+  ["fetchStep", "fetch_step", "?11"],
+  ["apiSellable", "api_sellable", "?12"],
+];
+// What the trace lost: a product's only confirmation in it (aged), or any (dropped).
+const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
+    'tracedSince', CAST(MAX(${since("tracedSince")}, COALESCE(trace ->> 'aged', 0) + 1) AS INTEGER),
+    'completeSince', CAST(MAX(${since("completeSince")}, COALESCE(trace ->> 'dropped', 0) + 1) AS INTEGER)`;
+
+// An older response of a check that has read again since aborts the batch, as a late reading does, so that
+// applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
+const checkSuccessSql = (matchSignals: boolean) => `${freshIds(matchSignals)}
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
-  source_read_at)
-SELECT ?1, ?2, ?3, ?8, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?11, ?12, ?13, ?14, 0, ?4
+  source_read_at, previous_read)
+SELECT ?1, ?2, ?3, ?13, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?9, ?10, ?11, ?12, 0, ?4,
+  json_object('lastTimes', json(?15))
 FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
-  checked_at = MAX(price_check.checked_at, ?8),
-  last_success_at = MAX(COALESCE(price_check.last_success_at, ?4), ?4), body_hash = ?5,
-  source_ref = ?11, source_route = ?12, fetch_step = ?13, api_sellable = ?14,
-  source_read_at = CASE WHEN price_check.checked_at < ?4 THEN ?4 END,
-  previous_success_at = COALESCE(CASE WHEN price_check.last_success_at IS NULL THEN 0
-    WHEN price_check.last_error IS NULL THEN price_check.checked_at
-    ELSE (SELECT MAX(value) FROM json_each(price_check.confirmed)) END, price_check.last_success_at, 0),
-  previous_read = json_object('confirmed', json(price_check.confirmed), ${[
-    ["firstAt", "last_success_at"],
-    ["sourceRef", "source_ref"],
-    ["route", "source_route"],
-    ["fetchStep", "fetch_step"],
-    ["apiSellable", "api_sellable"],
-    ["previousSuccessAt", "previous_success_at"],
-  ]
-    .map(
-      ([field, column]) =>
-        `'${field}', CASE WHEN price_check.source_read_at = price_check.last_success_at THEN price_check.${column} END`,
-    )
-    .join(", ")}),
-  ${hasRejections ? MERGE_REJECTED_CONFIRMATIONS : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
-  last_error = CASE WHEN price_check.checked_at > ?8 THEN price_check.last_error ELSE NULL END
-WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?8
+  checked_at = MAX(price_check.checked_at, ?13), last_success_at = ?4, body_hash = ?5,
+  source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
+  previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
+  previous_read = (WITH next(trace) AS MATERIALIZED (SELECT ${NEXT_TRACE})
+    SELECT json_object(${TRACE_FIELDS},
+    'olderReads', price_check.previous_read ->> 'olderReads',
+    'times', json(CASE WHEN ${TRACED} THEN price_check.previous_read -> '$.lastTimes' END), 'lastTimes', json(?15), ${[
+      ...READ_SOURCE,
+      ["previousSuccessAt", "previous_success_at"],
+    ]
+      .map(([field, column]) => `'${field}', CASE WHEN ${TRACED} THEN price_check.${column} END`)
+      .join(", ")}) FROM next),
+  (confirmed, confirmed_count) = (
+    SELECT excluded.confirmed, excluded.confirmed_count WHERE ?7 = '[]' AND price_check.checked_at <= ?4
+    UNION ALL
+    SELECT json_group_object(id, at), COUNT(*)
+    FROM (SELECT id, MAX(at) AS at FROM ${CONFIRMED_NEXT} GROUP BY id ORDER BY MIN(place))
+    LIMIT 1),
+  last_error = CASE WHEN price_check.checked_at > ?13 THEN price_check.last_error ELSE NULL END
+WHERE CASE WHEN price_check.last_success_at > ?4 AND ${TRACED} AND NOT ${heldRead("?4")}
+  THEN json('late_price_reading') ELSE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4 END
 ${matchSignals ? "RETURNING confirmed" : ""}`;
+
+// An older response of the check, bound like checkSuccessSql: it takes its place among the reads the check keeps,
+// which end up as if the responses had arrived in order. It is the read before the last when newer than that
+// one. Otherwise only its confirmations are kept, each unless the product was confirmed twice later. An answer to it can
+// still be newer than those of a read that began later. olderReads tells LATER_READS that the kept reads changed. A row
+// without a trace has no place to give it.
+const PREVIOUS = "?4 > previous_success_at";
+const heldConfirmation = (map: string) =>
+  `COALESCE(json_extract(${map}, '$."' || fresh.id || '"'), 0)`;
+const olderReadSql = (matchSignals: boolean) => `${freshIds(matchSignals)}
+UPDATE price_check SET
+  checked_at = MAX(checked_at, ?13),
+  last_error = CASE WHEN checked_at > ?13 THEN last_error ELSE NULL END,
+  previous_success_at = CAST(MAX(previous_success_at, ?4) AS INTEGER),
+  (confirmed, confirmed_count, previous_read) = (SELECT kept, products,
+    json_object(${TRACE_FIELDS},
+    'olderReads', COALESCE(previous_read ->> 'olderReads', 0) + 1,
+    'times', json(CASE WHEN ${PREVIOUS} THEN ?15 ELSE previous_read -> '$.times' END),
+    'lastTimes', json(previous_read -> '$.lastTimes'), ${READ_SOURCE.map(
+      ([field, , value]) =>
+        `'${field}', CASE WHEN ${PREVIOUS} THEN ${value} ELSE previous_read ->> '${field}' END`,
+    ).join(", ")},
+    'previousSuccessAt', CAST(CASE WHEN ${PREVIOUS} THEN previous_success_at
+      ELSE MAX(previous_read ->> 'previousSuccessAt', ?4) END AS INTEGER))
+    FROM (SELECT json_group_object(key, first) FILTER (WHERE listed) AS kept, COUNT(*) FILTER (WHERE listed) AS products,
+        ${traceOf("true")} AS trace
+      FROM ${ranked("last > 0 OR answered > price_check.last_success_at")}))
+WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at > ?4 AND ${TRACED} AND NOT ${heldRead("?4")}
+  AND (?4 > COALESCE(previous_read ->> 'previousSuccessAt', previous_success_at) OR EXISTS (
+    SELECT 1 FROM fresh
+    WHERE at NOT IN (${heldConfirmation("confirmed")}, ${heldConfirmation("previous_read -> '$.confirmed'")})
+      AND (at > ${heldConfirmation("previous_read -> '$.confirmed'")} OR at >= ${since("completeSince")})))
+${matchSignals ? "RETURNING confirmed, previous_read ->> '$.confirmed' AS traced" : ""}`;
 
 const CHECK_FAILURE_SQL = `
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, last_error)
@@ -729,7 +860,8 @@ interface LateRow {
   private_current: number | null;
   confirmation: string | null;
   same_instant: string;
-  reread: number;
+  unordered: number;
+  stored: number;
 }
 
 /** Another reader's confirmation at the reading's instant, with the source of that read when recorded. */
@@ -750,14 +882,14 @@ interface Confirmation {
 }
 
 /**
- * What a late reading changes. `skip`: nothing, it matches the price in effect. `point`: it is kept
- * at its own time without a duration. Another reader read the product at the same instant and the
- * recorded price there differs (a conflict, kept with that reader's unchanged confirmations of the
- * instant in `sameInstant`), or the reading cannot be ordered against a newer one: the newer reader
- * has read too often since to know its first confirmation after the reading, or that confirmation has
- * no recorded source. `contrary`: it is recorded at its time and the later confirmation is written
- * back from then on. `earlier`: the next change already records it, so that change moves to this
- * reading. `between`: it is recorded between two changes.
+ * What a late reading changes. `skip`: nothing, it matches the price in effect or is already stored.
+ * `point`: it is kept at its own time without a duration. Another reader read the product at the same
+ * instant and the recorded price there differs (a conflict, kept with that reader's unchanged
+ * confirmations of the instant in `sameInstant`), or the reading cannot be ordered against a newer one:
+ * a later check has read too often since, or without a trace, to know its first confirmation after the
+ * reading, or that confirmation has no recorded source. `contrary`: it is recorded at its time and the
+ * later confirmation is written back from then on. `earlier`: the next change already records it, so
+ * that change moves to this reading. `between`: it is recorded between two changes.
  */
 type LateReading =
   | { kind: "skip"; row: LateRow }
@@ -767,14 +899,14 @@ type LateReading =
   | { kind: "between"; row: LateRow };
 
 function lateReading(row: LateRow, readAt: number): LateReading {
-  if (row.previous_key === row.state_key) return { kind: "skip", row };
+  if (row.stored || row.previous_key === row.state_key) return { kind: "skip", row };
   // A change recorded at the instant is already exported; only unchanged confirmations need a point.
   const sameInstant =
     row.prior_at === readAt ? [] : (JSON.parse(row.same_instant) as SameInstant[]);
   if (row.prior_at === readAt || sameInstant.length > 0)
     return { kind: "point", row, conflict: true, sameInstant };
   const unordered = { kind: "point", row, conflict: false, sameInstant: [] } as const;
-  if (row.reread) return unordered;
+  if (row.unordered) return unordered;
   const confirmation =
     row.confirmation === null ? null : (JSON.parse(row.confirmation) as Confirmation);
   if (confirmation !== null) {
@@ -792,7 +924,18 @@ const LATE_GUARD_SQL = `SELECT json('late_price_race') WHERE NOT EXISTS (
   LEFT JOIN price_current c ON c.store = ?1 AND c.region = ?2 AND c.product_id = ?3 AND ${isPublic("c")}
   WHERE c.changed_at IS expected.at AND c.state_key IS expected.state_key
 ) OR (SELECT MAX(observed_at) FROM game_price_snapshot g
-  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at <= ?6 AND ${isPublic("g")}) IS NOT ?7`;
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at <= ?6 AND ${isPublic("g")}) IS NOT ?7
+OR (SELECT MIN(observed_at) FROM game_price_snapshot g
+  WHERE g.store = ?1 AND g.region = ?2 AND g.product_id = ?3 AND g.observed_at > ?6 AND ${isPublic("g")}) IS NOT ?8`;
+
+// A confirmation of the recorded price stores no snapshot, so the plan of a late reading also rests on every check that
+// can order it, as LATER_CHECKS reads them. Each success raises the total, and so does each older response a check takes
+// in: late readings planned against one total are planned again when any of these checks commits first.
+const LATER_READS = `(SELECT SUM(last_success_at + COALESCE(previous_read ->> 'olderReads', 0)) FROM (
+  ${orderingChecks("last_success_at, previous_read", ["?3", "?4", "?5", "?6"], ["?1", "?2"])}))`;
+const LATER_READS_SQL = `SELECT ${LATER_READS} AS total, EXISTS (SELECT 1 FROM price_check
+  WHERE store = ?1 AND region = ?2 AND check_key = ?4 AND last_success_at > ?3 AND NOT ${heldRead("?3")}) AS older`;
+const LATER_READS_GUARD_SQL = `SELECT json('late_price_race') WHERE ${LATER_READS} IS NOT ?7`;
 
 const SNAPSHOT_ROW_SQL = `INSERT INTO game_price_snapshot (store, region, product_id, observed_at, status,
   currency, initial_minor, final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step,
@@ -932,7 +1075,8 @@ export async function applyOffers(
   const before = input.before ?? [];
   const after = input.after ?? [];
   const readAt = (productId: string) => input.readAt?.[productId] ?? input.fetchedAt;
-  const lastReadAt = Math.max(input.fetchedAt, ...Object.values(input.readAt ?? {}));
+  const answers = [...new Set([input.fetchedAt, ...Object.values(input.readAt ?? {})])];
+  const lastReadAt = Math.max(...answers);
   // Every group is stored with one observed_at.
   const groups = [...Map.groupBy(offers, (offer) => readAt(offer.productId)).values()].flatMap(
     priceGroups,
@@ -959,15 +1103,14 @@ export async function applyOffers(
   ] as const;
   // A batch can still echo the HOT discount after its published end without reporting a new end.
   const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
-  // Without named keys, every other listing read of the store and region can confirm a product.
-  const scanListingKeys =
-    input.crossCheckKeys === undefined &&
-    (adapter.mode !== "batch" || adapter.hotListingPlan !== undefined);
+  // A batch read names the bucket checks of its products. Any other check of the store and region can confirm them too.
+  const scanListingKeys = adapter.mode === "batch" || input.crossCheckKeys === undefined;
   const otherCheckKeys = (productId: string) =>
     input.crossCheckKeys?.(productId) ??
     (adapter.mode === "batch"
       ? productCheckKeys(adapter, productId).filter((key) => key !== input.checkKey)
       : NO_CHECK_KEYS);
+  const namedKeys = new Set<string>();
   const prepared = groups.map((group) => {
     const observedAt = readAt(group[0].productId);
     const lists = group.map((offer) => otherCheckKeys(offer.productId));
@@ -976,7 +1119,9 @@ export async function applyOffers(
     const incoming = JSON.stringify(
       group.map((offer, index) => snapshotOffer(offer, shared ? undefined : lists[index])),
     );
-    const checkKeys = JSON.stringify(shared ? lists[0] : [...new Set(lists.flat())]);
+    const groupKeys = shared ? lists[0] : [...new Set(lists.flat())];
+    for (const key of groupKeys) namedKeys.add(key);
+    const checkKeys = JSON.stringify(groupKeys);
     return {
       group,
       observedAt,
@@ -992,15 +1137,22 @@ export async function applyOffers(
         checkKeys,
         input.pageProductUuid ?? null,
         keepExpiredSaleEnd ? 1 : 0,
-        lastReadAt,
+        input.fetchedAt,
         late.length === 0 ? null : JSON.stringify(late),
         scanListingKeys ? 1 : 0,
       ],
     };
   });
+  const laterReads = [
+    adapter.store,
+    input.region,
+    input.fetchedAt,
+    input.checkKey,
+    JSON.stringify([...namedKeys]),
+    scanListingKeys ? 1 : 0,
+  ] as const;
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
-  const hasRejections = input.unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
@@ -1010,7 +1162,7 @@ export async function applyOffers(
     const key = [adapter.store, input.region, row.product_id] as const;
     const guard = db
       .prepare(LATE_GUARD_SQL)
-      .bind(...key, row.current_at, row.current_key, observedAt, row.prior_at);
+      .bind(...key, row.current_at, row.current_key, observedAt, row.prior_at, row.next_at);
     if (reading.kind === "skip") return [guard];
     const observed = [
       ...key,
@@ -1098,8 +1250,15 @@ export async function applyOffers(
     ];
   }
 
-  function build(late: ReadonlyMap<string, LateReading>) {
+  function build(
+    late: ReadonlyMap<string, LateReading>,
+    readsTotal: number | null,
+    older: boolean,
+  ) {
     const statements: D1PreparedStatement[] = [...before];
+    if (late.size > 0)
+      statements.push(db.prepare(LATER_READS_GUARD_SQL).bind(...laterReads, readsTotal));
+    const placed = new Set<string>();
     const groupIndex: { group: Offer[]; start: number; snapshot: number; end: number }[] = [];
     if (!publicReader) {
       const point = db.prepare(PRIVATE_POINT_SQL);
@@ -1128,7 +1287,12 @@ export async function applyOffers(
         const handled = group
           .map((offer) => late.get(offer.productId))
           .filter((reading) => reading !== undefined);
-        for (const reading of handled) statements.push(...lateStatements(reading, observedAt));
+        for (const reading of handled) {
+          // A response can list a product twice, in two groups.
+          if (placed.has(reading.row.product_id)) continue;
+          placed.add(reading.row.product_id);
+          statements.push(...lateStatements(reading, observedAt));
+        }
         const snapshot = statements.length;
         statements.push(insert.bind(...bindings(handled.map((reading) => reading.row.product_id))));
         const stored = [adapter.store, input.region, observedAt, sourceRef];
@@ -1151,7 +1315,7 @@ export async function applyOffers(
     if (recordCheck)
       statements.push(
         db
-          .prepare(checkSuccessSql(hasRejections, matchSignals))
+          .prepare(older ? olderReadSql(matchSignals) : checkSuccessSql(matchSignals))
           .bind(
             adapter.store,
             input.region,
@@ -1159,12 +1323,13 @@ export async function applyOffers(
             input.fetchedAt,
             input.bodyHash,
             JSON.stringify(confirmedIds),
-            input.readAt === undefined ? null : JSON.stringify(input.readAt),
-            lastReadAt,
             JSON.stringify(input.unconfirmedIds),
             matchSignals ? JSON.stringify(input.confirmedSignalKeys) : null,
             groups.length > 0 ? sourceRef : null,
             ...reader,
+            lastReadAt,
+            input.readAt === undefined ? null : JSON.stringify(input.readAt),
+            JSON.stringify(answers),
           ),
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
@@ -1196,21 +1361,26 @@ export async function applyOffers(
     const late = new Map<string, LateReading>();
     const privateCurrent: string[] = [];
     const statement = db.prepare(LATE_SQL);
-    const results = await db.batch<LateRow>(
-      prepared.map(({ bindings }) => statement.bind(...bindings([]))),
-    );
+    const [reads, ...results] = await db.batch<LateRow & { total: number | null; older: number }>([
+      db.prepare(LATER_READS_SQL).bind(...laterReads),
+      ...(publicReader ? prepared : []).map(({ bindings }) => statement.bind(...bindings([]))),
+    ]);
     for (const [index, { results: rows }] of results.entries())
       for (const row of rows)
         if (row.private_current) privateCurrent.push(row.product_id);
-        else late.set(row.product_id, lateReading(row, prepared[index].observedAt));
-    return { late, privateCurrent };
+        // Of a product listed twice, the first offer that changes the price counts, as when it is read on time.
+        else if ((late.get(row.product_id)?.kind ?? "skip") === "skip")
+          late.set(row.product_id, lateReading(row, prepared[index].observedAt));
+    const { total, older } = reads.results[0];
+    return { late, privateCurrent, readsTotal: total, older: older === 1 };
   }
 
   let late = new Map<string, LateReading>();
-  let built = build(late);
+  let older = false;
+  let built = build(late, null, older);
   if (built.statements.length === 0)
     return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
-  let results: D1Result<{ product_id: string; confirmed: string }>[];
+  let results: D1Result<{ product_id: string; confirmed: string; traced?: string }>[];
   for (let attempt = 1; ; attempt += 1) {
     try {
       results = await db.batch(built.statements);
@@ -1225,7 +1395,8 @@ export async function applyOffers(
       ) {
         throw new CanaryGateClosed(adapter.store);
       }
-      if (attempt === LATE_ATTEMPTS || groups.length === 0 || !publicReader) throw error;
+      const ordered = groups.length > 0 && publicReader;
+      if (attempt === LATE_ATTEMPTS || !(ordered || recordCheck)) throw error;
       const found = await classify();
       if (found.privateCurrent.length > 0) {
         // What a private reader stored before 0052: made private first, then the reading is retried.
@@ -1241,9 +1412,12 @@ export async function applyOffers(
         );
         continue;
       }
-      if (found.late.size === 0 && late.size === 0) throw error;
-      late = found.late;
-      built = build(late);
+      // Nothing late is left when the same response committed meanwhile: written once more, it changes nothing.
+      const overtaken = attempt === 1 && ordered && found.readsTotal !== null;
+      if (found.late.size === 0 && late.size === 0 && found.older === older && !overtaken)
+        throw error;
+      ({ late, older } = found);
+      built = build(late, found.readsTotal, older);
     }
   }
   const check = built.checkIndex === -1 ? undefined : results[built.checkIndex];
@@ -1253,6 +1427,7 @@ export async function applyOffers(
     checkRowsWritten: check?.meta.rows_written ?? 0,
     changedProductIds: [],
   };
+  const counted = new Set<string>();
   for (const { group, start, snapshot, end } of built.groupIndex) {
     for (const { meta } of results.slice(start, end))
       result.priceRowsWritten += meta.rows_written ?? 0;
@@ -1263,15 +1438,18 @@ export async function applyOffers(
         reading === undefined
           ? Number(changed.has(offer.productId))
           : { skip: 0, point: 0, earlier: 0, between: 1, contrary: 2 }[reading.kind];
+      if (transitions === 0 || counted.has(offer.productId)) continue;
+      counted.add(offer.productId);
       result.changes += transitions;
-      if (transitions > 0) result.changedProductIds.push(offer.productId);
+      result.changedProductIds.push(offer.productId);
     }
   }
   if (built.alertIndex !== -1 && results[built.alertIndex].results.length > 0)
     await notifyPriceDrop(env);
-  const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
-  const archivedIds =
-    committed === null ? confirmedIds : confirmedIds.filter((id) => committed[id] === readAt(id));
+  const committed = [check?.results[0]?.confirmed, check?.results[0]?.traced].map(parseConfirmed);
+  const archivedIds = matchSignals
+    ? confirmedIds.filter((id) => committed.some((confirmed) => confirmed[id] === readAt(id)))
+    : confirmedIds;
   if (result.checkRowsWritten > 0 && archivedIds.length > 0 && input.rawResponses.length > 0) {
     try {
       await archiveConfirmation(

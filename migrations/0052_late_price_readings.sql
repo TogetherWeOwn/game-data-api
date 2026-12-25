@@ -1,7 +1,6 @@
 -- The source and previous success of each check's last successful read, kept on the row every read
 -- already updates. A reading that commits after another reader's newer read is recorded at its own time,
--- and that reader's confirmation is written back from its exact source, fetch step and sellability. The
--- previous success shows whether that reader read twice since, which would hide an earlier confirmation.
+-- and that reader's confirmation is written back from its exact source, fetch step and sellability.
 -- previous_success_at is 0 when no earlier read succeeded. source_read_at is the read these columns
 -- describe: code from before this migration (a row read before it, or a rollback) updates last_success_at
 -- without them, so they count only while source_read_at = last_success_at.
@@ -11,10 +10,15 @@ ALTER TABLE price_check ADD COLUMN fetch_step TEXT;
 ALTER TABLE price_check ADD COLUMN api_sellable INTEGER;
 ALTER TABLE price_check ADD COLUMN previous_success_at INTEGER;
 ALTER TABLE price_check ADD COLUMN source_read_at INTEGER;
--- The read each update replaces: its confirmed map, its source, route, fetch step and sellability, and the
--- time of the read before it (NULL where not recorded), as JSON. A reading that commits after the check's
--- next read can still find this check's confirmation of or after its instant. One previous read is kept,
--- so one intervening refresh is the bound. It counts only while source_read_at = last_success_at.
+-- What the check still knows of its earlier reads, as JSON. `confirmed` holds each product's confirmation
+-- before the one in price_check.confirmed, or its last one for a day after the check stops listing it. A
+-- product confirmed since `tracedSince` is in one of the two maps, and since `completeSince` they miss none
+-- of its confirmations. `times` and `lastTimes` are the answer times of the read before the last and of the
+-- last; `sourceRef`, `route`, `fetchStep`, `apiSellable` and `previousSuccessAt` describe the former (NULL
+-- where not recorded). A reading that commits after newer reads of any check, its own included, is ordered
+-- by these confirmations, or kept as a price_point when they cannot prove how long it held. An older
+-- response of the check itself takes its place among them, and `olderReads` counts those. It all counts only
+-- while source_read_at = last_success_at.
 ALTER TABLE price_check ADD COLUMN previous_read TEXT;
 
 -- A valid reading that cannot be placed in game_price_snapshot without guessing how long it held: it

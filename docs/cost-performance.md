@@ -579,16 +579,29 @@ current-price statements read 694,716 and 165,837 rows respectively. Production 
 yet to ship the Steam heat schedule and its overlapping confirmation keys.
 
 The snapshot statement now rejects a replay before expanding the offers. When a group
-has a changed offer, it collects once the other checks that read after it: the named keys
-of a batch read, or every non-bucket key of the store and region for a listing read, so a
-changed Xbox HOT page reads about one row per check key of its market. It inspects
+has a changed offer, it collects once the checks that read after it: its own, the named keys
+of a batch read, and every non-bucket key of the store and region, so a
+changed Xbox HOT page reads about one row per check key of its market, and a changed Steam bucket
+reads none of the store's other bucket checks. It inspects
 confirmations per product only when such a check exists. An unchanged group reads no more
 than before. A late reading aborts the batch, and `applyOffers` reads its neighbours and
 records it in time order, or as a `price_point` row when it cannot be ordered (plus one for
 another reader's unchanged confirmation of the same instant it conflicts with): two more
 round trips, only for that reading. A reading recorded in time order dates the all-time low again from the
 offer's public snapshots, since it can sit on either side of a currency change: about 3.5 rows read per
-snapshot (measured locally, 8,759 for 2,500), with no extra write. Each `price_check` update also keeps the map and source it replaces, and the time of the read before that, in `previous_read`, so a confirmation survives one more read of its check. That adds no row write and about doubles the check row (measured locally: 2.3 KB to 4.8 KB for a 100-app Steam bucket, 0.7 KB to 1.7 KB for a 25-product Xbox page). The history route reads the product's points in the
+snapshot (measured locally, 8,759 for 2,500), with no extra write. Each `price_check` update also keeps, in `previous_read`, every product's confirmation before its last and the source of the read before the last, so a confirmation survives one more read that lists its product. That adds no row write and about doubles the check row (measured locally: 4.9 KB to 10.1 KB for a 200-app Steam bucket, 0.6 KB to 1.4 KB for a 25-product page). A read that lists the same products as the one before it copies the map as text, about one row read per store call. Any other read merges the two maps, a few rows per product.
+
+Rows read by one local refresh, main at 43ccaa4f against this writer:
+
+| Read                                       |  main | this writer |
+| ------------------------------------------ | ----: | ----------: |
+| Steam bucket of 200, unchanged (two calls) |   814 |         820 |
+| The same, one price changed                |   840 |         869 |
+| The same, one late price (dropped on main) |   814 |       1,850 |
+| Listing page of 200, unchanged             |   808 |         805 |
+| Listing page of 1,000, one late price      | 4,008 |       9,108 |
+
+The history route reads the product's points in the
 plan window beside its changes; points exist only for such readings. The confirmation upsert reuses the new map when
 all entries validated and counts retained confirmations in the merge when some entries
 were rejected. The batched current-price statement keeps its primary-key probes. Two

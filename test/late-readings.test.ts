@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bucketCheckKey, bucketOf, HOUR_MS, sha256Hex } from "../src/prices/engine";
 import { steamCheckKeys } from "../src/prices/heat";
 import { applyOffers } from "../src/prices/refresh";
@@ -17,7 +17,7 @@ const SALE = 1199; // crosses the $12 target alert
 const day = Math.ceil((Date.now() + 2 * HOUR_MS) / HOUR_MS) * HOUR_MS;
 type Store = "steam" | "xbox";
 interface Reading {
-  reader: "bucket" | "hot" | "side";
+  reader: "bucket" | "hot" | "warm" | "side";
   at: number;
   final: number;
   saleEndsAt?: number;
@@ -27,7 +27,7 @@ interface Reading {
 // The keys the real callers use: Steam's bucket and HOT keys with refreshBucket's cross-check keys,
 // and Xbox's display-catalog bucket against its HOT emerald sale browse page.
 function caller(store: Store, product: string, reader: Reading["reader"]) {
-  // A reader of its own that no other reader cross-checks.
+  // A reader outside the buckets. No other reader names its check, but every batch read looks through such checks.
   if (reader === "side")
     return {
       adapter: (store === "steam" ? steamAdapter : xboxAdapter) as StoreAdapter,
@@ -36,7 +36,7 @@ function caller(store: Store, product: string, reader: Reading["reader"]) {
     };
   if (store === "steam") {
     const keys = steamCheckKeys(product);
-    const checkKey = reader === "bucket" ? keys[0] : keys[1];
+    const checkKey = keys[reader === "bucket" ? 0 : reader === "hot" ? 1 : 2];
     return {
       adapter: steamAdapter as StoreAdapter,
       checkKey,
@@ -48,7 +48,7 @@ function caller(store: Store, product: string, reader: Reading["reader"]) {
     checkKey:
       reader === "bucket"
         ? bucketCheckKey(bucketOf(product))
-        : emeraldBrowseEntry("sale", XBOX_MARKETS[0]).key,
+        : emeraldBrowseEntry(reader === "hot" ? "sale" : "gamepass", XBOX_MARKETS[0]).key,
   };
 }
 
@@ -88,11 +88,15 @@ async function read(
   options: {
     db?: D1Database;
     rejected?: boolean;
+    // The response lists only another product, as when this one leaves the page or bucket.
+    missing?: boolean;
     offers?: boolean;
     restricted?: boolean;
     affiliate?: boolean;
-    // Another product read in the same response at the same price.
+    // Another product read in the same response at the same price, or this one listed again.
     alongside?: string;
+    // The price the response lists before the reading's own, for a product it lists twice.
+    listedFirst?: number;
     // The member quote: undefined when the response omits it, null when it shows none.
     member?: { program: string; priceMinor: number; endsAt: number | null } | null;
   } = {},
@@ -135,7 +139,17 @@ async function read(
       options.rejected || options.offers === false
         ? []
         : [
-            offer,
+            ...(options.listedFirst === undefined
+              ? []
+              : [
+                  {
+                    ...offer,
+                    finalMinor: options.listedFirst,
+                    discountPercent: 0,
+                    saleEndsAt: undefined,
+                  },
+                ]),
+            options.missing ? { ...offer, productId: `${product}0` } : offer,
             ...(options.alongside === undefined
               ? []
               : [{ ...offer, productId: options.alongside }]),
@@ -304,6 +318,183 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
     });
   });
 
+  describe("when two overlapping reads are late", () => {
+    // An account per test keeps these requests out of the shared account's rate limit.
+    let shared = "";
+    beforeAll(() => {
+      shared = key;
+    });
+    beforeEach(async () => {
+      key = (await createAccount({ plan: "starter" })).key;
+    });
+    afterAll(() => {
+      key = shared;
+    });
+
+    // Runs `other` just before one batch of the late read: the first batch is refused, the second reads the plan
+    // and the third writes it.
+    function overlappedBy(other: () => Promise<unknown>, before: number) {
+      let batches = 0;
+      return new Proxy(env.DB, {
+        get(target, property) {
+          const value: unknown = Reflect.get(target, property, target);
+          if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+          return async (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            if (batches === before) await other();
+            return target.batch(statements);
+          };
+        },
+      });
+    }
+
+    type Order =
+      | "drop first"
+      | "drop last"
+      | "during the drop's write"
+      | "during the return's write";
+    async function run(
+      changedTo: number,
+      by: "hot" | "warm" | "side",
+      order: Order,
+      { seen = false, between = { at: 1.5, final: FULL }, rejected = false, before = 3 } = {},
+    ) {
+      next += 1;
+      const product =
+        store === "steam" ? String(9_100_000 + next) : `9NLATE${String(next).padStart(6, "0")}`;
+      const base = day + next * 24 * HOUR_MS;
+      const at = (hour: number) => base + hour * HOUR_MS;
+      // Without an earlier read, the check of the second late read has no row until it commits.
+      await env.DB.prepare("DELETE FROM price_check WHERE store = ?").bind(store).run();
+      await read(store, product, { reader: "bucket", at: at(0), final: FULL });
+      if (seen) await read(store, product, { reader: by, at: at(0.5), final: FULL });
+      await read(store, product, { reader: "bucket", at: at(3), final: changedTo });
+      const drop = (db = env.DB) =>
+        read(store, product, { reader: "hot", at: at(1), final: SALE }, { db });
+      const second = (db = env.DB) =>
+        read(
+          store,
+          product,
+          { reader: by, at: at(between.at), final: between.final },
+          { db, rejected },
+        );
+      let overlapped = false;
+      const during = (other: () => Promise<unknown>) =>
+        overlappedBy(async () => {
+          overlapped = true;
+          await other();
+        }, before);
+      if (order === "drop first") await drop().then(() => second());
+      else if (order === "drop last") await second().then(() => drop());
+      else if (order === "during the drop's write") await drop(during(second));
+      else await second(during(drop));
+      expect(overlapped).toBe(order.startsWith("during"));
+      const response = await call(`/v1/prices/${store}/${product}?region=us`, {
+        key,
+        origin: `https://${crypto.randomUUID()}.test`,
+      });
+      const { prices } = await response.json<{
+        prices: {
+          price: { finalMinor: number };
+          changedAt: string;
+          lows: { allTime: { finalMinor: number; since: string } };
+        }[];
+      }>();
+      const [{ price, changedAt, lows }] = prices;
+      const { history, points } = await outputs(store, product, base);
+      return {
+        history: history.map((change) => [change.at / HOUR_MS, change.final]),
+        points,
+        current: [(Date.parse(changedAt) - base) / HOUR_MS, price.finalMinor],
+        low: [(Date.parse(lows.allTime.since) - base) / HOUR_MS, lows.allTime.finalMinor],
+      };
+    }
+
+    const orders: Order[] = [
+      "drop first",
+      "drop last",
+      "during the drop's write",
+      "during the return's write",
+    ];
+    describe.each([
+      ["the same reader", "hot"],
+      ["another reader", "warm"],
+    ] as const)("and %s saw the old price again", (_, by) => {
+      it.each(
+        [SALE, 999].flatMap((changedTo) =>
+          [false, true].flatMap((seen) =>
+            orders.map((order) => [changedTo, seen ? "read before" : "absent", order] as const),
+          ),
+        ),
+      )("keeps all four readings: %i at 3h, its check %s, %s", async (to, check, order) => {
+        expect(await run(to, by, order, { seen: check === "read before" })).toEqual({
+          history: [
+            [0, FULL],
+            [1, SALE],
+            [1.5, FULL],
+            [3, to],
+          ],
+          points: [],
+          current: [3, to],
+          low: [3, to],
+        });
+      });
+    });
+
+    it("keeps the drop when the other read rejects the product", async () => {
+      expect(await run(999, "warm", "during the drop's write", { rejected: true })).toMatchObject({
+        history: [
+          [0, FULL],
+          [1, SALE],
+          [3, 999],
+        ],
+        current: [3, 999],
+      });
+    });
+
+    // The bucket's 3h change moves to the 1h drop unless the write sees what the other reader stored in between.
+    it.each(
+      [
+        ["a third price", 2, FULL - 1],
+        ["the old price again", 1.5, FULL],
+      ].flatMap(([what, at, final]) =>
+        [1, 2, 3].map((before) => [what, before, at, final] as const),
+      ),
+    )(
+      "keeps the 3h change and its date when a reader outside the buckets commits %s before batch %i",
+      async (_, before, at, final) => {
+        const between = { at: Number(at), final: Number(final) };
+        expect(await run(SALE, "side", "during the drop's write", { between, before })).toEqual({
+          history: [
+            [0, FULL],
+            [1, SALE],
+            [between.at, between.final],
+            [3, SALE],
+          ],
+          points: [],
+          current: [3, SALE],
+          low: [3, SALE],
+        });
+      },
+    );
+
+    it.each([
+      ...orders.map((order) => ["warm", order] as const),
+      ["side", "during the drop's write"] as const,
+    ])("keeps a third price between the drop and its repeat: %s reader, %s", async (by, order) => {
+      expect(await run(SALE, by, order, { between: { at: 2, final: FULL - 1 } })).toMatchObject({
+        history: [
+          [0, FULL],
+          [1, SALE],
+          [2, FULL - 1],
+          [3, SALE],
+        ],
+        current: [3, SALE],
+        low: [3, SALE],
+      });
+    });
+  });
+
   describe("a late reading whose duration cannot be proven", () => {
     const hot: Reading = { reader: "hot", at: HOUR_MS, final: SALE, saleEndsAt: 10 * HOUR_MS };
 
@@ -461,6 +652,41 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
           )
             .bind(at, product, store, bucketKey(product))
             .run();
+        },
+      ],
+      [
+        "the newer reader confirmed the price and then missed the product twice",
+        async ({ apply }) => {
+          await apply({ reader: "bucket", at: HOUR_MS + 5_000, final: FULL });
+          await apply({ reader: "bucket", at: HOUR_MS + 10_000, final: FULL }, { missing: true });
+          await apply({ reader: "bucket", at: HOUR_MS + 15_000, final: FULL }, { missing: true });
+        },
+      ],
+      [
+        "the newer reader confirmed the price and then missed the product for over a day",
+        async ({ apply }) => {
+          // It reads into the next product's day, and Xbox products share their checks.
+          next += 2;
+          await apply({ reader: "bucket", at: HOUR_MS + 5_000, final: FULL });
+          for (const at of [2, 28, 29])
+            await apply({ reader: "bucket", at: at * HOUR_MS, final: FULL }, { missing: true });
+        },
+      ],
+      [
+        "the newer check stopped listing the product during a rollback to the code before 0052",
+        async ({ apply, base, product }) => {
+          await apply({ reader: "bucket", at: HOUR_MS + 5_000, final: FULL });
+          for (const at of [base + HOUR_MS + 10_000, base + HOUR_MS + 15_000])
+            await env.DB.prepare(
+              `UPDATE price_check SET checked_at = ?1, last_success_at = ?1, body_hash = 'rolled-back',
+                 confirmed = json_object(?2, ?1), confirmed_count = 1
+               WHERE store = ?3 AND region = 'us' AND check_key = ?4`,
+            )
+              .bind(at, `${product}0`, store, bucketKey(product))
+              .run();
+          // This code reads on, twice, so nothing the check keeps lists the product.
+          for (const at of [HOUR_MS + 20_000, HOUR_MS + 25_000])
+            await apply({ reader: "bucket", at, final: FULL }, { missing: true });
         },
       ],
     ];
@@ -1848,17 +2074,23 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
       },
     );
 
-    it("records a point once when the same reading is delivered twice at once", async () => {
+    it.each([
+      ["before its first write", 1],
+      ["before it is classified", 2],
+      ["before its retry", 3],
+    ])("records a point once when the same reading also commits %s", async (_, batch) => {
       const started = start();
       await started.apply({ reader: "bucket", at: 0, final: FULL });
       await causes[0][1](started);
+      let batches = 0;
       let delivered: Awaited<ReturnType<typeof started.apply>> | undefined;
       const racing = new Proxy(env.DB, {
         get(target, property) {
           const value: unknown = Reflect.get(target, property, target);
           if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
           return async (statements: D1PreparedStatement[]) => {
-            delivered ??= await started.apply(hot);
+            batches += 1;
+            if (batches === batch) delivered = await started.apply(hot);
             return target.batch(statements);
           };
         },
@@ -1867,6 +2099,122 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
       expect(delivered?.applied).toMatchObject({ changes: 0, priceRowsWritten: 1 });
       expect(first.applied).toMatchObject({ changes: 0, priceRowsWritten: 0, checkRowsWritten: 0 });
       expect((await started.outputs()).points).toHaveLength(1);
+    });
+
+    // The bucket's 1h response commits after its own 2h response.
+    describe("and is a check's own older response", () => {
+      const own: Reading = { reader: "bucket", at: HOUR_MS, final: SALE };
+
+      it.each<[string, Reading, { missing?: boolean }, [number, number][]]>([
+        [
+          "ends at its next confirmation",
+          { reader: "bucket", at: 2 * HOUR_MS, final: FULL },
+          {},
+          [[2, FULL]],
+        ],
+        [
+          "ends at its next change",
+          { reader: "bucket", at: 2 * HOUR_MS, final: 999 },
+          {},
+          [[2, 999]],
+        ],
+        [
+          "starts the change its next read found",
+          { reader: "bucket", at: 2 * HOUR_MS, final: SALE },
+          {},
+          [],
+        ],
+        [
+          "holds when its next read missed the product",
+          { reader: "bucket", at: 2 * HOUR_MS, final: FULL },
+          { missing: true },
+          [],
+        ],
+      ])("%s", async (_, newer, options, then) => {
+        const started = start();
+        await started.apply({ reader: "bucket", at: 0, final: FULL });
+        await started.apply(newer, options);
+        await started.apply(own);
+        const out = await started.outputs();
+        expect(out.history).toEqual([
+          { at: 0, final: FULL },
+          { at: HOUR_MS, final: SALE },
+          ...then.map(([hour, final]) => ({ at: hour * HOUR_MS, final })),
+        ]);
+        expect(out.points).toEqual([]);
+        const again = await started.apply(own);
+        expect(again.applied).toMatchObject({
+          changes: 0,
+          priceRowsWritten: 0,
+          checkRowsWritten: 0,
+        });
+        expect(await started.outputs()).toEqual(out);
+      });
+
+      it("is a point when the check has read three times since", async () => {
+        const started = start();
+        for (const at of [0, 2, 3, 4])
+          await started.apply({ reader: "bucket", at: at * HOUR_MS, final: FULL });
+        const late = await started.apply(own);
+        expect(late.current).toBe(`${FULL}@0`);
+        const out = await started.outputs();
+        expect(out.history).toEqual([{ at: 0, final: FULL }]);
+        expect(out.points).toMatchObject([{ at: HOUR_MS, final: SALE, conflict: false }]);
+        const again = await started.apply(own);
+        expect(again.applied).toMatchObject({
+          changes: 0,
+          priceRowsWritten: 0,
+          checkRowsWritten: 0,
+        });
+      });
+
+      it("ends another reader's older drop where it confirmed the price", async () => {
+        const started = start();
+        await started.apply({ reader: "bucket", at: 0, final: FULL });
+        await started.apply({ reader: "bucket", at: 3 * HOUR_MS, final: FULL });
+        await started.apply({ reader: "bucket", at: 2 * HOUR_MS, final: FULL });
+        await started.apply(hot);
+        const { history } = await started.outputs();
+        expect(history).toEqual([
+          { at: 0, final: FULL },
+          { at: HOUR_MS, final: SALE },
+          { at: 2 * HOUR_MS, final: FULL },
+        ]);
+      });
+    });
+
+    // Each product is stored once, at its first offer that changes the price, as when it is read on time.
+    it.each([
+      ["the same price", {}],
+      ["the price in effect first", { listedFirst: FULL }],
+    ])("places a product once when a late response lists it twice, with %s", async (_, options) => {
+      const started = start();
+      await started.apply({ reader: "bucket", at: 0, final: FULL });
+      await started.apply({ reader: "bucket", at: 2 * HOUR_MS, final: 999 });
+      const late = await started.apply(hot, { alongside: started.product, ...options });
+      expect(late.applied.changes).toBe(1);
+      expect(late.applied.changedProductIds).toEqual([started.product]);
+      expect((await started.outputs()).history).toEqual([
+        { at: 0, final: FULL },
+        { at: HOUR_MS, final: SALE },
+        { at: 2 * HOUR_MS, final: 999 },
+      ]);
+    });
+
+    // The HOT drop is a point, because the bucket's confirmation after it has no source. HOT read that drop at 1h,
+    // not the full price, so an even older reading must not end there at the full price.
+    it("does not take a reader's own point for a confirmation of the recorded price", async () => {
+      const started = start();
+      await started.apply({ reader: "bucket", at: 0, final: FULL });
+      await started.apply({ reader: "bucket", at: 2 * HOUR_MS, final: FULL }, { offers: false });
+      await started.apply(hot);
+      await started.apply({ reader: "warm", at: HOUR_MS / 2, final: 999 });
+      const { history, points } = await started.outputs();
+      expect(history).toEqual([{ at: 0, final: FULL }]);
+      expect(points.map(({ at, final }) => [at / HOUR_MS, final])).toEqual([
+        [0.5, 999],
+        [1, SALE],
+      ]);
     });
 
     it("keeps a point once when a later reading can be placed beside it", async () => {
@@ -1894,6 +2242,50 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
         "unknown",
       ]);
     });
+  });
+
+  // Every read of every store updates its check, so what that keeps of earlier reads must stay linear.
+  it("reads a few rows per product when a check of 100 products repeats", async () => {
+    let rowsRead = 0;
+    const counting = new Proxy(env.DB, {
+      get(target, property) {
+        const value: unknown = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await target.batch(statements);
+          rowsRead = results.reduce((sum, { meta }) => sum + meta.rows_read, 0);
+          return results;
+        };
+      },
+    });
+    const { adapter, crossCheckKeys } = caller(store, "9200000", "side");
+    // A day after one product left the listing, its confirmation is dropped and nothing is merged again.
+    for (const [hour, size] of [
+      [0, 101],
+      [1, 100],
+      [2, 100],
+      [30, 100],
+      [31, 100],
+    ])
+      await applyOffers({ ...env, DB: counting }, adapter, {
+        region: "us",
+        checkKey: `repeated:${store}`,
+        crossCheckKeys,
+        unconfirmedIds: [],
+        fetchedAt: day + hour * HOUR_MS,
+        rawResponses: [],
+        bodyHash: "same",
+        offers: Array.from({ length: size }, (_, index) => ({
+          productId: `${index}-repeated`,
+          status: "priced" as const,
+          currency: "USD",
+          initialMinor: FULL,
+          finalMinor: FULL,
+          discountPercent: 0,
+        })),
+      });
+    expect(rowsRead).toBeGreaterThan(100);
+    expect(rowsRead).toBeLessThan(500);
   });
 
   it("writes nothing when a late reading is delivered again", async () => {
