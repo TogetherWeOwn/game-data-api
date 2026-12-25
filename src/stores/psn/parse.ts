@@ -184,11 +184,15 @@ const CURRENCY_MARKS: Record<string, readonly string[]> = {
   KRW: ["₩", "원", "￦"],
 };
 
+/** Full-width forms of the ASCII characters, as in "¥１，４９９". */
+const FULL_WIDTH = /[\uFF01-\uFF5E]/g;
+
 function displayIn(display: string | null | undefined, currency: string): number | null {
   if (!display || display.length > 40) return null;
-  const token = display.replace(/[\d.,'\s]/g, "");
+  const text = display.replace(FULL_WIDTH, (char) => char.normalize("NFKC"));
+  const token = text.replace(/[\d.,'\s]/g, "");
   if (!CURRENCY_MARKS[currency]?.includes(token)) return null;
-  return displayPriceToMinor(display, currency);
+  return displayPriceToMinor(text, currency);
 }
 
 function subscriptionLabel(
