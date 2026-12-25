@@ -21,21 +21,27 @@ export function flightRows(text: string): Map<string, unknown> {
   let at = 0;
   const NEWLINE = 0x0a;
   const COLON = 0x3a;
+  const afterHex = (from: number) => {
+    let to = from;
+    while ((bytes[to] >= 0x30 && bytes[to] <= 0x39) || (bytes[to] >= 0x61 && bytes[to] <= 0x66))
+      to += 1;
+    return to;
+  };
+  // Each pass moves the cursor forward and reads only what it passes, so a malformed page can't
+  // hold the parser: the page comes from the store, and nothing has checked it yet.
   while (at < bytes.length) {
-    const colon = bytes.indexOf(COLON, at);
-    if (colon < 0) break;
-    const id = decoder.decode(bytes.subarray(at, colon));
-    if (!/^[0-9a-f]+$/.test(id)) {
-      const next = bytes.indexOf(NEWLINE, at);
+    const colon = afterHex(at);
+    if (colon === at || bytes[colon] !== COLON) {
+      const next = bytes.indexOf(NEWLINE, colon);
       if (next < 0) break;
       at = next + 1;
       continue;
     }
+    const id = decoder.decode(bytes.subarray(at, colon));
     if (bytes[colon + 1] === 0x54) {
-      const comma = bytes.indexOf(0x2c, colon);
-      const length = Number.parseInt(decoder.decode(bytes.subarray(colon + 2, comma)), 16);
-      if (comma < 0 || !Number.isSafeInteger(length)) break;
-      at = comma + 1 + length;
+      const comma = afterHex(colon + 2);
+      if (comma === colon + 2 || bytes[comma] !== 0x2c) break;
+      at = comma + 1 + Number.parseInt(decoder.decode(bytes.subarray(colon + 2, comma)), 16);
       continue;
     }
     let end = bytes.indexOf(NEWLINE, colon);
@@ -53,19 +59,30 @@ export function flightRows(text: string): Map<string, unknown> {
 
 const REF = /^\$([0-9a-f]+)((?::[^:]+)*)$/;
 
-export function resolve(rows: ReadonlyMap<string, unknown>, value: unknown, depth = 0): unknown {
-  if (typeof value !== "string" || depth > 8) return value;
+/** The references in our saved pages have at most 42 characters and follow at most six keys. */
+const MAX_REF_LENGTH = 200;
+const MAX_REF_KEYS = 100;
+
+export function resolve(
+  rows: ReadonlyMap<string, unknown>,
+  value: unknown,
+  depth = 0,
+  followed = { keys: 0 },
+): unknown {
+  if (typeof value !== "string" || value.length > MAX_REF_LENGTH || depth > 8) return value;
   const match = REF.exec(value);
   if (match === null || !rows.has(match[1])) return value;
   let current: unknown = rows.get(match[1]);
   for (const key of match[2].split(":").slice(1)) {
-    current = resolve(rows, current, depth + 1);
+    // References to references can multiply, so all of them share one count.
+    if ((followed.keys += 1) > MAX_REF_KEYS) return undefined;
+    current = resolve(rows, current, depth + 1, followed);
     if (current === null || typeof current !== "object") return undefined;
     // A React element is `["$", type, key, props]`; a path names its props as `props`.
     if (key === "props" && Array.isArray(current) && current[0] === "$") current = current[3];
     else current = (current as Record<string, unknown>)[key];
   }
-  return resolve(rows, current, depth + 1);
+  return resolve(rows, current, depth + 1, followed);
 }
 
 export function* objects(value: unknown): Generator<Record<string, unknown>> {
