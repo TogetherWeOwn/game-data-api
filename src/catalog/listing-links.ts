@@ -25,7 +25,7 @@ function queries(observed: string) {
   ), confirmed AS MATERIALIZED (
     SELECT product.key AS id, max(product.value) AS at
     FROM reseller_link_confirmed AS batch CROSS JOIN json_each(batch.products) AS product
-    WHERE batch.provider = ?1 AND batch.confirmed_at >= (SELECT min(at) FROM observed)
+    WHERE batch.provider = ?1 AND batch.confirmed_at >= ?3
     GROUP BY product.key
   )`;
   const accepted = `
@@ -87,6 +87,8 @@ export function catalogLinkStatements(
       };
     }),
   );
+  // `confirmed` needs the oldest read. Finding it in SQL reads the whole page again in each statement.
+  const page = [provider, values, Math.min(...ids.map(observedAt))];
   const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
   const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
   return [
@@ -113,7 +115,7 @@ export function catalogLinkStatements(
       ON CONFLICT (provider, external_id) DO UPDATE SET judged_at = excluded.judged_at
       WHERE excluded.judged_at > reseller_link_judged.judged_at
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       ${accepted}
@@ -124,14 +126,14 @@ export function catalogLinkStatements(
         decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL, decided_by = NULL, attempts = 0
       WHERE catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       ${accepted}
       DELETE FROM catalog_map_review
       WHERE provider = ?1 AND external_id IN (SELECT id FROM accepted WHERE candidates IS NULL)
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       ${desired}
@@ -140,21 +142,21 @@ export function catalogLinkStatements(
       ON CONFLICT (provider, external_id) DO UPDATE SET game_id = excluded.game_id
       WHERE game_external_ids.game_id != excluded.game_id
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       ${desired}
       DELETE FROM game_external_ids
       WHERE provider = ?1 AND external_id IN (SELECT id FROM desired WHERE game_id IS NULL)
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       WITH ${observations}
       SELECT count(*) AS linked FROM observed
       CROSS JOIN game_external_ids AS links ON links.provider = ?1 AND links.external_id = observed.id
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(`
       WITH ${observations}
@@ -170,7 +172,7 @@ export function catalogLinkStatements(
         products = json_patch(products, excluded.products)
       WHERE reseller_link_confirmed.products IS NOT excluded.products
     `)
-      .bind(provider, values),
+      .bind(...page),
     db
       .prepare(
         `DELETE FROM reseller_link_confirmed WHERE provider = ?1 AND confirmed_at < ${keptSince}`,

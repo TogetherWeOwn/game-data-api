@@ -102,6 +102,7 @@ beforeEach(async () => {
     [
       "DELETE FROM game_external_ids WHERE provider IN ('ea', 'ubisoft')",
       "DELETE FROM reseller_link_judged",
+      "DELETE FROM reseller_link_confirmed",
       "DELETE FROM catalog_map_review",
     ].map((sql) => env.DB.prepare(sql)),
   );
@@ -264,8 +265,8 @@ it("reads no more for a page without such a game", async () => {
   const mapped = new Map(ids.map((id) => [id, { gameId: saffron, method: "title" as const }]));
   const { db, usage } = countD1Usage(env.DB);
   await publishCatalogLinks(db, "ea", ids, { mapped, ambiguous: new Map() }, () => t0);
-  // Twelve rows for each link. An insert that also reads its own table copies each row first.
-  expect(usage().d1_rows_read).toBeLessThan(12.5 * ids.length);
+  // Twelve rows for each link, and two to confirm it. An insert that also reads its own table copies each row first.
+  expect(usage().d1_rows_read).toBeLessThan(14.5 * ids.length);
 });
 
 it("drops the link of an unavailable game in a store that only sells for PC", async () => {
