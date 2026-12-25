@@ -7,13 +7,24 @@ name=HOOK_NAME
 # The variables apply only when a hook that this file started calls back. A hook can also start another Git
 # command, whose own hooks must all run.
 is_git_process() {
-  local args=$1 cmd resolved g
+  local args=$1 cmd resolved head rest part g
   for g in "${git_bins[@]}"; do
     if [[ $args == "$g" || $args == "$g "* ]]; then return 0; fi
   done
   if [[ $args == "$exec_path/"* ]]; then return 0; fi
   cmd=${args%%[[:space:]]*}
-  if [[ $cmd == git ]]; then return 0; fi
+  if [[ $cmd == git || ${cmd##*/} == git ]]; then return 0; fi
+  if [[ $args == */git && -f $args && -x $args ]]; then return 0; fi
+  if [[ $args == */git[[:space:]]* ]]; then
+    head=
+    rest=$args
+    while [[ $rest == */git[[:space:]]* ]]; do
+      part=${rest%%/git[[:space:]]*}/git
+      head+=$part
+      if [[ -f $head && -x $head ]]; then return 0; fi
+      rest=${rest#"$part"}
+    done
+  fi
   if [[ $cmd == */* ]]; then
     for g in "${git_bins[@]}"; do
       [[ $cmd -ef $g ]] && return 0
@@ -34,7 +45,7 @@ is_git_process() {
 }
 
 called_back() {
-  local pid=$$ parent args argv0 key value exec_path g
+  local pid=$$ parent args argv0 exe key value exec_path g
   local -a git_bins=()
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
   exec_path=$(git --exec-path)
@@ -54,6 +65,8 @@ called_back() {
           break
         fi
       done <"/proc/$pid/status"
+      exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+      if [[ ${exe##*/} == git ]]; then return 1; fi
       for g in "${git_bins[@]}"; do
         if [[ /proc/$pid/exe -ef $g ]]; then return 1; fi
       done

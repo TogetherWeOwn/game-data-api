@@ -29,9 +29,17 @@ fi
 stage=$(mktemp -d "$common/gda-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 written=$(git hash-object --no-filters scripts/git-hooks/dispatch)
-local_blobs=$(git config --local --get-all gda.setupHooksBlob || :)
-known=$(git config --get-all gda.setupHooksBlob || :)
+existing_blobs=$(git config --get-all gda.setupHooksBlob || :)
+local_known=$(git config --local --get-all gda.setupHooksKnownBlob || :)
+all_known=$(git config --get-all gda.setupHooksKnownBlob || :)
+known=$existing_blobs
+if [[ -n $all_known ]]; then known=${known:+$known$'\n'}$all_known; fi
 known=${known:+$known$'\n'}$written
+record_blob() {
+  if [[ -z $1 ]] || grep -qxF -- "$1" <<<"$local_known"; then return; fi
+  git config --local --add gda.setupHooksKnownBlob "$1"
+  local_known=${local_known:+$local_known$'\n'}$1
+}
 # Succeeds when the directory holds nothing except files that setup wrote and nobody changed.
 is_ours() {
   local file blob
@@ -50,8 +58,19 @@ while [[ -e $installed || -L $installed ]] && ! is_ours "$installed"; do
   installed=$common/gda-setup-hooks-$suffix
 done
 
-if ! grep -qxF -- "$written" <<<"$local_blobs"; then
-  git config --local --add gda.setupHooksBlob "$written"
+while IFS= read -r blob; do
+  record_blob "$blob"
+done <<<"$existing_blobs"
+record_blob "$written"
+if [[ $(git config --local --get-all gda.setupHooksBlob || :) != "$written" ]]; then
+  git config --local --replace-all gda.setupHooksBlob "$written"
+fi
+has_wt_config=false
+if [[ $(git config --bool --get extensions.worktreeConfig 2>/dev/null || :) == true ]]; then
+  has_wt_config=true
+fi
+if $has_wt_config && git config --worktree --get-all gda.setupHooksBlob >/dev/null 2>&1; then
+  git config --worktree --unset-all gda.setupHooksBlob
 fi
 mkdir -p "$installed"
 # Other worktrees can run a hook during setup, so move complete files into place.
@@ -85,7 +104,7 @@ done
 # Record the path before Git uses it, so an interrupted setup never leaves a path that the next one cannot recognize.
 record "$installed"
 scope=--local
-if git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
+if $has_wt_config && git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
 scope_last=$(git config "$scope" --get core.hooksPath 2>/dev/null || :)
 if [[ $scope_last != "$installed" ]]; then
   if git config "$scope" --get-all core.hooksPath 2>/dev/null | grep -qxF -- "$installed"; then
