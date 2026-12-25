@@ -19,7 +19,7 @@ const REQUEST_INTERVAL_MS = 1_010;
 const SMALL_RESPONSE_BYTES = 1024 * 1024;
 const TOKEN_RESPONSE_BYTES = 16 * 1024;
 // Nintendo's 7001 title IDs exclude DLC (7005) and bundles (7007).
-const ESHOP_TITLE_ID = /^7001\d{10}$/;
+export const ESHOP_TITLE_ID = /^7001\d{10}$/;
 
 const ESHOP_US_SLUGS = new Map([
   [

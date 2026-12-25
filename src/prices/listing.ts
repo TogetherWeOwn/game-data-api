@@ -1,3 +1,4 @@
+import { linkEshopProducts } from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
@@ -551,6 +552,19 @@ export async function refreshListingEntry(
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);
+    } catch (error) {
+      console.log({
+        event: "store_link_failed",
+        store: adapter.store,
+        key: entry.key,
+        error: String(error),
+      });
+    }
+  }
+  // The Canadian eShop shares the US product IDs, and the European ones have their own.
+  if (fullListing && adapter.store === "eshop" && region.code === "us") {
+    try {
+      await linkEshopProducts(db, parsed.offers, fetchedAt);
     } catch (error) {
       console.log({
         event: "store_link_failed",
