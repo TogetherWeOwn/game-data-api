@@ -90,9 +90,11 @@ else
   done
 fi
 
+current_blobs=$(git config --get-all gda.setupHooksBlob || :)
 while IFS= read -r blob; do
   record_blob "$blob"
-done <<<"$existing_blobs"
+  if [[ -n $blob ]] && ! grep -qxF -- "$blob" <<<"$known"; then known=${known:+$known$'\n'}$blob; fi
+done <<<"$existing_blobs"$'\n'"$current_blobs"
 record_blob "$written"
 if [[ $(git config --local --get-all gda.setupHooksBlob || :) != "$written" ]]; then
   git config --local --replace-all gda.setupHooksBlob "$written"
@@ -138,12 +140,28 @@ if [[ $scope_last != "$installed" && $direct_last != "$installed" ]]; then
     git config "$scope" --add core.hooksPath "$installed"
   fi
 fi
-if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
+final_active=$(git rev-parse --git-path hooks)
+if [[ $final_active != "$installed" ]]; then
+  final_recorded=$(git config --get-all gda.setupHooksPath || :)
+  final_blobs=$(git config --get-all gda.setupHooksBlob || :)
+  final_known=$(git config --get-all gda.setupHooksKnownBlob || :)
+  if [[ -n $final_blobs ]]; then known=${known:+$known$'\n'}$final_blobs; fi
+  if [[ -n $final_known ]]; then known=${known:+$known$'\n'}$final_known; fi
+  if [[ -n $final_active && ${final_active%/*} == "$common" && ( ${final_active##*/} == gda-setup-hooks || ${final_active##*/} =~ ^gda-setup-hooks-[0-9]+$ ) ]] &&
+    grep -qxF -- "$final_active" <<<"$final_recorded" &&
+    is_ours "$final_active"; then
+    exit 0
+  fi
   active_scope=$(git config --show-scope --get core.hooksPath 2>/dev/null || :)
   active_scope=${active_scope%%$'\t'*}
   if [[ $active_scope == local || $active_scope == worktree ]]; then
-    echo "The staged check is not installed, because an included $active_scope config shadows core.hooksPath." >&2
-    exit 1
+    direct_after=$(git config --no-includes "--$active_scope" --get core.hooksPath 2>/dev/null || :)
+    included_after=$(git config --includes "--$active_scope" --get core.hooksPath 2>/dev/null || :)
+    if [[ $direct_after != "$included_after" ]]; then
+      echo "The staged check is not installed, because an included $active_scope config shadows core.hooksPath." >&2
+      exit 1
+    fi
+    exit 0
   fi
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2
 fi

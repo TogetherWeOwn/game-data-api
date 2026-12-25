@@ -41,9 +41,81 @@ is_git_binary() {
   return 1
 }
 
+parse_updir_depth() {
+  local next=${1:-} next2=${2:-} dir="" depth=0
+  _updir_depth=0
+  case $next in
+    -C) dir=$next2 ;;
+    -C?*) dir=${next#-C} ;;
+    *) return 1 ;;
+  esac
+  while [[ $dir == */ ]]; do dir=${dir%/}; done
+  while [[ $dir == */. ]]; do dir=${dir%/.}; done
+  while [[ $dir == .. || $dir == ../* ]]; do
+    depth=$((depth + 1))
+    if [[ $dir == .. ]]; then
+      _updir_depth=$depth
+      return 0
+    fi
+    dir=${dir#../}
+  done
+  return 1
+}
+
+is_git_relpath_updir() {
+  local path=$1 depth=$2 cand d d2
+  [[ -n $top && $PWD -ef $top ]] || return 1
+  case $depth in
+    1)
+      for cand in "$top"/*/"$path" "$top"/.[!.]*/"$path"; do
+        if [[ -f $cand && -x $cand ]] && is_git_binary "$cand"; then return 0; fi
+      done ;;
+    2)
+      for d in "$top"/* "$top"/.[!.]*; do
+        [[ -d $d && ${d##*/} != node_modules && ${d##*/} != .git ]] || continue
+        for cand in "$d"/*/"$path" "$d"/.[!.]*/"$path"; do
+          if [[ -f $cand && -x $cand ]] && is_git_binary "$cand"; then return 0; fi
+        done
+      done ;;
+    3)
+      for d in "$top"/*; do
+        [[ -d $d && ${d##*/} != node_modules && ${d##*/} != .git ]] || continue
+        for d2 in "$d"/*; do
+          [[ -d $d2 && ${d2##*/} != node_modules && ${d2##*/} != .git ]] || continue
+          for cand in "$d2"/*/"$path"; do
+            if [[ -f $cand && -x $cand ]] && is_git_binary "$cand"; then return 0; fi
+          done
+        done
+      done ;;
+  esac
+  return 1
+}
+
+is_rel_exec_updir() {
+  local path=$1 depth=$2 cand d
+  [[ -n $top && $PWD -ef $top ]] || return 1
+  case $depth in
+    1)
+      for cand in "$top"/*/"$path" "$top"/.[!.]*/"$path"; do
+        [[ -f $cand && -x $cand ]] && return 0
+      done ;;
+    2)
+      for d in "$top"/* "$top"/.[!.]*; do
+        [[ -d $d && ${d##*/} != node_modules && ${d##*/} != .git ]] || continue
+        for cand in "$d"/*/"$path" "$d"/.[!.]*/"$path"; do
+          [[ -f $cand && -x $cand ]] && return 0
+        done
+      done ;;
+  esac
+  return 1
+}
+
 is_git_relpath() {
-  local path=$1
+  local path=$1 next=${2:-} next2=${3:-} _updir_depth=0
   if [[ -n $top && -n ${GIT_PREFIX:-} ]] && is_git_binary "$top/$GIT_PREFIX$path"; then return 0; fi
+  if [[ -n $next ]] && parse_updir_depth "$next" "$next2" && is_git_relpath_updir "$path" "$_updir_depth"; then
+    return 0
+  fi
   if is_git_binary "$path"; then return 0; fi
   while [[ $path == ../* ]]; do
     path=${path#../}
@@ -53,9 +125,18 @@ is_git_relpath() {
 }
 
 is_rel_exec() {
-  local path=$1
+  local path=$1 rest=${2:-} next_tok="" after_next="" next2="" _updir_depth=0
   if [[ -n $top && -n ${GIT_PREFIX:-} && -f $top/$GIT_PREFIX$path && -x $top/$GIT_PREFIX$path ]]; then
     return 0
+  fi
+  if [[ -n $rest ]]; then
+    next_tok=${rest%%[[:space:]]*}
+    after_next=${rest#"$next_tok"}
+    after_next=${after_next#"${after_next%%[![:space:]]*}"}
+    next2=${after_next%%[[:space:]]*}
+    if parse_updir_depth "$next_tok" "$next2" && is_rel_exec_updir "$path" "$_updir_depth"; then
+      return 0
+    fi
   fi
   if [[ -f $path && -x $path ]]; then return 0; fi
   while [[ $path == ../* ]]; do
@@ -101,7 +182,7 @@ is_top_dir_flag() {
 
 is_non_git_rel_binary() {
   local path=$1 next=${2:-} next2=${3:-} rest=${4:-}
-  if [[ -n $top && $PWD -ef $top && $path == ../* ]] && is_top_dir_flag "$next" "$next2" "$rest"; then
+  if [[ -n $top && $PWD -ef $top ]] && is_top_dir_flag "$next" "$next2" "$rest"; then
     return 1
   fi
   if [[ -n $top && -n ${GIT_PREFIX:-} && -f $top/$GIT_PREFIX$path && -x $top/$GIT_PREFIX$path ]] &&
@@ -158,7 +239,7 @@ is_git_guest_cmd() {
     if [[ -n $pid ]] && is_git_comm_fallback "$pid" "$cmd"; then return 0; fi
     return 1
   fi
-  if is_git_relpath "$cmd"; then return 0; fi
+  if is_git_relpath "$cmd" "$next" "$next2"; then return 0; fi
   if is_non_git_rel_binary "$cmd" "$next" "$next2"; then return 1; fi
   if [[ -n $pid ]] && is_git_comm_fallback "$pid" "$cmd"; then return 0; fi
   return 1
@@ -228,7 +309,7 @@ is_git_process() {
         if [[ -f $prefix && -x $prefix ]]; then
           abs_matches+=("$prefix")
         fi
-      elif [[ $prefix == */* ]] && is_rel_exec "$prefix"; then
+      elif [[ $prefix == */* ]] && is_rel_exec "$prefix" "$rest"; then
         rel_matches+=("$prefix")
         rel_rests+=("$rest")
       fi
@@ -239,7 +320,7 @@ is_git_process() {
         if [[ -f $prefix && -x $prefix ]]; then
           abs_matches+=("$prefix")
         fi
-      elif [[ $prefix == */* ]] && is_rel_exec "$prefix"; then
+      elif [[ $prefix == */* ]] && is_rel_exec "$prefix" ""; then
         rel_matches+=("$prefix")
         rel_rests+=("")
       fi
@@ -255,11 +336,11 @@ is_git_process() {
     idx=$(pick_match_index "$pid" "${rel_matches[@]}")
     chosen=${rel_matches[idx]}
     chosen_rest=${rel_rests[idx]}
-    if is_git_relpath "$chosen"; then return 0; fi
     next_tok=${chosen_rest%%[[:space:]]*}
     after_next=${chosen_rest#"$next_tok"}
     after_next=${after_next#"${after_next%%[![:space:]]*}"}
     next2=${after_next%%[[:space:]]*}
+    if is_git_relpath "$chosen" "$next_tok" "$next2"; then return 0; fi
     if is_non_git_rel_binary "$chosen" "$next_tok" "$next2" "${next_tok:+$after_next}"; then
       return 1
     fi
@@ -294,7 +375,7 @@ is_emulated_exe() {
 }
 
 is_git_cmdline() {
-  local pid=$1 exe arg a0 i=0 guest next="" next2=""
+  local pid=$1 exe arg a0 i=0 j guest next="" next2=""
   local -a argv=()
   [[ -r /proc/$pid/cmdline ]] || return 1
   while IFS= read -r -d '' arg; do
@@ -323,8 +404,13 @@ is_git_cmdline() {
   fi
   ((i < ${#argv[@]})) || return 1
   guest=${argv[i]}
-  if ((i + 1 < ${#argv[@]})); then next=${argv[i + 1]}; fi
-  if ((i + 2 < ${#argv[@]})); then next2=${argv[i + 2]}; fi
+  j=$((i + 1))
+  if ((j + 1 < ${#argv[@]})) && [[ ${argv[j]} != -* && ${argv[j + 1]} == -* ]] &&
+    [[ ${argv[j]} == "$guest" || ${argv[j]} == "${guest##*/}" || ${argv[j]} == */"${guest##*/}" ]]; then
+    j=$((j + 1))
+  fi
+  if ((j < ${#argv[@]})); then next=${argv[j]}; fi
+  if ((j + 1 < ${#argv[@]})); then next2=${argv[j + 1]}; fi
   is_git_guest_cmd "$guest" "$next" "$next2" "$pid"
 }
 

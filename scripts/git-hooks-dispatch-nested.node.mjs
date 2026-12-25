@@ -565,6 +565,10 @@ test("qemu -chroot value option does not mask the guest git command in cmdline p
   const dispatchSrc = readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8");
   const funcs = dispatchSrc.slice(0, dispatchSrc.indexOf("if ! called_back;"));
   const fakeCmdline = join(f.base, "cmdline");
+  mkdirSync(join(f.clone, "sub"), { recursive: true });
+  copyFileSync(realGit, join(f.clone, "sub/git"));
+  chmodSync(join(f.clone, "sub/git"), 0o755);
+  installDecoy(f, join(f.clone, "git"), "binary");
   writeFileSync(
     probe,
     `#!/usr/bin/env bash
@@ -573,10 +577,13 @@ ${funcs.replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`).replaceAll("/proc
 exec_path=$(git --exec-path)
 git_bins=("${realGit}" "$exec_path/git")
 top="${f.clone}"
+cd "$top"
 printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${realGit}" push -q mirror main >"${fakeCmdline}"
 is_git_cmdline $$ || { echo "missed git after -chroot" >&2; exit 1; }
 printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${shBin}" /tmp/helper >"${fakeCmdline}"
 if is_git_cmdline $$; then echo "false positive on helper after -chroot" >&2; exit 1; fi
+printf '%s\\0' /usr/bin/qemu-aarch64 ./git ./git -C .. push -q mirror main >"${fakeCmdline}"
+is_git_cmdline $$ || { echo "missed git with binfmt_misc preserved argv0" >&2; exit 1; }
 `,
   );
   chmodSync(probe, 0o755);

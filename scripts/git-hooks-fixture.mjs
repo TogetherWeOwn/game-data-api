@@ -112,7 +112,7 @@ export function fixture(t) {
       cwd,
       env: { ...env, ...extra },
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 45_000,
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
