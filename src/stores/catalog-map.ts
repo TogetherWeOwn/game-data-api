@@ -4,6 +4,7 @@ import {
   type Contents,
   contents,
   isPackWith,
+  isSameTitle,
   isVersionOf,
   ownSlugKeys,
   partNames,
@@ -152,11 +153,16 @@ export function titleHint(productId: string, meta: OfferMeta | undefined): Catal
   return { productId, title: meta.title, edition: meta.edition, exactTitle: true };
 }
 
-export type Platform = "pc" | "mac";
+export type Platform = "pc" | "mac" | "switch";
 
-const PLATFORM_NAMES: Record<Platform, string> = { pc: "PC (Microsoft Windows)", mac: "Mac" };
+const PLATFORM_NAMES: Record<Platform, readonly string[]> = {
+  pc: ["PC (Microsoft Windows)"],
+  mac: ["Mac"],
+  switch: ["Nintendo Switch", "Nintendo Switch 2"],
+};
 
 export function storePlatform(store: string): Platform {
+  if (store === "eshop") return "switch";
   return store === "macgamestore" ? "mac" : "pc";
 }
 
@@ -185,7 +191,12 @@ export function runsOnPlatform(
   platforms: readonly string[],
 ): boolean | null {
   if (platform === "pc" && (source === "steam" || source === "gog")) return true;
-  return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
+  return platforms.length > 0 ? namesOn(platform, platforms).length > 0 : null;
+}
+
+/** The names that IGDB has for this platform, of those that a game runs on. */
+export function namesOn(platform: Platform, platforms: readonly string[]): string[] {
+  return platforms.filter((name) => PLATFORM_NAMES[platform].includes(name));
 }
 
 // A game only on these cannot be what a computer store sells today, unless it was released again.
@@ -254,6 +265,51 @@ interface Product {
   edition?: string;
 }
 
+/**
+ * For a console store, which gives no more than a title. Most games never came to a console, so the
+ * title has to be the name of exactly one game there, and of none whose platforms are unknown.
+ */
+async function resolveConsoleTitles(
+  db: D1Database,
+  hints: readonly CatalogHint[],
+  platform: Platform,
+): Promise<Resolution> {
+  const titles = new Map(
+    hints.flatMap(({ productId, title, edition }) => {
+      if (!title || !searchName(title)) return [];
+      // Steam writes "Quillon™" and IGDB "Quillon". Each spelling can lead to another game.
+      const spellings = titleTiers(title, edition)
+        .filter(({ method, year }) => method !== "edition_base" && year === undefined)
+        .flatMap(({ names }) => names);
+      return [[productId, { title, names: [searchName(title), ...spellings] }] as const];
+    }),
+  );
+  const known = new Map<string, CatalogGame>();
+  const named = await matches(
+    db,
+    NAME_SQL,
+    [...titles.values()].flatMap(({ names }) => names),
+    known,
+  );
+  const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
+  for (const [productId, { title, names }] of titles) {
+    const games = new Set(names.flatMap((name) => [...(named.games.get(name) ?? [])]));
+    const candidates = [...games].flatMap((id) => {
+      const { name, source, platforms } = known.get(id)!;
+      const runs = runsOnPlatform(platform, source, platforms);
+      return isSameTitle(title, name) && runs !== false ? [{ id, runs }] : [];
+    });
+    if (candidates.length === 1 && candidates[0].runs)
+      resolution.mapped.set(productId, { gameId: candidates[0].id, method: "platform" });
+    else if (candidates.length > 0)
+      resolution.ambiguous.set(productId, {
+        title,
+        candidates: candidates.map(({ id }) => id).sort(),
+      });
+  }
+  return resolution;
+}
+
 /** The games with the name of a title, or else with the closest similar name, or else with its slug. */
 interface Lead {
   title: string;
@@ -267,6 +323,7 @@ export async function resolveCatalogMatches(
   hints: readonly CatalogHint[],
   platform: Platform = "pc",
 ): Promise<Resolution> {
+  if (platform === "switch") return resolveConsoleTitles(db, hints, platform);
   const products = new Map<string, Product>();
   for (const hint of hints) {
     const product: Product = products.get(hint.productId) ?? {

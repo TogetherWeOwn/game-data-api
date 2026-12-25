@@ -1,0 +1,517 @@
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import pairs from "../../docs/nintendo-update-evidence/products.tsv?raw";
+import { linkEshopProducts } from "../../src/catalog/eshoplinks";
+import { IgdbClient } from "../../src/catalog/igdb";
+import { runMapDecisions } from "../../src/catalog/mapdecide";
+import type { IgdbGame } from "../../src/catalog/model";
+import { runCatalogRefresh } from "../../src/catalog/refresh";
+import {
+  importIgdbGames,
+  importStoreGames,
+  resolveExternalGameId,
+} from "../../src/catalog/repository";
+import { refreshListingEntry } from "../../src/prices/listing";
+import type { Offer, OfferMeta, PriceListingMessage } from "../../src/prices/types";
+import { eshopAdapter } from "../../src/stores/eshop/adapter";
+import {
+  algoliaRequests,
+  ESHOP_REGIONS,
+  sliceFilters,
+  type Slice,
+} from "../../src/stores/eshop/plan";
+import { call, createAccount, migrate } from "../helpers";
+
+const SWITCH = "Nintendo Switch";
+const SWITCH2 = "Nintendo Switch 2";
+const PC = "PC (Microsoft Windows)";
+const HOUR = 3_600_000;
+let t0 = Date.parse("2026-06-01T12:00:00Z");
+
+/** A base game has an NSUID that starts with 7001. */
+const nsuid = (n: number) => `7001990000${String(n).padStart(4, "0")}`;
+const offer = (productId: string, title: string, kind: OfferMeta["kind"] = "game"): Offer => ({
+  productId,
+  status: "no_price",
+  meta: { title, kind },
+});
+const igdb = (
+  external_id: string,
+  name: string,
+  platforms: string[],
+  eshop: string[] = [],
+  genres: string[] = [],
+): IgdbGame => ({
+  external_id,
+  name,
+  external_ids: eshop.map((id) => ({ provider: "eshop" as const, external_id: id })),
+  metadata: { first_release_date: null, genres, platforms },
+});
+const game = async (id: string) => (await resolveExternalGameId(env.DB, "igdb", id))!;
+const eshopLinks = async () => {
+  const { results } = await env.DB.prepare(
+    `SELECT link.external_id AS id, igdb.external_id AS game FROM game_external_ids AS link
+     LEFT JOIN game_external_ids AS igdb ON igdb.provider = 'igdb' AND igdb.game_id = link.game_id
+     WHERE link.provider = 'eshop' ORDER BY link.external_id`,
+  ).all<{ id: string; game: string | null }>();
+  return Object.fromEntries(results.map((row) => [row.id, row.game]));
+};
+/** What a sweep changed in the tables that keep eShop links. */
+const stored = async () => {
+  const read = (sql: string) => env.DB.prepare(sql).all();
+  const tables = await Promise.all([
+    read("SELECT * FROM game_external_ids WHERE provider = 'eshop' ORDER BY external_id"),
+    read("SELECT * FROM reseller_link_judged WHERE provider = 'eshop' ORDER BY external_id"),
+    read("SELECT * FROM catalog_map_review WHERE provider = 'eshop' ORDER BY external_id"),
+  ]);
+  return tables.map(({ results }) => results);
+};
+
+beforeAll(migrate);
+beforeEach(async () => {
+  // A test starts later than every read of the one before it.
+  t0 += 48 * HOUR;
+  await env.DB.batch(
+    [
+      "DELETE FROM game_external_ids",
+      "DELETE FROM game_slugs",
+      "DELETE FROM reseller_link_judged",
+      "DELETE FROM catalog_map_review",
+      "DELETE FROM catalog_page_hashes",
+      "DELETE FROM price_check",
+      "UPDATE games SET merged_into = NULL",
+      "DELETE FROM games",
+    ].map((sql) => env.DB.prepare(sql)),
+  );
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe("which game an eShop title means", () => {
+  const link = async (offers: Offer[]) => {
+    await linkEshopProducts(env.DB, offers, t0);
+    return eshopLinks();
+  };
+
+  it("links the one game of that name on a Switch, whatever marks and punctuation the store adds", async () => {
+    await importIgdbGames(env.DB, [
+      igdb("1", "Inkfall 3", [SWITCH]),
+      igdb("2", "Lantern House: Three Keys", [SWITCH]),
+      igdb("3", "Marrow's Crafted Island", [SWITCH, SWITCH2]),
+      igdb("4", "Marrow's Crafted Island", ["Wii U"]),
+      igdb("5", "Quillon Deluxe", [SWITCH]),
+      igdb("6", "Quillon", [SWITCH]),
+      igdb("7", "Quillon GP 2", [SWITCH]),
+    ]);
+    // Only Steam's entry has the title as the store writes it, and it became part of game 7.
+    await importStoreGames(env.DB, "steam", [{ external_id: "900", name: "Quillon GP™2" }]);
+    await env.DB.prepare("UPDATE games SET merged_into = ? WHERE display_source = 'steam'")
+      .bind(await game("7"))
+      .run();
+    expect(
+      await link([
+        offer(nsuid(1), "Inkfall™ 3"),
+        offer(nsuid(2), "LANTERN HOUSE - Three Keys"),
+        offer(nsuid(3), "Marrow’s Crafted Island™"),
+        offer(nsuid(5), "Quillon® Deluxe"),
+        offer(nsuid(7), "Quillon GP™2"),
+      ]),
+    ).toEqual({
+      [nsuid(1)]: "1",
+      [nsuid(2)]: "2",
+      [nsuid(3)]: "3",
+      [nsuid(5)]: "5",
+      [nsuid(7)]: "7",
+    });
+  });
+
+  it("links each of the recorded Nintendo products to its recorded game", async () => {
+    const recorded = pairs
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((line) => line.split("\t"));
+    expect(recorded).toHaveLength(12);
+    await importIgdbGames(
+      env.DB,
+      recorded.flatMap(([, name, id, , platform]) => [
+        igdb(id, name, [platform]),
+        igdb(`9${id}`, name, ["Wii U"]),
+        igdb(`8${id}`, `${name} Deluxe Edition`, [platform]),
+      ]),
+    );
+    expect(
+      await link(recorded.map(([, name, id]) => offer(id, name.replace(/(?= \d|$)/, "™")))),
+    ).toEqual(Object.fromEntries(recorded.map(([, , id]) => [id, id])));
+  });
+
+  it("links nothing that could be another game, an edition, an add-on or a bundle", async () => {
+    await importIgdbGames(env.DB, [
+      igdb("1", "Fern Hollow", [PC]),
+      igdb("2", "Pine Moss", []),
+      igdb("3", "Tide", [SWITCH]),
+      igdb("4", "Tide", [SWITCH2]),
+      igdb("5", "Ember Vale", [SWITCH]),
+      igdb("6", "Ember Vale", []),
+      igdb("7", "Moss", [SWITCH]),
+      igdb("8", "Star Cove", [SWITCH]),
+      igdb("9", "Star Cove", [SWITCH2]),
+    ]);
+    // Steam writes the name with a mark, and only one of the two IGDB games has that entry.
+    await importStoreGames(env.DB, "steam", [{ external_id: "900", name: "Star Cove™" }]);
+    await env.DB.prepare("UPDATE games SET merged_into = ? WHERE display_source = 'steam'")
+      .bind(await game("9"))
+      .run();
+    expect(
+      await link([
+        offer(nsuid(1), "Fern Hollow"),
+        offer(nsuid(2), "Pine Moss"),
+        offer(nsuid(3), "Tide"),
+        offer(nsuid(5), "Ember Vale"),
+        offer(nsuid(7), "Moss+"),
+        offer(nsuid(8), "Moss Deluxe Edition"),
+        offer(nsuid(9), "Moss – Nintendo Switch 2 Edition"),
+        offer(nsuid(10), "Moss Demo"),
+        offer(nsuid(11), "Moss", "dlc"),
+        offer(nsuid(12), "Moss", "bundle"),
+        offer("70050000000001", "Moss"),
+        offer("70070000000001", "Moss"),
+        offer(nsuid(13), "Star Cove™"),
+        offer(nsuid(14), "Unknown Game"),
+        { productId: nsuid(15), status: "no_price" },
+      ]),
+    ).toEqual({});
+    expect(await stored()).toEqual([[], [], []]);
+  });
+
+  it("does not follow a former name to a game that has another name now", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Card Table", [SWITCH])]);
+    await importStoreGames(env.DB, "steam", [{ external_id: "900", name: "Card Table 2" }]);
+    await env.DB.prepare("UPDATE games SET merged_into = ? WHERE display_source = 'steam'")
+      .bind(await game("1"))
+      .run();
+    expect(await link([offer(nsuid(1), "Card Table 2")])).toEqual({});
+  });
+});
+
+describe("more products of one name than consoles", () => {
+  beforeEach(() =>
+    importIgdbGames(env.DB, [
+      igdb("1", "Minefield", [SWITCH, PC]),
+      igdb("2", "Gecko Garden", [SWITCH, SWITCH2]),
+    ]),
+  );
+  const [one, two, three] = [nsuid(1), nsuid(2), nsuid(3)];
+
+  it("links one product per console, and none when there are more", async () => {
+    await linkEshopProducts(
+      env.DB,
+      [
+        offer(one, "Minefield"),
+        offer(two, "MINEFIELD"),
+        offer(nsuid(4), "Gecko Garden"),
+        offer(nsuid(5), "Gecko Garden"),
+      ],
+      t0,
+    );
+    expect(await eshopLinks()).toEqual({ [nsuid(4)]: "2", [nsuid(5)]: "2" });
+  });
+
+  it.each([
+    [one, two],
+    [two, one],
+  ])("finds them on different pages in any order, and stays there", async (first, second) => {
+    await linkEshopProducts(env.DB, [offer(first, "Minefield")], t0);
+    expect(await eshopLinks()).toEqual({ [first]: "1" });
+    await linkEshopProducts(env.DB, [offer(second, "MINEFIELD")], t0 + 1);
+    expect(await eshopLinks()).toEqual({});
+
+    const settled = await stored();
+    expect(settled[2]).toHaveLength(2);
+    await linkEshopProducts(env.DB, [offer(first, "Minefield")], t0 + HOUR);
+    await linkEshopProducts(env.DB, [offer(second, "MINEFIELD")], t0 + HOUR + 1);
+    expect(await stored()).toEqual(settled);
+  });
+
+  it("links both when IGDB adds the second console, and the rest when one gets another name", async () => {
+    const pair = [offer(one, "Minefield"), offer(two, "Minefield")];
+    await linkEshopProducts(env.DB, pair, t0);
+    expect(await eshopLinks()).toEqual({});
+    await linkEshopProducts(env.DB, [offer(two, "Minefield Origins")], t0 + 1);
+    await linkEshopProducts(env.DB, [offer(one, "Minefield")], t0 + 2);
+    expect(await eshopLinks()).toEqual({ [one]: "1" });
+
+    await linkEshopProducts(env.DB, pair, t0 + 3);
+    expect(await eshopLinks()).toEqual({});
+    await importIgdbGames(env.DB, [igdb("1", "Minefield", [SWITCH, SWITCH2, PC])]);
+    await linkEshopProducts(env.DB, pair, t0 + 4);
+    expect(await eshopLinks()).toEqual({ [one]: "1", [two]: "1" });
+    expect((await stored())[2]).toEqual([]);
+  });
+
+  it("keeps the product that IGDB names and leaves out the other", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Minefield", [SWITCH, PC], [three])]);
+    await linkEshopProducts(env.DB, [offer(one, "Minefield"), offer(three, "Minefield")], t0);
+    expect(await eshopLinks()).toEqual({ [three]: "1" });
+  });
+
+  it("asks no model about the products it left out", async () => {
+    await linkEshopProducts(env.DB, [offer(one, "Minefield"), offer(two, "Minefield")], t0);
+    const run = vi.fn();
+    const decided = await runMapDecisions({ ...env, AI: { run } as unknown as Ai }, t0 + 1);
+    expect(decided).toMatchObject({ decided: 2, applied: 0 });
+    expect(run).not.toHaveBeenCalled();
+    const before = await stored();
+    await linkEshopProducts(env.DB, [offer(one, "Minefield"), offer(two, "Minefield")], t0 + HOUR);
+    expect(await stored()).toEqual(before);
+    expect(before[0]).toEqual([]);
+  });
+});
+
+describe("eShop links and IGDB", () => {
+  const [titled, listed] = [nsuid(1), nsuid(2)];
+  const title = [offer(titled, "Lantern Keep"), offer(listed, "Fern Hollow")];
+
+  it("keeps a link from a title through an import, and removes one that IGDB withdraws", async () => {
+    await importIgdbGames(env.DB, [
+      igdb("1", "Lantern Keep", [SWITCH]),
+      igdb("2", "Fern Hollow", [SWITCH], [listed]),
+    ]);
+    await linkEshopProducts(env.DB, title, t0);
+    expect(await eshopLinks()).toEqual({ [titled]: "1", [listed]: "2" });
+    await importIgdbGames(env.DB, [
+      igdb("1", "Lantern Keep", [SWITCH], [], ["Puzzle"]),
+      igdb("2", "Fern Hollow", [SWITCH], [], ["Puzzle"]),
+    ]);
+    expect(await eshopLinks()).toEqual({ [titled]: "1" });
+  });
+
+  it("lets IGDB's game replace the one from the title, and never the other way", async () => {
+    await importIgdbGames(env.DB, [
+      igdb("1", "Lantern Keep", [SWITCH]),
+      igdb("2", "Lantern Keep Remastered", [SWITCH]),
+      igdb("3", "Lantern Keep Stories", [SWITCH]),
+    ]);
+    await linkEshopProducts(env.DB, title, t0);
+    expect(await eshopLinks()).toEqual({ [titled]: "1" });
+
+    const conflicts: boolean[] = [];
+    const storeHash = (conflict: boolean) => {
+      conflicts.push(conflict);
+      return env.DB.prepare("SELECT 1");
+    };
+    await importIgdbGames(
+      env.DB,
+      [
+        igdb("2", "Lantern Keep Remastered", [SWITCH], [titled]),
+        igdb("3", "Lantern Keep Stories", [SWITCH], [titled]),
+      ],
+      { storeHash },
+    );
+    // Two IGDB games with one product are still a conflict, and the first of them keeps it.
+    expect(conflicts).toEqual([true]);
+    expect(await eshopLinks()).toEqual({ [titled]: "2" });
+    await linkEshopProducts(env.DB, title, t0 + HOUR);
+    expect(await eshopLinks()).toEqual({ [titled]: "2" });
+
+    await importIgdbGames(env.DB, [igdb("2", "Lantern Keep Remastered", [SWITCH])]);
+    expect(await eshopLinks()).toEqual({});
+  });
+
+  it("removes a link that both had once IGDB withdraws it, until the title is seen again", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    await linkEshopProducts(env.DB, title, t0);
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH], [titled])]);
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    expect(await eshopLinks()).toEqual({});
+    await linkEshopProducts(env.DB, title, t0 + HOUR);
+    expect(await eshopLinks()).toEqual({ [titled]: "1" });
+  });
+
+  it("drops a link from a title that no longer names its game", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    await linkEshopProducts(env.DB, title, t0);
+    expect(await linkEshopProducts(env.DB, [offer(titled, "Another Name")], t0 + 1)).toEqual({
+      linked: 0,
+      written: 0,
+      unmatched: 1,
+      unlinked: 1,
+    });
+    expect(await eshopLinks()).toEqual({});
+  });
+
+  it("writes each link once and nothing when a sweep changes nothing", async () => {
+    await importIgdbGames(env.DB, [
+      igdb("1", "Lantern Keep", [SWITCH]),
+      igdb("2", "Fern Hollow", [SWITCH], [listed]),
+      igdb("3", "Minefield", [SWITCH]),
+    ]);
+    const all = [...title, offer(nsuid(3), "Minefield"), offer(nsuid(4), "Minefield")];
+    const none = [offer(nsuid(5), "Unknown Game"), offer(nsuid(6), "Lantern Keep", "dlc")];
+    const batch = vi.spyOn(env.DB, "batch");
+    const written = async (at: number) => {
+      batch.mockClear();
+      await linkEshopProducts(env.DB, [...all, ...none], at);
+      const results = await Promise.all(batch.mock.results.map(({ value }) => value));
+      return (results as D1Result[][]).flat().reduce((sum, { meta }) => sum + meta.changes, 0);
+    };
+    // One link, a judgement for it and for both refused products, and a review for each of these.
+    expect(await written(t0)).toBe(1 + 3 + 2);
+    const first = await stored();
+    expect(await written(t0 + 6 * HOUR)).toBe(0);
+    expect(await stored()).toEqual(first);
+  });
+});
+
+describe("eShop links through catalog refreshes", () => {
+  const P = {
+    listedByIgdb: nsuid(1),
+    title: nsuid(2),
+    titleDeluxe: nsuid(3),
+    switch2: nsuid(4),
+    sameName: nsuid(5),
+  };
+  let genre: string;
+  let conflict: boolean;
+  const website = (id: string) => ({ url: `https://ec.nintendo.com/US/en/titles/${id}` });
+  const fetcher: typeof fetch = async (input) => {
+    const { hostname, pathname } = new URL(String(input));
+    if (hostname === "id.twitch.tv")
+      return Response.json({ access_token: "t", expires_in: 3600, token_type: "bearer" });
+    if (hostname !== "api.igdb.com") throw new Error(`unexpected ${hostname}`);
+    if (pathname !== "/v4/games") return Response.json([]);
+    const row = (id: number, name: string, platforms: string[], websites: unknown[] = []) => ({
+      id,
+      name,
+      genres: [{ name: genre }],
+      platforms: platforms.map((platform) => ({ name: platform })),
+      websites,
+    });
+    return Response.json([
+      row(990001, "Fern Hollow", [SWITCH], [website(P.listedByIgdb)]),
+      row(990002, "Lantern Keep", [SWITCH, SWITCH2]),
+      row(990003, "Lantern Keep Deluxe Edition", [SWITCH]),
+      row(990004, "Lantern Keep", [PC]),
+      row(990005, "Pine Moss", [SWITCH]),
+      row(990006, "Pine Moss", [PC], conflict ? [website(P.listedByIgdb)] : []),
+    ]);
+  };
+  const refresh = async () => {
+    await env.DB.prepare(
+      "UPDATE catalog_refresh SET cursor = 0, failures = 0, next_at = CASE source WHEN 'igdb' THEN 0 ELSE 9999999999999 END",
+    ).run();
+    await runCatalogRefresh(
+      {
+        DB: env.DB,
+        REFRESH_QUEUE: { send: vi.fn() } as unknown as Queue,
+        IGDB_CLIENT_ID: "test",
+        IGDB_CLIENT_SECRET: "test",
+      },
+      fetcher,
+    );
+    const failed = "SELECT last_error FROM catalog_refresh WHERE source = 'igdb'";
+    expect(await env.DB.prepare(failed).first("last_error")).toBeNull();
+  };
+
+  const hits = [
+    [P.listedByIgdb, "Fern Hollow", 9.99],
+    [P.title, "Lantern Keep", 19.99],
+    [P.titleDeluxe, "Lantern Keep™ Deluxe Edition", 29.99],
+    [P.switch2, "Lantern Keep", 24.99],
+    [P.sameName, "Pine Moss", 7.99],
+  ].map(([id, title, regularPrice]) => ({
+    nsuid: id,
+    title,
+    dlcType: null,
+    eshopDetails: {
+      isPurchasable: true,
+      regularPrice,
+      discountPrice: null,
+      currency: "USD",
+    },
+  }));
+  const sweep = async (code: string, sweepAt: number, full = true) => {
+    const region = ESHOP_REGIONS.find((own) => own.code === code)!;
+    const slice: Slice = { scope: "all", lo: 700, hi: 3000, facets: [] };
+    const [entry] = algoliaRequests(region, [slice]);
+    const params = new URLSearchParams({ filters: sliceFilters(slice) }).toString();
+    const listed = hits.map((hit) => ({
+      ...hit,
+      eshopDetails: { ...hit.eshopDetails, currency: region.currency },
+    }));
+    const message: PriceListingMessage = {
+      kind: "price.listing",
+      store: "eshop",
+      region: code,
+      entry,
+      sweep: full ? "full" : "hot",
+      sweepAt,
+      first: true,
+    };
+    const body = JSON.stringify({ results: [{ hits: listed, nbHits: listed.length, params }] });
+    const outcome = await refreshListingEntry(
+      env,
+      eshopAdapter,
+      message,
+      async () => new Response(body, { status: 200 }),
+      () => sweepAt,
+    );
+    expect(outcome).toMatchObject({ rejected: 0, productsChecked: hits.length });
+  };
+
+  it("shows a shopper the eShop price, and keeps it through every kind of refresh", async () => {
+    vi.spyOn(IgdbClient.prototype, "waitForNextRequest").mockResolvedValue();
+    const now = Date.now();
+    genre = "Adventure";
+    conflict = false;
+    await refresh();
+    await sweep("ca", now - HOUR);
+    await sweep("us", now - HOUR, false);
+    expect(await eshopLinks()).toEqual({ [P.listedByIgdb]: "990001" });
+
+    await sweep("us", now);
+    const links = {
+      [P.listedByIgdb]: "990001",
+      [P.title]: "990002",
+      [P.titleDeluxe]: "990003",
+      [P.switch2]: "990002",
+      [P.sameName]: "990005",
+    };
+    const steps: Record<string, unknown> = { "after the sweep": await eshopLinks() };
+    await refresh();
+    steps["unchanged page"] = await eshopLinks();
+    await importIgdbGames(
+      env.DB,
+      [igdb("990002", "Lantern Keep", [SWITCH, SWITCH2], [], ["Puzzle"])],
+      {},
+      { observedAt: Date.now(), metadataOnly: true },
+    );
+    steps["daily dump"] = await eshopLinks();
+    await env.DB.prepare("DELETE FROM catalog_page_hashes WHERE source = 'igdb'").run();
+    await refresh();
+    steps["after the dump cleared the hashes"] = await eshopLinks();
+    genre = "Puzzle";
+    await refresh();
+    steps["genre changed"] = await eshopLinks();
+    conflict = true;
+    await refresh();
+    await refresh();
+    steps["page with a conflict"] = await eshopLinks();
+    expect(steps).toEqual(Object.fromEntries(Object.keys(steps).map((step) => [step, links])));
+
+    const { key } = await createAccount({ plan: "pro" });
+    for (const [region, currency] of [
+      ["us", "USD"],
+      ["ca", "CAD"],
+    ]) {
+      const response = await call(`/v1/games/${await game("990003")}/prices?region=${region}`, {
+        key,
+      });
+      const { data } = await response.json<{
+        data: { offers: { store: string; productId: string; price: object }[] };
+      }>();
+      expect(data.offers).toMatchObject([
+        { store: "eshop", productId: P.titleDeluxe, price: { finalMinor: 2999, currency } },
+      ]);
+    }
+  });
+});
