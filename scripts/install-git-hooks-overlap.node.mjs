@@ -167,3 +167,63 @@ exec "${REAL_GIT}" "$@"`,
     });
   }
 }
+
+test("uninterrupted overlap with concurrent setup activating another dispatcher exits 0 without false include error", (t) => {
+  for (const scenario of ["local --add core.hooksPath", "reverted user edit"]) {
+    for (const trigger of ["direct-get", "blob-get", "final-rev-parse"]) {
+      const f = fixture(t);
+      const { cwd, branch } = setupScenario(f, scenario);
+      const ranB = `${f.log}.ranB`;
+      const otherDir = join(f.clone, ".git/gda-setup-hooks");
+      const otherDispatchFile = join(f.base, "other-dispatch");
+      writeFileSync(
+        otherDispatchFile,
+        `${readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8")}# concurrent-older-branch\n`,
+      );
+      const otherScript = join(f.base, "concurrent-b.sh");
+      writeFileSync(
+        otherScript,
+        `#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "${otherDir}"
+blob=$("${REAL_GIT}" hash-object --no-filters "${otherDispatchFile}")
+for name in pre-commit pre-push; do
+  sed "s/^name=HOOK_NAME$/name=$name/" "${otherDispatchFile}" >"${otherDir}/$name"
+  chmod +x "${otherDir}/$name"
+done
+"${REAL_GIT}" config --local --replace-all gda.setupHooksBlob "$blob"
+"${REAL_GIT}" config --local --add gda.setupHooksPath "${otherDir}"
+"${REAL_GIT}" config --local --replace-all core.hooksPath "${otherDir}"
+`,
+        { mode: 0o755 },
+      );
+      f.hook(
+        join(f.base, "bin"),
+        "git",
+        `if [ -z "$OVERLAP_ACTIVE" ] || [ -f "${ranB}" ]; then exec "${REAL_GIT}" "$@"; fi
+hit=0
+case "$TRIGGER_POINT:$*" in
+  direct-get:"config --no-includes --local --get core.hooksPath") hit=1 ;;
+  blob-get:"config --local --get-all gda.setupHooksBlob") hit=1 ;;
+  final-rev-parse:"rev-parse --git-path hooks")
+    if [ -f "${f.log}.seen-first-rev-parse" ]; then hit=1; else touch "${f.log}.seen-first-rev-parse"; fi ;;
+esac
+if [ "$hit" = 1 ]; then
+  touch "${ranB}"
+  OVERLAP_ACTIVE= bash "${otherScript}" || exit 99
+fi
+exec "${REAL_GIT}" "$@"`,
+      );
+      const res = f.run(["bash", "scripts/install-git-hooks.sh"], {
+        cwd,
+        OVERLAP_ACTIVE: "1",
+        TRIGGER_POINT: trigger,
+      });
+      assert.ok(existsSync(ranB), `trigger ${trigger} did not fire (${scenario})`);
+      assert.equal(res.status, 0, `${scenario} @ ${trigger} falsely failed\n${res.output}`);
+      assert.doesNotMatch(res.output, /included .* config shadows/);
+      assertBadCommitBlocked(f, cwd);
+      f.assertPushCheck(cwd, branch);
+    }
+  }
+});

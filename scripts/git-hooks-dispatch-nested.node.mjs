@@ -379,6 +379,84 @@ for (const call of ["exec ", ""]) {
   });
 }
 
+for (const call of ["exec ", ""]) {
+  test(`subfolder relative ./git -C .. survives clone-root binary decoy without /proc and under emulation (${call ? "exec" : "child"})`, (t) => {
+    for (const kind of ["copy", "symlink"]) {
+      for (const variant of [
+        { sub: "sub", rel: "./git", decoy: "./git", cdArg: ".." },
+        { sub: "sub/deep", rel: "./git", decoy: "./git", cdArg: "../.." },
+        { sub: "sub", rel: "./my tools/git", decoy: "./my", cdArg: ".." },
+      ]) {
+        for (const envMode of LINUX_LOADER ? ["no-proc", "emulated"] : ["no-proc"]) {
+          const f = fixture(t);
+          const realGit = f.ok(["sh", "-c", "command -v git"]);
+          const subDir = join(f.clone, variant.sub);
+          const target = join(subDir, variant.rel);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(
+            join(f.clone, ".git/info/exclude"),
+            `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}sub/\ngit\nmy\n`,
+          );
+          if (kind === "copy") {
+            copyFileSync(realGit, target);
+            chmodSync(target, 0o755);
+          } else {
+            symlinkSync(realGit, target);
+          }
+          installDecoy(f, join(f.clone, variant.decoy), "binary");
+          let invoke;
+          let runEnv = {};
+          if (envMode === "no-proc") {
+            invoke = `cd "${variant.sub}" && ${call}"${variant.rel}" -C "${variant.cdArg}" push -q mirror main`;
+            runEnv = { GDA_HOOK_NO_PROC: "1" };
+          } else {
+            const emul = join(f.base, "emul", "qemu-aarch64");
+            mkdirSync(dirname(emul), { recursive: true });
+            copyFileSync(LINUX_LOADER, emul);
+            chmodSync(emul, 0o755);
+            invoke = `cd "${variant.sub}" && ${call}"${emul}" "${variant.rel}" -C "${variant.cdArg}" push -q mirror main`;
+          }
+          f.hook(
+            f.hooks,
+            "pre-push",
+            `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || { ${invoke}; }`,
+          );
+          f.git("config", "--global", "core.hooksPath", f.hooks);
+          const mirror = join(f.base, "mirror.git");
+          f.git("init", "-q", "--bare", mirror);
+          f.git("remote", "add", "mirror", mirror);
+          f.git("push", "-q", "--no-verify", "mirror", "main");
+          f.ok(MAKE);
+          const beforeOrigin = f.remoteHead();
+          const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+          const beforeMirror = mirrorHead();
+          f.git("commit", "-q", "--allow-empty", "-m", "next");
+          const head = f.git("rev-parse", "HEAD");
+          const push = ["git", "push", "-q", "origin", "main"];
+
+          rmSync(f.log, { force: true });
+          assert.notEqual(
+            f.run(push, { ...runEnv, REJECT: "mirror" }).status,
+            0,
+            `${kind} ${variant.rel} -C ${variant.cdArg} (${envMode}, ${call || "child"}) skipped mirror pre-push`,
+          );
+          assert.equal(f.remoteHead(), beforeOrigin);
+          assert.equal(mirrorHead(), beforeMirror);
+          assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+          rmSync(f.log, { force: true });
+          f.ok(push, { ...runEnv, REJECT: "" });
+          assert.equal(f.remoteHead(), head);
+          assert.equal(mirrorHead(), head);
+          assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+        }
+      }
+    }
+  });
+}
+
 test("no-/proc relative compiled callback with -C arg does not loop", (t) => {
   if (!CC) return;
   for (const name of ["git", "git-push"]) {
