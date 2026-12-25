@@ -34,6 +34,8 @@ The price engine keeps official-store prices per region as integers in ISO 4217 
 - **Validation:** an entry is rejected, not stored, when its currency is not the region's, its amount is not exact in minor units, the discount is inconsistent, or the number disagrees with the store's own display string. A batch under 80 % parseable, HTTP 403/429/503 or a non-JSON body counts as a block: the store backs off 15 min, then 1 h, then 6 h, and a clean read resets it.
 - **History archive:** each day's changes are exported to R2 as `history/<store>/YYYY/MM/DD.ndjson`.
 
+The archive's objects are `history/<store>/YYYY/MM/DD/part-00000.ndjson` and so on, stored as gzip. Older ones are plain text under the same names. `gzip -dcf <file>` prints both.
+
 Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and rate limited like every `/v1` key route. `/v1/prices/status` needs the operator token.
 
 | Route                                                | Returns                                                                                                                                                                                                                                                                                                                                               |
