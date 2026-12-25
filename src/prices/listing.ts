@@ -32,12 +32,14 @@ import {
   addRefreshDay,
   applyOffers,
   CanaryGateClosed,
+  countUnconfirmedZeros,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
   recordFailure,
+  reportMostlyZeroPage,
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
@@ -364,7 +366,8 @@ export async function refreshListingEntry(
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
   // The parse rate finds a store that no longer answers normally. An entry refused only for its price is no such sign.
-  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const unconfirmed = countUnconfirmedZeros(parsed.rejected);
+  const judged = entries - unconfirmed;
   const nothingJudged = entries > 0 && judged === 0;
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
@@ -400,6 +403,7 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
+  reportMostlyZeroPage(adapter.store, region.code, entry.key, unconfirmed, entries);
 
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
@@ -559,7 +563,7 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    // A refused page would make a good read that arrives late look out of date.
+    // A page of refused zeros would make a good read that arrives late look out of date.
     recordCheck: !productPage && !nothingJudged,
     ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:

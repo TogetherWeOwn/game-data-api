@@ -277,7 +277,10 @@ function memberUpsell(p: GridPrice): "none" | "discount" | undefined {
   return undefined;
 }
 
-function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
+function gridOffer(
+  r: PsnRegion,
+  p: GridProduct,
+): NormalizedOffer | "unconfirmed_free_price" | null {
   const price = p.price;
   if (!price || typeof p.name !== "string" || p.name.length > MAX_TITLE) return null;
   const kind = kindFromClassification(p.storeDisplayClassification);
@@ -292,8 +295,8 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   if (base === null || now === null || now > base) return null;
   const statedPct = parseDiscountText(price.discountText);
   if (!isFree) {
-    if (base === 0 && now === 0) return null;
-    if (now === 0 && base > 0 && !isFullDiscount(price.discountText)) return null;
+    if (now === 0 && (base === 0 || !isFullDiscount(price.discountText)))
+      return "unconfirmed_free_price";
     if (now > 0 && statedPct === 100) return null;
   }
   const offer: NormalizedOffer = {
@@ -435,8 +438,9 @@ export function parseGrid(key: string, body: unknown): ParseResult {
       continue;
     }
     const o = gridOffer(r, p);
-    if (o) offers.push(o);
-    else rejected.push({ productId: p.id, reason: "unparsed_grid_price" });
+    if (o === null || typeof o === "string")
+      rejected.push({ productId: p.id, reason: o ?? "unparsed_grid_price" });
+    else offers.push(o);
   }
   const next: FetchRequest[] = [];
   const info = validPageInfo(grid?.pageInfo);

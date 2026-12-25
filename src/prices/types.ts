@@ -76,7 +76,7 @@ export type Offer = PricedOffer | UnpricedOffer;
 export interface Rejected {
   productId: string;
   reason: string;
-  /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
+  /** The entry is sound and only its price is not confirmed. The reason `unconfirmed_free_price` says the same. */
   priceOnly?: true;
 }
 
