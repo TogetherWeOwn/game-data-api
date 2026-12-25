@@ -5,7 +5,7 @@ import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repositor
 import { battleNetIngestEnabled, type WorkerEnv } from "../src/env";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
-import { dueListingMessages } from "../src/prices/listing";
+import { dueListingMessages, dueListingWork } from "../src/prices/listing";
 import { BNET_CANARY_FAMILY, BNET_CANARY_HOME, bnetAdapter } from "../src/stores/battlenet/adapter";
 import familyKr from "./fixtures/battlenet/family-diablo-iv.kr.rsc?raw";
 import familyUs from "./fixtures/battlenet/family-diablo-iv.us.rsc?raw";
@@ -41,6 +41,7 @@ beforeEach(async () => {
       "job_lease",
       "store_product_slug",
       "listing_dispatch",
+      "ingest_followup",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 });
@@ -121,6 +122,20 @@ describe("Battle.net through the signed home-line ingest", () => {
     const reply = await ingest({ type: "canary", ticket: due.canary!.ticket, responses });
     expect(reply.status).toBe(200);
     expect(reply.body).toMatchObject({ passed: true });
+  });
+
+  it("offers one sweep per region each hour without duplicating a retry", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('battlenet', ?1, ?1)",
+    )
+      .bind(t0 - HOUR_MS)
+      .run();
+    const start = t0 + 14 * 60_000;
+    const regions = async (at: number) =>
+      (await dueListingWork(ingestEnv, bnetAdapter, at)).pages.map((page) => page.region).sort();
+    expect(await regions(start)).toEqual(["eu", "kr", "tw", "us"]);
+    expect(await regions(start + 60_000)).toEqual([]);
+    expect(await regions(start + HOUR_MS)).toEqual(["eu", "kr", "tw", "us"]);
   });
 
   it("stores a relayed giveaway but not a price that only rounds to zero", async () => {

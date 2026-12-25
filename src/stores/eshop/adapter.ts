@@ -121,6 +121,15 @@ export const eshopAdapter = {
             entry: { ...exact, key: exactPriceKey(region.code) },
             candidates: deferred.length,
           };
+    if (page.disputed.length > 0) {
+      console.warn({
+        event: "eshop_disputed_prices",
+        region: region.code,
+        checkKey: entry.key,
+        disputed: page.disputed.slice(0, 20),
+        count: page.disputed.length,
+      });
+    }
     const entries = page.offers.length + page.rejected.length;
     const total =
       position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
@@ -132,6 +141,7 @@ export const eshopAdapter = {
       total,
       next,
       homeFollowup,
+      omittedIds: page.disputed,
       ...(confirmedEmpty && { confirmedEmpty: true }),
     };
   },
@@ -188,10 +198,15 @@ export const eshopAdapter = {
   },
 } satisfies ListingAdapter;
 
-export function eshopPriceRelayKeys(region: string): string[] {
-  return (["all", "deals"] as const).flatMap((scope) =>
-    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
-  );
+/** Every check that can confirm a GB or DE price. US and CA checks are Algolia slices, which have no fixed keys. */
+export function eshopCheckKeys(region: string): string[] | undefined {
+  if (eshopRegion({ code: region }).source !== "solr") return undefined;
+  return [
+    exactPriceKey(region),
+    ...(["all", "deals"] as const).flatMap((scope) =>
+      Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
+    ),
+  ];
 }
 
 export function isEshopPriceRelay(entry: PlanEntry, region: string): boolean {

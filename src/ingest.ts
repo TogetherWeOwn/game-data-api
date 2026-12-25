@@ -22,7 +22,12 @@ import {
   type EntryFetcher,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
-import { PAGE_TICKET_MS, sweepStartStatements, type FollowupJob } from "./prices/followups";
+import {
+  PAGE_TICKET_MS,
+  sweepStartStatements,
+  unsettledPages,
+  type FollowupJob,
+} from "./prices/followups";
 import { CanaryGateClosed, readBounded } from "./prices/refresh";
 import { planSteamSaleRefresh } from "./prices/steam-sale-ingest";
 import { STEAM_SALE_COLLECTOR, steamSaleFacts } from "./prices/steam-sale-source";
@@ -37,8 +42,8 @@ import {
 } from "./prices/types";
 import {
   ESHOP_PRICE_HEALTH,
+  eshopCheckKeys,
   eshopPriceRelayAdapter,
-  eshopPriceRelayKeys,
   isEshopPriceRelay,
 } from "./stores/eshop/adapter";
 
@@ -580,7 +585,7 @@ async function handlePage(
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
-          crossCheckKeys: eshopPriceRelayKeys(ticket.r),
+          crossCheckKeys: eshopCheckKeys(ticket.r),
         }),
       },
     );
@@ -595,11 +600,25 @@ async function handlePage(
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
+  const planned = outcome.next;
+  const pages = await unsettledPages(
+    env.DB,
+    adapter.store,
+    { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
+    planned,
+  ).catch((error: unknown) => {
+    console.error({
+      event: "ingest_settled_lookup_failed",
+      store: adapter.store,
+      error: String(error).slice(0, 200),
+    });
+    return planned;
+  });
   const next = await pageTickets(
     secret,
     adapter,
     [
-      ...outcome.next.map((entry) => ({
+      ...pages.map((entry) => ({
         kind: "listing" as const,
         region: ticket.r,
         sweep: ticket.w,

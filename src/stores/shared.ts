@@ -73,6 +73,13 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Reads "1,234.56". Null unless every comma groups thousands, so "37,99" is never 3799. */
+export function groupedNumber(text: string): number | null {
+  if (!/^(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.[0-9]+)?$/.test(text)) return null;
+  // eslint-disable-next-line no-restricted-syntax -- the grouping is checked above
+  return Number(text.replaceAll(",", ""));
+}
+
 export function parseJson(body: string): unknown {
   try {
     return parsePriceJson(body);

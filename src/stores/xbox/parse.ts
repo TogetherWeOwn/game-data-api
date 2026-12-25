@@ -35,6 +35,7 @@ interface CatalogPrice {
  * template drops that flag but lists availabilities in display-rank order, public first: on 161
  * live products (2026-12-02) the first Purchase availability matched the public price every time.
  *
+ * - In the Madden NFL 27 fixture the $0 claims lack Browse. Public free games retain Browse.
  * - The browse template has no sale end; a discount here leaves `saleEndsAt` out so the end the HOT
  *   listing recorded for the same sale is kept.
  */
@@ -126,6 +127,13 @@ function parseCatalogProduct(
         if (!isRecord(management) || !isRecord(management.Price)) {
           return "malformed_price";
         }
+        if (management.Price.CurrencyCode !== market.currency) {
+          return "currency_mismatch";
+        }
+        const { ListPrice: list, MSRP: msrp } = management.Price;
+        if (list === 0 && msrp === 0 && !availability.Actions.includes("Browse")) {
+          continue;
+        }
         price = management.Price;
       }
     }
@@ -134,10 +142,7 @@ function parseCatalogProduct(
     return { productId, status: "unavailable", meta };
   }
 
-  const { CurrencyCode: currency, ListPrice: list, MSRP: msrp } = price;
-  if (currency !== market.currency) {
-    return "currency_mismatch";
-  }
+  const { ListPrice: list, MSRP: msrp } = price;
   if (typeof list !== "number" || typeof msrp !== "number") {
     return "non_numeric_price";
   }

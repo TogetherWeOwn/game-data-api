@@ -8,7 +8,7 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, isRecord, pricedOffer } from "../shared";
+import { decodeXmlText, editionFromTitle, groupedNumber, isRecord, pricedOffer } from "../shared";
 import {
   WINGAMESTORE_MAX_PAGES,
   WINGAMESTORE_PAGE_SIZE,
@@ -94,8 +94,8 @@ export function parseWingamestorePage(
   region: Region,
 ): ListingParse & { total: number; pageShown: number | null } {
   const totalMatch = TOTAL.exec(html);
-  if (totalMatch === null) throw new FetchFailure("broken_wingamestore:not_listing", false);
-  const total = Number(totalMatch[1].replaceAll(",", ""));
+  const total = totalMatch === null ? null : groupedNumber(totalMatch[1]);
+  if (total === null) throw new FetchFailure("broken_wingamestore:not_listing", false);
   const cards = [...html.matchAll(ENTRY_START)];
   if (cards.length > WINGAMESTORE_PAGE_SIZE)
     throw new FetchFailure("broken_wingamestore:oversized_page", false);

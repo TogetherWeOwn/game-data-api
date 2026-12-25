@@ -10,6 +10,7 @@ import { classifyHomePage, htmlAttribute } from "../home-page";
 import {
   decodeXmlText,
   editionFromTitle,
+  groupedNumber,
   HOUR_MS,
   isRecord,
   parseJson,
@@ -37,8 +38,8 @@ const detailEntry = (id: string): PlanEntry => ({
 });
 
 function dollars(text: string | undefined): number | null {
-  const match = /^\s*\$([0-9]+(?:,[0-9]{3})*\.[0-9]{2})\s*$/.exec(text ?? "");
-  return match === null ? null : Number(match[1].replaceAll(",", ""));
+  const match = /^\s*\$([0-9,]+\.[0-9]{2})\s*$/.exec(text ?? "");
+  return match === null ? null : groupedNumber(match[1]);
 }
 
 function productSlug(url: string | undefined, id: string): string | undefined {

@@ -93,6 +93,7 @@ export type ListingParse = ParseResult & {
   total?: number;
   next?: PlanEntry[];
   homeFollowup?: { entry: PlanEntry; candidates: number };
+  /** Products this read gives no usable price for. They keep their stored price and confirmation, even when listed in `offers`. */
   omittedIds?: string[];
   confirmedEmpty?: true;
   detailIds?: string[];

@@ -359,7 +359,7 @@ it("confirms unchanged tracked quotes without changing prices, sale ends, snapsh
     [String(PRODUCT_ID)],
     ["us"],
     at(12) + 2,
-    true,
+    "omit",
   );
   expect(prices.get(String(PRODUCT_ID))?.[0]).toMatchObject({
     checkedAt: new Date(at(12) + 1).toISOString(),

@@ -318,6 +318,42 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
     });
   });
 
+  it("never takes a $0 claim the store leaves out of Browse for the public offer", () => {
+    const madden = catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C")!;
+    const rows = madden.DisplaySkuAvailabilities.flatMap((sku) => sku.Availabilities);
+    const isClaim = ({ Actions, OrderManagementData: { Price } }: (typeof rows)[number]) =>
+      Actions.includes("Purchase") && Price.MSRP === 0;
+    const claims = rows.filter(isClaim);
+    expect(claims.map((row) => row.Actions)).toEqual([
+      ["Details", "Purchase", "Curate"],
+      ["Details", "Fulfill", "Purchase"],
+    ]);
+    const parse = (Availabilities: object[]) =>
+      parseDisplayCatalog(
+        JSON.stringify({
+          Products: [{ ...madden, DisplaySkuAvailabilities: [{ Availabilities }] }],
+        }),
+        [madden.ProductId],
+        US,
+      );
+    const wrongMarket = structuredClone(claims[0]);
+    wrongMarket.OrderManagementData.Price.CurrencyCode = "EUR";
+    expect(parse([wrongMarket])).toMatchObject({
+      offers: [],
+      rejected: [{ reason: "currency_mismatch" }],
+    });
+    expect(parse(claims)).toMatchObject({ offers: [{ status: "unavailable" }], rejected: [] });
+    expect(parse([...claims, ...rows.filter((row) => !isClaim(row))]).offers).toMatchObject([
+      { status: "priced", initialMinor: 6999, finalMinor: 3499 },
+    ]);
+    // Actions recorded for Fortnite and Warzone, which are free to everyone.
+    const free = {
+      ...claims[0],
+      Actions: ["Details", "Purchase", "Browse", "Curate", "Redeem"],
+    };
+    expect(parse([...claims, free]).offers).toMatchObject([{ status: "no_price" }]);
+  });
+
   it("marks DLC and bundles, and reports delisted and missing products as unavailable", () => {
     expect(byId.get("BQW8C3BW2FR8")).toMatchObject({ initialMinor: 2999, meta: { kind: "dlc" } });
     expect(byId.get("9NSRPC2SQW5Q")).toMatchObject({ finalMinor: 5999, meta: { kind: "bundle" } });
