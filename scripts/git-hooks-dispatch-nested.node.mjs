@@ -440,34 +440,43 @@ cd sub && exec "./h/${name}" -C foo`,
 });
 
 test("no-/proc callback whose path extends a real git binary prefix does not loop", (t) => {
-  const f = fixture(t);
-  const realGit = f.ok(["sh", "-c", "command -v git"]);
-  const shBin = f.ok(["sh", "-c", "command -v sh"]);
-  const binDir = join(f.base, "prefix-bin");
-  mkdirSync(binDir, { recursive: true });
-  copyFileSync(realGit, join(binDir, "git"));
-  chmodSync(join(binDir, "git"), 0o755);
-  const colliding = join(binDir, "git callback");
-  copyFileSync(shBin, colliding);
-  chmodSync(colliding, 0o755);
-  f.hook(
-    f.hooks,
-    "pre-push",
-    `${f.record("pre-push")}
+  for (const style of ["absolute", "relative"]) {
+    const f = fixture(t);
+    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    const shBin = f.ok(["sh", "-c", "command -v sh"]);
+    const binDir = style === "absolute" ? join(f.base, "prefix-bin") : join(f.clone, "prefix-bin");
+    mkdirSync(binDir, { recursive: true });
+    if (style === "relative") {
+      writeFileSync(
+        join(f.clone, ".git/info/exclude"),
+        `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}prefix-bin/\n`,
+      );
+    }
+    copyFileSync(realGit, join(binDir, "git"));
+    chmodSync(join(binDir, "git"), 0o755);
+    const colliding = join(binDir, "git callback");
+    copyFileSync(shBin, colliding);
+    chmodSync(colliding, 0o755);
+    const invoke = style === "absolute" ? colliding : "./prefix-bin/git callback";
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `${f.record("pre-push")}
 [ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
-exec "${colliding}" -c '
+exec "${invoke}" -c '
 [ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
 "$(git rev-parse --git-path hooks)/pre-push" "$@"
 ' -- "$@"`,
-  );
-  f.git("config", "--global", "core.hooksPath", f.hooks);
-  f.ok(MAKE);
-  f.git("commit", "-q", "--allow-empty", "-m", "next");
-  const head = f.git("rev-parse", "HEAD");
-  rmSync(f.log, { force: true });
-  f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
-  assert.equal(f.remoteHead(), head);
-  assert.equal(f.calls("pre-push").length, 1);
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    const head = f.git("rev-parse", "HEAD");
+    rmSync(f.log, { force: true });
+    f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
+    assert.equal(f.remoteHead(), head);
+    assert.equal(f.calls("pre-push").length, 1);
+  }
 });
 
 test("qemu -chroot value option does not mask the guest git command in cmdline parsing", (t) => {

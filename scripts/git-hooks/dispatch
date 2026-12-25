@@ -43,6 +43,7 @@ is_git_binary() {
 
 is_git_relpath() {
   local path=$1
+  if [[ -n $top && -n ${GIT_PREFIX:-} ]] && is_git_binary "$top/$GIT_PREFIX$path"; then return 0; fi
   if is_git_binary "$path"; then return 0; fi
   while [[ $path == ../* ]]; do
     path=${path#../}
@@ -51,10 +52,61 @@ is_git_relpath() {
   return 1
 }
 
+is_rel_exec() {
+  local path=$1
+  if [[ -n $top && -n ${GIT_PREFIX:-} && -f $top/$GIT_PREFIX$path && -x $top/$GIT_PREFIX$path ]]; then
+    return 0
+  fi
+  if [[ -f $path && -x $path ]]; then return 0; fi
+  while [[ $path == ../* ]]; do
+    path=${path#../}
+    if [[ -f $path && -x $path ]]; then return 0; fi
+  done
+  return 1
+}
+
+is_top_dir_target() {
+  local dir=$1 rest=${2:-}
+  [[ -n $top ]] || return 1
+  if [[ -n $dir && -d $dir ]] &&
+    [[ $dir == "$top" || $dir == "$top"/* || $dir -ef $top || $dir -ef $top/.git ]]; then
+    return 0
+  fi
+  if [[ -n $rest ]] &&
+    [[ $rest == "$top" || $rest == "$top"[[:space:]]* || $rest == "$top"/* || $rest == "$top/.git" || $rest == "$top/.git"[[:space:]]* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+is_top_dir_flag() {
+  local next=${1:-} next2=${2:-} rest=${3:-} dir="" tail=""
+  case $next in
+    -C)
+      dir=$next2
+      tail=$rest ;;
+    -C?*)
+      dir=${next#-C}
+      tail=${rest#-C} ;;
+    --git-dir)
+      dir=$next2
+      tail=$rest ;;
+    --git-dir=?*)
+      dir=${next#--git-dir=}
+      tail=${rest#--git-dir=} ;;
+    *) return 1 ;;
+  esac
+  is_top_dir_target "$dir" "$tail"
+}
+
 is_non_git_rel_binary() {
-  local path=$1 next=${2:-}
-  if [[ $next == -C || $next == -C* || $next == --git-dir || $next == --git-dir=* ]]; then
+  local path=$1 next=${2:-} next2=${3:-} rest=${4:-}
+  if [[ -n $top && $PWD -ef $top && $path == ../* ]] && is_top_dir_flag "$next" "$next2" "$rest"; then
     return 1
+  fi
+  if [[ -n $top && -n ${GIT_PREFIX:-} && -f $top/$GIT_PREFIX$path && -x $top/$GIT_PREFIX$path ]] &&
+    ! is_script "$top/$GIT_PREFIX$path"; then
+    return 0
   fi
   if [[ -f $path && -x $path ]] && ! is_script "$path"; then return 0; fi
   while [[ $path == ../* ]]; do
@@ -91,7 +143,7 @@ is_git_comm_fallback() {
 }
 
 is_git_guest_cmd() {
-  local cmd=$1 next=${2:-} pid=${3:-} resolved
+  local cmd=$1 next=${2:-} next2=${3:-} pid=${4:-} resolved
   [[ -n $cmd ]] || return 1
   if [[ $cmd == /* ]]; then
     if [[ -f $cmd && -x $cmd ]] && is_git_binary "$cmd"; then return 0; fi
@@ -107,13 +159,54 @@ is_git_guest_cmd() {
     return 1
   fi
   if is_git_relpath "$cmd"; then return 0; fi
-  if is_non_git_rel_binary "$cmd" "$next"; then return 1; fi
+  if is_non_git_rel_binary "$cmd" "$next" "$next2"; then return 1; fi
   if [[ -n $pid ]] && is_git_comm_fallback "$pid" "$cmd"; then return 0; fi
   return 1
 }
 
+pick_match_index() {
+  local pid=$1 comm="" cand base i chosen=-1
+  shift
+  if (($# == 1)); then
+    echo 0
+    return 0
+  fi
+  if [[ -n $pid ]]; then
+    if [[ -z ${GDA_HOOK_NO_PROC:-} && -r /proc/$pid/comm ]]; then
+      IFS= read -r comm <"/proc/$pid/comm" || :
+    else
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
+    fi
+    comm=${comm#"${comm%%[![:space:]]*}"}
+    comm=${comm%"${comm##*[![:space:]]}"}
+  fi
+  if [[ -n $comm ]]; then
+    i=0
+    for cand in "$@"; do
+      base=${cand##*/}
+      if [[ $comm == "$cand" || ${comm##*/} == "$base" ]]; then
+        chosen=$i
+      fi
+      i=$((i + 1))
+    done
+    if ((chosen < 0)); then
+      i=0
+      for cand in "$@"; do
+        base=${cand##*/}
+        if [[ ${comm##*/} == "${base:0:15}" ]]; then
+          chosen=$i
+        fi
+        i=$((i + 1))
+      done
+    fi
+  fi
+  if ((chosen < 0)); then chosen=$(($# - 1)); fi
+  echo "$chosen"
+}
+
 is_git_process() {
-  local args=$1 pid=${2:-} cmd resolved found_abs_exec found_rel_bin prefix rest token after spaces next_tok comm base
+  local args=$1 pid=${2:-} cmd resolved prefix rest token after spaces next_tok after_next next2 comm base idx chosen chosen_rest
+  local -a abs_matches=() rel_matches=() rel_rests=()
   cmd=${args%%[[:space:]]*}
   if [[ -n $cmd && $cmd != */* ]]; then
     resolved=$(command -v -- "$cmd" 2>/dev/null || :)
@@ -122,8 +215,6 @@ is_git_process() {
       if ! is_script "$resolved"; then return 1; fi
     fi
   fi
-  found_abs_exec=false
-  found_rel_bin=false
   prefix=
   rest=$args
   while [[ -n $rest ]]; do
@@ -133,32 +224,46 @@ is_git_process() {
       spaces=${after%%[![:space:]]*}
       prefix+=$token
       rest=${after#"$spaces"}
-      next_tok=${rest%%[[:space:]]*}
       if [[ $prefix == /* ]]; then
         if [[ -f $prefix && -x $prefix ]]; then
-          found_abs_exec=true
-          if is_git_binary "$prefix"; then return 0; fi
+          abs_matches+=("$prefix")
         fi
-      elif [[ $prefix == */* ]]; then
-        if is_git_relpath "$prefix"; then return 0; fi
-        if is_non_git_rel_binary "$prefix" "$next_tok"; then found_rel_bin=true; fi
+      elif [[ $prefix == */* ]] && is_rel_exec "$prefix"; then
+        rel_matches+=("$prefix")
+        rel_rests+=("$rest")
       fi
       prefix+=$spaces
     else
       prefix+=$rest
       if [[ $prefix == /* ]]; then
         if [[ -f $prefix && -x $prefix ]]; then
-          found_abs_exec=true
-          if is_git_binary "$prefix"; then return 0; fi
+          abs_matches+=("$prefix")
         fi
-      elif [[ $prefix == */* ]]; then
-        if is_git_relpath "$prefix"; then return 0; fi
-        if is_non_git_rel_binary "$prefix" ""; then found_rel_bin=true; fi
+      elif [[ $prefix == */* ]] && is_rel_exec "$prefix"; then
+        rel_matches+=("$prefix")
+        rel_rests+=("")
       fi
       break
     fi
   done
-  if $found_abs_exec || $found_rel_bin; then return 1; fi
+  if ((${#abs_matches[@]} > 0)); then
+    idx=$(pick_match_index "$pid" "${abs_matches[@]}")
+    if is_git_binary "${abs_matches[idx]}"; then return 0; fi
+    return 1
+  fi
+  if ((${#rel_matches[@]} > 0)); then
+    idx=$(pick_match_index "$pid" "${rel_matches[@]}")
+    chosen=${rel_matches[idx]}
+    chosen_rest=${rel_rests[idx]}
+    if is_git_relpath "$chosen"; then return 0; fi
+    next_tok=${chosen_rest%%[[:space:]]*}
+    after_next=${chosen_rest#"$next_tok"}
+    after_next=${after_next#"${after_next%%[![:space:]]*}"}
+    next2=${after_next%%[[:space:]]*}
+    if is_non_git_rel_binary "$chosen" "$next_tok" "$next2" "${next_tok:+$after_next}"; then
+      return 1
+    fi
+  fi
   if [[ -n $pid ]]; then
     if [[ $args == git || $args == git[[:space:]]* ]]; then
       if is_git_comm_fallback "$pid" "git"; then return 0; fi
@@ -189,7 +294,7 @@ is_emulated_exe() {
 }
 
 is_git_cmdline() {
-  local pid=$1 exe arg a0 i=0 guest next=""
+  local pid=$1 exe arg a0 i=0 guest next="" next2=""
   local -a argv=()
   [[ -r /proc/$pid/cmdline ]] || return 1
   while IFS= read -r -d '' arg; do
@@ -207,7 +312,7 @@ is_git_cmdline() {
         --)
           i=$((i + 1))
           break ;;
-        -0 | -L | -E | -U | -B | -R | -g | -s | -p | -r | -d | -D | -cpu | --argv0 | --library-path | --preload | --inhibit-rpath)
+        -0 | -L | -E | -U | -B | -R | -g | -s | -p | -r | -d | -D | -cpu | -chroot | -seed | -trace | -plugin | -dfilter | -set | --argv0 | --library-path | --preload | --inhibit-rpath | --audit | --glibc-hwcaps-prepend | --glibc-hwcaps-mask)
           i=$((i + 2)) ;;
         -*)
           i=$((i + 1)) ;;
@@ -219,7 +324,8 @@ is_git_cmdline() {
   ((i < ${#argv[@]})) || return 1
   guest=${argv[i]}
   if ((i + 1 < ${#argv[@]})); then next=${argv[i + 1]}; fi
-  is_git_guest_cmd "$guest" "$next" "$pid"
+  if ((i + 2 < ${#argv[@]})); then next2=${argv[i + 2]}; fi
+  is_git_guest_cmd "$guest" "$next" "$next2" "$pid"
 }
 
 is_git_pid() {
@@ -284,6 +390,7 @@ called_back() {
     pid=$parent
   done
 }
+top=$(git rev-parse --show-toplevel 2>/dev/null || :)
 if ! called_back; then unset GDA_RUNNING_HOOKS GDA_CHECKED_TREE; fi
 
 is_running() {
@@ -295,7 +402,6 @@ is_running() {
 }
 
 # Run the hook from the path before this directory. If this directory is not listed, the last path called this file.
-top=$(git rev-parse --show-toplevel 2>/dev/null || :)
 recorded=$(git config --get-all gda.setupHooksPath || :)
 hook=$(git rev-parse --path-format=absolute --git-common-dir)/hooks/$name
 before=

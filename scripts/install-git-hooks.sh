@@ -63,6 +63,7 @@ while IFS= read -r path; do
 done < <(git config --includes "$scope" --get-all core.hooksPath 2>/dev/null || :)
 scope_last=
 if ((${#scope_paths[@]} > 0)); then scope_last=${scope_paths[${#scope_paths[@]} - 1]}; fi
+direct_last=$(git config --no-includes "$scope" --get core.hooksPath 2>/dev/null || :)
 in_scope_paths() {
   local path
   ((${#scope_paths[@]} > 0)) || return 1
@@ -71,10 +72,15 @@ in_scope_paths() {
   done
   return 1
 }
-if [[ -n $scope_last && ${scope_last%/*} == "$common" && ( ${scope_last##*/} == gda-setup-hooks || ${scope_last##*/} =~ ^gda-setup-hooks-[0-9]+$ ) ]] &&
-  grep -qxF -- "$scope_last" <<<"$recorded" &&
-  { [[ ! -e $scope_last && ! -L $scope_last ]] || is_ours "$scope_last"; }; then
+is_reusable_setup_path() {
+  [[ -n $1 && ${1%/*} == "$common" && ( ${1##*/} == gda-setup-hooks || ${1##*/} =~ ^gda-setup-hooks-[0-9]+$ ) ]] &&
+    grep -qxF -- "$1" <<<"$recorded" &&
+    { [[ ! -e $1 && ! -L $1 ]] || is_ours "$1"; }
+}
+if is_reusable_setup_path "$scope_last"; then
   installed=$scope_last
+elif [[ -n $direct_last && $direct_last != "$scope_last" ]] && is_reusable_setup_path "$direct_last"; then
+  installed=$direct_last
 else
   installed=$common/gda-setup-hooks
   suffix=0
@@ -125,7 +131,7 @@ done
 
 # Record the path before Git uses it, so an interrupted setup never leaves a path that the next one cannot recognize.
 record "$installed"
-if [[ $scope_last != "$installed" ]]; then
+if [[ $scope_last != "$installed" && $direct_last != "$installed" ]]; then
   if [[ -n $scope_last ]] && grep -qxF -- "$scope_last" <<<"$recorded" && { [[ ! -e $scope_last && ! -L $scope_last ]] || is_ours "$scope_last"; }; then
     git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$scope_last"
   else
@@ -133,5 +139,11 @@ if [[ $scope_last != "$installed" ]]; then
   fi
 fi
 if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
+  active_scope=$(git config --show-scope --get core.hooksPath 2>/dev/null || :)
+  active_scope=${active_scope%%$'\t'*}
+  if [[ $active_scope == local || $active_scope == worktree ]]; then
+    echo "The staged check is not installed, because an included $active_scope config shadows core.hooksPath." >&2
+    exit 1
+  fi
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2
 fi
