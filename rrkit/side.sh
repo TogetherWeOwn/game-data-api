@@ -1,1 +1,1 @@
-npm ci --no-audit --no-fund >/tmp/i 2>&1 || { tail -5 /tmp/i; exit 9; }; f=0; for c in "$@"; do $c > /tmp/c 2>&1; x=$?; echo "$c rc $x"; grep -aE "^ℹ (tests|pass|fail|skipped)|^✖" /tmp/c; [ $x = 0 ] || { f=1; tail -20 /tmp/c; }; done; exit $f
+mv rrkit /tmp/rk-$$; npm ci --no-audit --no-fund >/tmp/i 2>&1 || { tail -5 /tmp/i; exit 9; }; f=0; for c in "$@"; do $c > /tmp/c 2>&1; x=$?; echo "$c rc $x"; grep -aE "^ℹ (tests|pass|fail|skipped)|^✖" /tmp/c; [ $x = 0 ] || { f=1; tail -20 /tmp/c; }; done; exit $f
