@@ -98,6 +98,21 @@ describe("ingest body before its signature is checked", () => {
     expect((await sendDue(now + 1)).status).toBe(200);
   });
 
+  it("stops counting an upload whose request was dropped without running its cleanup", async () => {
+    // Nothing resumes these: the bodies never end and the timer behind their 60 s limit never fires,
+    // as when workerd drops the request of a connection that was reset.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now });
+    const dropped = Array.from({ length: 3 }, () => upload(8 * MIB, new Promise(() => {})));
+    dropped.forEach(({ body }) => void send(body));
+    await scheduler.wait(500);
+    const next = async () => (await send(upload(8 * MIB).body)).status;
+    expect(await next()).toBe(429);
+    vi.setSystemTime(now + 60_000);
+    expect(await next()).toBe(429);
+    vi.setSystemTime(now + 66_000);
+    expect(await next()).toBe(401);
+  });
+
   it("gives up on an upload that stalls", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let answered: number | undefined;
