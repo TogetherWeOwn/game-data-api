@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { formatKey, sha256Hex } from "../src/keys.ts";
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
@@ -34,6 +35,8 @@ const DAY = 24 * HOUR;
 const T0 = Date.UTC(2026, 11, 21, 6);
 const END = T0 + 10 * DAY;
 const SIDES = ["base", "candidate"];
+const BENCH_KEY_ID = "benchbenchbencha";
+const BENCH_KEY = formatKey("test", BENCH_KEY_ID, "a".repeat(32));
 
 const TABLES = [
   "price_current",
@@ -47,101 +50,15 @@ const TABLES = [
 
 async function worker() {
   const baseSrc = JSON.stringify(join(temp, "src/prices/refresh.ts"));
+  const baseArchiveSrc = JSON.stringify(join(temp, "src/prices/archive.ts"));
   const bundle = await build({
     stdin: {
       resolveDir: process.cwd(),
       contents: `
         import { applyOffers as baseWriter } from ${baseSrc};
-        import { applyOffers as candidateWriter } from "./src/prices/refresh.ts";
-        import { ADAPTERS } from "./src/prices/engine.ts";
-        import { archiveDay } from "./src/prices/archive.ts";
-        import { priceHandlers } from "./src/prices/read.ts";
-        import { productHistoricalLows } from "./src/prices/historical.ts";
-        import { listDeals } from "./src/offers/deals.ts";
-        import { priceRows } from "./src/exports/data.ts";
-
-        async function apply(env, { side, store, apiSellable, input }) {
-          const db = env["DB_" + side];
-          const statements = [];
-          const texts = new WeakMap();
-          const recording = {
-            prepare(sql) {
-              const statement = db.prepare(sql);
-              const wrap = (inner) => {
-                texts.set(inner, sql);
-                return inner;
-              };
-              return { bind: (...binds) => wrap(statement.bind(...binds)), first: () => statement.first() };
-            },
-            async batch(list) {
-              const results = await db.batch(list);
-              results.forEach(({ meta }, index) =>
-                statements.push({ sql: texts.get(list[index]), read: meta.rows_read, written: meta.rows_written, sqlMs: meta.duration }));
-              return results;
-            },
-          };
-          const alerts = [];
-          const writer = side === "base" ? baseWriter : candidateWriter;
-          const adapter = { ...ADAPTERS[store], ...(apiSellable === undefined ? {} : { apiSellable }) };
-          const result = await writer(
-            { ...env, DB: recording, DATA: env["DATA_" + side], PRICE_ALERT_QUEUE: { send: async (body) => { alerts.push(body); } } },
-            adapter,
-            input,
-          );
-          return { result, statements, alerts };
-        }
-
-        async function read(env, { side, now, products, archive }) {
-          const DB = env["DB_" + side];
-          const DATA = env["DATA_" + side];
-          Date.now = () => now;
-          const ctx = { waitUntil() {}, passThroughOnException() {} };
-          const out = {};
-          const call = async (name, handler, path, params) => {
-            const url = new URL("https://local.test/" + side + path);
-            const request = new Request(url);
-            try {
-              const response = await handler({
-                request, url, params, ctx, db: DB, env: { ...env, DB, DATA }, principal: { plan: "business" },
-              });
-              out[name] = [response.status, (await response.text()).replaceAll("/" + side + "/", "/")];
-            } catch (error) {
-              out[name] = String(error);
-            }
-          };
-          for (const { store, productId, region } of products) {
-            const params = { store, productId };
-            const key = [store, productId, region].join("/");
-            await call("price " + key, priceHandlers.product, "/p?region=" + region, params);
-            await call("history " + key, priceHandlers.history, "/h?region=" + region, params);
-            await call("lows " + key, productHistoricalLows, "/l?region=" + region, params);
-          }
-          for (const sort of ["discount", "price", "recent"])
-            for (const store of ["", "&store=psn", "&store=steam", "&store=fanatical"])
-              out["deals " + sort + store] = await listDeals({ DB }, new URL("https://local.test/d?limit=100&sort=" + sort + store + (sort === "price" ? "&currency=USD" : "")), now)
-                .then((body) => JSON.stringify(body), String);
-          const usage = { d1_rows_read: 0 };
-          out.export = [];
-          for await (const row of priceRows(DB, now, usage)) out.export.push(row);
-          if (archive) {
-            for (const store of new Set(products.map((p) => p.store))) await archiveDay({ DB, DATA }, store, archive);
-          }
-          out.objects = [];
-          let cursor;
-          do {
-            const page = await DATA.list({ cursor });
-            for (const { key } of page.objects) out.objects.push([key, await (await DATA.get(key)).text()]);
-            cursor = page.truncated ? page.cursor : undefined;
-          } while (cursor);
-          return out;
-        }
-
-        export default {
-          async fetch(request, env) {
-            const body = await request.json();
-            return Response.json(await (body.kind === "apply" ? apply : read)(env, body));
-          },
-        };`,
+        import { archiveDay as baseArchiveDay } from ${baseArchiveSrc};
+        import { createBenchmarkWorker } from "./scripts/benchmark-sale-end-writes-worker.ts";
+        export default createBenchmarkWorker(baseWriter, baseArchiveDay);`,
     },
     nodePaths: [resolve("node_modules")],
     loader: { ".html": "text", ".css": "text", ".txt": "text", ".md": "text" },
@@ -158,6 +75,7 @@ async function worker() {
       compatibilityDate: "2026-12-01",
       compatibilityFlags: ["nodejs_compat"],
       handleStructuredLogs() {},
+      bindings: { KEY_ENV: "test", BUILD_COMMIT: "bench", METERING_DATASET: "bench" },
       d1Databases: ["DB_base", "DB_candidate"],
       r2Buckets: ["DATA_base", "DATA_candidate"],
     }),
@@ -355,6 +273,7 @@ const many = (count, from, make) => Array.from({ length: count }, (_, index) => 
 
 async function seedAlerts(db) {
   const iso = new Date(T0 - DAY).toISOString();
+  const keyHash = await sha256Hex(BENCH_KEY);
   const game = (id, provider, externalId) => [
     db
       .prepare(
@@ -373,16 +292,16 @@ async function seedAlerts(db) {
       .bind(iso),
     db
       .prepare(
-        "INSERT INTO api_keys (id, account_id, key_hash, last4, status, created_at) VALUES ('benchbenchbench0', 'acct_bench', ?1, 'last', 'active', ?2)",
+        "INSERT INTO api_keys (id, account_id, key_hash, last4, status, created_at) VALUES (?1, 'acct_bench', ?2, ?3, 'active', ?4)",
       )
-      .bind("0".repeat(64), iso),
+      .bind(BENCH_KEY_ID, keyHash, BENCH_KEY.slice(-4), iso),
     ...["psn", "steam", "fanatical"].map((store) =>
       db
         .prepare(
           `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, created_at, verified_at)
-           VALUES (?1, 'benchbenchbench0', 'https://hooks.example.test/', 'secret', 'challenge', '', ?1, 'us', 'USD', 1, ?2, ?2)`,
+           VALUES (?1, ?2, 'https://hooks.example.test/', 'secret', 'challenge', '', ?1, 'us', 'USD', 1, ?3, ?3)`,
         )
-        .bind(store, T0 - DAY),
+        .bind(store, BENCH_KEY_ID, T0 - DAY),
     ),
     ...game("bench-psn", "psn", psn(1).productId),
     ...game("bench-steam", "steam", steam(1).productId),
@@ -774,6 +693,7 @@ async function compareWriters() {
   const request = {
     kind: "read",
     now: end + HOUR,
+    key: BENCH_KEY,
     products,
     archive: new Date(T0).toISOString().slice(0, 10),
   };
@@ -784,6 +704,14 @@ async function compareWriters() {
     if (/^(price|history|lows) /.test(name)) assert.equal(value[0], 200, `${name}: ${value}`);
     else if (name.startsWith("deals ")) assert.ok(JSON.parse(value), `${name}: ${value}`);
   assert.ok(served.base.export.length > 0, "the price export has rows");
+  assert.ok(
+    served.base.objects.some(([key]) => key.endsWith(".ndjson")),
+    "daily archive parts are stored and decoded",
+  );
+  assert.ok(
+    served.base.objects.some(([key]) => key.includes("/confirmations/")),
+    "confirmation archives are stored and decoded",
+  );
 
   const rows = flags.smoke ? [] : await costs(end + 2 * HOUR);
   const indexes = {};
