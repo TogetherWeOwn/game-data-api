@@ -63,6 +63,7 @@ beforeEach(async () => {
     [
       "DELETE FROM game_external_ids WHERE provider IN ('gmg', '2game', 'gamesplanet', 'indiegala')",
       "DELETE FROM reseller_link_judged",
+      "DELETE FROM reseller_link_confirmed",
       "DELETE FROM store_product_slug",
       "DELETE FROM store_product_slug_gone",
       "DELETE FROM job_lease",
