@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import {
+  GOOD,
+  BAD,
+  MAKE,
+  T3,
+  fixture,
+  edit,
+  edited,
+  limitPs,
+  retiredDispatcher,
+} from "./git-hooks-fixture.mjs";
+
+test("a check added to an installed pre-push survives setup", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const before = edit(file, "echo rejecting >&2; exit 7");
+  f.assertPushRejected();
+  for (const setup of [MAKE, T3]) {
+    f.ok(setup);
+    assert.equal(readFileSync(file, "utf8"), before);
+    f.assertPushRejected();
+  }
+});
+
+test("installed hooks edited more than once each run once", (t) => {
+  const f = edited(t);
+  for (const label of ["first", "second"]) {
+    for (const name of ["pre-commit", "pre-push"]) {
+      edit(join(f.installed(), name), `echo "${label} ${name}" >>"$HOOK_LOG"`);
+    }
+    for (const setup of [MAKE, T3]) f.ok(setup);
+  }
+  const good = f.commit(GOOD, BAD);
+  assert.equal(good.status, 0, good.output);
+  assert.equal(good.output.match(/Checking formatting/g).length, 1);
+  f.git("push", "-q", "origin", "main");
+  assert.equal(f.remoteHead(), f.git("rev-parse", "HEAD"));
+  for (const name of ["pre-commit", "pre-push"]) {
+    for (const call of [name, `first ${name}`, `second ${name}`]) {
+      assert.equal(f.calls(call).length, 1, call);
+    }
+  }
+  assert.notEqual(f.commit(BAD, GOOD).status, 0);
+});
+
+for (const renamed of [
+  "pre-push.orig",
+  "pre-push-orig",
+  "pre-push_real",
+  "saved",
+  "orig/pre-push",
+]) {
+  test(`a wrapper that calls the installed hook as ${renamed} keeps the global check`, (t) => {
+    const f = edited(t);
+    const wrap = () => {
+      const dir = f.installed();
+      renameSync(join(dir, "pre-push"), join(dir, "moving"));
+      mkdirSync(dirname(join(dir, renamed)), { recursive: true });
+      renameSync(join(dir, "moving"), join(dir, renamed));
+      f.hook(dir, "pre-push", `echo wrapper >>"$HOOK_LOG"\n"\${0%/*}/${renamed}" "$@"`);
+    };
+    const assertGlobalCheck = (wrappers) => {
+      const before = f.remoteHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+      assert.notEqual(f.run(push, { REJECT: "pre-push" }).status, 0, "Git skipped pre-push");
+      assert.equal(f.remoteHead(), before);
+      assert.equal(f.run(["git", "hook", "run", "pre-push"], { REJECT: "pre-push" }).status, 7);
+      rmSync(f.log);
+      f.ok(push);
+      assert.equal(f.remoteHead(), head);
+      assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), [
+        ...Array(wrappers).fill("wrapper"),
+        `pre-push origin ${f.remote}`,
+        `refs/heads/main ${head} refs/heads/main ${before}`,
+      ]);
+    };
+    for (const wrappers of [1, 2]) {
+      wrap();
+      assertGlobalCheck(wrappers);
+      for (const setup of [MAKE, T3]) {
+        f.ok(setup);
+        assertGlobalCheck(wrappers);
+      }
+    }
+    f.assertStagedCheck();
+  });
+}
+
+test("setup restores the global check when an installed hook was renamed", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  renameSync(file, `${file}-off`);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.assertPushCheck();
+});
+
+for (const ps of ["a working", "no", "a failing"]) {
+  for (const call of ["exec ", ""]) {
+    const how = `${call ? "with" : "without"} exec and with ${ps} ps`;
+
+    test(`a global hook that calls the clone's hook ${how} does not loop`, (t) => {
+      const f = fixture(t);
+      limitPs(f, ps);
+      for (const name of ["pre-commit", "pre-push"]) {
+        f.hook(
+          f.hooks,
+          name,
+          `echo ${name} >>"$HOOK_LOG"
+hook=$(git rev-parse --git-path hooks)/${name}
+[ "$hook" = "$0" ] || ${call}"$hook" "$@"`,
+        );
+      }
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      f.ok(MAKE);
+      f.assertStagedCheck();
+      assert.equal(f.calls("pre-commit").length, 2);
+      f.git("push", "-q", "origin", "main");
+      assert.equal(f.calls("pre-push").length, 1);
+    });
+
+    test(`a push that a hook starts ${how} gets its own check`, (t) => {
+      const f = fixture(t);
+      limitPs(f, ps);
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `{ echo "pre-push $*"; cat; } >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || ${call}git push -q mirror main`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      const mirror = join(f.base, "mirror.git");
+      f.git("init", "-q", "--bare", mirror);
+      f.git("remote", "add", "mirror", mirror);
+      f.git("push", "-q", "--no-verify", "mirror", "main");
+      f.ok(MAKE);
+      const before = f.remoteHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+      const push = ["git", "push", "-q", "origin", "main"];
+      const refs = `refs/heads/main ${head} refs/heads/main ${before}`;
+      for (const [REJECT, after] of [
+        ["mirror", before],
+        ["", head],
+      ]) {
+        rmSync(f.log, { force: true });
+        assert.equal(f.run(push, { REJECT }).status === 0, !REJECT);
+        assert.equal(f.remoteHead(), after);
+        assert.equal(mirrorHead(), after);
+        assert.deepEqual(readFileSync(f.log, "utf8").trim().split("\n"), [
+          `pre-push origin ${f.remote}`,
+          refs,
+          `pre-push mirror ${mirror}`,
+          refs,
+        ]);
+      }
+      assert.equal(f.run(["git", "hook", "run", "pre-push", "--", "x"], { REJECT: "x" }).status, 7);
+    });
+  }
+}
+
+test("a hook that calls back through a script named like a Git command does not loop", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "git-chain", '"$(git rev-parse --git-path hooks)/pre-push" "$@"');
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `${f.record("pre-push")}\n[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 9 ] || exit 9\n"\${0%/*}/git-chain" "$@"`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.git("push", "-q", "origin", "main");
+  assert.equal(f.calls("pre-push").length, 1);
+});
+
+test("a push started as git-push gets its own check", (t) => {
+  const f = fixture(t);
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+exec "$(git --exec-path)/git-push" -q mirror main`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.ok(MAKE);
+  f.assertPushRejected();
+  assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+  assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+});
+
+test("a new version of the dispatcher replaces the installed one", (t) => {
+  const f = edited(t);
+  const installed = f.installed();
+  const source = join(f.clone, "scripts/git-hooks/dispatch");
+  writeFileSync(source, `${readFileSync(source, "utf8")}# next version\n`);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  assert.equal(f.installed(), installed);
+  assert.match(readFileSync(join(installed, "pre-push"), "utf8"), /# next version\n$/);
+});
+
+test("a hook that replaced an installed one survives setup", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "commit-msg", f.record("commit-msg"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.hook(f.git("rev-parse", "--git-path", "hooks"), "pre-push", f.record("pre-push"));
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.assertStagedCheck();
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertPushCheck();
+});
+
+test("the retired dispatcher can wrap these hooks without a loop", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  retiredDispatcher(f, f.git("rev-parse", "--git-path", "hooks"));
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});

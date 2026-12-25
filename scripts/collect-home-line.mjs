@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { countCanaryFailures } from "../src/prices/log-reasons.ts";
 import {
   allowedHost as hostIn,
   humbleSearchLoading,
@@ -310,7 +311,7 @@ async function collectCanary() {
       if (reply.need) {
         const answer = await readWithRetries(reply.need, CANARY_RETRY_WAITS_MS);
         if (answer === null) {
-          summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
+          summary.canary = { passed: false, failures: { no_store_answer: 1 } };
           summary.failures += 1;
           break;
         }
@@ -319,7 +320,7 @@ async function collectCanary() {
       }
       summary.canary = {
         passed: reply.passed,
-        failures: reply.failures?.slice(0, 5),
+        failures: countCanaryFailures(reply.failures ?? []),
         enabledAt: reply.enabledAt,
       };
       if (!reply.passed) summary.failures += 1;

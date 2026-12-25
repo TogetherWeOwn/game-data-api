@@ -1,4 +1,4 @@
-import { majorToMinor } from "../prices/money";
+import { majorToMinor, parsePriceJson } from "../prices/money";
 import type { OfferMeta, PricedOffer } from "../prices/types";
 
 export const MIN_PARSE_RATE = 0.8;
@@ -9,7 +9,10 @@ export function discountPercent(initialMinor: number, finalMinor: number): numbe
   if (finalMinor >= initialMinor || initialMinor === 0) {
     return 0;
   }
-  return Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor));
+  if (finalMinor === 0) {
+    return 100;
+  }
+  return Math.min(99, Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor)));
 }
 
 export function pricedOffer(
@@ -18,6 +21,7 @@ export function pricedOffer(
   regularMajor: number,
   sale: { major: number; endsAt?: number | null } | null,
   meta: OfferMeta,
+  options?: { allowFree?: boolean },
 ): PricedOffer | string {
   const initialMinor = majorToMinor(regularMajor, currency);
   const saleMinor = sale === null ? initialMinor : majorToMinor(sale.major, currency);
@@ -26,6 +30,9 @@ export function pricedOffer(
   }
   if (saleMinor > initialMinor) {
     return "inconsistent_discount";
+  }
+  if (initialMinor <= 0 || (saleMinor <= 0 && options?.allowFree !== true)) {
+    return "unconfirmed_free_price";
   }
   const discounted = saleMinor < initialMinor;
   const offer: PricedOffer = {
@@ -42,6 +49,15 @@ export function pricedOffer(
     delete offer.saleEndsAt;
   }
   return offer;
+}
+
+/**
+ * Whether a store's sale flag selects the sale price. Undefined when the flag is not a boolean, or
+ * when it is missing next to a sale price.
+ */
+export function readSaleFlag(flag: unknown, salePrice: unknown): boolean | undefined {
+  if (typeof flag === "boolean") return flag;
+  return (flag ?? salePrice) == null ? false : undefined;
 }
 
 const NAMED_EDITIONS =
@@ -66,7 +82,7 @@ export function groupedNumber(text: string): number | null {
 
 export function parseJson(body: string): unknown {
   try {
-    return JSON.parse(body) as unknown;
+    return parsePriceJson(body);
   } catch {
     return undefined;
   }

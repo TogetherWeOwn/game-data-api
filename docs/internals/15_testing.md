@@ -2,7 +2,7 @@
 
 ## What to test
 
-Keep a test when it pins billing, auth, quota or key behaviour, a migration, a data-source rule, a cost budget (D1 rows, Steam Web API calls, Workers AI calls), or a deploy and rollback safety check. Do not keep tests that restate a constant or a response shape the OpenAPI contract already checks.
+"Assert what the code's users can observe, so that the test fails when that behavior breaks and keeps passing when only the internals change." ([pstack](https://github.com/backnotprop/pstack/blob/main/skills/principle-test-behavior-not-implementation/SKILL.md))
 
 ## Fakes
 

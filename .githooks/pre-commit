@@ -1,4 +1,25 @@
 #!/usr/bin/env bash
+# Checks the staged copy, because that is what Git commits.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-exec make staged
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+scratch=$(mktemp -d)
+trap 'code=$?; rm -rf "$scratch"; ((code == 0)) || echo "pre-commit: fix the staged copy, then git add the file again. If a tool is missing, run npm ci." >&2' EXIT
+mkdir "$scratch/tree"
+# Read the index once, so the files checked and the tree reported always match.
+tree=$(git write-tree)
+export GIT_INDEX_FILE=$scratch/index
+git read-tree "$tree"
+# Exporting from an empty work tree makes Git read the staged .gitattributes, not the edited one.
+git --work-tree="$scratch/tree" checkout-index --all
+bash "$scratch/tree/scripts/lint-workflows.sh" --staged --tree "$tree"
+# Mode 100 is a regular file. Links are left out, as they can dangle or lead to files outside this commit.
+git diff --cached --raw --no-renames -z |
+  while IFS= read -r -d '' entry && IFS= read -r -d '' file; do
+    if [[ $entry == :??????" 100"* ]]; then printf '%s\0' "$file"; fi
+  done >"$scratch/files"
+ln -s "$root/node_modules" "$scratch/tree/node_modules"
+cd "$scratch/tree"
+xargs -0r node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern -- <../files
+xargs -0r node_modules/.bin/eslint --no-warn-ignored -- <../files
+if [[ -n ${GDA_CHECKED_TREE:-} ]]; then echo "$tree" >"$GDA_CHECKED_TREE"; fi

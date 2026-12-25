@@ -58,7 +58,7 @@ export async function readOffers(
           [...ids],
           [...regions],
           now,
-          true,
+          "omit",
           pairs ?? undefined,
           windows,
         ),

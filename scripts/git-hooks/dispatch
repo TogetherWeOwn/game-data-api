@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Installed by scripts/install-git-hooks.sh.
+set -euo pipefail
+# Setup writes the hook's name here, because a wrapper can keep this file under any name.
+name=HOOK_NAME
+
+# The variables apply only when a hook that this file started calls back. A hook can also start another Git
+# command, whose own hooks must all run.
+called_back() {
+  local pid=$$ parent command key value
+  [[ -n ${GDA_HOOK_PID:-} ]] || return 1
+  while :; do
+    parent=
+    if ! read -r parent command < <(ps -o ppid= -o comm= -p "$pid" 2>/dev/null) && [[ -r /proc/$pid/status ]]; then
+      while read -r key value; do
+        case $key in
+        Name:) command=$value ;;
+        PPid:) parent=$value ;;
+        esac
+      done <"/proc/$pid/status"
+    fi
+    if [[ -z $parent ]]; then
+      echo "$name: cannot read the parent of process $pid, so this hook might loop. Install ps." >&2
+      exit 1
+    fi
+    command=${command##*/}
+    # Check this first, because a hook can replace its own process with Git through exec.
+    if [[ $command == git ]]; then return 1; fi
+    # Linux cuts this name to 15 characters. Other tools also use names that start with git-.
+    if [[ $command == git-* ]] && compgen -G "$(git --exec-path)/$command*" >/dev/null; then return 1; fi
+    if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
+    if [[ $parent -le 1 ]]; then return 1; fi
+    pid=$parent
+  done
+}
+if ! called_back; then unset GDA_RUNNING_HOOKS GDA_CHECKED_TREE; fi
+
+is_running() {
+  local running
+  while IFS= read -r running; do
+    if [[ -n $running && $1 -ef $running ]]; then return 0; fi
+  done <<<"${GDA_RUNNING_HOOKS:-}"
+  return 1
+}
+
+# Run the hook from the path before this directory. If this directory is not listed, the last path called this file.
+recorded=$(git config --get-all gda.setupHooksPath || :)
+hook=$(git rev-parse --git-common-dir)/hooks/$name
+before=
+listed=false
+while IFS= read -r path; do
+  if [[ $path -ef ${0%/*} ]]; then
+    listed=true
+    before=$hook
+    continue
+  fi
+  if ! $listed; then before=$hook; fi
+  candidate=$path/$name
+  # The staged check runs below. Earlier setups could hide other hook paths behind .githooks.
+  if [[ $path -ef .githooks && ( $name == pre-commit || ! -x $candidate ) ]]; then continue; fi
+  # Setup added these paths, so what they hide must still run.
+  if grep -qxF -- "$path" <<<"$recorded" && { [[ ! -x $candidate ]] || is_running "$candidate"; }; then continue; fi
+  hook=$candidate
+done < <(git config --path --get-all core.hooksPath)
+hook=$before
+if is_running "$hook"; then hook=; fi
+export GDA_HOOK_PID=$$ GDA_RUNNING_HOOKS="${GDA_RUNNING_HOOKS:-}"$'\n'"$hook"
+
+if [[ $name != pre-commit ]]; then
+  if [[ ! -x $hook ]]; then exit 0; fi
+  exec "$hook" "$@"
+fi
+if [[ -x $hook ]]; then
+  if [[ -z ${GDA_CHECKED_TREE:-} ]]; then
+    GDA_CHECKED_TREE=$(mktemp)
+    trap 'rm -f "$GDA_CHECKED_TREE"' EXIT
+    export GDA_CHECKED_TREE
+  fi
+  "$hook" "$@"
+  # The hook may have run the staged check already.
+  if [[ -s $GDA_CHECKED_TREE && $(<"$GDA_CHECKED_TREE") == "$(git write-tree)" ]]; then exit 0; fi
+fi
+# Older branches in linked worktrees may not have the check.
+if [[ -x .githooks/pre-commit ]]; then .githooks/pre-commit; fi

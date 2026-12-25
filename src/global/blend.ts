@@ -216,7 +216,8 @@ export async function snapshotWrites(
   statements.push(
     db
       .prepare(`
-    INSERT OR IGNORE INTO global_blend_meta (at, at_24h, at_7d) SELECT ?1, ?2, ?4 WHERE ${notDone}
+    INSERT OR IGNORE INTO global_blend_meta (at, at_24h, at_7d, ranks)
+    SELECT ?1, ?2, ?4, (SELECT json_group_object(subject, rank) FROM global_blend WHERE at = ?1) WHERE ${notDone}
   `)
       .bind(at, at_24h, done, at_7d),
   );
@@ -377,8 +378,15 @@ export async function blendOfGame(
 ): Promise<(BlendView & { as_of: string }) | null> {
   const row = await db
     .prepare(`
-    SELECT at, ${COLUMNS} FROM global_blend
-    WHERE subject = ?1 AND at = (SELECT max(at) FROM global_blend) AND at >= ?2
+    WITH latest AS (SELECT (SELECT max(at) FROM global_blend) AS at), found AS (
+      SELECT latest.at, CASE
+        -- An older Worker stores no map, so its snapshot is searched.
+        WHEN m.ranks IS NULL THEN (SELECT rank FROM global_blend WHERE at = latest.at AND subject = ?1)
+        ELSE m.ranks ->> ('$."' || ?1 || '"') END AS position
+      FROM latest LEFT JOIN global_blend_meta AS m ON m.at = latest.at
+    )
+    SELECT b.at, ${COLUMNS} FROM found CROSS JOIN global_blend AS b ON b.at = found.at AND b.rank = found.position
+    WHERE found.at >= ?2
   `)
     .bind(`game:${gameId}`, now - BLEND_FRESH_MS)
     .first<ChangeRow & { at: number }>();

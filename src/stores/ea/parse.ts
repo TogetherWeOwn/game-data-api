@@ -1,4 +1,4 @@
-import { displayToMinor } from "../../prices/money";
+import { displayToMinor, parsePriceJson } from "../../prices/money";
 import {
   FetchFailure,
   type ListingParse,
@@ -40,7 +40,7 @@ const EA_APP_PLATFORM = "EA-APP";
 
 function parseJson(body: string): Record<string, unknown> {
   try {
-    const data: unknown = JSON.parse(body);
+    const data = parsePriceJson(body);
     if (isRecord(data)) {
       return data;
     }
@@ -104,9 +104,18 @@ function priceOffer(
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
-  const computed = Math.round((1 - finalMinor / initialMinor) * 100);
-  const tolerance = finalMinor === 0 ? 0 : DISCOUNT_TOLERANCE;
-  if (Math.abs(p.discountPercentage - (finalMinor === 0 ? 100 : computed)) > tolerance) {
+  const computed =
+    finalMinor === initialMinor
+      ? 0
+      : finalMinor === 0
+        ? 100
+        : Math.min(99, Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor)));
+  const confirmed =
+    finalMinor === 0
+      ? p.discountPercentage === 100
+      : p.discountPercentage >= computed - DISCOUNT_TOLERANCE &&
+        p.discountPercentage <= computed + DISCOUNT_TOLERANCE;
+  if (!confirmed) {
     return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };
   }
   return {

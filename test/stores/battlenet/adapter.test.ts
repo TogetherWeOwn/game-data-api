@@ -122,8 +122,8 @@ describe("bnetCanary", () => {
     expect(result.failures).toEqual(["only 0 game families on the US shop home"]);
   });
 
-  it("is registered with a 4 h sweep", () => {
-    expect(bnetAdapter.sweepEveryMs).toBe(4 * 3_600_000);
+  it("is registered with an hourly sweep", () => {
+    expect(bnetAdapter.sweepEveryMs).toBe(3_600_000);
   });
 });
 

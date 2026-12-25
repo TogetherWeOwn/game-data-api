@@ -51,9 +51,16 @@ export interface UnpricedOffer {
 
 export type Offer = PricedOffer | UnpricedOffer;
 
+export interface Rejected {
+  productId: string;
+  reason: string;
+  /** Set for a sound page of one product where only the price is not confirmed. */
+  priceOnly?: true;
+}
+
 export interface ParseResult {
   offers: Offer[];
-  rejected: { productId: string; reason: string }[];
+  rejected: Rejected[];
 }
 
 export interface Region {
