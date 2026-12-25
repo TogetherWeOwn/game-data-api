@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
 import { DAY_MS, HOUR_MS, stateKey } from "../../src/prices/engine";
+import { BLOCK_BACKOFF_MS, getStoreHealth } from "../../src/prices/health";
 import {
   dueListingMessages,
   refreshListingEntry,
@@ -402,6 +403,63 @@ it.each(["mismatch", "missing", "currency", "duplicate", "block"] as const)(
     );
   },
 );
+
+const answer =
+  (status: number): EntryFetcher =>
+  async () =>
+    new Response("", { status });
+
+/** The pilot stops for the day after its own failure, so the other block comes from a sweep read. */
+function blockSweepRead(now: number) {
+  const entry = { key: gogListingKey(US, "dlc", 1), url: gogListingUrl(US, "dlc", 1) };
+  return refreshListingEntry(
+    pilotEnv(),
+    gogAdapter,
+    {
+      kind: "price.listing",
+      store: "gog",
+      region: "us",
+      sweep: "full",
+      first: true,
+      sweepAt: now,
+      entry,
+    },
+    answer(429),
+    () => now,
+  );
+}
+
+it("counts an outage shared with a sweep read once", async () => {
+  const job = await replacement();
+  const sweepAt = at(12) + 1;
+  const result = await refreshGogHot(
+    pilotEnv(),
+    job,
+    async (entry) => {
+      expect((await blockSweepRead(sweepAt)).result).toBe("blocked");
+      return answer(503)(entry);
+    },
+    () => at(12) + 1_000,
+  );
+  expect(result.result).toBe("blocked");
+  expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+    consecutive_blocks: 1,
+    blocked_until: sweepAt + BLOCK_BACKOFF_MS[0],
+    last_signal: "http_429",
+  });
+});
+
+it("backs off for an hour when the read fails after an earlier back-off ended", async () => {
+  const job = await replacement();
+  await blockSweepRead(at(12) - BLOCK_BACKOFF_MS[0]);
+  const result = await refreshGogHot(pilotEnv(), job, answer(503), () => at(12));
+  expect(result.result).toBe("blocked");
+  expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+    consecutive_blocks: 2,
+    blocked_until: at(12) + BLOCK_BACKOFF_MS[1],
+    last_signal: "http_503",
+  });
+});
 
 it("keeps full coverage when an official sale overlaps the day", async () => {
   await warmup();
