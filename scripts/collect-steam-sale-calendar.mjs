@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { promisify } from "node:util";
 import {
   STEAM_SALE_COLLECTOR,
@@ -8,6 +7,7 @@ import {
   steamSaleFacts,
 } from "../src/prices/steam-sale-source.ts";
 import { pageReadMoved, storeAnswer } from "./collector-lib.mjs";
+import { signedHeaders } from "./ingest-signature.mjs";
 import { hostProblem } from "./public-host.mjs";
 import { readSteamSalePage } from "./steam-sale-calendar-page.ts";
 
@@ -53,20 +53,12 @@ async function collect() {
   if (!steamSaleFacts(events)) throw new Error("steamworks_invalid_calendar");
 
   const body = JSON.stringify(events);
-  const timestamp = String(Date.now());
-  const signature = createHmac("sha256", key)
-    .update(`${timestamp}.${STEAM_SALE_COLLECTOR}.${body}`)
-    .digest("hex");
   const response = await fetch(ingest, {
     method: "POST",
     body,
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
-    headers: {
-      "content-type": "application/json",
-      "x-gda-timestamp": timestamp,
-      "x-gda-signature": signature,
-    },
+    headers: signedHeaders(key, ingest, STEAM_SALE_COLLECTOR, Date.now(), body),
   }).catch(() => {
     throw new Error("calendar_ingest_unavailable");
   });

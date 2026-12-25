@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { countCanaryFailures } from "../src/prices/log-reasons.ts";
@@ -12,6 +12,7 @@ import {
   readSpaced,
   storeAnswer,
 } from "./collector-lib.mjs";
+import { signedHeaders } from "./ingest-signature.mjs";
 import { hostProblem } from "./public-host.mjs";
 
 const BNET_SHOP_HOSTS = [
@@ -164,14 +165,9 @@ async function post(body) {
 async function postOnce(body) {
   const text = JSON.stringify(body);
   const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
-  const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-gda-timestamp": String(timestamp),
-      "x-gda-signature": signature,
-    },
+    headers: signedHeaders(key, ingestUrl, store, timestamp, text),
     body: text,
     redirect: "error",
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
