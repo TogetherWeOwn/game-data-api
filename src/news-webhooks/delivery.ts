@@ -26,6 +26,16 @@ const SUBSCRIBER = `FROM news_webhook_deliveries d JOIN news_webhook_subscriptio
 const OWNED_ATTEMPT = `d.id = ?1 AND d.lease_until = ?2 AND d.state = 'pending'
   AND d.expires_at > ?3 AND sub.verified_at IS NOT NULL AND ${eligibleNewsKey("?4")}`;
 
+type ClaimOutcome =
+  | { kind: "claimed"; attempts: number; lease: number }
+  | { kind: "held"; leaseUntil: number }
+  | { kind: "done" };
+
+type DeliverOutcome =
+  | { kind: "ack" }
+  | { kind: "wait_lease"; delaySeconds: number }
+  | { kind: "failed" };
+
 async function deadLetter(
   db: D1Database,
   message: DeliveryMessage,
@@ -33,9 +43,34 @@ async function deadLetter(
 ): Promise<void> {
   await db
     .prepare(`UPDATE news_webhook_deliveries SET state = 'dead_letter', lease_until = 0
-    WHERE id = ?1 AND dispatch_at = ?2 AND lease_until <= ?3 AND state = 'pending'`)
-    .bind(message.id, message.dispatchAt, leaseDeadline)
+    WHERE id = ?1 AND dispatch_at = ?2 AND lease_until <= ?3 AND state = 'pending' AND attempts >= ?4`)
+    .bind(message.id, message.dispatchAt, leaseDeadline, MAX_ATTEMPTS)
     .run();
+}
+
+async function claimDelivery(
+  db: D1Database,
+  message: DeliveryMessage,
+  at: number,
+): Promise<ClaimOutcome> {
+  const lease = at + ATTEMPT_LEASE;
+  const [claimed, held] = await db.batch([
+    db
+      .prepare(`UPDATE news_webhook_deliveries SET lease_until = ?1,
+        attempts = min(attempts + 1, ?2 + 1)
+      WHERE id = ?3 AND dispatch_at = ?4 AND state = 'pending' AND lease_until <= ?5
+      RETURNING attempts`)
+      .bind(lease, MAX_ATTEMPTS, message.id, message.dispatchAt, at),
+    db
+      .prepare(`SELECT lease_until FROM news_webhook_deliveries
+      WHERE id = ?1 AND dispatch_at = ?2 AND state = 'pending' AND lease_until > ?3`)
+      .bind(message.id, message.dispatchAt, at),
+  ]);
+  const delivery = (claimed.results as { attempts: number }[])[0];
+  if (delivery) return { kind: "claimed", attempts: delivery.attempts, lease };
+  const active = (held.results as { lease_until: number }[])[0];
+  if (active) return { kind: "held", leaseUntil: active.lease_until };
+  return { kind: "done" };
 }
 
 async function deliver(
@@ -43,20 +78,24 @@ async function deliver(
   message: DeliveryMessage,
   now: () => number,
   fetcher: typeof fetch,
-): Promise<void> {
+): Promise<DeliverOutcome> {
   const at = now();
-  const lease = at + ATTEMPT_LEASE;
-  const claim = await db
-    .prepare(`UPDATE news_webhook_deliveries SET lease_until = ?1,
-      attempts = min(attempts + 1, ?2 + 1)
-    WHERE id = ?3 AND dispatch_at = ?4 AND state = 'pending' AND lease_until <= ?5
-    RETURNING attempts`)
-    .bind(lease, MAX_ATTEMPTS, message.id, message.dispatchAt, at)
-    .first<{ attempts: number }>();
-  if (!claim) return;
-  if (claim.attempts > MAX_ATTEMPTS) {
+  const claim = await claimDelivery(db, message, at);
+  switch (claim.kind) {
+    case "done":
+      return { kind: "ack" };
+    case "held":
+      return {
+        kind: "wait_lease",
+        delaySeconds: Math.max(1, Math.ceil((claim.leaseUntil - at) / 1_000)),
+      };
+    case "claimed":
+      break;
+  }
+  const { attempts, lease } = claim;
+  if (attempts > MAX_ATTEMPTS) {
     await deadLetter(db, message, lease);
-    return;
+    return { kind: "ack" };
   }
 
   const receiver = await db
@@ -106,7 +145,7 @@ async function deliver(
       ? "cancelled"
       : outcome.error === null
         ? "delivered"
-        : claim.attempts === MAX_ATTEMPTS
+        : attempts === MAX_ATTEMPTS
           ? "dead_letter"
           : "pending";
   await db
@@ -114,7 +153,7 @@ async function deliver(
     WHERE id = ?3 AND lease_until = ?4 AND dispatch_at = ?5`)
     .bind(state, outcome?.status ?? null, message.id, lease, message.dispatchAt)
     .run();
-  if (outcome?.error) throw new Error("news_webhook_delivery_failed");
+  return outcome?.error ? { kind: "failed" } : { kind: "ack" };
 }
 
 export async function handleNewsWebhookMessage(
@@ -134,17 +173,41 @@ export async function handleNewsWebhookMessage(
   try {
     if (body.kind === NEWS_DRAIN) {
       if (!dlq) await drainNewsWebhooks(env, now());
-    } else if (
-      typeof body.id === "string" &&
-      EVENT_ID.test(body.id) &&
-      typeof body.dispatchAt === "number" &&
-      Number.isSafeInteger(body.dispatchAt)
-    ) {
-      const delivery = { kind: NEWS_DELIVER, id: body.id, dispatchAt: body.dispatchAt } as const;
-      if (dlq) await deadLetter(env.DB, delivery, now());
-      else await deliver(env.DB, delivery, now, fetcher);
+      message.ack();
+      return true;
     }
-    message.ack();
+    if (
+      typeof body.id !== "string" ||
+      !EVENT_ID.test(body.id) ||
+      typeof body.dispatchAt !== "number" ||
+      !Number.isSafeInteger(body.dispatchAt)
+    ) {
+      message.ack();
+      return true;
+    }
+    const delivery = { kind: NEWS_DELIVER, id: body.id, dispatchAt: body.dispatchAt } as const;
+    if (dlq) {
+      await deadLetter(env.DB, delivery, now());
+      message.ack();
+      return true;
+    }
+    const outcome = await deliver(env.DB, delivery, now, fetcher);
+    switch (outcome.kind) {
+      case "ack":
+        message.ack();
+        return true;
+      case "wait_lease":
+        message.retry({ delaySeconds: outcome.delaySeconds });
+        return true;
+      case "failed":
+        console.warn({
+          event: "news_webhook_queue_retry",
+          kind: body.kind,
+          attempts: message.attempts,
+        });
+        message.retry({ delaySeconds: 30 * message.attempts });
+        return true;
+    }
   } catch {
     console.warn({
       event: "news_webhook_queue_retry",
@@ -152,8 +215,8 @@ export async function handleNewsWebhookMessage(
       attempts: message.attempts,
     });
     message.retry({ delaySeconds: 30 * message.attempts });
+    return true;
   }
-  return true;
 }
 
 export const redriveNewsWebhookRoute: Route = {

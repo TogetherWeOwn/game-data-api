@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { archiveConfirmation } from "../src/prices/archive";
 import { HOUR_MS } from "../src/prices/engine";
+import { archivedText } from "./archived-text";
 
 const midnight = Date.parse("2026-12-17T00:00:00Z");
 const observation = {
@@ -22,7 +23,7 @@ function trackBucket(prefix: string, calls = { heads: 0, puts: 0, gets: 0, lists
     calls.heads += 1;
     return env.DATA.head(prefix + key);
   });
-  const put = vi.fn((key: string, body: string, options?: R2PutOptions) => {
+  const put = vi.fn((key: string, body: string | ArrayBuffer, options?: R2PutOptions) => {
     calls.puts += 1;
     return env.DATA.put(prefix + key, body, options);
   });
@@ -80,7 +81,7 @@ async function replay(warm: boolean, clock: { mockReturnValue: (at: number) => u
   const evidence = await Promise.all(
     objects.map(async ({ key }) => {
       const object = (await env.DATA.get(key))!;
-      const body = await object.text();
+      const body = await archivedText(key);
       const { sourceRef } = JSON.parse(body) as { sourceRef: string };
       const raw = await (await env.DATA.get(prefix + sourceRef))!.text();
       return { key: key.slice(prefix.length), body, raw, httpMetadata: object.httpMetadata };
@@ -160,7 +161,7 @@ it("keeps the first concurrent writer's evidence and reuses the conditional lose
   await archiveConfirmation(second.bucket, later);
   expect(second.head).toHaveBeenCalledTimes(1);
   expect(second.put).toHaveBeenCalledTimes(2);
-  expect(await (await second.bucket.get(key))?.json()).toEqual(observation);
+  expect(JSON.parse(await archivedText(`race/${key}`))).toEqual(observation);
   expect(await (await second.bucket.get(observation.sourceRef))?.text()).toBe("first source");
 });
 

@@ -656,6 +656,33 @@ recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 
 replay above isolates the archive scheduling change. Repeat the production comparison
 after the first complete daily archive cycle of the release.
 
+## Price archive in gzip (2026-12-25)
+
+`archiveDay` and `archiveConfirmation` store their R2 objects as gzip. The keys, the text inside and the number
+of R2 operations are the same as before. Completion markers stay plain, because the Worker reads them back.
+
+One synthetic year, five stores, about 216,000 price changes. Every object that `main` wrote was compared with
+the decoded object at the same key. All 220,643 objects of the three seeds matched byte for byte.
+
+| R2 bytes, keys included   |      Before |      After | After / before |
+| ------------------------- | ----------: | ---------: | -------------: |
+| Daily changes, seed 1     | 111,445,119 |  7,268,820 |           6.5% |
+| Confirmations, seed 1     | 102,230,230 | 53,834,080 |          52.7% |
+| All of `history/`, seed 1 | 214,014,613 | 61,442,164 |          28.7% |
+| All of `history/`, seed 2 | 213,656,334 | 61,582,540 |          28.8% |
+| All of `history/`, seed 3 | 214,261,726 | 61,741,524 |          28.8% |
+
+CPU of the whole local `workerd`, seed 1, six runs that alternate between the versions request by request. A second
+copy of `main` shows the noise.
+
+| Work                      | CPU, after / before | Two copies of `main` | D1 rows and R2 operations |
+| ------------------------- | ------------------: | -------------------: | ------------------------: |
+| Price write, 48 per run   | 1.01 (0.97 to 1.08) |         0.94 to 1.06 |                      same |
+| Daily job, 8 days per run | 1.00 (0.98 to 1.02) |         0.98 to 1.03 |                      same |
+
+Objects stored before this change stay plain. `gzip -dcf <file>` prints both kinds. Nothing
+rewrites the stored days, so the saving starts with new ones.
+
 ## IGDB image cache on staging (2026-12-04)
 
 The R2 mirror and Cloudflare Cache API were already on `main`. The staging probe used build
