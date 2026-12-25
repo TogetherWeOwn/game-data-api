@@ -20,6 +20,7 @@ import {
   releaseLeases,
   runCanary,
   type EntryFetcher,
+  type ListingOutcome,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
 import {
@@ -27,6 +28,7 @@ import {
   sweepStartStatements,
   unsettledPages,
   type FollowupJob,
+  type SweepScope,
 } from "./prices/followups";
 import { CanaryGateClosed, readBounded } from "./prices/refresh";
 import { planSteamSaleRefresh } from "./prices/steam-sale-ingest";
@@ -519,6 +521,64 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
   };
 }
 
+interface PageReply {
+  result: ListingOutcome["result"];
+  changes: number;
+  rejected: number;
+  next: IssuedPage[];
+}
+
+function isListingTicket(ticket: string): boolean {
+  const payload = ticket.split(".")[0];
+  if (!payload) return false;
+  try {
+    const parsed: unknown = JSON.parse(fromBase64url(payload));
+    return typeof parsed === "object" && parsed !== null && "t" in parsed && parsed.t === "listing";
+  } catch {
+    return false;
+  }
+}
+
+async function unsettledForReply(
+  db: D1Database,
+  store: string,
+  sweep: SweepScope,
+  pages: readonly PlanEntry[],
+): Promise<PlanEntry[]> {
+  return unsettledPages(db, store, sweep, pages).catch((error: unknown) => {
+    console.error({
+      event: "ingest_settled_lookup_failed",
+      store,
+      error: String(error).slice(0, 200),
+    });
+    return [...pages];
+  });
+}
+
+async function filterCachedReply(
+  db: D1Database,
+  store: string,
+  sweep: SweepScope,
+  cached: PageReply,
+): Promise<PageReply> {
+  const listing = new Set(cached.next.filter((page) => isListingTicket(page.ticket)));
+  if (listing.size === 0) return cached;
+  const keep = new Set(
+    (
+      await unsettledForReply(
+        db,
+        store,
+        sweep,
+        [...listing].map((page) => page.entry),
+      )
+    ).map((entry) => entry.key),
+  );
+  return {
+    ...cached,
+    next: cached.next.filter((page) => !listing.has(page) || keep.has(page.entry.key)),
+  };
+}
+
 function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Promise<unknown> {
   const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
   return db
@@ -542,12 +602,13 @@ async function handlePage(
   if (!(await canaryGateOpen(env.DB, adapter))) {
     return gateClosed();
   }
+  const sweep: SweepScope = { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a };
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
     const stored = await env.DATA.get(replyKey);
     return stored === null
       ? fail(409, "ticket_used", "This read was already relayed")
-      : json(await stored.json());
+      : json(await filterCachedReply(env.DB, adapter.store, sweep, await stored.json<PageReply>()));
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
@@ -600,44 +661,27 @@ async function handlePage(
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
-  const planned = outcome.next;
-  const pages = await unsettledPages(
-    env.DB,
-    adapter.store,
-    { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
-    planned,
-  ).catch((error: unknown) => {
-    console.error({
-      event: "ingest_settled_lookup_failed",
-      store: adapter.store,
-      error: String(error).slice(0, 200),
-    });
-    return planned;
-  });
+  const pages = await unsettledForReply(env.DB, adapter.store, sweep, outcome.next);
   const next = await pageTickets(
     secret,
     adapter,
     [
       ...pages.map((entry) => ({
         kind: "listing" as const,
-        region: ticket.r,
-        sweep: ticket.w,
-        sweepAt: ticket.a,
+        ...sweep,
         first: false,
         entry,
       })),
       ...outcome.details.map((entry) => ({
         kind: "detail" as const,
-        region: ticket.r,
-        sweep: ticket.w,
-        sweepAt: ticket.a,
+        ...sweep,
         first: false,
         entry,
       })),
     ],
     now,
   );
-  const reply = {
+  const reply: PageReply = {
     result: outcome.result,
     changes: outcome.changes,
     rejected: outcome.rejected,
