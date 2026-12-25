@@ -396,6 +396,7 @@ export async function updateAccount(
     values.push(patch.quotaOverride);
   }
   if (sets.length > 0) {
+    if (patch.plan === undefined) sets.push("limit_edits = limit_edits + 1");
     sets.push("revision = revision + 1", "updated_at = ?");
     values.push(new Date().toISOString());
     const guard =
