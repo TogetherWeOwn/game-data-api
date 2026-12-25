@@ -83,24 +83,16 @@ is_git_subcmd() {
 }
 
 has_git_dir_opt_and_cmd() {
-  local tok dir="" saw_dir=false
+  local tok saw_dir=false
   while (($# > 0)); do
     tok=$1
     shift
     case $tok in
-      -C)
-        (($# > 0)) || return 1
-        dir=$1
-        shift
-        [[ $dir == */* || $dir == . || $dir == .. || -d $dir ]] && saw_dir=true ;;
-      -C?*)
-        dir=${tok#-C}
-        [[ $dir == */* || $dir == . || $dir == .. || -d $dir ]] && saw_dir=true ;;
-      --git-dir | --work-tree)
+      -C | --git-dir | --work-tree)
         (($# > 0)) || return 1
         shift
         saw_dir=true ;;
-      --git-dir=?* | --work-tree=?*)
+      -C?* | --git-dir=?* | --work-tree=?*)
         saw_dir=true ;;
       -c | --namespace | --exec-path | --super-prefix | --config-env)
         (($# > 0)) || return 1
@@ -110,8 +102,7 @@ has_git_dir_opt_and_cmd() {
       -*)
         ;;
       *)
-        $saw_dir && is_git_subcmd "$tok"
-        return ;;
+        if $saw_dir && is_git_subcmd "$tok"; then return 0; fi ;;
     esac
   done
   return 1
