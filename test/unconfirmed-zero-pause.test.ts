@@ -1,0 +1,280 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { HOUR_MS } from "../src/prices/engine";
+import { getStoreHealth, recordBlock } from "../src/prices/health";
+import { refreshListingEntry } from "../src/prices/listing";
+import { refreshBucket } from "../src/prices/refresh";
+import type { ListingAdapter } from "../src/prices/types";
+import { fireFlowerAdapter } from "../src/stores/fireflower/adapter";
+import { psnAdapter } from "../src/stores/psn/adapter";
+import { xboxAdapter } from "../src/stores/xbox/adapter";
+import { zapagamesAdapter } from "../src/stores/zapagames/adapter";
+import { migrate } from "./helpers";
+
+const MIN = 60_000;
+let t0 = Math.ceil(Date.now() / HOUR_MS) * HOUR_MS;
+
+beforeAll(migrate);
+beforeEach(async () => {
+  t0 += 48 * HOUR_MS;
+  await env.DB.batch(
+    ["store_health", "price_check", "price_current", "game_price_snapshot", "listing_dispatch"].map(
+      (table) => env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
+});
+
+/** A 19.99 game at its price, at a zero the store does not confirm, or at a price that cannot be read. */
+type Game = "paid" | "zero" | "unreadable";
+const games = (counts: Partial<Record<Game, number>>): Game[] =>
+  (["zero", "unreadable", "paid"] as const).flatMap((game) =>
+    new Array<Game>(counts[game] ?? 0).fill(game),
+  );
+
+const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
+const testEnv = { ...env, REFRESH_QUEUE: queue };
+
+interface Store {
+  store: string;
+  id: (n: number) => string;
+  read: (page: Game[], at: number) => Promise<{ result: string; storeCalls: number }>;
+}
+
+function listingStore(
+  adapter: ListingAdapter,
+  id: Store["id"],
+  body: (page: Game[], url: string) => string,
+): Store {
+  const [region] = adapter.regions;
+  const [entry] = adapter.listingPlan(region);
+  return {
+    store: adapter.store,
+    id,
+    read: (page, at) =>
+      refreshListingEntry(
+        testEnv,
+        adapter,
+        {
+          kind: "price.listing",
+          store: adapter.store,
+          region: region.code,
+          entry,
+          sweep: "full",
+          sweepAt: at,
+          first: true,
+        },
+        async () => new Response(body(page, entry.url)),
+        () => at,
+      ),
+  };
+}
+
+const xboxId = (n: number) => `9SYNTH${String(n).padStart(6, "0")}`;
+const xbox: Store = {
+  store: "xbox",
+  id: xboxId,
+  read: (page, at) =>
+    refreshBucket(
+      testEnv,
+      xboxAdapter,
+      {
+        kind: "price.refresh",
+        store: "xbox",
+        region: "us",
+        bucket: 1,
+        productIds: page.map((_, n) => xboxId(n)),
+        scheduledAt: at,
+      },
+      async () =>
+        Response.json({
+          Products: page.map((game, n) => ({
+            ProductId: xboxId(n),
+            ProductKind: "Game",
+            LocalizedProperties: [{ ProductTitle: `Game ${n}` }],
+            DisplaySkuAvailabilities: [
+              {
+                Availabilities: [
+                  {
+                    Actions: ["Browse", "Purchase"],
+                    OrderManagementData: {
+                      Price: {
+                        CurrencyCode: "USD",
+                        ListPrice: { paid: 19.99, zero: 0, unreadable: "19.99" }[game],
+                        MSRP: 19.99,
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          })),
+        }),
+      () => at,
+    ),
+};
+
+const fireflower = listingStore(
+  fireFlowerAdapter,
+  (n) => `game-${n}`,
+  (page, url) =>
+    JSON.stringify({
+      data: page.map((game, n) => ({
+        type: "product",
+        attributes: {
+          slug: `game-${n}`,
+          name: `Game ${n}`,
+          currency: "EUR",
+          available: true,
+          purchasable: true,
+          in_stock: true,
+          price: { paid: "19.99", zero: "0.0", unreadable: "soon" }[game],
+          compare_at_price: "19.99",
+        },
+      })),
+      meta: { count: page.length, total_count: page.length, total_pages: 1 },
+      links: { self: url },
+    }),
+);
+
+const zapagames = listingStore(
+  zapagamesAdapter,
+  (n) => String(1000 + n),
+  (page, url) =>
+    `<link href="${url}" rel="canonical">"currency":"USD"${page
+      .map(
+        (game, n) => `<div class="product-thumb transition">
+          <button onclick="wishlist.add(event,'${1000 + n}');"></button>
+          <h4><a href="https://zapagames.com/game-${n}">Game ${n}</a></h4>
+          <p class="price"><span class="price">${{ paid: "$19.99", zero: "$0.00", unreadable: "soon" }[game]}</span>
+          <span class="price-old">$19.99</span></p></div>`,
+      )
+      .join("")}</html>`,
+);
+
+const psnId = (n: number) => `UP0000-PPSA00000_00-${String(n).padStart(16, "0")}`;
+const psn = listingStore(psnAdapter, psnId, (page) =>
+  JSON.stringify({
+    data: {
+      categoryGridRetrieve: {
+        pageInfo: { offset: 0, size: 500, totalCount: page.length, isLast: true },
+        products: page.map((game, n) => ({
+          id: psnId(n),
+          name: `Game ${n}`,
+          storeDisplayClassification: "FULL_GAME",
+          price: {
+            basePrice: "$19.99",
+            discountedPrice: { paid: "$19.99", zero: "$0.00", unreadable: "€19,99" }[game],
+            discountText: null,
+            isFree: false,
+            upsellServiceBranding: ["NONE"],
+          },
+        })),
+      },
+    },
+  }),
+);
+
+const PAGES: [store: string, zeros: number, total: number, Store][] = [
+  ["Xbox catalog", 1, 4, xbox],
+  ["FireFlower", 1, 4, fireflower],
+  ["ZapaGames", 4, 15, zapagames],
+  ["PlayStation deals", 25, 120, psn],
+];
+const BLOCKED = { state: "blocked", consecutive_blocks: 1 };
+
+const health = ({ store }: Store) => getStoreHealth(env.DB, store);
+const stored = async ({ store, id }: Store, n: number) =>
+  (
+    await env.DB.prepare(
+      "SELECT final_minor FROM game_price_snapshot WHERE store = ? AND product_id = ? ORDER BY observed_at",
+    )
+      .bind(store, id(n))
+      .all<{ final_minor: number }>()
+  ).results.map((row) => row.final_minor);
+const check = async ({ store }: Store) => {
+  const row = await env.DB.prepare(
+    "SELECT last_success_at, confirmed FROM price_check WHERE store = ?",
+  )
+    .bind(store)
+    .first<{ last_success_at: number; confirmed: string }>();
+  return row && { at: row.last_success_at, confirmed: JSON.parse(row.confirmed) };
+};
+
+function errors() {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  return () => log.mock.calls.map(([line]) => line);
+}
+
+describe.each(PAGES)("unconfirmed zeros on one %s page, %i of %i", (_, zeros, total, store) => {
+  it("do not pause the store", async () => {
+    const logged = errors();
+    const page = games({ zero: zeros, paid: total - zeros });
+    expect(await store.read(page, t0)).toMatchObject({ rejected: zeros, productsChecked: total });
+    expect(await health(store)).toBeNull();
+    expect(await store.read(page, t0 + MIN)).toMatchObject({ storeCalls: 1 });
+    expect(logged()).toEqual([]);
+  });
+
+  it("do not excuse prices that cannot be read", async () => {
+    expect(await store.read(games({ unreadable: zeros, paid: total - zeros }), t0)).toMatchObject({
+      result: "blocked",
+    });
+    expect(await health(store)).toMatchObject({ ...BLOCKED, blocked_until: t0 + 15 * MIN });
+    expect(await store.read(games({ paid: total }), t0 + MIN)).toMatchObject({ storeCalls: 0 });
+  });
+
+  it("do not hide other faults on a page of zeros", async () => {
+    await store.read(games({ unreadable: 1, zero: total - 1 }), t0);
+    expect(await health(store)).toMatchObject(BLOCKED);
+  });
+
+  it("are logged as an error once they are most of the page", async () => {
+    const logged = errors();
+    const half = Math.floor(total / 2);
+    await store.read(games({ zero: half, paid: total - half }), t0);
+    expect(logged()).toEqual([]);
+    await store.read(games({ zero: total - 1, paid: 1 }), t0 + MIN);
+    expect(logged()).toEqual([
+      expect.objectContaining({
+        event: "price_page_mostly_zero",
+        store: store.store,
+        unconfirmed: total - 1,
+        count: total,
+      }),
+    ]);
+    expect(await health(store)).toBeNull();
+  });
+
+  it("neither end nor extend a pause on their own, and one readable price ends it", async () => {
+    await recordBlock(env.DB, store.store, "http_503", t0);
+    const retry = t0 + 15 * MIN;
+    await store.read(games({ zero: total }), retry);
+    expect(await health(store)).toMatchObject({ ...BLOCKED, blocked_until: retry });
+    expect(await check(store)).toBeNull();
+    await store.read(games({ zero: total - 1, paid: 1 }), retry + MIN);
+    expect(await health(store)).toMatchObject({ state: "ok", blocked_until: null });
+  });
+});
+
+// ZapaGames stores prices from product pages, not from its lists.
+describe.each(PAGES.filter(([, , , { store }]) => store !== "zapagames"))(
+  "prices stored from one %s page, %i of %i at an unconfirmed zero",
+  (_, zeros, total, store) => {
+    it("keep the refused games' last price and confirm the others", async () => {
+      await store.read(games({ paid: total }), t0);
+      await store.read(games({ zero: zeros, paid: total - zeros }), t0 + HOUR_MS);
+      expect(await stored(store, 0)).toEqual([1999]);
+      expect(await check(store)).toMatchObject({
+        at: t0 + HOUR_MS,
+        confirmed: { [store.id(0)]: t0, [store.id(total - 1)]: t0 + HOUR_MS },
+      });
+    });
+
+    it("store no price for a game that never had one", async () => {
+      await store.read(games({ zero: zeros, paid: total - zeros }), t0);
+      expect(await stored(store, 0)).toEqual([]);
+      expect(await stored(store, total - 1)).toEqual([1999]);
+    });
+  },
+);
