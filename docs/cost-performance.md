@@ -253,8 +253,10 @@ report a date or its absence. Two things keep it from slowing a page:
 
 `node scripts/benchmark-sale-end-writes.mjs <base commit>` runs both writers on local D1 with all
 migrations. It asserts the same results, stored rows, alert drops, API responses, price export and R2
-objects, and that every index matches its table, over 42 single changes and 120 random batches with late
-pages. Local counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
+objects, and that every index matches its table, over 36 single changes and 120 random batches. Late
+readings are compared with the base writer given the same reads in time order: 120 random batches with 33
+late pages, and the late rows below, have to end with the same history, current price and lows. Local
+counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
 
 | Read of 2,000 offers                   | Changes | Statements |       Rows read |    Rows written |
 | -------------------------------------- | ------: | ---------: | --------------: | --------------: |
@@ -263,10 +265,21 @@ pages. Local counts for one read of discounted, resellable Fanatical offers, bas
 | 20% one week later, 5% new prices      |     500 |     18 → 8 | 16,801 → 23,701 |   5,801 → 4,201 |
 | 1 in 250 one week later                |       8 |     18 → 8 |  8,120 → 14,136 |         89 → 57 |
 | Date learned, or withdrawn             |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
-| Late reading with a later date         |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
 | New prices, with or without a new date |   2,000 |     18 → 8 | 64,001 → 72,003 | 28,001 → 28,001 |
 | One offer: one week later              |       1 |      4 → 5 |         19 → 24 |          12 → 8 |
 | One offer: unchanged                   |       0 |      4 → 5 |           7 → 9 |           1 → 1 |
+
+Late reads of the same page, after migration 0052. The base drops them:
+
+| Late read of 2,000 offers                 | Changes stored |  Statements |       Rows read | Rows written |
+| ----------------------------------------- | -------------: | ----------: | --------------: | -----------: |
+| Same prices as the newer read             |              0 |      18 → 8 |  8,032 → 19,521 |        1 → 1 |
+| 1 in 250 had another price for an hour    |             16 |     18 → 52 |  8,184 → 48,489 |     89 → 105 |
+| Saw 2,000 new prices before the newer one |              0 | 18 → 14,012 | 8,032 → 172,341 |   1 → 24,001 |
+
+Each late price that has to be placed takes its own five to seven statements in the one batch. D1 counts a
+batch as one query, but the whole batch has to finish within 30 s. The largest case is not measured on
+hosted D1.
 
 A written row costs as much as 1,000 read rows. The worst mix that saves anything, one date in 250
 offers, reads 752 more rows to save four writes. A page of new prices saves nothing and reads four or
