@@ -51,12 +51,38 @@ is_ours() {
     grep -qxF -- "$blob" <<<"$known" || return 1
   done <"$stage/.list"
 }
-installed=$common/gda-setup-hooks
-suffix=0
-while [[ -e $installed || -L $installed ]] && ! is_ours "$installed"; do
-  suffix=$((suffix + 1))
-  installed=$common/gda-setup-hooks-$suffix
-done
+has_wt_config=false
+if [[ $(git config --bool --get extensions.worktreeConfig 2>/dev/null || :) == true ]]; then
+  has_wt_config=true
+fi
+scope=--local
+if $has_wt_config && git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
+scope_paths=()
+while IFS= read -r path; do
+  scope_paths+=("$path")
+done < <(git config "$scope" --get-all core.hooksPath 2>/dev/null || :)
+scope_last=
+if ((${#scope_paths[@]} > 0)); then scope_last=${scope_paths[${#scope_paths[@]} - 1]}; fi
+in_scope_paths() {
+  local path
+  ((${#scope_paths[@]} > 0)) || return 1
+  for path in "${scope_paths[@]}"; do
+    [[ $path == "$1" || ( -n $path && $path -ef $1 ) ]] && return 0
+  done
+  return 1
+}
+if [[ -n $scope_last && ${scope_last%/*} == "$common" && ( ${scope_last##*/} == gda-setup-hooks || ${scope_last##*/} =~ ^gda-setup-hooks-[0-9]+$ ) ]] &&
+  grep -qxF -- "$scope_last" <<<"$recorded" &&
+  { [[ ! -e $scope_last && ! -L $scope_last ]] || is_ours "$scope_last"; }; then
+  installed=$scope_last
+else
+  installed=$common/gda-setup-hooks
+  suffix=0
+  while { [[ -e $installed || -L $installed ]] && ! is_ours "$installed"; } || in_scope_paths "$installed"; do
+    suffix=$((suffix + 1))
+    installed=$common/gda-setup-hooks-$suffix
+  done
+fi
 
 while IFS= read -r blob; do
   record_blob "$blob"
@@ -64,10 +90,6 @@ done <<<"$existing_blobs"
 record_blob "$written"
 if [[ $(git config --local --get-all gda.setupHooksBlob || :) != "$written" ]]; then
   git config --local --replace-all gda.setupHooksBlob "$written"
-fi
-has_wt_config=false
-if [[ $(git config --bool --get extensions.worktreeConfig 2>/dev/null || :) == true ]]; then
-  has_wt_config=true
 fi
 if $has_wt_config && git config --worktree --get-all gda.setupHooksBlob >/dev/null 2>&1; then
   git config --worktree --unset-all gda.setupHooksBlob
@@ -103,14 +125,8 @@ done
 
 # Record the path before Git uses it, so an interrupted setup never leaves a path that the next one cannot recognize.
 record "$installed"
-scope=--local
-if $has_wt_config && git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
-scope_last=$(git config "$scope" --get core.hooksPath 2>/dev/null || :)
 if [[ $scope_last != "$installed" ]]; then
-  if git config "$scope" --get-all core.hooksPath 2>/dev/null | grep -qxF -- "$installed"; then
-    git config "$scope" --fixed-value --unset-all core.hooksPath "$installed"
-  fi
-  if [[ -n $scope_last ]] && grep -qxF -- "$scope_last" <<<"$recorded" && { [[ ! -e $scope_last ]] || is_ours "$scope_last"; }; then
+  if [[ -n $scope_last ]] && grep -qxF -- "$scope_last" <<<"$recorded" && { [[ ! -e $scope_last && ! -L $scope_last ]] || is_ours "$scope_last"; }; then
     git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$scope_last"
   else
     git config "$scope" --add core.hooksPath "$installed"

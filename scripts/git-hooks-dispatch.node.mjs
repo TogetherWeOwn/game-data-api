@@ -334,6 +334,40 @@ for (const kind of ["symlink", "copy"]) {
   }
 }
 
+test('a push via relative "../my tools/git" (copy, exec) gets its own check without readlink', (t) => {
+  const f = fixture(t);
+  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const toolsDir = join(f.clone, "my tools");
+  const subDir = join(f.clone, "sub");
+  mkdirSync(toolsDir, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(
+    join(f.clone, ".git/info/exclude"),
+    `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}my tools/\nsub/\n`,
+  );
+  const relGit = join(toolsDir, "git");
+  copyFileSync(realGit, relGit);
+  chmodSync(relGit, 0o755);
+  f.hook(join(f.base, "bin"), "readlink", "exit 127");
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+cd sub && exec "../my tools/git" -C .. push -q mirror main`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.git("push", "-q", "--no-verify", "mirror", "main");
+  f.ok(MAKE);
+  const beforeMirror = f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+  f.assertPushRejected();
+  assert.equal(f.ok(["git", "rev-parse", "main"], { cwd: mirror }), beforeMirror);
+  assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+});
+
 for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
   for (const ps of ["a working", "no", "a failing"]) {
     test(`a global pre-push that execs ${helper} with ${ps} ps does not loop`, (t) => {

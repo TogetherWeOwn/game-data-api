@@ -322,7 +322,6 @@ for (const scope of ["--local", "--worktree"]) {
     }
 
     f.ok(MAKE, { cwd });
-    const installed = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd });
     const added = join(f.base, "added-hooks");
     f.hook(added, "pre-push", f.record("pre-push"));
     f.ok(["git", "config", scope, "--add", "core.hooksPath", added], { cwd });
@@ -332,11 +331,17 @@ for (const scope of ["--local", "--worktree"]) {
     f.assertStagedCheck(cwd);
     f.assertPushCheck(cwd, branch);
     for (const output of outputs) assert.doesNotMatch(output, /not installed/);
+    const active = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd });
     const entries = f
       .ok(["git", "config", scope, "--get-all", "core.hooksPath"], { cwd })
       .split("\n");
-    assert.equal(entries.at(-1), installed);
-    assert.equal(entries.filter((entry) => entry === installed).length, 1);
+    assert.equal(entries.at(-1), active);
+    assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+    f.ok(MAKE, { cwd });
+    assert.deepEqual(
+      f.ok(["git", "config", scope, "--get-all", "core.hooksPath"], { cwd }).split("\n"),
+      entries,
+    );
   });
 }
 

@@ -11,7 +11,7 @@ is_git_process() {
   for g in "${git_bins[@]}"; do
     if [[ $args == "$g" || $args == "$g "* ]]; then return 0; fi
   done
-  if [[ $args == "$exec_path/"* ]]; then return 0; fi
+  if [[ -n $exec_path && $args == "$exec_path/"* ]]; then return 0; fi
   cmd=${args%%[[:space:]]*}
   if [[ $cmd == git || ${cmd##*/} == git ]]; then return 0; fi
   if [[ $args == */git && -f $args && -x $args ]]; then return 0; fi
@@ -44,8 +44,48 @@ is_git_process() {
   return 1
 }
 
+is_git_pid() {
+  local pid=$1 args=$2 exe argv0 cmd comm g
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+  if [[ -n $exe ]]; then
+    exe=${exe% (deleted)}
+    if [[ ${exe##*/} == git || ( -n $exec_path && $exe == "$exec_path/"* ) ]]; then return 0; fi
+    for g in "${git_bins[@]}"; do
+      [[ /proc/$pid/exe -ef $g ]] && return 0
+    done
+    return 1
+  fi
+  if [[ -e /proc/$pid/exe ]]; then
+    for g in "${git_bins[@]}"; do
+      [[ /proc/$pid/exe -ef $g ]] && return 0
+    done
+    argv0=
+    if [[ -r /proc/$pid/cmdline ]]; then
+      IFS= read -r -d '' argv0 <"/proc/$pid/cmdline" || :
+    fi
+    if [[ -n $argv0 && ( $argv0 == git || ${argv0##*/} == git || ( -n $exec_path && $argv0 == "$exec_path/"* ) ) ]]; then
+      return 0
+    fi
+    if [[ -n $argv0 ]] && is_git_process "$argv0"; then return 0; fi
+    return 1
+  fi
+  if [[ -n $args ]]; then
+    if is_git_process "$args"; then return 0; fi
+    if [[ $args == */git || $args == */git[[:space:]]* ]]; then
+      cmd=${args%%[[:space:]]*}
+      if ! [[ -f $cmd && -x $cmd ]] && { [[ $cmd == */* ]] || ! command -v -- "$cmd" >/dev/null 2>&1; }; then
+        comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
+        comm=${comm#"${comm%%[![:space:]]*}"}
+        comm=${comm%"${comm##*[![:space:]]}"}
+        [[ ${comm##*/} == git ]] && return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
 called_back() {
-  local pid=$$ parent args argv0 exe key value exec_path g
+  local pid=$$ parent args key value exec_path g
   local -a git_bins=()
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
   exec_path=$(git --exec-path)
@@ -57,7 +97,7 @@ called_back() {
     parent=
     args=
     if read -r parent args < <(ps -o ppid= -o args= -p "$pid" 2>/dev/null) && [[ $parent =~ ^[0-9]+$ ]]; then
-      if is_git_process "$args"; then return 1; fi
+      :
     elif [[ -r /proc/$pid/status ]]; then
       while read -r key value; do
         if [[ $key == PPid: ]]; then
@@ -65,21 +105,12 @@ called_back() {
           break
         fi
       done <"/proc/$pid/status"
-      exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
-      if [[ ${exe##*/} == git ]]; then return 1; fi
-      for g in "${git_bins[@]}"; do
-        if [[ /proc/$pid/exe -ef $g ]]; then return 1; fi
-      done
-      argv0=
-      if [[ -r /proc/$pid/cmdline ]]; then
-        IFS= read -r -d '' argv0 <"/proc/$pid/cmdline" || :
-      fi
-      if [[ -n $argv0 ]] && is_git_process "$argv0"; then return 1; fi
     fi
     if [[ -z $parent ]]; then
       echo "$name: cannot read the parent of process $pid, so this hook might loop. Install ps." >&2
       exit 1
     fi
+    if is_git_pid "$pid" "$args"; then return 1; fi
     if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
     if [[ $parent -le 1 ]]; then return 1; fi
     pid=$parent
