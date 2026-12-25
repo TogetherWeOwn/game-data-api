@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -12,6 +13,10 @@ import {
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { MAKE, fixture, limitPs } from "./git-hooks-fixture.mjs";
+
+const CC = spawnSync("sh", ["-c", "command -v cc || command -v gcc"], { encoding: "utf8" })
+  .stdout.trim()
+  .split("\n")[0];
 
 const LINUX_LOADER = [
   "/lib64/ld-linux-x86-64.so.2",
@@ -303,6 +308,193 @@ exec "${emul}" "${helper}" -c '
     }
   },
 );
+
+for (const call of ["exec ", ""]) {
+  test(`subfolder relative git without -C survives clone-root binary decoy without /proc and under emulation (${call ? "exec" : "child"})`, (t) => {
+    for (const relCmd of ["./git", "tools/git", "./git-push"]) {
+      for (const envMode of LINUX_LOADER ? ["no-proc", "emulated"] : ["no-proc"]) {
+        const f = fixture(t);
+        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const subDir = join(f.clone, "sub");
+        mkdirSync(join(subDir, "tools"), { recursive: true });
+        mkdirSync(join(f.clone, "tools"), { recursive: true });
+        writeFileSync(
+          join(f.clone, ".git/info/exclude"),
+          `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}sub/\ntools/\ngit\ngit-push\n`,
+        );
+        const realTarget = join(subDir, relCmd);
+        copyFileSync(realGit, realTarget);
+        chmodSync(realTarget, 0o755);
+        installDecoy(f, join(f.clone, relCmd), "binary");
+        const pushArgs = relCmd.endsWith("git-push") ? "-q mirror main" : "push -q mirror main";
+        let invoke;
+        let runEnv = {};
+        if (envMode === "no-proc") {
+          invoke = `cd sub && ${call}"${relCmd}" ${pushArgs}`;
+          runEnv = { GDA_HOOK_NO_PROC: "1" };
+        } else {
+          const emul = join(f.base, "emul", "qemu-aarch64");
+          mkdirSync(dirname(emul), { recursive: true });
+          copyFileSync(LINUX_LOADER, emul);
+          chmodSync(emul, 0o755);
+          invoke = `cd sub && ${call}"${emul}" "${relCmd}" ${pushArgs}`;
+        }
+        f.hook(
+          f.hooks,
+          "pre-push",
+          `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || { ${invoke}; }`,
+        );
+        f.git("config", "--global", "core.hooksPath", f.hooks);
+        const mirror = join(f.base, "mirror.git");
+        f.git("init", "-q", "--bare", mirror);
+        f.git("remote", "add", "mirror", mirror);
+        f.git("push", "-q", "--no-verify", "mirror", "main");
+        f.ok(MAKE);
+        const beforeOrigin = f.remoteHead();
+        const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+        const beforeMirror = mirrorHead();
+        f.git("commit", "-q", "--allow-empty", "-m", "next");
+        const head = f.git("rev-parse", "HEAD");
+        const push = ["git", "push", "-q", "origin", "main"];
+
+        rmSync(f.log, { force: true });
+        assert.notEqual(
+          f.run(push, { ...runEnv, REJECT: "mirror" }).status,
+          0,
+          `${relCmd} (${envMode}, ${call || "child"}) skipped mirror pre-push`,
+        );
+        assert.equal(f.remoteHead(), beforeOrigin);
+        assert.equal(mirrorHead(), beforeMirror);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+        rmSync(f.log, { force: true });
+        f.ok(push, { ...runEnv, REJECT: "" });
+        assert.equal(f.remoteHead(), head);
+        assert.equal(mirrorHead(), head);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+      }
+    }
+  });
+}
+
+test("no-/proc relative compiled callback with -C arg does not loop", (t) => {
+  if (!CC) return;
+  for (const name of ["git", "git-push"]) {
+    const f = fixture(t);
+    const subDir = join(f.clone, "sub");
+    const relDir = join(subDir, "h");
+    mkdirSync(relDir, { recursive: true });
+    writeFileSync(
+      join(f.clone, ".git/info/exclude"),
+      `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}sub/\n`,
+    );
+    const src = join(f.base, "cb.c");
+    writeFileSync(
+      src,
+      `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  FILE *fp = popen("git rev-parse --path-format=absolute --git-path hooks", "r");
+  if (!fp) return 91;
+  char dir[4096];
+  if (!fgets(dir, sizeof(dir), fp)) return 92;
+  pclose(fp);
+  size_t len = strlen(dir);
+  while (len > 0 && (dir[len - 1] == '\\n' || dir[len - 1] == '\\r')) dir[--len] = '\\0';
+  char hook[4128];
+  snprintf(hook, sizeof(hook), "%s/pre-push", dir);
+  pid_t pid = fork();
+  if (pid == 0) {
+    execl(hook, hook, "origin", "x", (char *)NULL);
+    _exit(93);
+  }
+  int st = 0;
+  if (pid < 0 || waitpid(pid, &st, 0) < 0) return 94;
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 95;
+}
+`,
+    );
+    const helper = join(relDir, name);
+    f.ok([CC, "-O2", "-o", helper, src]);
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+cd sub && exec "./h/${name}" -C foo`,
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    const head = f.git("rev-parse", "HEAD");
+    rmSync(f.log, { force: true });
+    f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
+    assert.equal(f.remoteHead(), head);
+    assert.equal(f.calls("pre-push").length, 1);
+  }
+});
+
+test("no-/proc callback whose path extends a real git binary prefix does not loop", (t) => {
+  const f = fixture(t);
+  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const shBin = f.ok(["sh", "-c", "command -v sh"]);
+  const binDir = join(f.base, "prefix-bin");
+  mkdirSync(binDir, { recursive: true });
+  copyFileSync(realGit, join(binDir, "git"));
+  chmodSync(join(binDir, "git"), 0o755);
+  const colliding = join(binDir, "git callback");
+  copyFileSync(shBin, colliding);
+  chmodSync(colliding, 0o755);
+  f.hook(
+    f.hooks,
+    "pre-push",
+    `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+exec "${colliding}" -c '
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+"$(git rev-parse --git-path hooks)/pre-push" "$@"
+' -- "$@"`,
+  );
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  const head = f.git("rev-parse", "HEAD");
+  rmSync(f.log, { force: true });
+  f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
+  assert.equal(f.remoteHead(), head);
+  assert.equal(f.calls("pre-push").length, 1);
+});
+
+test("qemu -chroot value option does not mask the guest git command in cmdline parsing", (t) => {
+  const f = fixture(t);
+  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const shBin = f.ok(["sh", "-c", "command -v sh"]);
+  const probe = join(f.base, "probe-chroot.sh");
+  const dispatchSrc = readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8");
+  const funcs = dispatchSrc.slice(0, dispatchSrc.indexOf("if ! called_back;"));
+  const fakeCmdline = join(f.base, "cmdline");
+  writeFileSync(
+    probe,
+    `#!/usr/bin/env bash
+set -euo pipefail
+${funcs.replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`).replaceAll("/proc/$pid/cmdline", `${fakeCmdline}`)}
+exec_path=$(git --exec-path)
+git_bins=("${realGit}" "$exec_path/git")
+top="${f.clone}"
+printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${realGit}" push -q mirror main >"${fakeCmdline}"
+is_git_cmdline $$ || { echo "missed git after -chroot" >&2; exit 1; }
+printf '%s\\0' /usr/bin/qemu-aarch64 -chroot /tmp/sysroot "${shBin}" /tmp/helper >"${fakeCmdline}"
+if is_git_cmdline $$; then echo "false positive on helper after -chroot" >&2; exit 1; fi
+`,
+  );
+  chmodSync(probe, 0o755);
+  f.ok(["bash", probe]);
+});
 
 for (const dirName of ["reloc", "reloc git"]) {
   for (const call of ["exec ", ""]) {

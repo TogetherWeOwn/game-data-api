@@ -481,3 +481,41 @@ test("setup keeps hooks and staged check when worktree config sets core.hooksPat
   f.assertStagedCheck();
   f.assertPushCheck();
 });
+
+test("setup fails cleanly when a worktree include shadows core.hooksPath after [core], while keeping env override warning", (t) => {
+  const f = fixture(t);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+
+  const wtHooks = join(f.base, "wt-shadow-hooks");
+  f.hook(wtHooks, "pre-push", f.record("pre-push"));
+  const wtInclude = join(f.base, "wt-shadow-include.gitconfig");
+  writeFileSync(wtInclude, `[core]\n\thooksPath = ${wtHooks}\n`);
+  f.ok(["git", "config", "--worktree", "core.bare", "false"], { cwd: linked });
+  f.ok(["git", "config", "--worktree", "include.path", wtInclude], { cwd: linked });
+
+  const first = f.run(["bash", "scripts/install-git-hooks.sh"], { cwd: linked });
+  assert.notEqual(first.status, 0, `expected shadowed worktree include to fail\n${first.output}`);
+  assert.match(first.output, /shadow/i);
+  const dirsAfterFirst = readdirSync(join(f.clone, ".git")).filter((name) =>
+    name.startsWith("gda-setup-hooks"),
+  );
+  const second = f.run(["bash", "scripts/install-git-hooks.sh"], { cwd: linked });
+  assert.notEqual(second.status, 0, `expected repeat shadowed include to fail\n${second.output}`);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    dirsAfterFirst,
+  );
+
+  const envHookDir = join(f.base, "env-hooks");
+  f.hook(envHookDir, "pre-push", f.record("pre-push"));
+  const envRun = f.run(["bash", "scripts/install-git-hooks.sh"], {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: envHookDir,
+  });
+  assert.equal(envRun.status, 0, envRun.output);
+  assert.match(envRun.output, /environment sets core\.hooksPath/);
+});
