@@ -78,6 +78,7 @@ async function worker() {
       bindings: { KEY_ENV: "test", BUILD_COMMIT: "bench", METERING_DATASET: "bench" },
       d1Databases: ["DB_base", "DB_candidate"],
       r2Buckets: ["DATA_base", "DATA_candidate"],
+      queueProducers: ["PRICE_ALERT_QUEUE"],
     }),
   );
 }

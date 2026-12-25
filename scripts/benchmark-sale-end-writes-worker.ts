@@ -17,6 +17,7 @@ export interface BenchEnv extends WorkerEnv {
   DB_candidate: D1Database;
   DATA_base: R2Bucket;
   DATA_candidate: R2Bucket;
+  PRICE_ALERT_QUEUE: Queue;
 }
 
 interface ApplyRequest {
@@ -94,6 +95,28 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
   });
 }
 
+function recordingQueue(queue: Queue, alerts: unknown[]): Queue {
+  return new Proxy(queue, {
+    get(target, property) {
+      if (property === "send") {
+        return async (body: unknown, options?: QueueSendOptions) => {
+          alerts.push(body);
+          return target.send(body, options);
+        };
+      }
+      if (property === "sendBatch") {
+        return async (messages: Iterable<MessageSendRequest>, options?: QueueSendBatchOptions) => {
+          const list = [...messages];
+          alerts.push(...list.map((message) => message.body));
+          return target.sendBatch(list, options);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 async function readStoredObject(key: string, object: R2ObjectBody): Promise<string> {
   const encoding = object.httpMetadata?.contentEncoding;
   if (encoding !== undefined && encoding !== "gzip") {
@@ -138,12 +161,7 @@ export function createBenchmarkWorker(
       ...env,
       DB: recordingDb(db, statements),
       DATA: dataOf(env, side),
-      PRICE_ALERT_QUEUE: {
-        send: async (body: unknown) => {
-          alerts.push(body);
-        },
-        sendBatch: async () => {},
-      } as Queue,
+      PRICE_ALERT_QUEUE: recordingQueue(env.PRICE_ALERT_QUEUE, alerts),
     };
     const result = await writer(sideEnv, adapter, input);
     return { result, statements, alerts };
