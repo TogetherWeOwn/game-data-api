@@ -25,8 +25,8 @@ import { call, createAccount, migrate } from "../helpers";
 const SWITCH = "Nintendo Switch";
 const SWITCH2 = "Nintendo Switch 2";
 const PC = "PC (Microsoft Windows)";
-const t0 = Date.parse("2026-12-03T12:00:00Z");
 const HOUR = 3_600_000;
+let t0 = Date.parse("2026-06-01T12:00:00Z");
 
 /** A base game has an NSUID that starts with 7001. */
 const nsuid = (n: number) => `7001990000${String(n).padStart(4, "0")}`;
@@ -69,6 +69,8 @@ const stored = async () => {
 
 beforeAll(migrate);
 beforeEach(async () => {
+  // A test starts later than every read of the one before it.
+  t0 += 48 * HOUR;
   await env.DB.batch(
     [
       "DELETE FROM game_external_ids",
