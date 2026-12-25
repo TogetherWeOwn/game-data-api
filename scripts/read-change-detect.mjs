@@ -1,3 +1,5 @@
+import { gunzipSync } from "node:zlib";
+
 const API = "https://api.cloudflare.com/client/v4";
 const BUCKETS = {
   production: "game-data-api-production-data",
@@ -23,6 +25,13 @@ const validDay = (day) =>
   new Date(Date.parse(day)).toISOString().slice(0, 10) === day;
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 
+/** Newer archive objects are gzip, older ones plain. `fetch` has decoded the gzip if the API named the encoding. */
+async function parseBody(response) {
+  const body = Buffer.from(await response.arrayBuffer());
+  const packed = body[0] === 0x1f && body[1] === 0x8b;
+  return JSON.parse((packed ? gunzipSync(body) : body).toString());
+}
+
 async function readJson(request, url, token, retryDelayMs = 2_000) {
   for (let attempt = 1; ; attempt += 1) {
     const last = attempt >= 6;
@@ -45,7 +54,7 @@ async function readJson(request, url, token, retryDelayMs = 2_000) {
     }
     if (!response.ok) throw new ReadError(`R2 HTTP ${response.status}`);
     try {
-      return await response.json();
+      return await parseBody(response);
     } catch {
       if (last) throw new ReadError("R2 returned invalid JSON");
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
