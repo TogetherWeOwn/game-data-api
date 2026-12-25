@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import {
@@ -263,6 +272,68 @@ GIT_EXEC_PATH="${execPath}" ${call}"${copiedGit}" push -q mirror main`,
   }
 }
 
+for (const kind of ["symlink", "copy"]) {
+  for (const call of ["exec ", ""]) {
+    test(`a push started from a subdirectory via relative "../my tools/git" (${kind}, ${call ? "exec" : "child"}) gets its own check`, (t) => {
+      for (const ps of ["a working", "no", "a failing"]) {
+        const f = fixture(t);
+        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const toolsDir = join(f.clone, "my tools");
+        const subDir = join(f.clone, "sub");
+        mkdirSync(toolsDir, { recursive: true });
+        mkdirSync(subDir, { recursive: true });
+        writeFileSync(
+          join(f.clone, ".git/info/exclude"),
+          `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}my tools/\nsub/\n`,
+        );
+        const relGit = join(toolsDir, "git");
+        if (kind === "symlink") {
+          symlinkSync(realGit, relGit);
+        } else {
+          copyFileSync(realGit, relGit);
+          chmodSync(relGit, 0o755);
+        }
+        limitPs(f, ps);
+        f.hook(
+          f.hooks,
+          "pre-push",
+          `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || { cd sub && ${call}"../my tools/git" -C .. push -q mirror main; }`,
+        );
+        f.git("config", "--global", "core.hooksPath", f.hooks);
+        const mirror = join(f.base, "mirror.git");
+        f.git("init", "-q", "--bare", mirror);
+        f.git("remote", "add", "mirror", mirror);
+        f.git("push", "-q", "--no-verify", "mirror", "main");
+        f.ok(MAKE);
+        const beforeOrigin = f.remoteHead();
+        const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+        const beforeMirror = mirrorHead();
+        f.git("commit", "-q", "--allow-empty", "-m", "next");
+        const head = f.git("rev-parse", "HEAD");
+        const push = ["git", "push", "-q", "origin", "main"];
+
+        rmSync(f.log, { force: true });
+        assert.notEqual(
+          f.run(push, { REJECT: "mirror" }).status,
+          0,
+          `${kind} ${call || "child"} with ${ps} ps skipped mirror pre-push`,
+        );
+        assert.equal(f.remoteHead(), beforeOrigin, `${kind} ${ps}`);
+        assert.equal(mirrorHead(), beforeMirror, `${kind} ${ps}`);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+
+        rmSync(f.log, { force: true });
+        f.ok(push, { REJECT: "" });
+        assert.equal(f.remoteHead(), head, `${kind} ${ps}`);
+        assert.equal(mirrorHead(), head, `${kind} ${ps}`);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+      }
+    });
+  }
+}
+
 for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
   for (const ps of ["a working", "no", "a failing"]) {
     test(`a global pre-push that execs ${helper} with ${ps} ps does not loop`, (t) => {
@@ -280,6 +351,31 @@ for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
         `${f.record("pre-push")}
 [ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
 exec "\${0%/*}/${helper}" "$@"`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      f.ok(MAKE);
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      f.assertPushCheck();
+      assert.equal(f.run(["git", "hook", "run", "pre-push"], { REJECT: "pre-push" }).status, 7);
+    });
+
+    test(`a global pre-push that execs ${helper} with a git path argument and ${ps} ps does not loop`, (t) => {
+      const f = fixture(t);
+      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      limitPs(f, ps);
+      f.hook(
+        f.hooks,
+        helper,
+        `[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+shift 2
+"$(git rev-parse --git-path hooks)/pre-push" "$@"`,
+      );
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+exec "\${0%/*}/${helper}" "${realGit}" "../my tools/git" "$@"`,
       );
       f.git("config", "--global", "core.hooksPath", f.hooks);
       f.ok(MAKE);
