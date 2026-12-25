@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boardLookupUrl } from "../src/age-ratings/boards.ts";
 import { STEAM_SALE_SOURCE } from "../src/prices/steam-sale-source.ts";
+import { signedHeaders } from "./ingest-signature.mjs";
 import { hostProblem, isPublicAddress } from "./public-host.mjs";
 
 const INGEST = "https://ingest.test";
@@ -25,7 +26,7 @@ const preload = `--import=data:text/javascript,${encodeURIComponent(`
   globalThis.fetch = async (url, init) => {
     const own = String(url).startsWith("${INGEST}/");
     const body = own ? JSON.parse(init.body) : null;
-    appendFileSync(TEST_LOG, JSON.stringify({ to: own ? "ingest" : String(url), body }) + "\\n");
+    appendFileSync(TEST_LOG, JSON.stringify({ to: own ? "ingest" : String(url), body, headers: own && init.headers }) + "\\n");
     if (!own) return new Response("", { status: 503 });
     const reply = JSON.parse(TEST_REPLIES)[body.board ?? body.type];
     return Response.json(reply ?? {});
@@ -79,6 +80,7 @@ echo "[page-read] ok tier=home status=200 final=${final ?? "$url"}" >&2
     ...run,
     reads: sent.filter(({ to }) => to !== "ingest").map(({ to }) => to),
     relayed: sent.filter(({ to }) => to === "ingest").map(({ body }) => body),
+    headers: sent.filter(({ to }) => to === "ingest").map(({ headers }) => headers),
   };
 }
 
@@ -237,4 +239,26 @@ test("a name with no address is not read, and is not called private", async (t) 
   });
   assert.equal(await hostProblem("store.test"), "host_unresolved");
   assert.equal(await hostProblem("store.test"), "host_unresolved");
+});
+
+test("every collector signs its requests for the ingest host", async (t) => {
+  const runs = await Promise.all([
+    collect(t, ["collect-home-line.mjs", "gmg"], { addresses: PUBLIC, replies: homeLine }),
+    collect(t, ["collect-board-ratings.mjs"], { addresses: PUBLIC, replies: boards }),
+  ]);
+  for (const [run, store] of [
+    [runs[0], "gmg"],
+    [runs[1], "age-ratings"],
+  ]) {
+    assert.ok(run.relayed.length > 0);
+    for (const [index, body] of run.relayed.entries()) {
+      const headers = run.headers[index];
+      const url = `${INGEST}/v1/ingest/${store}`;
+      const timestamp = headers["x-gda-timestamp"];
+      assert.deepEqual(
+        headers,
+        signedHeaders("fake-key", new URL(url), store, timestamp, JSON.stringify(body)),
+      );
+    }
+  }
 });
