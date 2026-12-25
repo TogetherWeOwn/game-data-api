@@ -359,6 +359,7 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
+  // The parse rate finds a store that no longer answers normally. An entry refused only for its price is no such sign.
   const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
   const nothingJudged = entries > 0 && judged === 0;
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
@@ -552,6 +553,7 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
+    // A refused page would make a good read that arrives late look out of date.
     recordCheck: !productPage && !nothingJudged,
     ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
@@ -712,6 +714,7 @@ export async function refreshListingEntry(
     }
   }
 
+  // Nor does it show that the store recovered.
   if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }

@@ -84,7 +84,7 @@ export const xboxAdapter = {
 
     const hot = listing.offers.find(
       (offer): offer is PricedOffer =>
-        offer.status === "priced" && offer.finalMinor < offer.initialMinor,
+        offer.status === "priced" && offer.finalMinor > 0 && offer.finalMinor < offer.initialMinor,
     );
     let storeCalls = 1;
     if (hot === undefined) {

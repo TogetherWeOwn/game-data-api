@@ -1,3 +1,5 @@
+import { parsePriceJson } from "../../prices/money";
+
 /**
  * Humble's store is a Next.js app: a server-rendered page carries its data as a React Server
  * Components "flight" stream, pushed in `self.__next_f.push([1, "<chunk>"])` scripts. The stream
@@ -43,7 +45,7 @@ export function flightRows(text: string): Map<string, unknown> {
     const payload = decoder.decode(bytes.subarray(colon + 1, end));
     if (payload.startsWith("[") || payload.startsWith("{")) {
       try {
-        rows.set(id, JSON.parse(payload));
+        rows.set(id, parsePriceJson(payload));
       } catch {}
     }
     at = end + 1;

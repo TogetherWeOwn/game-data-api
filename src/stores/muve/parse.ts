@@ -8,7 +8,7 @@ import type {
   PricedOffer,
   Region,
 } from "../../prices/types";
-import { isRecord, parseJson, pricedOffer } from "../shared";
+import { isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
 
 function major(text: unknown, currency: string): number | null {
@@ -91,8 +91,9 @@ export function muveOffer(
   if (record.is_range === true) return "price range";
   const regular = major(record.price, region.currency);
   if (regular === null || regular <= 0) return "unreadable price";
-  if (record.has_special_price !== true)
-    return pricedOffer(product.id, region.currency, regular, null, meta(product));
+  const onSale = readSaleFlag(record.has_special_price, record.special_price);
+  if (onSale === undefined) return "unreadable sale flag";
+  if (!onSale) return pricedOffer(product.id, region.currency, regular, null, meta(product));
   const special = major(record.special_price, region.currency);
   if (special === null) return "unreadable special price";
   const ends =
