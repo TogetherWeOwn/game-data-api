@@ -31,6 +31,7 @@ import { brokenSignal, countCanaryFailures, countRejections } from "./log-reason
 import {
   addRefreshDay,
   applyOffers,
+  CanaryGateClosed,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
@@ -162,6 +163,8 @@ export async function refreshListingEntry(
   now: () => number,
   options: {
     requireOpenGate?: boolean;
+    /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
+    gateOpenedBy?: number;
     onReadComplete?: () => void;
     health?: StoreHealth | null;
     recordDay?: RecordRefreshDay;
@@ -414,7 +417,10 @@ export async function refreshListingEntry(
     message.kind === "price.listing"
       ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`
       : null;
-  const before: D1PreparedStatement[] = [];
+  const before: D1PreparedStatement[] =
+    options.gateOpenedBy === undefined || adapter.canary === undefined
+      ? []
+      : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
   if (
     message.kind === "price.listing" &&
     dispatchName !== null &&
@@ -562,6 +568,8 @@ export async function refreshListingEntry(
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,
+  }).catch((error: unknown) => {
+    throw String(error).includes(GATE_EPOCH_ERROR) ? new CanaryGateClosed(adapter.store) : error;
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
@@ -1042,9 +1050,22 @@ export function getCanaryState(db: D1Database, store: string): Promise<CanarySta
   return canaryStateQuery(db, store).first<CanaryState>();
 }
 
+const GATE_EPOCH_ERROR = "canary_gate_epoch";
+// A bad JSON path raises an error that quotes it, and it is evaluated only for the row WHERE keeps.
+const GATE_EPOCH_SQL = `SELECT json_extract('{}', '${GATE_EPOCH_ERROR}:' || c.store) FROM (SELECT ?1 AS store) AS c
+  WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at <= ?2)`;
+
+/** When the store's gate last opened: null while it is closed, 0 for a store with no canary. */
+export async function canaryGateOpenedAt(
+  db: D1Database,
+  adapter: StoreAdapter,
+): Promise<number | null> {
+  if (adapter.canary === undefined) return 0;
+  return (await getCanaryState(db, adapter.store))?.enabled_at ?? null;
+}
+
 export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Promise<boolean> {
-  if (adapter.canary === undefined) return true;
-  return (await getCanaryState(db, adapter.store))?.enabled_at != null;
+  return (await canaryGateOpenedAt(db, adapter)) !== null;
 }
 
 export function canaryCadenceMs(gateOpen: boolean, saleActive: boolean): number {
@@ -1314,6 +1335,8 @@ export interface DueSweepPage {
 
 export interface DueListingWork {
   canary: boolean;
+  /** See canaryGateOpenedAt. */
+  gateOpenedAt: number | null;
   leases: string[];
   pages: DueSweepPage[];
 }
@@ -1324,9 +1347,10 @@ export async function dueListingWork(
   now: number,
   { canaryOnly = false } = {},
 ): Promise<DueListingWork> {
-  const work: DueListingWork = { canary: false, leases: [], pages: [] };
+  const gateOpenedAt = await canaryGateOpenedAt(env.DB, adapter);
+  const work: DueListingWork = { canary: false, gateOpenedAt, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
-    const gateOpen = await canaryGateOpen(env.DB, adapter);
+    const gateOpen = gateOpenedAt !== null;
     const pilotWarmup =
       adapter.store === "gog" && gogPilotWarmupDay(env.GOG_US_HOT_PILOT_DAY, now) !== null;
     const saleActive =
