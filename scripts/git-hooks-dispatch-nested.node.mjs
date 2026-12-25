@@ -24,6 +24,19 @@ const LINUX_LOADER = [
   "/lib/ld-linux-aarch64.so.1",
 ].find((path) => existsSync(path));
 
+function findRealGit(f) {
+  const candidates = f
+    .ok(["bash", "-c", 'type -aP git; printf "%s/git\\n" "$(git --exec-path)"'])
+    .split("\n")
+    .filter(Boolean);
+  for (const path of candidates) {
+    if (existsSync(path) && readFileSync(path).subarray(0, 2).toString("latin1") !== "#!") {
+      return path;
+    }
+  }
+  throw new Error("no non-script git binary found");
+}
+
 function installDecoy(f, decoyPath, kind) {
   mkdirSync(dirname(decoyPath), { recursive: true });
   if (kind === "script") {
@@ -795,6 +808,70 @@ cd "${f.clone}/sub/cb" && exec "./${name}" -c '
     f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
     assert.equal(f.remoteHead(), head);
     assert.equal(f.calls("pre-push").length, 1);
+  }
+});
+
+test("no-/proc relative ./git with spaced -C/-c args or bare subfolder -C survives clone-root decoy", async (t) => {
+  const f = fixture(t);
+  const realGit = findRealGit(f);
+  mkdirSync(join(f.clone, "sub/deeper"), { recursive: true });
+  mkdirSync(join(f.clone, "my dir"), { recursive: true });
+  writeFileSync(
+    join(f.clone, ".git/info/exclude"),
+    `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}sub/\nmy dir/\n/git\n`,
+  );
+  const subGit = join(f.clone, "sub/git");
+  copyFileSync(realGit, subGit);
+  chmodSync(subGit, 0o755);
+  installDecoy(f, join(f.clone, "git"), "binary");
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.git("push", "-q", "--no-verify", "mirror", "main");
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.ok(MAKE);
+  const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+
+  const cases = [
+    ["-C path with space", '-C "../my dir"'],
+    ["-c value with space", '-c "user.name=A B" -C ..'],
+    ["-C bare subfolder", "-C deeper"],
+  ];
+  for (const [label, args] of cases) {
+    for (const call of ["exec ", ""]) {
+      await t.test(`${label} (${call ? "exec" : "child"})`, () => {
+        f.hook(
+          f.hooks,
+          "pre-push",
+          `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || { cd "${f.clone}/sub" && ${call}./git ${args} push -q mirror main; }`,
+        );
+        const beforeOrigin = f.remoteHead();
+        const beforeMirror = mirrorHead();
+        const mode = call ? "exec" : "child";
+        f.git("commit", "-q", "--allow-empty", "--no-verify", "-m", `${label}-${mode}`);
+        const head = f.git("rev-parse", "HEAD");
+        const push = ["git", "push", "-q", "origin", "main"];
+
+        rmSync(f.log, { force: true });
+        assert.notEqual(
+          f.run(push, { GDA_HOOK_NO_PROC: "1", REJECT: "mirror" }).status,
+          0,
+          `${label} (${mode}) skipped mirror pre-push`,
+        );
+        assert.equal(f.remoteHead(), beforeOrigin);
+        assert.equal(mirrorHead(), beforeMirror);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+        rmSync(f.log, { force: true });
+        f.ok(push, { GDA_HOOK_NO_PROC: "1", REJECT: "" });
+        assert.equal(f.remoteHead(), head);
+        assert.equal(mirrorHead(), head);
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+      });
+    }
   }
 });
 
