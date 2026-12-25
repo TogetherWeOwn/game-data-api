@@ -41,8 +41,79 @@ is_git_binary() {
   return 1
 }
 
+is_git_relpath() {
+  local path=$1
+  if is_git_binary "$path"; then return 0; fi
+  while [[ $path == ../* ]]; do
+    path=${path#../}
+    if is_git_binary "$path"; then return 0; fi
+  done
+  return 1
+}
+
+is_non_git_rel_binary() {
+  local path=$1 next=${2:-}
+  if [[ $next == -C || $next == -C* || $next == --git-dir || $next == --git-dir=* ]]; then
+    return 1
+  fi
+  if [[ -f $path && -x $path ]] && ! is_script "$path"; then return 0; fi
+  while [[ $path == ../* ]]; do
+    path=${path#../}
+    if [[ -f $path && -x $path ]] && ! is_script "$path"; then return 0; fi
+  done
+  return 1
+}
+
+is_git_comm_fallback() {
+  local pid=$1 path=$2 base comm=""
+  if [[ -z ${GDA_HOOK_NO_PROC:-} && -r /proc/$pid/comm ]]; then
+    IFS= read -r comm <"/proc/$pid/comm" || :
+  elif [[ -n $pid ]]; then
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
+  fi
+  comm=${comm#"${comm%%[![:space:]]*}"}
+  comm=${comm%"${comm##*[![:space:]]}"}
+  [[ -n $comm ]] || return 1
+  if [[ $comm == /* && -f $comm && -x $comm ]]; then
+    if is_git_binary "$comm"; then return 0; fi
+    return 1
+  fi
+  base=${comm##*/}
+  if [[ $base == git && ( $path == git || $path == */git ) ]]; then
+    return 0
+  fi
+  if [[ $base == git-* && -n $exec_path && -f $exec_path/$base ]] &&
+    is_git_binary "$exec_path/$base" &&
+    [[ $path == "$base" || $path == */"$base" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+is_git_guest_cmd() {
+  local cmd=$1 next=${2:-} pid=${3:-} resolved
+  [[ -n $cmd ]] || return 1
+  if [[ $cmd == /* ]]; then
+    if [[ -f $cmd && -x $cmd ]] && is_git_binary "$cmd"; then return 0; fi
+    return 1
+  fi
+  if [[ $cmd != */* ]]; then
+    resolved=$(command -v -- "$cmd" 2>/dev/null || :)
+    if [[ -n $resolved && -f $resolved && -x $resolved ]]; then
+      if is_git_binary "$resolved"; then return 0; fi
+      if ! is_script "$resolved"; then return 1; fi
+    fi
+    if [[ -n $pid ]] && is_git_comm_fallback "$pid" "$cmd"; then return 0; fi
+    return 1
+  fi
+  if is_git_relpath "$cmd"; then return 0; fi
+  if is_non_git_rel_binary "$cmd" "$next"; then return 1; fi
+  if [[ -n $pid ]] && is_git_comm_fallback "$pid" "$cmd"; then return 0; fi
+  return 1
+}
+
 is_git_process() {
-  local args=$1 pid=${2:-} cmd resolved found_exec prefix rest token after spaces comm base
+  local args=$1 pid=${2:-} cmd resolved found_abs_exec found_rel_bin prefix rest token after spaces next_tok comm base
   cmd=${args%%[[:space:]]*}
   if [[ -n $cmd && $cmd != */* ]]; then
     resolved=$(command -v -- "$cmd" 2>/dev/null || :)
@@ -51,7 +122,8 @@ is_git_process() {
       if ! is_script "$resolved"; then return 1; fi
     fi
   fi
-  found_exec=false
+  found_abs_exec=false
+  found_rel_bin=false
   prefix=
   rest=$args
   while [[ -n $rest ]]; do
@@ -60,49 +132,107 @@ is_git_process() {
       after=${rest#"$token"}
       spaces=${after%%[![:space:]]*}
       prefix+=$token
-      if [[ $prefix == */* && -f $prefix && -x $prefix ]]; then
-        found_exec=true
-        if is_git_binary "$prefix"; then return 0; fi
+      rest=${after#"$spaces"}
+      next_tok=${rest%%[[:space:]]*}
+      if [[ $prefix == /* ]]; then
+        if [[ -f $prefix && -x $prefix ]]; then
+          found_abs_exec=true
+          if is_git_binary "$prefix"; then return 0; fi
+        fi
+      elif [[ $prefix == */* ]]; then
+        if is_git_relpath "$prefix"; then return 0; fi
+        if is_non_git_rel_binary "$prefix" "$next_tok"; then found_rel_bin=true; fi
       fi
       prefix+=$spaces
-      rest=${after#"$spaces"}
     else
       prefix+=$rest
-      if [[ $prefix == */* && -f $prefix && -x $prefix ]]; then
-        found_exec=true
-        if is_git_binary "$prefix"; then return 0; fi
+      if [[ $prefix == /* ]]; then
+        if [[ -f $prefix && -x $prefix ]]; then
+          found_abs_exec=true
+          if is_git_binary "$prefix"; then return 0; fi
+        fi
+      elif [[ $prefix == */* ]]; then
+        if is_git_relpath "$prefix"; then return 0; fi
+        if is_non_git_rel_binary "$prefix" ""; then found_rel_bin=true; fi
       fi
       break
     fi
   done
-  if $found_exec; then return 1; fi
+  if $found_abs_exec || $found_rel_bin; then return 1; fi
   if [[ -n $pid ]]; then
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
-    comm=${comm#"${comm%%[![:space:]]*}"}
-    comm=${comm%"${comm##*[![:space:]]}"}
-    if [[ -n $comm ]]; then
-      if [[ $comm == */* && -f $comm && -x $comm ]]; then
-        if is_git_binary "$comm"; then return 0; fi
-        return 1
-      fi
+    if [[ $args == git || $args == git[[:space:]]* ]]; then
+      if is_git_comm_fallback "$pid" "git"; then return 0; fi
+    elif [[ $args == */git || $args == */git[[:space:]]* ]]; then
+      if is_git_comm_fallback "$pid" "/git"; then return 0; fi
+    elif [[ $args == */git-* ]]; then
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
+      comm=${comm#"${comm%%[![:space:]]*}"}
+      comm=${comm%"${comm##*[![:space:]]}"}
       base=${comm##*/}
-      if [[ $base == git && ( $args == git || $args == git[[:space:]]* || $args == */git || $args == */git[[:space:]]* ) ]]; then
-        return 0
-      fi
-      if [[ $base == git-* && -n $exec_path && -f $exec_path/$base ]] &&
-        is_git_binary "$exec_path/$base" &&
-        [[ $args == */"$base" || $args == */"$base"[[:space:]]* ]]; then
-        return 0
+      if [[ $base == git-* && ( $args == */"$base" || $args == */"$base"[[:space:]]* ) ]]; then
+        if is_git_comm_fallback "$pid" "/$base"; then return 0; fi
       fi
     fi
   fi
   return 1
 }
 
+is_emulated_exe() {
+  local pid=$1 exe
+  if [[ -n ${BASH:-} && -e /proc/$$/exe && ! /proc/$$/exe -ef $BASH ]]; then return 0; fi
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+  exe=${exe% (deleted)}
+  case ${exe##*/} in
+    qemu-* | rosetta | box64 | box86 | ld-linux* | ld-musl*) return 0 ;;
+  esac
+  return 1
+}
+
+is_git_cmdline() {
+  local pid=$1 exe arg a0 i=0 guest next=""
+  local -a argv=()
+  [[ -r /proc/$pid/cmdline ]] || return 1
+  while IFS= read -r -d '' arg; do
+    argv+=("$arg")
+  done <"/proc/$pid/cmdline"
+  if [[ -n ${arg:-} ]]; then argv+=("$arg"); fi
+  ((${#argv[@]} > 0)) || return 1
+  a0=${argv[0]}
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+  exe=${exe% (deleted)}
+  if [[ ( -n $exe && $a0 == "$exe" ) || ( -e $a0 && $a0 -ef /proc/$pid/exe ) || ${a0##*/} == qemu-* || ${a0##*/} == rosetta || ${a0##*/} == box64 || ${a0##*/} == box86 || ${a0##*/} == ld-linux* || ${a0##*/} == ld-musl* ]]; then
+    i=1
+    while ((i < ${#argv[@]})); do
+      case ${argv[i]} in
+        --)
+          i=$((i + 1))
+          break ;;
+        -0 | -L | -E | -U | -B | -R | -g | -s | -p | -r | -d | -D | -cpu | --argv0 | --library-path | --preload | --inhibit-rpath)
+          i=$((i + 2)) ;;
+        -*)
+          i=$((i + 1)) ;;
+        *)
+          break ;;
+      esac
+    done
+  fi
+  ((i < ${#argv[@]})) || return 1
+  guest=${argv[i]}
+  if ((i + 1 < ${#argv[@]})); then next=${argv[i + 1]}; fi
+  is_git_guest_cmd "$guest" "$next" "$pid"
+}
+
 is_git_pid() {
   local pid=$1 args=$2
   if [[ -z ${GDA_HOOK_NO_PROC:-} && -e /proc/$pid/exe ]]; then
     if is_git_binary "/proc/$pid/exe"; then return 0; fi
+    if is_emulated_exe "$pid"; then
+      if [[ -r /proc/$pid/cmdline ]]; then
+        if is_git_cmdline "$pid"; then return 0; fi
+        return 1
+      fi
+      if [[ -n $args ]] && is_git_process "$args" "$pid"; then return 0; fi
+    fi
     return 1
   fi
   if [[ -n $args ]] && is_git_process "$args" "$pid"; then return 0; fi
