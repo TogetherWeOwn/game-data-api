@@ -102,6 +102,7 @@ beforeEach(async () => {
     env.DB.prepare(
       "DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore', 'fanatical')",
     ),
+    env.DB.prepare("DELETE FROM reseller_link_confirmed"),
   ]);
 });
 
