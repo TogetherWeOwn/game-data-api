@@ -599,7 +599,7 @@ async function getProductHistory(
   const result = await db
     .prepare(
       `${publicRows(
-        "game_price_snapshot g INDEXED BY game_price_snapshot_public_history",
+        "game_price_snapshot g",
         "g.api_sellable = 1 AND g.source_route != 'affiliate_feed'",
         "g.observed_at DESC",
       )} LIMIT ?6`,
@@ -677,7 +677,7 @@ async function getProductHistory(
 
 export function hasPublicHistory(db: D1Reader, store: string, productId: string, region: string) {
   return db
-    .prepare(`SELECT 1 AS tracked FROM game_price_snapshot INDEXED BY game_price_snapshot_public_history
+    .prepare(`SELECT 1 AS tracked FROM game_price_snapshot
     WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND api_sellable = 1 AND source_route != 'affiliate_feed' LIMIT 1`)
     .bind(store, productId, region)
     .first<number>("tracked");
