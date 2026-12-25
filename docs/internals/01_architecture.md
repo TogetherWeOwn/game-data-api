@@ -20,7 +20,7 @@ Game Data API is a standalone, sellable API run by TWO Gaming LLC: official-stor
 ## Data sources (owner rules, 2026-12-02)
 
 1. Official public APIs, store JSON and search indexes, sitemaps and accepted affiliate feeds come first.
-2. Scrape only where no deterministic source exists, and only with Camoufox through the owner's home line via the shared `page-read` tool (caller `game-data-api:<job>`). Paid scraping services, paid proxies, archives and cached copies are prohibited, including Wayback, archive.today, search caches and Common Crawl.
+2. Scrape only where no deterministic source exists, and only with Camoufox through the owner's home line via the shared `page-read` tool (caller `game-data-api:<job>`). Paid scraping services, paid proxies, archives and cached copies are prohibited, including Wayback, archive.today, search caches and Common Crawl. Before each read, the collectors resolve the host and refuse it when any address is private, loopback, link-local or a metadata address (`scripts/public-host.mjs`). After the read, they refuse a page that ended off the store's hosts. The redirects and subresources in between are requests of `page-read`'s browser, which only `page-read` can refuse.
 3. Banned: CheapShark, IsThereAnyDeal, keyshops, scraping gg.deals. Never sign in to a store.
 
 Collectors that need a residential browser run on the ops server and post normalised offers to the signed ingest endpoint. Collectors never write to D1 directly.
