@@ -285,12 +285,11 @@ async function resolveConsoleTitles(
     }),
   );
   const known = new Map<string, CatalogGame>();
-  const named = await matches(
-    db,
+  const [nameRows] = await lookUp(db, [
     NAME_SQL,
     [...titles.values()].flatMap(({ names }) => names),
-    known,
-  );
+  ]);
+  const named = matches(nameRows, known);
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
   for (const [productId, { title, names }] of titles) {
     const games = new Set(names.flatMap((name) => [...(named.games.get(name) ?? [])]));
