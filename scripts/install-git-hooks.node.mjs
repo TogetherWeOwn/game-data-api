@@ -452,6 +452,44 @@ test("setup recovers multivalued gda.setupHooksBlob without losing user edits", 
   f.assertStagedCheck();
 });
 
+test("setup keeps hooks and staged check when worktree config sets core.hooksPath only via include.path", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+
+  const wtHooks = join(f.base, "wt-included-hooks");
+  f.hook(wtHooks, "pre-push", f.record("pre-push"));
+  f.hook(wtHooks, "post-index-change", `${f.record("post-index-change")}\nexit 7`);
+  const wtInclude = join(f.base, "wt-include.gitconfig");
+  writeFileSync(wtInclude, `[core]\n\thooksPath = ${wtHooks}\n`);
+  f.ok(["git", "config", "--worktree", "include.path", wtInclude], { cwd: linked });
+
+  const outputs = [MAKE, T3, MAKE].map((setup) => f.ok(setup, { cwd: linked }));
+  for (const output of outputs) assert.doesNotMatch(output, /not installed/);
+
+  f.assertStagedCheck(linked);
+  f.assertPushCheck(linked, "linked");
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"], { cwd: linked }).status, 7);
+  assert.equal(f.calls("post-index-change").length, 1);
+
+  const entries = f
+    .ok(["git", "config", "--includes", "--worktree", "--get-all", "core.hooksPath"], {
+      cwd: linked,
+    })
+    .split("\n");
+  const active = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd: linked });
+  assert.equal(entries.at(-1), active);
+  assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
 for (const scenario of [
   "fresh clone",
   "local --add core.hooksPath",

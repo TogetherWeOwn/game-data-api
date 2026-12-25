@@ -3,6 +3,7 @@ import {
   chmodSync,
   copyFileSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -366,6 +367,260 @@ cd sub && exec "../my tools/git" -C .. push -q mirror main`,
   f.assertPushRejected();
   assert.equal(f.ok(["git", "rev-parse", "main"], { cwd: mirror }), beforeMirror);
   assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+});
+
+for (const procMode of ["with /proc", "without /proc"]) {
+  const procEnv = procMode === "without /proc" ? { GDA_HOOK_NO_PROC: "1" } : {};
+
+  for (const call of ["exec ", ""]) {
+    test(`a push via symlink git to renamed Git copy (${call ? "exec" : "child"}, ${procMode}) gets its own check`, (t) => {
+      const f = fixture(t);
+      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const optDir = join(f.base, "opt");
+      const linkDir = join(f.base, "link");
+      mkdirSync(optDir, { recursive: true });
+      mkdirSync(linkDir, { recursive: true });
+      const renamedGit = join(optDir, "git-real");
+      copyFileSync(realGit, renamedGit);
+      chmodSync(renamedGit, 0o755);
+      const linkGit = join(linkDir, "git");
+      symlinkSync(renamedGit, linkGit);
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || ${call}"${linkGit}" push -q mirror main`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      const mirror = join(f.base, "mirror.git");
+      f.git("init", "-q", "--bare", mirror);
+      f.git("remote", "add", "mirror", mirror);
+      f.git("push", "-q", "--no-verify", "mirror", "main");
+      f.ok(MAKE);
+      const beforeOrigin = f.remoteHead();
+      const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+      const beforeMirror = mirrorHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+
+      rmSync(f.log, { force: true });
+      assert.notEqual(
+        f.run(push, { ...procEnv, REJECT: "mirror" }).status,
+        0,
+        `symlink git to renamed copy (${procMode}) skipped mirror pre-push`,
+      );
+      assert.equal(f.remoteHead(), beforeOrigin);
+      assert.equal(mirrorHead(), beforeMirror);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+      rmSync(f.log, { force: true });
+      f.ok(push, { ...procEnv, REJECT: "" });
+      assert.equal(f.remoteHead(), head);
+      assert.equal(mirrorHead(), head);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+    });
+
+    test(`a push via real Git copy named git-push outside exec path (${call ? "exec" : "child"}, ${procMode}) gets its own check`, (t) => {
+      const f = fixture(t);
+      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const optDir = join(f.base, "opt tools");
+      mkdirSync(optDir, { recursive: true });
+      const copiedGitPush = join(optDir, "git-push");
+      copyFileSync(realGit, copiedGitPush);
+      chmodSync(copiedGitPush, 0o755);
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || ${call}"${copiedGitPush}" -q mirror main`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      const mirror = join(f.base, "mirror.git");
+      f.git("init", "-q", "--bare", mirror);
+      f.git("remote", "add", "mirror", mirror);
+      f.git("push", "-q", "--no-verify", "mirror", "main");
+      f.ok(MAKE);
+      const beforeOrigin = f.remoteHead();
+      const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+      const beforeMirror = mirrorHead();
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+
+      rmSync(f.log, { force: true });
+      assert.notEqual(
+        f.run(push, { ...procEnv, REJECT: "mirror" }).status,
+        0,
+        `copied git-push outside exec path (${procMode}) skipped mirror pre-push`,
+      );
+      assert.equal(f.remoteHead(), beforeOrigin);
+      assert.equal(mirrorHead(), beforeMirror);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+      rmSync(f.log, { force: true });
+      f.ok(push, { ...procEnv, REJECT: "" });
+      assert.equal(f.remoteHead(), head);
+      assert.equal(mirrorHead(), head);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+    });
+  }
+
+  for (const helper of ["helper", "git-check", "git-push", "git"]) {
+    test(`a compiled callback ${helper} inside exec path (${procMode}) runs without looping`, (t) => {
+      const f = fixture(t);
+      const shBin = f.ok(["sh", "-c", "command -v sh"]);
+      const realExecPath = f.git("--exec-path");
+      const customExec = join(f.base, "custom-exec");
+      mkdirSync(customExec, { recursive: true });
+      for (const entry of readdirSync(realExecPath)) {
+        if (entry !== helper) symlinkSync(join(realExecPath, entry), join(customExec, entry));
+      }
+      const compiledHelper = join(customExec, helper);
+      copyFileSync(shBin, compiledHelper);
+      chmodSync(compiledHelper, 0o755);
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+GIT_EXEC_PATH="${customExec}" exec "${compiledHelper}" -c '
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+"$(git rev-parse --git-path hooks)/pre-push" "$@"
+' -- "$@"`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      f.ok(MAKE);
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      const before = f.remoteHead();
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+      assert.notEqual(f.run(push, { ...procEnv, REJECT: "pre-push" }).status, 0);
+      assert.equal(f.remoteHead(), before);
+      rmSync(f.log, { force: true });
+      f.ok(push, procEnv);
+      assert.equal(f.remoteHead(), head);
+      assert.equal(f.calls("pre-push").length, 1);
+      assert.equal(
+        f.run(["git", "hook", "run", "pre-push"], { ...procEnv, REJECT: "pre-push" }).status,
+        7,
+      );
+    });
+  }
+}
+
+test('no-/proc fallback covers "../my tools/git" and #419 helpers with working ps', (t) => {
+  {
+    const f = fixture(t);
+    limitPs(f, "a failing");
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `echo "pre-push $1" >>"$HOOK_LOG"
+"$(git rev-parse --git-path hooks)/pre-push" "$@"`,
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    const blocked = f.run(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
+    assert.notEqual(blocked.status, 0, "GDA_HOOK_NO_PROC=1 fell back to /proc instead of failing");
+    assert.match(blocked.output, /Install ps\./);
+  }
+
+  for (const kind of ["symlink", "copy"]) {
+    for (const psStyle of ["linux", "macos"]) {
+      const f = fixture(t);
+      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const realPs = f.ok(["sh", "-c", "command -v ps"]);
+      if (psStyle === "macos") {
+        f.hook(
+          join(f.base, "bin"),
+          "ps",
+          `case " $* " in
+  *" comm="*)
+    for last_arg do :; done
+    args=$("${realPs}" -o args= -p "$last_arg" 2>/dev/null)
+    case "$args" in
+      "../my tools/git "*) printf '%s\\n' "../my tools/git"; exit 0 ;;
+    esac ;;
+esac
+exec "${realPs}" "$@"`,
+        );
+      }
+      const toolsDir = join(f.clone, "my tools");
+      const subDir = join(f.clone, "sub");
+      mkdirSync(toolsDir, { recursive: true });
+      mkdirSync(subDir, { recursive: true });
+      writeFileSync(
+        join(f.clone, ".git/info/exclude"),
+        `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}my tools/\nsub/\n`,
+      );
+      const relGit = join(toolsDir, "git");
+      if (kind === "symlink") {
+        symlinkSync(realGit, relGit);
+      } else {
+        copyFileSync(realGit, relGit);
+        chmodSync(relGit, 0o755);
+      }
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+cd sub && exec "../my tools/git" -C .. push -q mirror main`,
+      );
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+      const mirror = join(f.base, "mirror.git");
+      f.git("init", "-q", "--bare", mirror);
+      f.git("remote", "add", "mirror", mirror);
+      f.git("push", "-q", "--no-verify", "mirror", "main");
+      f.ok(MAKE);
+      const beforeOrigin = f.remoteHead();
+      const beforeMirror = f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+      f.git("commit", "-q", "--allow-empty", "-m", "next");
+      assert.notEqual(
+        f.run(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" }).status,
+        0,
+        `${kind} (${psStyle} ps) skipped mirror pre-push`,
+      );
+      assert.equal(f.remoteHead(), beforeOrigin);
+      assert.equal(f.ok(["git", "rev-parse", "main"], { cwd: mirror }), beforeMirror);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+    }
+  }
+
+  for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
+    const f = fixture(t);
+    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    f.hook(
+      f.hooks,
+      helper,
+      `[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+shift 2
+"$(git rev-parse --git-path hooks)/pre-push" "$@"`,
+    );
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+exec "\${0%/*}/${helper}" "${realGit}" "../my tools/git" "$@"`,
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.git("commit", "-q", "--allow-empty", "-m", "next");
+    const before = f.remoteHead();
+    const head = f.git("rev-parse", "HEAD");
+    const push = ["git", "push", "-q", "origin", "main"];
+    assert.notEqual(f.run(push, { GDA_HOOK_NO_PROC: "1", REJECT: "pre-push" }).status, 0);
+    assert.equal(f.remoteHead(), before);
+    rmSync(f.log, { force: true });
+    f.ok(push, { GDA_HOOK_NO_PROC: "1" });
+    assert.equal(f.remoteHead(), head);
+    assert.equal(f.calls("pre-push").length, 1);
+  }
 });
 
 for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
