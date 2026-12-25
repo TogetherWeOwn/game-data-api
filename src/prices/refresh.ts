@@ -301,7 +301,8 @@ const SNAPSHOT_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible 
       SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
     ) END AS late
   FROM keyed i
-  WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${NOT_SUPERSEDED} AND ${PAGE_GUARD}
+  WHERE CASE WHEN late_order OR private_current OR previous_key IS NOT state_key THEN ${NOT_SUPERSEDED} END
+    AND ${PAGE_GUARD}
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -331,40 +332,37 @@ INSERT INTO price_point (store, region, product_id, observed_at, status, currenc
 SELECT ?2, ?3, product_id, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
   state_key, ?5, ?6, ?7, ?8, ?9, 0, member_program, member_price_minor, member_price_ends_at
 FROM keyed i
-WHERE previous_key IS NOT state_key AND ${NOT_SUPERSEDED} AND ${PAGE_GUARD}
+WHERE CASE WHEN previous_key IS NOT state_key THEN ${NOT_SUPERSEDED} END AND ${PAGE_GUARD}
 ON CONFLICT DO NOTHING
 RETURNING product_id`;
 
-// The late readings of one group, bound like SNAPSHOT_SQL: each offer against the snapshot in effect at ?4,
-// the next snapshot after it, the earliest later confirmation by another reader before that, and whether
-// another reader confirmed the product at ?4 itself.
-const LATE_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, around AS (
-  SELECT i.product_id,
-    ${publicAt("<=", "MAX")} AS prior_at, ${publicAt(">", "MIN")} AS next_at
-  FROM incoming i
-), eligible AS (
-  SELECT i.*, ${PRIOR_STATE}, a.prior_at, a.next_at, cur.changed_at AS current_at,
-    cur.state_key AS current_key, cur.changed_at > ?4 AS late_order,
-    NOT (${isPublic("cur")}) OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.region = ?3
-      AND g.product_id = i.product_id AND g.observed_at = ?4 AND NOT (${isPublic("g")})) AS private_current
-  FROM incoming i JOIN around a USING (product_id)
-  LEFT JOIN game_price_snapshot c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-    AND c.observed_at = a.prior_at
-  LEFT JOIN price_current cur ON cur.store = ?2 AND cur.region = ?3 AND cur.product_id = i.product_id
-  WHERE cur.changed_at IS NULL OR cur.changed_at != ?4 OR cur.source_ref IS NOT ?8
-), ${resolvedState("prior_at, next_at, current_at, current_key, late_order, private_current")},
--- Each other reader's first confirmation after ?4: from the read before its last when that read confirmed the
--- product after ?4, else from its last read. It is complete when that read set the confirmation and no read
--- before it answered after ?4 (or it never confirmed the product after ?4), so no earlier confirmation was lost.
-firsts AS (
-  SELECT later.product_id, CASE WHEN pa > ?4 THEN pa ELSE la END AS at, ${readSource("CASE WHEN pa > ?4 THEN pa ELSE la END")},
+// Each other reader's first confirmation of the offer `i` after ?4: from the read before its last when that read
+// confirmed the product after ?4, else from its last read. It is complete when that read set the confirmation and no
+// read before it answered after ?4 (or it never confirmed the product after ?4), so no earlier confirmation was lost.
+const FIRSTS = `(
+  SELECT CASE WHEN pa > ?4 THEN pa ELSE la END AS at, ${readSource("CASE WHEN pa > ?4 THEN pa ELSE la END")},
     COALESCE(CASE WHEN pa > ?4 THEN ${PREVIOUS_FIRST_AT} <= pa AND later.previous_read ->> 'previousSuccessAt' < ?4
       ELSE later.last_success_at <= la AND (later.previous_success_at < ?4 OR (later.previous_read IS NOT NULL
         AND (pa IS NULL OR pa <= ?4))) END, 0) AS complete
-  FROM (SELECT i.product_id, later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
-    FROM keyed i JOIN later_checks AS later ON ${otherReader("i")}) AS later
+  FROM (SELECT later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
+    FROM later_checks AS later WHERE ${otherReader("i")}) AS later
   WHERE la > ?4 OR pa > ?4
-)
+)`;
+
+// The late readings of one group that SNAPSHOT_SQL cannot place, bound like it: each offer against the snapshot in
+// effect at ?4, the next snapshot after it, the earliest later confirmation by another reader before that, and whether
+// another reader confirmed the product at ?4 itself. An offer that matches the current price needs no decision.
+const LATE_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible AS (
+  SELECT i.*, ${PRIOR_STATE}, cur.changed_at AS current_at,
+    cur.state_key AS current_key, cur.changed_at > ?4 AS late_order,
+    NOT (${isPublic("cur")}) OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.region = ?3
+      AND g.product_id = i.product_id AND g.observed_at = ?4 AND NOT (${isPublic("g")})) AS private_current
+  FROM (SELECT i.*, ${publicAt("<=", "MAX")} AS prior_at, ${publicAt(">", "MIN")} AS next_at FROM incoming i) i
+  LEFT JOIN game_price_snapshot c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
+    AND c.observed_at = i.prior_at
+  LEFT JOIN price_current cur ON cur.store = ?2 AND cur.region = ?3 AND cur.product_id = i.product_id
+  WHERE cur.changed_at IS NULL OR cur.changed_at != ?4 OR cur.source_ref IS NOT ?8
+), ${resolvedState("prior_at, next_at, current_at, current_key, late_order, private_current")}
 SELECT i.product_id, i.status, i.currency, i.initial_minor, i.final_minor, i.discount_percent, i.sale_ends_at,
   i.state_key, i.member_program, i.member_price_minor, i.member_price_ends_at, i.previous_key, i.prior_at,
   i.next_at, i.current_at, i.current_key, i.late_order,
@@ -373,16 +371,18 @@ SELECT i.product_id, i.status, i.currency, i.initial_minor, i.final_minor, i.dis
     WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND observed_at = i.next_at) AS next_key,
   (SELECT json_object('at', at, 'sourceRef', source_ref, 'route', source_route, 'fetchStep', fetch_step,
       'apiSellable', api_sellable)
-    FROM firsts AS f WHERE f.product_id = i.product_id AND f.complete
+    FROM ${FIRSTS} AS f WHERE f.complete
       AND (i.next_at IS NULL OR f.at < i.next_at) ORDER BY f.at LIMIT 1) AS confirmation,
   (SELECT json_group_array(json_object('checkKey', check_key, 'sourceRef', source_ref, 'route', source_route,
       'fetchStep', fetch_step, 'apiSellable', api_sellable))
     FROM (SELECT later.check_key, ${readSource("?4")}
       FROM later_checks AS later WHERE ${otherReader("i")}
         AND (${confirmedAt("later.confirmed", "i")} = ?4 OR ${previousAt("i")} = ?4))) AS same_instant,
-  EXISTS (SELECT 1 FROM firsts AS f WHERE f.product_id = i.product_id AND NOT f.complete) AS reread
+  EXISTS (SELECT 1 FROM ${FIRSTS} AS f WHERE NOT f.complete) AS reread
 FROM keyed i
-WHERE ${NOT_SUPERSEDED} AND ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
+WHERE CASE WHEN i.late_order OR i.private_current OR i.previous_key IS NOT i.state_key
+    OR i.current_key IS NOT i.state_key THEN ${NOT_SUPERSEDED} END
+  AND ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
   SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
 ))`;
 
@@ -519,8 +519,9 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
   last_success_at = MAX(COALESCE(price_check.last_success_at, ?4), ?4), body_hash = ?5,
   source_ref = ?11, source_route = ?12, fetch_step = ?13, api_sellable = ?14,
   source_read_at = CASE WHEN price_check.checked_at < ?4 THEN ?4 END,
-  previous_success_at = COALESCE(CASE WHEN price_check.checked_at != price_check.last_success_at
-    THEN (SELECT MAX(value) FROM json_each(price_check.confirmed)) END, price_check.last_success_at, 0),
+  previous_success_at = COALESCE(CASE WHEN price_check.last_success_at IS NULL THEN 0
+    WHEN price_check.last_error IS NULL THEN price_check.checked_at
+    ELSE (SELECT MAX(value) FROM json_each(price_check.confirmed)) END, price_check.last_success_at, 0),
   previous_read = json_object('confirmed', json(price_check.confirmed), ${[
     ["firstAt", "last_success_at"],
     ["sourceRef", "source_ref"],

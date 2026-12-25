@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ALERT_DRAIN } from "../src/alerts/outbox";
 import type { WorkerEnv } from "../src/env";
 import { adapterFor, bucketCheckKey, bucketOf, HOUR_MS } from "../src/prices/engine";
@@ -356,7 +356,16 @@ it("records a late reading at the time of the store call that returned it", asyn
   await refresh("steam", bucket, ids, start);
   // The popular bucket's newer read commits before the daily bucket's older one.
   await refresh("steam", popularBucket, ids, start + 2 * HOUR_MS, { [last]: 30 });
+  const batch = vi.spyOn(env.DB, "batch");
   await refresh("steam", bucket, ids, start + HOUR_MS, { [last]: 20 });
+  const batches = await Promise.allSettled(batch.mock.results.map(({ value }) => value));
+  batch.mockRestore();
+  const statements = batches.flatMap((done) =>
+    done.status === "fulfilled" ? (done.value as D1Result[]) : [],
+  );
+  // The popular bucket confirmed all 101 products later, but only one of them needs a decision.
+  expect(statements.length).toBeLessThan(20);
+  expect(statements.reduce((rows, { meta }) => rows + meta.rows_read, 0)).toBeLessThan(2_000);
 
   const { results } = await env.DB.prepare(
     "SELECT observed_at - ?1 AS after, final_minor AS price FROM game_price_snapshot WHERE store = 'steam' AND product_id = ?2 ORDER BY observed_at",
