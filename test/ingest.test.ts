@@ -1181,3 +1181,62 @@ describe("ingest gate epochs (Epic)", () => {
     await expect(ingest(read, { at: sweptAt, target })).rejects.toThrow("storage was reset");
   });
 });
+
+describe("ingest state left by races (Epic)", () => {
+  it("leaves no slugs or follow-up plan behind a read that lost the gate", async () => {
+    await openGate();
+    const at = t0 + HOUR_MS;
+    const due = (await ingest({ type: "due" }, { at })).body as Work;
+    const { ticket } = due.pages.find(({ entry }) => entry.key === "epic:us:on_sale:editions:0")!;
+    let gated = false;
+    const DB = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            gated ||= sql.includes("canary_gate_");
+            return target.prepare(sql);
+          };
+        }
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (gated) await target.prepare("UPDATE store_canary SET enabled_at = NULL").run();
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const body = JSON.stringify(onSalePage(40));
+    const lost = await ingest(
+      { type: "page", ticket, status: 200, body },
+      { at, target: { ...ingestEnv, DB } },
+    );
+    expect(lost.status).toBe(409);
+    for (const table of ["store_product_slug", "listing_dispatch"])
+      expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first("n"), table).toBe(0);
+  });
+
+  it("never replaces a newer first canary ticket with an older one", async () => {
+    let newer: Work["canary"] = null;
+    const DATA = new Proxy(env.DATA, {
+      get(target, property) {
+        if (property === "get") {
+          return async (key: string) => {
+            const stored = await target.get(key);
+            // Another hour's run asks, and saves its ticket, right after this one saw none.
+            if (key.startsWith("ingest/outstanding-canary/") && newer === null)
+              newer = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary;
+            return stored;
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await ingest({ type: "due" }, { at: t0, target: { ...ingestEnv, DATA } });
+    expect(newer).not.toBeNull();
+    const later = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 60_000 })).body as Work;
+    expect(later.canary).toEqual(newer);
+  });
+});

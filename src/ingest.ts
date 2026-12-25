@@ -109,6 +109,16 @@ const toHex = (bytes: ArrayBuffer) =>
 const fromHex = (hex: string) =>
   new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
 
+async function verifyHmac(
+  secret: string,
+  signature: string,
+  signed: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
+  // crypto.subtle.verify compares in constant time.
+  return crypto.subtle.verify("HMAC", await hmacKey(secret), fromHex(signature), signed);
+}
+
+/** The first collectors' signature. It does not name the host, so it is only accepted meanwhile. */
 export async function signIngest(
   secret: string,
   timestamp: number,
@@ -149,16 +159,22 @@ function holdUnverified(body: HeldBody, size: number): boolean {
   return true;
 }
 
+/** How a request body is proven to come from the holder of the store's key. */
+interface BodyProof {
+  /** Checked together with the body, and read in front of it. */
+  prefix: string;
+  /** The headers already proved the sender, so the body takes no share of MAX_UNVERIFIED_BYTES. */
+  senderKnown: boolean;
+  matches: (bytes: Uint8Array<ArrayBuffer>) => Promise<boolean>;
+}
+
 /**
- * Reads a request body and returns its text once its signature matches. The body is read in behind
- * the prefix that is signed with it, so the check needs no second copy, and nothing decodes a body
- * that fails it.
+ * Reads a request body and returns its text once it matches its proof. The check runs on the buffer
+ * the body was read into, so it needs no second copy, and nothing decodes a body that fails it.
  */
 async function readSigned(
   request: Request,
-  key: string,
-  prefix: string,
-  signature: string,
+  { prefix, senderKnown, matches }: BodyProof,
   limit: number,
 ): Promise<{ text: string } | { refused: "too_large" | "busy" | "incomplete" | "bad_signature" }> {
   if (Number(request.headers.get("Content-Length") ?? "0") > limit) {
@@ -190,7 +206,7 @@ async function readSigned(
       }
       if (needed > bytes.byteLength) {
         const size = Math.min(end, Math.max(bytes.byteLength * 2, needed));
-        if (!holdUnverified(held, size)) {
+        if (!senderKnown && !holdUnverified(held, size)) {
           await reader.cancel();
           return { refused: "busy" };
         }
@@ -201,14 +217,7 @@ async function readSigned(
       bytes.set(chunk.value, total);
       total = needed;
     }
-    // crypto.subtle.verify compares in constant time.
-    const valid = await crypto.subtle.verify(
-      "HMAC",
-      await hmacKey(key),
-      fromHex(signature),
-      bytes.subarray(0, total),
-    );
-    if (!valid) return { refused: "bad_signature" };
+    if (!(await matches(bytes.subarray(0, total)))) return { refused: "bad_signature" };
     return { text: new TextDecoder().decode(bytes.subarray(start.byteLength, total)) };
   } finally {
     clearTimeout(deadline);
@@ -539,11 +548,9 @@ async function outstandingCanary(
         const open = await openTicket(secret, store, kept.ticket, now).catch(() => null);
         if (open !== null && open.a > now) break;
       }
-      const put = await env.DATA.put(
-        key,
-        JSON.stringify({ ticket }),
-        current === null ? undefined : { onlyIf: { etagMatches: current.etag } },
-      );
+      const put = await env.DATA.put(key, JSON.stringify({ ticket }), {
+        onlyIf: current === null ? { etagDoesNotMatch: "*" } : { etagMatches: current.etag },
+      });
       if (put !== null) break;
     }
     return { ticket };
@@ -829,11 +836,27 @@ export async function handleIngest(
       return fail(429, "rate_limited", "Too many ingest requests");
     }
   }
+  const digest = request.headers.get("X-GDA-Content-SHA256");
+  if (digest !== null) {
+    // See scripts/ingest-signature.mjs. The headers prove the sender before any body is read.
+    const { host } = new URL(request.url);
+    const text = ["gda-ingest-v2", host, timestamp, store, digest].join("\n");
+    if (!(await verifyHmac(key, signature, encoder.encode(text))))
+      return fail(401, "bad_signature", "Missing, stale or malformed signature");
+  }
   const signed = await readSigned(
     request,
-    key,
-    `${timestamp}.${store}.`,
-    signature,
+    digest === null
+      ? {
+          prefix: `${timestamp}.${store}.`,
+          senderKnown: false,
+          matches: (bytes) => verifyHmac(key, signature, bytes),
+        }
+      : {
+          prefix: "",
+          senderKnown: true,
+          matches: async (bytes) => toHex(await crypto.subtle.digest("SHA-256", bytes)) === digest,
+        },
     snapshotCollector ? 2_048 : MAX_REQUEST_BYTES,
   );
   if ("refused" in signed) {
@@ -844,6 +867,9 @@ export async function handleIngest(
     return fail(401, "bad_signature", "Missing, stale or malformed signature");
   }
   const { text } = signed;
+  // Once a run of every collector is free of this event, the old signature can go.
+  if (digest === null && (snapshotCollector || text === '{"type":"due"}'))
+    console.log({ event: "ingest_legacy_signature", store });
   const now = time();
   if (Math.abs(now - timestamp) > MAX_SKEW_MS)
     return fail(401, "bad_signature", "Missing, stale or malformed signature");
