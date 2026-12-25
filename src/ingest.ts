@@ -539,11 +539,9 @@ async function outstandingCanary(
         const open = await openTicket(secret, store, kept.ticket, now).catch(() => null);
         if (open !== null && open.a > now) break;
       }
-      const put = await env.DATA.put(
-        key,
-        JSON.stringify({ ticket }),
-        current === null ? undefined : { onlyIf: { etagMatches: current.etag } },
-      );
+      const put = await env.DATA.put(key, JSON.stringify({ ticket }), {
+        onlyIf: current === null ? { etagDoesNotMatch: "*" } : { etagMatches: current.etag },
+      });
       if (put !== null) break;
     }
     return { ticket };
