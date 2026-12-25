@@ -972,3 +972,78 @@ Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to a
 2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
 completed day on this setting yet, and the read-only token cannot read billing. The full readout
 and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).
+
+### Link confirmations
+
+A page that agrees with the stored links and reviews writes one `reseller_link_confirmed` row for each
+chunk of up to 400 products (`src/catalog/listing-links.ts`). An older read of those products is then
+ignored. The row is deleted once the same store confirms a chunk read more than a day later. An
+unchanged chunk so costs one row when it is read and one when that row expires, two amortized.
+
+The protection lasts as long as the row, not for a fixed time. A read older than an expired row can
+still be applied if its product was neither confirmed nor changed since. The order is also only as
+good as the read times. The relay stamps every page but eShop's when it arrives, so a page held up on
+the way counts as new. Confirmations do not cover that.
+
+A 2Game link is dated by the redirect its slug came from. The redirect is read again after 30 days,
+and `store_product_slug` keeps the time of that read even when the slug is the same, so an older
+redirect cannot replace it. Once the confirmation row expires, the next sweep moves the time to the
+product's `reseller_link_judged` row, once. Sweeps between those reads write nothing.
+
+Overlapping redirect reads are ordered when they commit. A 404 drops the slug and the link in one
+transaction, and drops neither if a newer read has stored a slug. A slug changes the link only while
+it is still the stored one. The time until the next read, 30 days after a slug and 7 after anything
+else, also follows the newest read.
+
+#### Rows written for links
+
+`node scripts/benchmark-link-confirmations.mjs` runs this version, #337 and the per-product
+confirmations before it on the same synthetic reads in local Miniflare D1. It counts
+`meta.rows_written`, which includes index rows, for the link statements only. The table has the
+second day of hourly sweeps, 240 pages of one chunk each, when rows expire as fast as they are added.
+
+| 240 pages of GMG products               | Per product |  #337 | One row per chunk |
+| --------------------------------------- | ----------: | ----: | ----------------: |
+| Unchanged, 24 a page                    |       5,760 |     0 |               480 |
+| Unchanged, 96 a page                    |      23,040 |     0 |               480 |
+| Unchanged, 400 a page                   |      96,000 |     0 |               480 |
+| 96 a page, 1% changed                   |      23,516 |   716 |             1,196 |
+| 96 a page, 1% changed, 5% of pages late |      22,730 | 1,192 |             1,145 |
+
+In the last scenario 29 of all 500 pages, from both days and the first sweep, arrived late. They undid
+262 newer readings with #337, and none with the other two.
+
+#### Rows written by the whole path
+
+`node scripts/benchmark-link-paths.mjs` counts every row the real path writes: prices, checks, slugs,
+leases and links. The 2Game store lists 16 more products a day up to 480, so days 30 to 59 read each
+redirect again once and include the expiry of those reads.
+
+| Whole path                                             | Per product |  #337 | One row per chunk |
+| ------------------------------------------------------ | ----------: | ----: | ----------------: |
+| GMG, 24 unchanged refreshes of one recorded page       |         624 |    48 |                96 |
+| 2Game, 480 unchanged redirects read again, 30 days     |         960 |   960 |             1,945 |
+| 2Game, the same with 5% renamed                        |       1,056 | 1,056 |             1,994 |
+| 2Game, 200 cached pages with no redirect or expiry due |           0 |     0 |                 0 |
+
+A 2Game redirect read again so costs about four rows, two of them leases, where it cost two.
+
+#### Rows read
+
+The same two scripts count `meta.rows_read`. "Before" is the commit this change was built on, passed as
+the first argument. A written row costs as much as 1,000 read rows.
+
+| Reads                                                       |  Before | One row per chunk |
+| ----------------------------------------------------------- | ------: | ----------------: |
+| Links of one unchanged GMG page, 24 products                |     313 |               385 |
+| Links of one unchanged GMG page, 96 products                |   1,243 |             1,459 |
+| Links of one unchanged GMG page, 400 products               |   5,171 |             5,995 |
+| Links of one GMG page of 96, 1% changed, 5% of pages late   |   1,244 |             2,244 |
+| Whole path, 24 unchanged refreshes of one recorded GMG page |  10,728 |            12,384 |
+| Whole path, 480 2Game redirects read again over 30 days     | 680,970 |         1,047,060 |
+| Whole path, 28 days of cached 2Game sweeps after a burst    | 622,664 |         2,379,104 |
+
+A page reads every kept confirmation newer than its oldest read. For a 2Game page that is the oldest stored
+slug, up to 30 days back. In the last row all 480 redirects were read again within three days, and nothing
+newer let those confirmations expire. A late page also reads all confirmations since. With 4,800 of them, a
+day of a large store, a page 23 hours late read 889,347 rows in about 140 ms.
