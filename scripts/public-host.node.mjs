@@ -16,14 +16,22 @@ const INGEST = "https://ingest.test";
 const PUBLIC = ["93.184.216.34"];
 const PRIVATE_PAGE = "<html><body>private console</body></html>";
 
-/** Runs before the collector: every name resolves to ADDRESSES, and every fetch is logged. */
+/**
+ * Runs before the collector: every name resolves to ADDRESSES, or to the first alone when the lookup
+ * does not ask for all, as in Node. Every fetch is logged, and the waits between retries are cut.
+ */
 const preload = `--import=data:text/javascript,${encodeURIComponent(`
   import dns from "node:dns/promises";
   import { appendFileSync } from "node:fs";
   import { syncBuiltinESMExports } from "node:module";
   const { TEST_ADDRESSES, TEST_LOG, TEST_REPLIES } = process.env;
-  dns.lookup = async () => JSON.parse(TEST_ADDRESSES).map((address) => ({ address }));
+  dns.lookup = async (name, options) => {
+    const found = JSON.parse(TEST_ADDRESSES).map((address) => ({ address }));
+    return options?.all ? found : found[0];
+  };
   syncBuiltinESMExports();
+  const { setTimeout } = globalThis;
+  globalThis.setTimeout = (run, ms) => setTimeout(run, ms / 1000);
   globalThis.fetch = async (url, init) => {
     const own = String(url).startsWith("${INGEST}/");
     const body = own ? JSON.parse(init.body) : null;
@@ -118,6 +126,17 @@ for (const addresses of [
     assert.equal(run.code, 1);
   });
 }
+
+test("a store host that does not resolve is tried again, never read and never relayed", async (t) => {
+  const run = await collect(t, ["collect-home-line.mjs", "gmg"], {
+    addresses: [],
+    replies: homeLine,
+  });
+  assert.deepEqual(run.reads, []);
+  assert.equal(relayedPage(run), undefined);
+  assert.equal(run.stderr.match(/"code":"host_unresolved"/g)?.length, 3);
+  assert.equal(run.code, 1);
+});
 
 test("a store host with public addresses is read and relayed", async (t) => {
   const run = await collect(t, ["collect-home-line.mjs", "gmg"], {
