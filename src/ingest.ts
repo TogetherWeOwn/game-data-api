@@ -13,6 +13,7 @@ import { recordHomeLineUsage } from "./prices/home-line-usage";
 import { acquireLease } from "./prices/lease";
 import {
   canaryGateOpen,
+  canaryGateOpenedAt,
   defaultEntryFetcher,
   dueListingWork,
   readEntry,
@@ -335,6 +336,7 @@ async function outstandingPages(
   secret: string,
   store: string,
   issued: IssuedPage[],
+  gateOpenedAt: number,
   now: number,
 ): Promise<IssuedPage[]> {
   const key = `ingest/outstanding/${store}.json`;
@@ -346,6 +348,7 @@ async function outstandingPages(
       store,
       stored === null ? [] : await stored.json<IssuedPage[]>(),
       issued,
+      gateOpenedAt,
       now,
     );
     const written = await env.DATA.put(key, JSON.stringify(pending), {
@@ -362,12 +365,14 @@ async function livePages(
   store: string,
   earlier: IssuedPage[],
   issued: IssuedPage[],
+  gateOpenedAt: number,
   now: number,
 ): Promise<IssuedPage[]> {
   const live: { page: IssuedPage; nonce: string }[] = [];
   for (const page of [...earlier, ...issued]) {
     const ticket = await openTicket(secret, store, page.ticket, now).catch(() => null);
-    if (ticket !== null) live.push({ page, nonce: ticket.n });
+    if (ticket !== null && ticket.t !== "canary" && ticket.i >= gateOpenedAt)
+      live.push({ page, nonce: ticket.n });
   }
   const used = new Set(
     (
@@ -406,7 +411,9 @@ async function handleDue(
   let pages: IssuedPage[];
   try {
     canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
-    if (canaryOnly) return json({ canary, pages: [] });
+    // Sweep work waits in ingest_followup while the gate is closed. A page read then could be
+    // relayed after the gate opens.
+    if (canaryOnly || work.gateOpenedAt === null) return json({ canary, pages: [] });
     const starts = work.pages.map((page) => ({
       region: page.region,
       sweep: page.sweep,
@@ -421,7 +428,7 @@ async function handleDue(
     );
     if (starts.length > 0)
       await env.DB.batch(sweepStartStatements(env.DB, adapter.store, starts, now));
-    pages = await outstandingPages(env, secret, adapter.store, issued, now);
+    pages = await outstandingPages(env, secret, adapter.store, issued, work.gateOpenedAt, now);
   } catch (error) {
     await releaseLeases(env.DB, work.leases);
     throw error;
@@ -615,11 +622,17 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
   };
 }
 
-function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Promise<unknown> {
+/** Gives back the claim this relay made at `now`, never one that another relay of the page made. */
+function unclaimDispatch(
+  db: D1Database,
+  store: string,
+  ticket: PageTicket,
+  now: number,
+): Promise<unknown> {
   const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
   return db
-    .prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1")
-    .bind(dispatch)
+    .prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND sent_at = ?2")
+    .bind(dispatch, now)
     .run();
 }
 
@@ -635,9 +648,10 @@ async function handlePage(
 ): Promise<Response> {
   const gateClosed = () =>
     fail(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
-  if (!(await canaryGateOpen(env.DB, adapter))) {
-    return gateClosed();
-  }
+  const gateOpenedAt = await canaryGateOpenedAt(env.DB, adapter);
+  if (gateOpenedAt === null) return gateClosed();
+  if (ticket.i < gateOpenedAt)
+    return fail(409, "stale_ticket", "This read was issued before the store's gate last opened");
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
     const stored = await env.DATA.get(replyKey);
@@ -677,7 +691,7 @@ async function handlePage(
       relayFetcher(source, relayed, {}, direct),
       () => now,
       {
-        requireOpenGate: true,
+        gateOpenedBy: ticket.i,
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
@@ -687,7 +701,7 @@ async function handlePage(
     );
   } catch (error) {
     if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
-      await unclaimDispatch(env.DB, adapter.store, ticket);
+      await unclaimDispatch(env.DB, adapter.store, ticket, now);
     }
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
       .bind(`ingest-ticket:${ticket.n}`)
@@ -744,7 +758,7 @@ async function handlePage(
       customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) },
     });
   } catch (error) {
-    if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
+    if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket, now);
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
       .bind(`ingest-ticket:${ticket.n}`)
       .run();
