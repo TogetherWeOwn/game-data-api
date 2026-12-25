@@ -590,6 +590,198 @@ is_git_cmdline $$ || { echo "missed git with binfmt_misc preserved argv0" >&2; e
   f.ok(["bash", probe]);
 });
 
+test("debian aarch64-binfmt-P OPF cmdline and mapped guest binary identify git pushes without looping callbacks", (t) => {
+  const f = fixture(t);
+  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const shBin = f.ok(["sh", "-c", "command -v sh"]);
+  const subDeep = join(f.clone, "sub/b/c/d");
+  const sub2 = join(f.clone, "sub2");
+  mkdirSync(subDeep, { recursive: true });
+  mkdirSync(sub2, { recursive: true });
+  const deepGit = join(subDeep, "git");
+  copyFileSync(realGit, deepGit);
+  chmodSync(deepGit, 0o755);
+  const sub2Check = join(sub2, "mycheck");
+  copyFileSync(realGit, sub2Check);
+  chmodSync(sub2Check, 0o755);
+  const subCheck = join(f.clone, "sub/mycheck");
+  copyFileSync(shBin, subCheck);
+  chmodSync(subCheck, 0o755);
+  installDecoy(f, join(f.clone, "git"), "binary");
+
+  const probe = join(f.base, "probe-opf.sh");
+  const dispatchSrc = readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8");
+  const funcs = dispatchSrc.slice(0, dispatchSrc.indexOf("if ! called_back;"));
+  const fakeCmdline = join(f.base, "cmdline");
+  const fakeSelfCmd = join(f.base, "self-cmdline");
+  const fakeMaps = join(f.base, "maps");
+  const patched = funcs
+    .replaceAll('"/proc/$pid/cmdline"', `"${fakeCmdline}"`)
+    .replaceAll("/proc/$pid/cmdline", fakeCmdline)
+    .replaceAll('"/proc/$$/cmdline"', `"${fakeSelfCmd}"`)
+    .replaceAll("/proc/$$/cmdline", fakeSelfCmd)
+    .replaceAll("/proc/$$/exe", "/")
+    .replaceAll('"/proc/$pid/maps"', `"${fakeMaps}"`)
+    .replaceAll("/proc/$pid/maps", fakeMaps);
+
+  writeFileSync(
+    probe,
+    `#!/usr/bin/env bash
+set -euo pipefail
+${patched}
+exec_path=$(git --exec-path)
+git_bins=("${realGit}" "$exec_path/git")
+top="${f.clone}"
+cd "$top"
+
+printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P "${realGit}" git push -q mirror main >"${fakeCmdline}"
+is_git_cmdline $$ || { echo "missed plain git under debian aarch64-binfmt-P" >&2; exit 1; }
+
+printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P ./git ./git -C ../../../.. push -q mirror main >"${fakeCmdline}"
+is_git_cmdline $$ || { echo "missed X2 deep -C git under debian aarch64-binfmt-P" >&2; exit 1; }
+
+printf '%s\\0' /usr/libexec/qemu-binfmt/aarch64-binfmt-P ./mycheck ./mycheck -C .. origin url >"${fakeCmdline}"
+if is_git_cmdline $$; then echo "false positive on mycheck under debian aarch64-binfmt-P" >&2; exit 1; fi
+
+printf '%s\\0' "${subCheck}" "${realGit}" >"${fakeCmdline}"
+if is_git_cmdline $$; then echo "false positive on callback with git arg" >&2; exit 1; fi
+
+printf '%s\\0' /opt/custom-emu/run /bin/bash >"${fakeSelfCmd}"
+printf '%s\\0' /opt/custom-emu/run "${realGit}" git push -q mirror main >"${fakeCmdline}"
+is_git_cmdline $$ || { echo "missed git under custom self_a0 wrapper" >&2; exit 1; }
+
+cat >"${fakeMaps}" <<EOF
+7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /
+7f0000001000-7f0000002000 r--p 00000000 08:01 2 /lib/ld-musl-aarch64.so.1
+7f0000002000-7f0000003000 r--p 00000000 08:01 3 ${deepGit}
+EOF
+is_git_maps $$ || { echo "is_git_maps missed mapped deep git binary" >&2; exit 1; }
+
+cat >"${fakeMaps}" <<EOF
+7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /
+7f0000001000-7f0000002000 r--p 00000000 08:01 2 /lib/ld-musl-aarch64.so.1
+7f0000002000-7f0000003000 r--p 00000000 08:01 3 ${subCheck}
+EOF
+rc=0
+is_git_maps $$ || rc=$?
+[[ $rc -eq 1 ]] || { echo "is_git_maps expected authoritative 1 on callback, got $rc" >&2; exit 1; }
+
+cat >"${fakeMaps}" <<EOF
+7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /
+7f0000001000-7f0000002000 r--p 00000000 08:01 2 /lib/ld-musl-aarch64.so.1
+EOF
+rc=0
+is_git_maps $$ || rc=$?
+[[ $rc -eq 2 ]] || { echo "is_git_maps expected inconclusive 2 without guest binary, got $rc" >&2; exit 1; }
+`,
+  );
+  chmodSync(probe, 0o755);
+  f.ok(["bash", probe]);
+});
+
+test("no-/proc -C spellings, leading global flags, deep subdirs, special dirs, and spaces survive decoys without looping callbacks", (t) => {
+  const f = fixture(t);
+  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const shBin = f.ok(["sh", "-c", "command -v sh"]);
+  writeFileSync(
+    join(f.clone, ".git/info/exclude"),
+    `${readFileSync(join(f.clone, ".git/info/exclude"), "utf8")}sub/\nsub2/\n.sub/\n..sub/\ntools/\n/git\n/my\n`,
+  );
+  mkdirSync(join(f.clone, "sub2"), { recursive: true });
+  installDecoy(f, join(f.clone, "git"), "binary");
+  installDecoy(f, join(f.clone, "my"), "binary");
+  installDecoy(f, join(f.clone, "tools/git"), "binary");
+  const mirror = join(f.base, "mirror.git");
+  f.git("init", "-q", "--bare", mirror);
+  f.git("remote", "add", "mirror", mirror);
+  f.git("push", "-q", "--no-verify", "mirror", "main");
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.ok(MAKE);
+  const mirrorHead = () => f.ok(["git", "rev-parse", "main"], { cwd: mirror });
+
+  const variants = [
+    ["-C ./..", "sub", "./git", "-C ./.."],
+    ["-c k=v -C ..", "sub", "./git", "-c a.b=c -C .."],
+    ["--no-pager -C ..", "sub", "./git", "--no-pager -C .."],
+    ["--git-dir=../.git", "sub", "./git", "--git-dir=../.git --work-tree=.."],
+    ["-C ../sub2", "sub", "./git", "-C ../sub2"],
+    ["depth 2 to 1", "sub/b", "./git", "-C .."],
+    ["depth 4", "sub/b/c/d", "./git", "-C ../../../.."],
+    ["folder ..sub", "..sub", "./git", "-C .."],
+    ["hidden depth 3", ".sub/b/c", "./git", "-C ../../.."],
+    ["spaces depth 3", "sub/b/c", "./my tools/git", "-C ../../.."],
+  ];
+
+  for (const [, dir, rel] of variants) {
+    const dest = join(f.clone, dir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    if (!existsSync(dest)) {
+      copyFileSync(realGit, dest);
+      chmodSync(dest, 0o755);
+    }
+  }
+
+  for (const call of ["exec ", ""]) {
+    for (const [label, dir, rel, args] of variants) {
+      f.hook(
+        f.hooks,
+        "pre-push",
+        `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != "$REJECT" ] || exit 7
+[ "$1" = mirror ] || { cd "${f.clone}/${dir}" && ${call}"${rel}" ${args} push -q mirror main; }`,
+      );
+      f.git("commit", "-q", "--allow-empty", "--no-verify", "-m", label);
+      const beforeOrigin = f.remoteHead();
+      const beforeMirror = mirrorHead();
+      const head = f.git("rev-parse", "HEAD");
+      const push = ["git", "push", "-q", "origin", "main"];
+
+      rmSync(f.log, { force: true });
+      assert.notEqual(
+        f.run(push, { GDA_HOOK_NO_PROC: "1", REJECT: "mirror" }).status,
+        0,
+        `${label} (${call || "child"}) skipped mirror pre-push`,
+      );
+      assert.equal(f.remoteHead(), beforeOrigin);
+      assert.equal(mirrorHead(), beforeMirror);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+
+      rmSync(f.log, { force: true });
+      f.ok(push, { GDA_HOOK_NO_PROC: "1", REJECT: "" });
+      assert.equal(f.remoteHead(), head);
+      assert.equal(mirrorHead(), head);
+      assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
+    }
+  }
+
+  for (const name of ["git", "mycheck"]) {
+    const subCb = join(f.clone, "sub/cb", name);
+    mkdirSync(dirname(subCb), { recursive: true });
+    copyFileSync(shBin, subCb);
+    chmodSync(subCb, 0o755);
+    const otherGit = join(f.clone, "sub2", name);
+    copyFileSync(realGit, otherGit);
+    chmodSync(otherGit, 0o755);
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `${f.record("pre-push")}
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+cd "${f.clone}/sub/cb" && exec "./${name}" -c '
+[ "$(grep -c ^pre-push "$HOOK_LOG")" -lt 5 ] || exit 9
+"$(git rev-parse --git-path hooks)/pre-push" "$@"
+' -- -C .. "$@"`,
+    );
+    f.git("commit", "-q", "--allow-empty", "--no-verify", "-m", `cb-${name}`);
+    const head = f.git("rev-parse", "HEAD");
+    rmSync(f.log, { force: true });
+    f.ok(["git", "push", "-q", "origin", "main"], { GDA_HOOK_NO_PROC: "1" });
+    assert.equal(f.remoteHead(), head);
+    assert.equal(f.calls("pre-push").length, 1);
+  }
+});
+
 for (const dirName of ["reloc", "reloc git"]) {
   for (const call of ["exec ", ""]) {
     test(`a push started with a copied git in ${dirName} outside PATH (${call ? "exec" : "child"}) gets its own check`, (t) => {
