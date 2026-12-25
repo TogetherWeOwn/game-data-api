@@ -1,3 +1,4 @@
+import { moveRules } from "./alerts/owner";
 import { limitsFromRow } from "./auth";
 import { HttpError } from "./http";
 import { issueKey, newAccountId, type IssuedKey, type KeyEnv } from "./keys";
@@ -313,6 +314,7 @@ export async function rotateKey(
         `UPDATE api_keys SET expires_at = ?, rotated_to = ? WHERE ${eligible} AND EXISTS (SELECT 1 FROM api_keys n WHERE n.id = ?)`,
       )
       .bind(oldExpiresAt, key.id, ...eligibleBinds, key.id),
+    ...moveRules(db, keyId, key.id),
   ]);
   if (insert.meta.changes !== 1) {
     const row = await ownedKey(db, accountId, keyId);

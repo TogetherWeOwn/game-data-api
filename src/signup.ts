@@ -6,6 +6,7 @@ import {
   type AccountRow,
   type KeySummaryRow,
 } from "./accounts";
+import { moveRules } from "./alerts/owner";
 import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
@@ -675,6 +676,7 @@ export async function redeemSignupToken(
               tokenHash,
               redemption,
             ),
+          ...moveRules(db, replaceKeyId, key.id),
         );
       }
       writes.push(

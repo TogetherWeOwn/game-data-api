@@ -82,7 +82,7 @@ Store the returned signing secret and verify ownership before the rule starts co
 
 The callback receives a `price.drop` event backed by two sellable price observations, with the store product ID, store link and our mapped game ID when present. Compute the hex HMAC-SHA256 of `<X-GDA-Timestamp>.<raw request body>` using the signing secret as UTF-8 bytes and compare it to `X-GDA-Signature` after the `v1=` prefix. Validate the Unix-seconds timestamp before processing and deduplicate by the signed body's `id`. Return a 2xx quickly. Failed requests retry up to three times with the same ID and body, then go to the dead-letter queue. A timeout can repeat a POST that reached the receiver.
 
-`GET /v1/price-alerts/deliveries` shows events and the latest attempt result for 30 days. Follow `nextCursor` for older entries. Once the daily cap is reached, extra matches are skipped until midnight UTC. A rules list and its log are scoped to the key that registered them. Re-create the rules with a replacement key before retiring the previous key. Downgrading to Free, suspending the account, revoking the key or deleting the rule stops future attempts.
+`GET /v1/price-alerts/deliveries` shows events and the latest attempt result for 30 days. Follow `nextCursor` for older entries. Once the daily cap is reached, extra matches are skipped until midnight UTC. A rules list and its log are scoped to the key that registered them. Rotating or recovering a key moves its rules, log and daily count to the replacement. A rotated key can manage them until its grace period ends. Downgrading to Free, suspending the account, revoking the key or deleting the rule stops future attempts.
 
 ## Game catalog
 

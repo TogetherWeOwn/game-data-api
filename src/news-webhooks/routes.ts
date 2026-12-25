@@ -1,4 +1,5 @@
 import { alertEndpoint, newAlertSecret, verifyWebhookEndpoint } from "../alerts/endpoint";
+import { RULE_OWNER, ruleOwnerOf } from "../alerts/owner";
 import { isGameId } from "../catalog/routes";
 import { newsWebhooksEnabled } from "../env";
 import { HttpError, json, readJsonObject } from "../http";
@@ -76,10 +77,10 @@ async function create({
   const row = await db
     .prepare(`INSERT INTO news_webhook_subscriptions
     (id, key_id, game_id, endpoint, signing_secret, challenge, created_at)
-    SELECT ?1, k.id, g.id, ?2, ?3, ?4, ?5
+    SELECT ?1, ${RULE_OWNER}, g.id, ?2, ?3, ?4, ?5
     FROM api_keys k JOIN accounts a ON a.id = k.account_id JOIN games g ON g.id = ?6
     WHERE k.id = ?7 AND ${eligibleNewsKey("?8")}
-      AND (SELECT count(*) FROM news_webhook_subscriptions WHERE key_id = k.id) < (${CAP})
+      AND (SELECT count(*) FROM news_webhook_subscriptions WHERE key_id = ${RULE_OWNER}) < (${CAP})
     ON CONFLICT (key_id, game_id, endpoint) DO NOTHING RETURNING ${FIELDS}`)
     .bind(
       crypto.randomUUID(),
@@ -105,7 +106,7 @@ async function create({
 async function list({ env: { DB: db }, principal }: RouteContext): Promise<Response> {
   const { results } = await db
     .prepare(`SELECT ${FIELDS} FROM news_webhook_subscriptions
-    WHERE key_id = ? ORDER BY created_at, id`)
+    WHERE key_id = ${ruleOwnerOf("?1")} ORDER BY created_at, id`)
     .bind(principal.keyId)
     .all<Subscription>();
   return json({ data: results.map(view) });
@@ -115,11 +116,11 @@ async function verify({ env: { DB: db }, principal, params }: RouteContext): Pro
   const { id } = params;
   if (!isGameId(id)) throw notFound();
   const { keyId } = principal;
-  const currentKey = `SELECT 1 FROM api_keys k JOIN accounts a ON a.id = k.account_id
+  const owner = `SELECT ${RULE_OWNER} FROM api_keys k JOIN accounts a ON a.id = k.account_id
     WHERE k.id = ?2 AND ${eligibleNewsKey("?3")}`;
   const row = await db
     .prepare(`SELECT ${FIELDS}, challenge FROM news_webhook_subscriptions
-    WHERE id = ?1 AND key_id = ?2 AND EXISTS (${currentKey})`)
+    WHERE id = ?1 AND key_id = (${owner})`)
     .bind(id, keyId, new Date().toISOString())
     .first<Subscription & { challenge: string }>();
   if (!row) throw notFound();
@@ -138,7 +139,7 @@ async function verify({ env: { DB: db }, principal, params }: RouteContext): Pro
   const now = Date.now();
   const verified = await db
     .prepare(`UPDATE news_webhook_subscriptions SET verified_at = coalesce(verified_at, ?4)
-    WHERE id = ?1 AND key_id = ?2 AND EXISTS (${currentKey}) RETURNING ${FIELDS}`)
+    WHERE id = ?1 AND key_id = (${owner}) RETURNING ${FIELDS}`)
     .bind(id, keyId, new Date(now).toISOString(), now)
     .first<Subscription>();
   if (!verified) throw notFound();
@@ -148,7 +149,9 @@ async function verify({ env: { DB: db }, principal, params }: RouteContext): Pro
 async function remove({ env: { DB: db }, params, principal }: RouteContext): Promise<Response> {
   if (!isGameId(params.id)) throw notFound();
   const deleted = await db
-    .prepare("DELETE FROM news_webhook_subscriptions WHERE id = ? AND key_id = ?")
+    .prepare(
+      `DELETE FROM news_webhook_subscriptions WHERE id = ?1 AND key_id = ${ruleOwnerOf("?2")}`,
+    )
     .bind(params.id, principal.keyId)
     .run();
   if (!deleted.meta.changes) throw notFound();

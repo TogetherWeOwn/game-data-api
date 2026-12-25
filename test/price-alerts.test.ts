@@ -340,6 +340,109 @@ it("limits events per key per UTC day and preserves the event ID across retries 
   expect(log).not.toContain("details omitted from log");
 });
 
+async function rotate({ key, keyId }: { key: string; keyId: string }, graceSeconds: number) {
+  const response = await call(`/v1/keys/${keyId}/rotate`, {
+    method: "POST",
+    key,
+    body: JSON.stringify({ graceSeconds }),
+  });
+  expect(response.status).toBe(201);
+  return (await response.json<{ key: { id: string; secret: string } }>()).key;
+}
+
+async function ruleIds(key: string) {
+  return (await (await call(root, { key })).json<{ data: { id: string }[] }>()).data.map(
+    ({ id }) => id,
+  );
+}
+
+it("keeps alerting after a rotation ends the old key, and lets the replacement manage the rule", async () => {
+  const account = await createAccount({ plan: "starter" });
+  const {
+    data: { id },
+  } = await activeAlert(account.key);
+  const { isolated, work } = lane();
+  const now = Date.now() + 100;
+  await observe(isolated, "626", 2000, now);
+  const replacement = await rotate(account, 0);
+  await observe(isolated, "626", 1200, now + 1);
+  expect(work).toEqual([{ kind: ALERT_DRAIN }]);
+  const events: unknown[] = [];
+  await consumeAll(isolated, work, now + 2, async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "cloudflare-dns.com") return dns(url);
+    events.push(JSON.parse(String(init?.body)));
+    return new Response(null, { status: 204 });
+  });
+  expect(events).toEqual([expect.objectContaining({ alertId: id, finalMinor: 1200 })]);
+  expect(await ruleIds(replacement.secret)).toEqual([id]);
+  expect((await call(`${root}/${id}`, { method: "DELETE", key: replacement.secret })).status).toBe(
+    200,
+  );
+});
+
+it("delivers an event whose key is rotated while the delivery is being sent", async () => {
+  const account = await createAccount({ plan: "starter" });
+  await activeAlert(account.key);
+  const { isolated, work } = lane();
+  const now = Date.now() + 100;
+  await observe(isolated, "627", 2000, now);
+  await observe(isolated, "627", 1200, now + 1);
+  let replacement: { secret: string } | undefined;
+  const prepare = (sql: string) => {
+    const statement = env.DB.prepare(sql);
+    if (!sql.startsWith("SELECT alert.endpoint")) return statement;
+    return {
+      bind: (...values: unknown[]) => ({
+        first: async () => {
+          replacement = await rotate(account, 0);
+          return statement.bind(...values).first();
+        },
+      }),
+    };
+  };
+  const DB = { prepare, batch: env.DB.batch.bind(env.DB) } as unknown as D1Database;
+  await consumeAll({ ...isolated, DB }, work, now + 2, async (input) => {
+    const url = new URL(String(input));
+    return url.hostname === "cloudflare-dns.com" ? dns(url) : new Response(null, { status: 204 });
+  });
+  const log = await call(`${root}/deliveries`, { key: replacement!.secret });
+  expect(await log.json()).toMatchObject({ data: [{ state: "delivered", attempts: 1 }] });
+});
+
+it("shares one set of rules, cap and daily count between a key in its grace period and its replacement", async () => {
+  const account = await createAccount({ plan: "starter" });
+  const day = Math.floor(Date.now() / DAY_MS);
+  await env.DB.prepare("INSERT INTO price_alert_usage (key_id, day, count) VALUES (?, ?, 99)")
+    .bind(account.keyId, day)
+    .run();
+  const {
+    data: { id: before },
+  } = await activeAlert(account.key);
+  const replacement = await rotate(account, 3600);
+  const {
+    data: { id: during },
+  } = await activeAlert(account.key);
+  for (let count = 2; count < 5; count += 1)
+    expect((await register(replacement.secret)).status).toBe(201);
+  for (const key of [account.key, replacement.secret]) {
+    const ids = await ruleIds(key);
+    expect(ids).toHaveLength(5);
+    expect(ids).toEqual(expect.arrayContaining([before, during]));
+    expect((await register(key)).status).toBe(409);
+  }
+  expect((await call(`${root}/${before}`, { method: "DELETE", key: account.key })).status).toBe(
+    200,
+  );
+  expect(await ruleIds(replacement.secret)).not.toContain(before);
+  const usage = env.DB.prepare(
+    "SELECT key_id, count FROM price_alert_usage WHERE key_id IN (?, ?)",
+  );
+  expect((await usage.bind(account.keyId, replacement.id).all()).results).toEqual([
+    { key_id: replacement.id, count: 99 },
+  ]);
+});
+
 it("does not contact the receiver before verification when its DNS includes a non-public address", async () => {
   const { key } = await createAccount({ plan: "starter" });
   const result = await (await register(key)).json<CreatedAlert>();
