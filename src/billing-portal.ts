@@ -163,7 +163,20 @@ export async function redeemBillingLink(
     account.stripe_customer_id,
     account.stripe_subscription_id,
     new URL("/dashboard", origin).href,
-  );
+  ).catch(async (error: unknown) => {
+    if (!(error instanceof HttpError) || error.status < 500) throw error;
+    // Nobody received a Stripe address, so the same link may try again until it expires.
+    await env.DB.prepare(
+      "UPDATE signup_tokens SET used_at = NULL WHERE token_hash = ? AND used_at = ?",
+    )
+      .bind(tokenHash, now)
+      .run();
+    throw new HttpError(
+      error.status,
+      error.code,
+      "We could not open your billing page at Stripe. Open the link in your email again in a few minutes.",
+    );
+  });
   const current = await lookup();
   if (
     !current ||

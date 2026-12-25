@@ -498,6 +498,43 @@ describe("Stripe customer portal", () => {
     });
   });
 
+  it("opens the portal once from the same link after Stripe failures", async () => {
+    const { email, customer, subscription } = await subscriber();
+    const { token, browser } = await billingLink(email);
+    let failing = true;
+    stripeHttp.fetch = async (input) => {
+      if (failing) return Response.json({ error: {} }, { status: 503 });
+      if (String(input).endsWith(`/subscriptions/${subscription}`))
+        return Response.json({ customer, status: "active", livemode: false });
+      if (String(input).endsWith(`/configurations/${configuration}`))
+        return Response.json({ ...stripeConfiguration, features });
+      return Response.json({
+        customer,
+        configuration,
+        livemode: false,
+        url: "https://billing.stripe.com/p/session?secret=testretry",
+      });
+    };
+    const openLink = async () => {
+      const session = await formSession(verify, portalEnv);
+      return call(
+        verify,
+        post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }),
+        portalEnv,
+      );
+    };
+    for (let i = 0; i < LINKS_PER_EMAIL_PER_HOUR; i++) {
+      const failed = await openLink();
+      expect(failed.status).toBe(502);
+      expect(await failed.text()).toContain("Open the link in your email again");
+    }
+    failing = false;
+    const opened = await openLink();
+    expect(opened.status).toBe(200);
+    expect(await opened.text()).toContain("https://billing.stripe.com/p/session?secret=testretry");
+    expect((await openLink()).status).toBe(400);
+  });
+
   it("refuses a stale account binding and a portal configuration that allows immediate cancellation", async () => {
     const { email, accountId, customer, subscription } = await subscriber();
     let portalRequests = 0;
