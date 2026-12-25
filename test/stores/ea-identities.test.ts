@@ -151,6 +151,18 @@ describe("console games that EA lists without a price", () => {
     expect(await reviewOf(PRODUCT)).toMatchObject({ candidates: JSON.stringify([nettle]) });
   });
 
+  it("keeps the link when a page with a price comes after a newer page without one", async () => {
+    const nettle = await game("2027");
+    await setLink("ea", PRODUCT, nettle);
+    await list(t0, { price: null });
+    await list(t0 + 2, { price: null });
+    await list(t0 + 1, { price: PRICE });
+    expect(await linkOf("ea", PRODUCT)).toBe(nettle);
+    expect(await reviewOf(PRODUCT)).toBeNull();
+    await list(t0 + 3, { price: PRICE });
+    expect(await linkOf("ea", PRODUCT)).toBeNull();
+  });
+
   it("does not bring back a link that a page with a price removed during matching", async () => {
     await setLink("ea", PRODUCT, await game("2027"));
     const DB = {

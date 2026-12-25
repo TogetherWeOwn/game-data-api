@@ -1,8 +1,13 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { publishCatalogLinks } from "../../src/catalog/listing-links";
 import { runMapDecisions } from "../../src/catalog/mapdecide";
 import { titleSlug } from "../../src/catalog/model";
-import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
+import {
+  importIgdbGames,
+  importStoreGames,
+  resolveExternalGameId,
+} from "../../src/catalog/repository";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { linkStoreProducts } from "../../src/catalog/storelinks";
 import type { WorkerEnv } from "../../src/env";
@@ -71,6 +76,20 @@ beforeAll(async () => {
     { external_id: "9100003", name: "Emberfall" },
     { external_id: "9100004", name: "Quiet Harbor" },
     { external_id: "4231820", name: "Castlevania: Belmont’s Curse" },
+    { external_id: "9100005", name: "Marrow" },
+    { external_id: "9100006", name: "Marrow: Definitive Edition" },
+    { external_id: "9100007", name: "Rift Runner" },
+  ]);
+  const igdb = (external_id: string, name: string, platform: string) => ({
+    external_id,
+    name,
+    external_ids: [],
+    metadata: { first_release_date: null, genres: [], platforms: [platform] },
+  });
+  await importIgdbGames(env.DB, [
+    igdb("9200001", "Quarry", "Nintendo DS"),
+    igdb("9200002", "Veilbound", "PC (Microsoft Windows)"),
+    igdb("9200003", "Veilbound: Ultimate Edition", "PC (Microsoft Windows)"),
   ]);
 });
 
@@ -156,6 +175,52 @@ describe.each(providers)("a delayed %s read between a change and its confirmatio
       .run();
     await observe(store, "Ashen Causeway", 2);
     expect(await state(store, product[store])).toMatchObject({ link: { name: "Ashen Causeway" } });
+  });
+});
+
+describe("a delayed read after a mismatched link was corrected", () => {
+  const review = { title: expect.stringMatching(/^quarry$/i), decision: null };
+  it.each<[store: Store, title: string, old: string, corrected: object, late: string]>([
+    [
+      "gmg",
+      "Veilbound Ultimate Edition",
+      "Veilbound",
+      { link: { name: "Veilbound: Ultimate Edition" }, review: null },
+      "Veilbound",
+    ],
+    [
+      "2game",
+      "Marrow Definitive Edition",
+      "Marrow",
+      { link: { name: "Marrow: Definitive Edition" }, review: null },
+      "Marrow",
+    ],
+    ["gmg", "Rift Runner+", "Rift Runner", { link: null, review: null }, "Rift Runner"],
+    ["gmg", "Quarry", "Quarry", { link: null, review }, "Ashen Causeway"],
+    ["2game", "Quarry", "Quarry", { link: null, review }, "Ashen Causeway"],
+  ])("%s: %s, linked to %s", async (store, title, old, corrected, late) => {
+    const id = product[store];
+    const gameId = (await env.DB.prepare("SELECT id FROM games WHERE display_name = ?1")
+      .bind(old)
+      .first<string>("id"))!;
+    const mismatch = {
+      mapped: new Map([[id, { gameId, method: "title" as const }]]),
+      ambiguous: new Map(),
+    };
+    await publishCatalogLinks(env.DB, store, [id], mismatch, () => t0);
+    expect(await state(store, id)).toMatchObject({ link: { name: old } });
+
+    await observe(store, title, 2);
+    const after = await state(store, id);
+    expect(after).toMatchObject(corrected);
+    await observe(store, late, 1);
+    expect(await state(store, id)).toEqual(after);
+    await observe(store, title, 4);
+    await observe(store, late, 3);
+    expect(await state(store, id)).toEqual(after);
+
+    await observe(store, late, 5);
+    expect(await state(store, id)).toMatchObject({ link: { name: late }, review: null });
   });
 });
 

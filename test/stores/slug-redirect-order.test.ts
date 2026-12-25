@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishCatalogLinks } from "../../src/catalog/listing-links";
 import { runMapDecisions } from "../../src/catalog/mapdecide";
 import { titleSlug } from "../../src/catalog/model";
-import { importStoreGames } from "../../src/catalog/repository";
+import { importIgdbGames, importStoreGames } from "../../src/catalog/repository";
 import type { WorkerEnv } from "../../src/env";
 import { linkResellerPage, readSlugRedirects, type SlugFetcher } from "../../src/prices/slugs";
 import type { Offer, PriceSlugsMessage } from "../../src/prices/types";
@@ -152,6 +153,16 @@ beforeAll(async () => {
     { external_id: "9100001", name: "Ashen Causeway" },
     { external_id: "9100002", name: "Emberfall" },
     { external_id: "9100003", name: "Emberfall" },
+    { external_id: "9100005", name: "Marrow" },
+    { external_id: "9100006", name: "Marrow: Definitive Edition" },
+  ]);
+  await importIgdbGames(env.DB, [
+    {
+      external_id: "9200001",
+      name: "Quarry",
+      external_ids: [],
+      metadata: { first_release_date: null, genres: [], platforms: ["Nintendo DS"] },
+    },
   ]);
 });
 
@@ -211,6 +222,41 @@ describe("two overlapping reads of a 2Game redirect", () => {
       await read(late, later, db);
       expect(reached()).toBe(true);
       expect(await state()).toEqual(before);
+    },
+  );
+
+  it.each([
+    ["Marrow Definitive Edition", "Marrow", "Marrow: Definitive Edition", null, "Marrow"],
+    ["Quarry", "Quarry", null, "quarry", "Ashen Causeway"],
+    ["Quarry", "Quarry", null, "quarry", GONE],
+  ])(
+    "the older keeps the correction of %s, linked to %s",
+    async (title, old, link, review, late) => {
+      const gameId = (await env.DB.prepare("SELECT id FROM games WHERE display_name = ?1")
+        .bind(old)
+        .first<string>("id"))!;
+      const mismatch = {
+        mapped: new Map([[id, { gameId, method: "title" as const }]]),
+        ambiguous: new Map(),
+      };
+      await publishCatalogLinks(env.DB, "2game", [id], mismatch, () => t0 - 1);
+      await read(title, t0);
+      const corrected = await state();
+      expect(corrected).toEqual({ ...unmatched(title), link, review });
+      // A 404 commits everything in its first batch.
+      for (const nth of late === GONE ? [1] : [1, 2]) {
+        await env.DB.prepare("DELETE FROM job_lease").run();
+        const at = later + nth * DAY;
+        const { db, reached } = stalled(nth, async () => {
+          await env.DB.prepare("DELETE FROM job_lease").run();
+          await read(title, at + 1000);
+        });
+        await read(late, at, db);
+        expect(reached()).toBe(true);
+        expect(await state(), `batch ${nth}`).toEqual(corrected);
+        await sweep(at + DAY / 2);
+        expect(await state(), `sweep after batch ${nth}`).toEqual(corrected);
+      }
     },
   );
 
