@@ -1,0 +1,252 @@
+RR|import|3|async function importStoreGames(db, provider, rows, checkpoint = {}) { const links = await readLinks(db, rows.map(({ external_id }) => ({ provider, externa
+RR|cat|Rue Écluse|game-12391c48-5db1-4700-95ee-4443186c7e43
+RR|cat|Harrow Deep|harrow-deep
+RR|cat|Briar's Saga|game-1bc8f61d-2e8f-4ef4-ba1c-e742ffa2cb83
+RR|cat|Veilbound|game-270594f0-e546-4810-8525-ae8f4cb9fff5
+RR|cat|Cinder Vale|cinder-vale
+RR|cat|Kelm|game-439aa31d-b289-4a98-9158-48952f171ecc
+RR|cat|Veilbound: Warden Edition|game-57223f5a-dd1a-40c6-a1c6-8b9f7c57760c
+RR|cat|Moss Harbor: Tides of Ash|game-5ce052e0-53c1-4ac2-9f9f-6d8b9aa133ee
+RR|cat|Cinder Vale Remastered|game-66337745-daf9-4703-87a2-53eb22b1e8bc
+RR|cat|Écluse Nord|game-a3a2665b-9dc6-4fd8-9a1a-133f8d620dd7
+RR|cat|Stone 7|game-a9a70615-b183-46a6-aa01-ac8a01dd1b4b
+RR|cat|Tom & Wren|game-aefd3558-1198-468e-894b-32c84c374a5b
+RR|cat|Harrow Deep|game-bb17b377-f3a8-44cc-be41-32504372789d
+RR|cat|Iron Quay IV|game-bd72e587-6e20-40bb-81c3-1891b9a31a17
+RR|cat|The Low Road|game-bf07d5ac-9337-42ef-a74b-a1fa64f118d1
+RR|cat|Dune Fall|game-d45c5972-aa4f-46cb-b4f7-0ada9361ba27
+RR|cat|Kelm|game-e34884cb-7b9a-4685-99af-bad6525280a0
+RR|cat|Cinder Vale|game-e68a127a-9152-47ab-b2f0-18afca763e36
+RR|cat|Dune Fall + Veilbound|game-e9f02d60-866e-4af9-b975-107bae3edfb9
+RR|cat|Écluse|game-ef3cf939-7a98-4dcd-9571-a99900db9f65
+RR|cat|Cinder Vale Remastered|cinder-vale-remastered
+RR|page|1|Dune Fall|opaque-product||Dune Fall
+RR|page|1|Dune Fall|dune-fall||Dune Fall
+RR|page|1|Dune Fall|dune-fall-eu||Dune Fall
+RR|page|1|Dune Fall|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|Dune Fall|veilbound||Dune Fall
+RR|page|1|Dune Fall|veilbound-eu||Dune Fall
+RR|page|1|Dune Fall|veilbound-warden-edition||Dune Fall
+RR|page|1|Dune Fall|cinder-vale||Dune Fall
+RR|page|1|Dune Fall|cinder-vale-remastered||Dune Fall
+RR|page|1|Dune Fall|dune-fall-veilbound||Dune Fall
+RR|page|1|Dune Fall|not-in-catalogue||Dune Fall
+RR|page|1|Dune Fall (EU)|opaque-product||Dune Fall
+RR|page|1|Dune Fall (EU)|dune-fall||Dune Fall
+RR|page|1|Dune Fall (EU)|dune-fall-eu||Dune Fall
+RR|page|1|Dune Fall (EU)|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|Dune Fall (EU)|veilbound||Dune Fall
+RR|page|1|Dune Fall (EU)|veilbound-eu||Dune Fall
+RR|page|1|Dune Fall (EU)|veilbound-warden-edition||Dune Fall
+RR|page|1|Dune Fall (EU)|cinder-vale||Dune Fall
+RR|page|1|Dune Fall (EU)|cinder-vale-remastered||Dune Fall
+RR|page|1|Dune Fall (EU)|dune-fall-veilbound||Dune Fall
+RR|page|1|Dune Fall (EU)|not-in-catalogue||Dune Fall
+RR|page|1|Dune Fall 豪華版|opaque-product||Dune Fall
+RR|page|1|Dune Fall 豪華版|dune-fall||Dune Fall
+RR|page|1|Dune Fall 豪華版|dune-fall-eu||Dune Fall
+RR|page|1|Dune Fall 豪華版|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|Dune Fall 豪華版|veilbound||Dune Fall
+RR|page|1|Dune Fall 豪華版|veilbound-eu||Dune Fall
+RR|page|1|Dune Fall 豪華版|veilbound-warden-edition||Dune Fall
+RR|page|1|Dune Fall 豪華版|cinder-vale||Dune Fall
+RR|page|1|Dune Fall 豪華版|cinder-vale-remastered||Dune Fall
+RR|page|1|Dune Fall 豪華版|dune-fall-veilbound||Dune Fall
+RR|page|1|Dune Fall 豪華版|not-in-catalogue||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|opaque-product||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|dune-fall||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|dune-fall-eu||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|veilbound||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|veilbound-eu||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|veilbound-warden-edition||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|cinder-vale||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|cinder-vale-remastered||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|dune-fall-veilbound||Dune Fall
+RR|page|1|Dune Fall Deluxe Edition|not-in-catalogue||Dune Fall
+RR|page|1|DUNE FALL™|opaque-product||Dune Fall
+RR|page|1|DUNE FALL™|dune-fall||Dune Fall
+RR|page|1|DUNE FALL™|dune-fall-eu||Dune Fall
+RR|page|1|DUNE FALL™|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|DUNE FALL™|veilbound||Dune Fall
+RR|page|1|DUNE FALL™|veilbound-eu||Dune Fall
+RR|page|1|DUNE FALL™|veilbound-warden-edition||Dune Fall
+RR|page|1|DUNE FALL™|cinder-vale||Dune Fall
+RR|page|1|DUNE FALL™|cinder-vale-remastered||Dune Fall
+RR|page|1|DUNE FALL™|dune-fall-veilbound||Dune Fall
+RR|page|1|DUNE FALL™|not-in-catalogue||Dune Fall
+RR|page|1|Dune Fall - Steam Key|opaque-product||Dune Fall
+RR|page|1|Dune Fall - Steam Key|dune-fall||Dune Fall
+RR|page|1|Dune Fall - Steam Key|dune-fall-eu||Dune Fall
+RR|page|1|Dune Fall - Steam Key|dune-fall-deluxe-edition||Dune Fall
+RR|page|1|Dune Fall - Steam Key|veilbound||Dune Fall
+RR|page|1|Dune Fall - Steam Key|veilbound-eu||Dune Fall
+RR|page|1|Dune Fall - Steam Key|veilbound-warden-edition||Dune Fall
+RR|page|1|Dune Fall - Steam Key|cinder-vale||Dune Fall
+RR|page|1|Dune Fall - Steam Key|cinder-vale-remastered||Dune Fall
+RR|page|1|Dune Fall - Steam Key|dune-fall-veilbound||Dune Fall
+RR|page|1|Dune Fall - Steam Key|not-in-catalogue||Dune Fall
+RR|page|2|Dune Fall|opaque-product||Dune Fall
+RR|page|2|Dune Fall|dune-fall||Dune Fall
+RR|page|2|Dune Fall|dune-fall-eu||Dune Fall
+RR|page|2|Dune Fall|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|Dune Fall|veilbound||Dune Fall
+RR|page|2|Dune Fall|veilbound-eu||Dune Fall
+RR|page|2|Dune Fall|veilbound-warden-edition||Dune Fall
+RR|page|2|Dune Fall|cinder-vale||Dune Fall
+RR|page|2|Dune Fall|cinder-vale-remastered||Dune Fall
+RR|page|2|Dune Fall|dune-fall-veilbound||Dune Fall
+RR|page|2|Dune Fall|not-in-catalogue||Dune Fall
+RR|page|2|Dune Fall (EU)|opaque-product||Dune Fall
+RR|page|2|Dune Fall (EU)|dune-fall||Dune Fall
+RR|page|2|Dune Fall (EU)|dune-fall-eu||Dune Fall
+RR|page|2|Dune Fall (EU)|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|Dune Fall (EU)|veilbound||Dune Fall
+RR|page|2|Dune Fall (EU)|veilbound-eu||Dune Fall
+RR|page|2|Dune Fall (EU)|veilbound-warden-edition||Dune Fall
+RR|page|2|Dune Fall (EU)|cinder-vale||Dune Fall
+RR|page|2|Dune Fall (EU)|cinder-vale-remastered||Dune Fall
+RR|page|2|Dune Fall (EU)|dune-fall-veilbound||Dune Fall
+RR|page|2|Dune Fall (EU)|not-in-catalogue||Dune Fall
+RR|page|2|Dune Fall 豪華版|opaque-product||Dune Fall
+RR|page|2|Dune Fall 豪華版|dune-fall||Dune Fall
+RR|page|2|Dune Fall 豪華版|dune-fall-eu||Dune Fall
+RR|page|2|Dune Fall 豪華版|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|Dune Fall 豪華版|veilbound||Dune Fall
+RR|page|2|Dune Fall 豪華版|veilbound-eu||Dune Fall
+RR|page|2|Dune Fall 豪華版|veilbound-warden-edition||Dune Fall
+RR|page|2|Dune Fall 豪華版|cinder-vale||Dune Fall
+RR|page|2|Dune Fall 豪華版|cinder-vale-remastered||Dune Fall
+RR|page|2|Dune Fall 豪華版|dune-fall-veilbound||Dune Fall
+RR|page|2|Dune Fall 豪華版|not-in-catalogue||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|opaque-product||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|dune-fall||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|dune-fall-eu||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|veilbound||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|veilbound-eu||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|veilbound-warden-edition||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|cinder-vale||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|cinder-vale-remastered||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|dune-fall-veilbound||Dune Fall
+RR|page|2|Dune Fall Deluxe Edition|not-in-catalogue||Dune Fall
+RR|page|2|DUNE FALL™|opaque-product||Dune Fall
+RR|page|2|DUNE FALL™|dune-fall||Dune Fall
+RR|page|2|DUNE FALL™|dune-fall-eu||Dune Fall
+RR|page|2|DUNE FALL™|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|DUNE FALL™|veilbound||Dune Fall
+RR|page|2|DUNE FALL™|veilbound-eu||Dune Fall
+RR|page|2|DUNE FALL™|veilbound-warden-edition||Dune Fall
+RR|page|2|DUNE FALL™|cinder-vale||Dune Fall
+RR|page|2|DUNE FALL™|cinder-vale-remastered||Dune Fall
+RR|page|2|DUNE FALL™|dune-fall-veilbound||Dune Fall
+RR|page|2|DUNE FALL™|not-in-catalogue||Dune Fall
+RR|page|2|Dune Fall - Steam Key|opaque-product||Dune Fall
+RR|page|2|Dune Fall - Steam Key|dune-fall||Dune Fall
+RR|page|2|Dune Fall - Steam Key|dune-fall-eu||Dune Fall
+RR|page|2|Dune Fall - Steam Key|dune-fall-deluxe-edition||Dune Fall
+RR|page|2|Dune Fall - Steam Key|veilbound||Dune Fall
+RR|page|2|Dune Fall - Steam Key|veilbound-eu||Dune Fall
+RR|page|2|Dune Fall - Steam Key|veilbound-warden-edition||Dune Fall
+RR|page|2|Dune Fall - Steam Key|cinder-vale||Dune Fall
+RR|page|2|Dune Fall - Steam Key|cinder-vale-remastered||Dune Fall
+RR|page|2|Dune Fall - Steam Key|dune-fall-veilbound||Dune Fall
+RR|page|2|Dune Fall - Steam Key|not-in-catalogue||Dune Fall
+RR|page|0|Cinder Vale Remastered|cinder-vale||Cinder Vale Remastered
+RR|page|0|Cinder Vale (EU)|cinder-vale-remastered||Cinder Vale
+RR|page|0|Cinder Vale|cinder-vale-remastered||Cinder Vale
+RR|page|0|Cinder Vale Remastered (EU)|cinder-vale|cinder-vale|Cinder Vale Remastered
+RR|page|0|Veilbound: Warden Edition (EU)|veilbound||Veilbound: Warden Edition
+RR|page|0|Veilbound: Warden Edition (EU)|veilbound-warden-edition|veilbound|Veilbound: Warden Edition
+RR|page|0|Veilbound (EU)|veilbound-warden-edition||Veilbound
+RR|page|0|Cinder Vale (EU)|cinder-vale||Cinder Vale
+RR|page|0|Cinder Vale Deluxe Edition|cinder-vale-deluxe-edition|cinder-vale|Cinder Vale
+RR|page|0|Dune Fall (EU)|veilbound|dune-fall|Dune Fall
+RR|page|0|Dune Fall (EU)|veilbound|veilbound|Dune Fall
+RR|page|0|Dune Fall (EU)|dune-fall|veilbound|Dune Fall
+RR|page|0|Dune Fall (EU)|cinder-vale|dune-fall|Dune Fall
+RR|page|0|Dune Fall|veilbound|dune-fall|Dune Fall
+RR|page|0|Dune Fall + Veilbound|veilbound||Dune Fall + Veilbound
+RR|page|0|Dune Fall + Veilbound|dune-fall-veilbound||Dune Fall + Veilbound
+RR|page|0|Kelm|opaque||-(review) > Kelm(review) > Kelm(review) > Kelm(review)
+RR|page|0|Kelm|dune-fall||-(review) > Kelm(review) > Kelm(review) > Kelm(review)
+RR|page|0|Kelm (EU)|dune-fall||-(review) > Kelm(review) > Kelm(review) > Kelm(review)
+RR|spell|0|Dune Fall (EU)|opaque-product|veilbound|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|veilbound|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|veilbound-warden-edition|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|veilbound-warden-edition|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|tom-and-wren|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|tom-and-wren|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|tom-wren|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|tom-wren|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|ecluse-nord|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|ecluse-nord|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|iron-quay-iv|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|iron-quay-iv|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|iron-quay-4|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|iron-quay-4|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|moss-harbor|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|moss-harbor|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|moss-harbor-tides-of-ash|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|moss-harbor-tides-of-ash|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|briars-saga|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|briars-saga|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|briar-s-saga|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|briar-s-saga|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|kelm|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|kelm|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|stone-7|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|stone-7|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|the-low-road|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|the-low-road|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|low-road|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|low-road|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|veilbound-deluxe-edition|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|veilbound-deluxe-edition|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|veilbound-standard-edition|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|veilbound-standard-edition|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|veilbound-eu|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|veilbound-eu|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|dune-fall-veilbound|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|dune-fall-veilbound|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|cinder-vale|-
+RR|spell|0|Dune Fall|opaque-product|cinder-vale|-
+RR|spell|0|Dune Fall (EU)|opaque-product|nobody-knows|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|nobody-knows|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|rue-ecluse|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|rue-ecluse|Dune Fall
+RR|spell|0|Dune Fall (EU)|opaque-product|ecluse|Dune Fall
+RR|spell|0|Dune Fall|opaque-product|ecluse|Dune Fall
+RR|alias|no alias|Dune Fall (EU)|opaque-product|ecluse-nord|Dune Fall
+RR|alias|alias|Dune Fall (EU)|opaque-product|ecluse-nord|-
+RR|alias|alias removed|Dune Fall (EU)|opaque-product|ecluse-nord|Dune Fall
+RR|alias|no alias|Dune Fall (EU)|opaque-product|tom-and-wren|Dune Fall
+RR|alias|alias|Dune Fall (EU)|opaque-product|tom-and-wren|-
+RR|alias|alias removed|Dune Fall (EU)|opaque-product|tom-and-wren|Dune Fall
+RR|alias|no alias|Dune Fall (EU)|opaque-product|iron-quay-4|Dune Fall
+RR|alias|alias|Dune Fall (EU)|opaque-product|iron-quay-4|-
+RR|alias|alias removed|Dune Fall (EU)|opaque-product|iron-quay-4|Dune Fall
+RR|own|0|Tom & Wren|tom-and-wren|veilbound|Tom & Wren
+RR|own|0|Tom & Wren (EU)|tom-and-wren|veilbound|Tom & Wren
+RR|own|0|Tom & Wren|tom-wren|veilbound|Tom & Wren
+RR|own|0|Dune Fall|dune-fall|veilbound|Dune Fall
+RR|own|0|Dune Fall (EU)|dune-fall-eu|veilbound|Dune Fall
+RR|own|0|Écluse Nord|ecluse-nord|veilbound|Écluse Nord
+RR|own|0|Iron Quay IV|iron-quay-4|veilbound|Iron Quay IV
+RR|legit|0|Veilbound|opaque-product|veilbound|Veilbound
+RR|legit|0|Veilbound (EU)|opaque-product|veilbound|Veilbound
+RR|legit|0|Veilbound Deluxe Edition|opaque-product|veilbound|Veilbound
+RR|legit|0|Veilbound: Warden Edition|opaque-product|veilbound|Veilbound: Warden Edition
+RR|legit|0|Veilbound: Warden Edition (EU)|opaque-product|veilbound|Veilbound: Warden Edition
+RR|legit|0|Veilbound|opaque-product|veilbound-warden-edition|Veilbound
+RR|legit|0|Dune Fall + Veilbound|opaque-product|veilbound|Dune Fall + Veilbound
+RR|legit|0|Dune Fall + Veilbound|opaque-product|dune-fall|Dune Fall + Veilbound
+RR|legit|0|Iron Quay 4|opaque-product|iron-quay-iv|Iron Quay IV
+RR|legit|0|Iron Quay 4 (EU)|opaque-product|iron-quay-iv|Iron Quay IV
+RR|legit|0|Moss Harbor: Tides of Ash (EU)|opaque-product|moss-harbor-tides-of-ash|Moss Harbor: Tides of Ash
+RR|legit|0|Briar's Saga (EU)|opaque-product|briars-saga|Briar's Saga
+RR|legit|0|Écluse Nord (EU)|opaque-product|ecluse-nord|Écluse Nord
+RR|legit|0|Tom & Wren (EU)|opaque-product|tom-wren|Tom & Wren
+RR|legit|0|Kelm|opaque-product|kelm|-(review) > Kelm(review) > Kelm(review) > Kelm(review)
+RR|legit|0|Kelm (EU)|opaque-product|kelm|-(review) > Kelm(review) > Kelm(review) > Kelm(review)
+RR|legit|0|Stone 7 (EU)|opaque-product|stone-7|Stone 7

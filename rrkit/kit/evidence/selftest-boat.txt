@@ -1,0 +1,94 @@
+ok   check90.py | clean control, the real logs | exit 0 want 0  
+ok   check90.py | full head: review only, first match | exit 1 want 1  
+ok   check90.py | full head: review only, last rematch | exit 1 want 1  
+ok   check90.py | full head: link at one step, scored right | exit 1 want 1  
+ok   check90.py | full head: no-parent control lost | exit 1 want 1  
+ok   check90.py | full head: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | full merge: review only, first match | exit 1 want 1  
+ok   check90.py | full merge: review only, last rematch | exit 1 want 1  
+ok   check90.py | full merge: link at one step, scored right | exit 1 want 1  
+ok   check90.py | full merge: no-parent control lost | exit 1 want 1  
+ok   check90.py | full merge: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | full both: review only, first match | exit 1 want 1  
+ok   check90.py | full both: review only, last rematch | exit 1 want 1  
+ok   check90.py | full both: link at one step, scored right | exit 1 want 1  
+ok   check90.py | full both: no-parent control lost | exit 1 want 1  
+ok   check90.py | full both: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | mixed head: review only, first match | exit 1 want 1  
+ok   check90.py | mixed head: review only, last rematch | exit 1 want 1  
+ok   check90.py | mixed head: link at one step, scored right | exit 1 want 1  
+ok   check90.py | mixed head: no-parent control lost | exit 1 want 1  
+ok   check90.py | mixed head: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | mixed merge: review only, first match | exit 1 want 1  
+ok   check90.py | mixed merge: review only, last rematch | exit 1 want 1  
+ok   check90.py | mixed merge: link at one step, scored right | exit 1 want 1  
+ok   check90.py | mixed merge: no-parent control lost | exit 1 want 1  
+ok   check90.py | mixed merge: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | mixed both: review only, first match | exit 1 want 1  
+ok   check90.py | mixed both: review only, last rematch | exit 1 want 1  
+ok   check90.py | mixed both: link at one step, scored right | exit 1 want 1  
+ok   check90.py | mixed both: no-parent control lost | exit 1 want 1  
+ok   check90.py | mixed both: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | none head: review only, first match | exit 1 want 1  
+ok   check90.py | none head: review only, last rematch | exit 1 want 1  
+ok   check90.py | none head: link at one step, scored right | exit 1 want 1  
+ok   check90.py | none head: no-parent control lost | exit 1 want 1  
+ok   check90.py | none head: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | none merge: review only, first match | exit 1 want 1  
+ok   check90.py | none merge: review only, last rematch | exit 1 want 1  
+ok   check90.py | none merge: link at one step, scored right | exit 1 want 1  
+ok   check90.py | none merge: no-parent control lost | exit 1 want 1  
+ok   check90.py | none merge: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | none both: review only, first match | exit 1 want 1  
+ok   check90.py | none both: review only, last rematch | exit 1 want 1  
+ok   check90.py | none both: link at one step, scored right | exit 1 want 1  
+ok   check90.py | none both: no-parent control lost | exit 1 want 1  
+ok   check90.py | none both: no-parent control links another game, scored right | exit 1 want 1  
+ok   check90.py | both: no-parent control lost at one step only | exit 1 want 1  
+ok   check90.py | both: other correct no-parent product lost | exit 1 want 1  
+ok   check90.py | all trees: one of the 106 missing | exit 2 want 2  
+ok   check90.py | all trees: one control missing | exit 2 want 2  
+ok   check90.py | all trees: product repeated in place of another | exit 2 want 2  
+ok   check90.py | all trees: two titles swapped | exit 2 want 2  
+ok   check90.py | head: one step missing | exit 2 want 2  
+ok   check90.py | head: link without a score | exit 2 want 2  
+ok   check90.py | one run missing | exit 2 want 2  
+ok   check90.py | one set missing in all trees | exit 2 want 2  
+ok   check90.py | main run differs from the saved links | exit 2 want 2  
+ok   check90.py | old head run differs from the saved links | exit 2 want 2  
+ok   check90.py | main run differs in the full catalogue | exit 2 want 2  
+ok   check90.py | old head run differs in the controls | exit 2 want 2  
+ok   check90.py | saved file of main edited | exit 2 want 2  
+ok   check90.py | saved file of the old head cut | exit 2 want 2  
+ok   checkpage.py | the real logs of b81a9362 | exit 1 want 1  
+ok   checkpage.py | clean control, blocked rows set right by hand | exit 0 want 0  
+ok   checkpage.py | all trees: one page row missing | exit 2 want 2  
+ok   checkpage.py | all trees: one parent spelling row missing | exit 2 want 2  
+ok   checkpage.py | all trees: one parent row missing | exit 2 want 2  
+ok   checkpage.py | all trees: one positive row missing | exit 2 want 2  
+ok   checkpage.py | all trees: one information row missing | exit 2 want 2  
+ok   checkpage.py | merge only: positive row missing | exit 2 want 2  
+ok   checkpage.py | all trees: second round missing | exit 2 want 2  
+ok   checkpage.py | all trees: whole set page missing | exit 2 want 2  
+ok   checkpage.py | all trees: whole set spell missing | exit 2 want 2  
+ok   checkpage.py | all trees: whole set alias missing | exit 2 want 2  
+ok   checkpage.py | all trees: whole set own missing | exit 2 want 2  
+ok   checkpage.py | all trees: whole set legit missing | exit 2 want 2  
+ok   checkpage.py | all trees: a game missing from the catalogue | exit 2 want 2  
+ok   checkpage.py | one run missing | exit 2 want 2  
+ok   checkpage.py | row repeated | exit 2 want 2  
+ok   checkpage.py | main run differs from the baseline | exit 2 want 2  
+ok   checkpage.py | saved page baseline edited | exit 2 want 2  
+ok   checkpage.py | head: page conflict only in review | exit 1 want 1  
+ok   checkpage.py | head: page conflict links after review | exit 1 want 1  
+ok   checkpage.py | head: spelling conflict links | exit 1 want 1  
+ok   checkpage.py | head: positive row lost | exit 1 want 1  
+ok   checkpage.py | merge: page conflict only in review | exit 1 want 1  
+ok   checkpage.py | merge: page conflict links after review | exit 1 want 1  
+ok   checkpage.py | merge: spelling conflict links | exit 1 want 1  
+ok   checkpage.py | merge: positive row lost | exit 1 want 1  
+ok   checkpage.py | both: page conflict only in review | exit 1 want 1  
+ok   checkpage.py | both: page conflict links after review | exit 1 want 1  
+ok   checkpage.py | both: spelling conflict links | exit 1 want 1  
+ok   checkpage.py | both: positive row lost | exit 1 want 1  
+93 of 93 as expected

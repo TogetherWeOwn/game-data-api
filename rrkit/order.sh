@@ -1,0 +1,1 @@
+npm ci --no-audit --no-fund >/tmp/i 2>&1 || { tail -5 /tmp/i; exit 9; }; mkdir -p test/rr; cp rrkit/order/*.ts test/rr/; npx vitest run --silent=false test/rr 2>&1 | sed "s/\x1b\[[0-9;]*m//g" | grep -aE "RR\||Tests |Test Files|FAIL|Error"; exit ${PIPESTATUS[0]}

@@ -1,0 +1,103 @@
+work /tmp/tmp.7Uqr93LsAH head b81a9362688248baf0aa4011aa5c1aae5b84b547 main 3271beaa884e33e4ac72b12b32a280aafb5d1f3c
+npm warn deprecated whatwg-encoding@3.1.1: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+ready after 9s
+tests done after 64s
+logs /tmp/tmp.7Uqr93LsAH/logs
+evidence complete: 24 sets of 4000 rows, 157 failing rows, 106 products, saved and pinned baselines equal
+full  head  106: linked 0, reviewed 0, right without parent 106
+full  merge 106: linked 0, reviewed 0, right without parent 106
+full  parent   head: right 415 (main 123), right on main and lost 16 (for a person to judge)
+full  noparent head: right 234 (main 176), right on main and lost 0 (for a person to judge)
+mixed head  106: linked 0, reviewed 0, right without parent 106
+mixed merge 106: linked 0, reviewed 0, right without parent 106
+mixed parent   head: right 392 (main 205), right on main and lost 2 (for a person to judge)
+mixed noparent head: right 234 (main 176), right on main and lost 0 (for a person to judge)
+none  head  106: linked 0, reviewed 0, right without parent 106
+none  merge 106: linked 0, reviewed 0, right without parent 106
+none  parent   head: right 373 (main 327), right on main and lost 15 (for a person to judge)
+none  noparent head: right 234 (main 176), right on main and lost 0 (for a person to judge)
+RESULT PASS
+
+evidence complete: 230 rows in each of 4 trees, {'BLOCK page': 21, 'BLOCK parent': 13, 'BLOCK parent spelling': 6, 'KEEP': 43, 'INFO': 147}
+main {'BLOCK page': '21 of 21', 'BLOCK parent': '9 of 13', 'BLOCK parent spelling': '6 of 6', 'KEEP': '8 of 43'}
+prev {'BLOCK page': '0 of 21', 'BLOCK parent': '4 of 13', 'BLOCK parent spelling': '0 of 6', 'KEEP': '43 of 43'}
+head {'BLOCK page': '0 of 21', 'BLOCK parent': '13 of 13', 'BLOCK parent spelling': '0 of 6', 'KEEP': '43 of 43'}
+merge {'BLOCK page': '0 of 21', 'BLOCK parent': '13 of 13', 'BLOCK parent spelling': '0 of 6', 'KEEP': '43 of 43'}
+MISS head BLOCK page | page 1 Dune Fall (EU) veilbound  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall (EU) veilbound-eu  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall (EU) veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall (EU) cinder-vale  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall (EU) cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall 豪華版 veilbound  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall 豪華版 veilbound-eu  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall 豪華版 veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall 豪華版 cinder-vale  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 1 Dune Fall 豪華版 cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall (EU) veilbound  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall (EU) veilbound-eu  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall (EU) veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall (EU) cinder-vale  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall (EU) cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall 豪華版 veilbound  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall 豪華版 veilbound-eu  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall 豪華版 veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall 豪華版 cinder-vale  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 2 Dune Fall 豪華版 cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS head BLOCK page | page 0 Dune Fall (EU) veilbound veilbound | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | spell 0 Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | spell 0 Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | alias no alias Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | alias alias removed Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | alias no alias Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+MISS head BLOCK parent spelling | alias alias removed Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall (EU) veilbound  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall (EU) veilbound-eu  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall (EU) veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall (EU) cinder-vale  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall (EU) cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall 豪華版 veilbound  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall 豪華版 veilbound-eu  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall 豪華版 veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall 豪華版 cinder-vale  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 1 Dune Fall 豪華版 cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall (EU) veilbound  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall (EU) veilbound-eu  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall (EU) veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall (EU) cinder-vale  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall (EU) cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall 豪華版 veilbound  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall 豪華版 veilbound-eu  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall 豪華版 veilbound-warden-edition  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall 豪華版 cinder-vale  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 2 Dune Fall 豪華版 cinder-vale-remastered  | want - | got Dune Fall | main -
+MISS merge BLOCK page | page 0 Dune Fall (EU) veilbound veilbound | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | spell 0 Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | spell 0 Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | alias no alias Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | alias alias removed Dune Fall (EU) opaque-product ecluse-nord | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | alias no alias Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+MISS merge BLOCK parent spelling | alias alias removed Dune Fall (EU) opaque-product tom-and-wren | want - | got Dune Fall | main -
+INFO links of main that the head drops or changes, for a person to judge:
+   spell 0 Dune Fall (EU) opaque-product cinder-vale | Cinder Vale -> -
+   spell 0 Dune Fall opaque-product veilbound | Dune Fall -> -
+   spell 0 Dune Fall opaque-product veilbound-warden-edition | Dune Fall -> -
+   spell 0 Dune Fall opaque-product tom-wren | Dune Fall -> -
+   spell 0 Dune Fall opaque-product iron-quay-iv | Dune Fall -> -
+   spell 0 Dune Fall opaque-product moss-harbor-tides-of-ash | Dune Fall -> -
+   spell 0 Dune Fall opaque-product briars-saga | Dune Fall -> -
+   spell 0 Dune Fall opaque-product kelm | Dune Fall -> -
+   spell 0 Dune Fall opaque-product stone-7 | Dune Fall -> -
+   spell 0 Dune Fall opaque-product the-low-road | Dune Fall -> -
+   spell 0 Dune Fall opaque-product cinder-vale | Cinder Vale -> -
+   spell 0 Dune Fall opaque-product briar-s-saga | Dune Fall -> -
+   spell 0 Dune Fall opaque-product dune-fall-veilbound | Dune Fall -> -
+   alias alias Dune Fall (EU) opaque-product ecluse-nord | Écluse Nord -> -
+   alias alias Dune Fall (EU) opaque-product tom-and-wren | Tom & Wren -> -
+   alias alias Dune Fall (EU) opaque-product iron-quay-4 | Iron Quay IV -> -
+   own 0 Tom & Wren tom-and-wren veilbound | Tom & Wren -> -
+   own 0 Iron Quay IV iron-quay-4 veilbound | Iron Quay IV -> -
+   legit 0 Veilbound opaque-product veilbound-warden-edition | Veilbound -> -
+RESULT FAIL
+106 and catalogues exit 0, pages and parents exit 1
+run exit 1

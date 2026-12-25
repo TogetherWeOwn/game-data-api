@@ -1,0 +1,1 @@
+npm ci --no-audit --no-fund >/tmp/i 2>&1 || { tail -5 /tmp/i; exit 9; }; npx vitest run --shard=$1 2>&1 | sed "s/\x1b\[[0-9;]*m//g" | grep -avE "^Sourcemap" | grep -aE "Tests |Test Files|FAIL|Error|exit"; exit ${PIPESTATUS[0]}
