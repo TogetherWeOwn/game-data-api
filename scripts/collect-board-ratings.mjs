@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { promisify } from "node:util";
 import { BOARDS, boardLookupUrl } from "../src/age-ratings/boards.ts";
 import { readBoardRating, readUskRating } from "./board-rating-pages.mjs";
 import { pageReadMoved, storeAnswer } from "./collector-lib.mjs";
+import { signedHeaders } from "./ingest-signature.mjs";
 import { hostProblem } from "./public-host.mjs";
 
 const exec = promisify(execFile);
@@ -19,17 +19,10 @@ let lastTimestamp = 0;
 async function post(body) {
   const text = JSON.stringify(body);
   const timestamp = (lastTimestamp = Math.max(lastTimestamp + 1, Date.now()));
-  const signature = createHmac("sha256", key)
-    .update(`${timestamp}.age-ratings.${text}`)
-    .digest("hex");
   const response = await fetch(ingest, {
     method: "POST",
     body: text,
-    headers: {
-      "content-type": "application/json",
-      "x-gda-timestamp": String(timestamp),
-      "x-gda-signature": signature,
-    },
+    headers: signedHeaders(key, ingest, "age-ratings", timestamp, text),
     redirect: "error",
     signal: AbortSignal.timeout(20_000),
   });
