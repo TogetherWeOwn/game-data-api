@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { countD1Usage } from "../src/d1-usage";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
+import { operatorStoreStatus } from "../src/prices/store-status";
 import { readLastObservedSubscriptions } from "../src/prices/subscriptions";
 import type { PlanEntry, PriceListingMessage } from "../src/prices/types";
 import { handleQueue } from "../src/queue";
@@ -230,6 +231,7 @@ it("refreshes nothing from a read that does not report the subscription", async 
 it.each([
   ["price check", "price_check"],
   ["observation", OBSERVATIONS],
+  ["observation count", "price_refresh_day"],
 ])(
   "rolls prices and observations back together when the %s fails, then a retry stores both",
   async (_, table) => {
@@ -243,7 +245,13 @@ it.each([
     } finally {
       await env.DB.exec("DROP TRIGGER fail_write");
     }
-    for (const name of ["price_current", "game_price_snapshot", "price_check", OBSERVATIONS])
+    for (const name of [
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "price_refresh_day",
+      OBSERVATIONS,
+    ])
       expect(await rows(name)).toEqual([]);
 
     await read(message, body, t0 + 1000);
@@ -353,8 +361,10 @@ describe("admin D1 estimate", () => {
     const flat = await run(tiers, today + 2 * HOUR_MS);
     expect(flat).toEqual({
       ...without,
-      actual: without.actual + 2100,
-      total: without.total + 2100,
+      // Each page also saves its own count, so the estimate moves by exactly what D1 wrote.
+      actual: without.actual + 2100 + PAGES,
+      total: without.total + 2100 + PAGES,
+      counter: without.counter + PAGES,
     });
     expect(flat).toMatchObject({ price: 0, check: PAGES, changes: 0 });
   });
@@ -379,10 +389,32 @@ describe("admin D1 estimate", () => {
     expect(observations(await usage())).toBe(2);
     await read(message, body, today + 1000);
     expect(observations(await usage())).toBe(2);
-    expect((await usage()).counter).toBe(2);
+    // One row for each read's counters and one for the first read's observations.
+    expect((await usage()).counter).toBe(3);
   });
 
-  it("adds up the observations of a queue batch in one counter row", async () => {
+  it.each([
+    ["no subscriptions", null],
+    ["three subscriptions", [ULTIMATE, PREMIUM, PC]],
+  ])("reports two of three refresh attempts as successful with %s", async (_, passes) => {
+    const entry = emeraldBrowseEntry("gamepass", us);
+    const [body] = snapshot([{ [A]: passes }]);
+    for (const at of [today, today + 1000]) await read(page(entry, at), body, at);
+    const at = today + 2000;
+    const failed = await read(page(entry, at), new Response("", { status: 500 }), at);
+    expect(failed.result).toBe("blocked");
+
+    const { stores } = await operatorStoreStatus(env, today);
+    const { refresh_attempts_today, refresh_success_rate_today } = stores.find(
+      ({ store }) => store === "xbox",
+    )!;
+    expect({ refresh_attempts_today, refresh_success_rate_today }).toEqual({
+      refresh_attempts_today: 3,
+      refresh_success_rate_today: 2 / 3,
+    });
+  });
+
+  it("adds one counter row for a queue batch and one for each page that writes observations", async () => {
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('xbox', ?1, ?1)",
     )
@@ -420,8 +452,8 @@ describe("admin D1 estimate", () => {
     expect(acked).toEqual(["sale", "gamepass", "sale", "gamepass"]);
     expect(second.price - first.price).toBe(0);
     expect(second.check - first.check).toBe(2);
-    expect(second.counter - first.counter).toBe(1);
+    expect(second.counter - first.counter).toBe(1 + 2);
     // A's PC tier is observed at the same time by both pages, so it is written once.
-    expect(second.total - first.total).toBe(2 + 1 + 3);
+    expect(second.total - first.total).toBe(2 + (1 + 2) + 3);
   });
 });

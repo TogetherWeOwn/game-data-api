@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
-import { DAY_MS } from "../src/prices/engine";
+import { DAY_MS, utcDay } from "../src/prices/engine";
 import type { PriceListingMessage } from "../src/prices/types";
 import { handleQueue } from "../src/queue";
 import { emeraldBrowseEntry, XBOX_MARKETS, XBOX_PASSES } from "../src/stores/xbox/plan";
@@ -86,7 +86,12 @@ function meteredDb(rows: Record<string, number>, stopAfter = Infinity): D1Databa
   } as unknown as D1Database;
 }
 
-async function deliver(at: number, tiers: boolean, db: D1Database) {
+async function deliver(
+  at: number,
+  tiers: boolean,
+  db: D1Database,
+  onFetch?: () => Promise<unknown>,
+) {
   await handleQueue(
     {
       queue: "test",
@@ -111,21 +116,23 @@ async function deliver(at: number, tiers: boolean, db: D1Database) {
     {
       fetcher: () => Promise.reject(new Error("no network")),
       now: () => at,
-      fetchEntry: async (entry) =>
-        Response.json(listingBody(entry.key.split(":")[1] as Listing, tiers)),
+      fetchEntry: async (entry) => {
+        await onFetch?.();
+        return Response.json(listingBody(entry.key.split(":")[1] as Listing, tiers));
+      },
     },
   );
 }
 
-async function estimate() {
-  const response = await admin("/v1/prices/status?days=1");
+async function estimate(day = utcDay(today)) {
+  const response = await admin("/v1/prices/status?days=2");
   const { days } = await response.json<{ days: Record<string, number | string>[] }>();
-  const row = days.find((day) => day.store === "xbox");
+  const row = days.find((entry) => entry.store === "xbox" && entry.day === day);
   const value = (name: string) => Number(row?.[name] ?? 0);
   const price = value("priceRowsWritten");
   const check = value("checkRowsWritten");
   const counter = value("counterRowsWritten");
-  return { price, check, observation: value("d1RowsWritten") - price - check - counter };
+  return { price, check, counter, observation: value("d1RowsWritten") - price - check - counter };
 }
 
 /** Rows D1 wrote that the admin estimate does not have, for each kind of row. */
@@ -139,6 +146,7 @@ async function uncounted(tiers: boolean, start: number, stopAfter?: number, retr
     price:
       (rows.game_price_snapshot ?? 0) + (rows.price_current ?? 0) - (after.price - before.price),
     check: (rows.price_check ?? 0) - (after.check - before.check),
+    counter: (rows.price_refresh_day ?? 0) - (after.counter - before.counter),
     observation:
       (rows.product_subscription_observation ?? 0) - (after.observation - before.observation),
     observationsWritten: rows.product_subscription_observation ?? 0,
@@ -171,6 +179,7 @@ it("counts every row of an uninterrupted read", async () => {
   expect(await uncounted(true, today + 1000)).toEqual({
     price: 0,
     check: 0,
+    counter: 0,
     observation: 0,
     observationsWritten: 2 * OBSERVED,
   });
@@ -190,9 +199,55 @@ it.each([
     const flat = start + 120_000;
     const withTiers = await uncounted(true, flat, pages, flat + delay);
 
-    // The price and check rows lost on the same stop are an older gap and do not depend on tiers.
-    expect(withTiers).toMatchObject({ price: without.price, check: without.check });
+    // The check rows lost on the same stop are an older gap and do not depend on tiers.
+    expect(without).toMatchObject({ price: 0, check: pages, counter: 0 });
+    expect(withTiers).toMatchObject({ price: 0, check: pages, counter: 0 });
     expect(withTiers.observationsWritten).toBe((delay > 0 ? pages + 2 : 2) * OBSERVED);
     expect(withTiers.observation).toBe(0);
   },
 );
+
+it("counts observations once when the later counter write fails", async () => {
+  await env.DB.exec(
+    "CREATE TRIGGER fail_flush BEFORE INSERT ON price_refresh_day WHEN NEW.store_calls > 0 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END",
+  );
+  try {
+    expect(await uncounted(true, today + 1000)).toMatchObject({
+      counter: 0,
+      observation: 0,
+      observationsWritten: 2 * OBSERVED,
+    });
+  } finally {
+    await env.DB.exec("DROP TRIGGER fail_flush");
+  }
+});
+
+it("keeps a stopped Worker's observations on the day it read them", async () => {
+  const yesterday = today - DAY_MS;
+  await deliver(today - 1000, true, meteredDb({}, 2));
+  await deliver(today + 1000, true, meteredDb({}));
+  expect(await estimate(utcDay(yesterday))).toEqual({
+    price: 0,
+    check: 0,
+    counter: 2,
+    observation: 2 * OBSERVED,
+  });
+  expect(await estimate()).toMatchObject({ counter: 3, observation: 2 * OBSERVED });
+});
+
+it("writes no observation or count when the store gate closes during the read", async () => {
+  const rows: Record<string, number> = {};
+  let reads = 0;
+  await deliver(today + 1000, true, meteredDb(rows), () => {
+    reads += 1;
+    return env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'xbox'").run();
+  });
+  expect(reads).toBeGreaterThan(0);
+  expect(rows.product_subscription_observation ?? 0).toBe(0);
+  expect((await estimate()).observation).toBe(0);
+  const { results } = await env.DB.prepare(
+    `SELECT 1 FROM product_subscription_observation
+     UNION ALL SELECT 1 FROM price_refresh_day WHERE observation_counter_rows > 0`,
+  ).all();
+  expect(results).toEqual([]);
+});
