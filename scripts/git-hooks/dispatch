@@ -6,82 +6,120 @@ name=HOOK_NAME
 
 # The variables apply only when a hook that this file started calls back. A hook can also start another Git
 # command, whose own hooks must all run.
-is_git_process() {
-  local args=$1 cmd resolved head rest part g
-  for g in "${git_bins[@]}"; do
-    if [[ $args == "$g" || $args == "$g "* ]]; then return 0; fi
-  done
-  if [[ -n $exec_path && $args == "$exec_path/"* ]]; then return 0; fi
-  cmd=${args%%[[:space:]]*}
-  if [[ $cmd == git || ${cmd##*/} == git ]]; then return 0; fi
-  if [[ $args == */git && -f $args && -x $args ]]; then return 0; fi
-  if [[ $args == */git[[:space:]]* ]]; then
-    head=
-    rest=$args
-    while [[ $rest == */git[[:space:]]* ]]; do
-      part=${rest%%/git[[:space:]]*}/git
-      head+=$part
-      if [[ -f $head && -x $head ]]; then return 0; fi
-      rest=${rest#"$part"}
-    done
-  fi
-  if [[ $cmd == */* ]]; then
+is_script() {
+  local head=
+  [[ -r $1 ]] || return 1
+  LC_ALL=C IFS= read -r -d '' -n 2 head <"$1" 2>/dev/null || :
+  [[ $head == '#!' ]]
+}
+
+has_git_signature() {
+  [[ -f $1 && -x $1 && -r $1 ]] || return 1
+  ! is_script "$1" || return 1
+  LC_ALL=C grep -qF -- 'is not a git command' "$1" 2>/dev/null &&
+    LC_ALL=C grep -qF -- 'GIT_EXEC_PATH' "$1" 2>/dev/null &&
+    LC_ALL=C grep -qF -- 'core.hooksPath' "$1" 2>/dev/null
+}
+
+is_git_binary() {
+  local target=$1 g
+  [[ -f $target && -x $target ]] || return 1
+  ! is_script "$target" || return 1
+  if ((${#git_bins[@]} > 0)); then
     for g in "${git_bins[@]}"; do
-      [[ $cmd -ef $g ]] && return 0
+      [[ $target -ef $g ]] && return 0
     done
-    [[ ${cmd##*/} == git-* && $cmd -ef $exec_path/${cmd##*/} ]] && return 0
-    return 1
   fi
-  if [[ $cmd == git-* ]]; then
-    resolved=$(command -v -- "$cmd" 2>/dev/null || :)
-    if [[ -n $resolved ]]; then
+  if [[ -r $target ]]; then
+    if ((${#git_bins[@]} > 0)); then
       for g in "${git_bins[@]}"; do
-        [[ $resolved -ef $g ]] && return 0
+        [[ -r $g ]] && cmp -s "$target" "$g" && return 0
       done
-      [[ $resolved -ef $exec_path/$cmd ]] && return 0
+    fi
+    has_git_signature "$target" && return 0
+  fi
+  return 1
+}
+
+is_git_process() {
+  local args=$1 pid=${2:-} cmd resolved found_exec prefix rest token after spaces comm base
+  cmd=${args%%[[:space:]]*}
+  if [[ -n $cmd && $cmd != */* ]]; then
+    resolved=$(command -v -- "$cmd" 2>/dev/null || :)
+    if [[ -n $resolved && -f $resolved && -x $resolved ]]; then
+      if is_git_binary "$resolved"; then return 0; fi
+      if ! is_script "$resolved"; then return 1; fi
+    fi
+  fi
+  found_exec=false
+  prefix=
+  rest=$args
+  while [[ -n $rest ]]; do
+    if [[ $rest == *[[:space:]]* ]]; then
+      token=${rest%%[[:space:]]*}
+      after=${rest#"$token"}
+      spaces=${after%%[![:space:]]*}
+      prefix+=$token
+      if [[ $prefix == */* && -f $prefix && -x $prefix ]]; then
+        found_exec=true
+        if is_git_binary "$prefix"; then return 0; fi
+      fi
+      prefix+=$spaces
+      rest=${after#"$spaces"}
+    else
+      prefix+=$rest
+      if [[ $prefix == */* && -f $prefix && -x $prefix ]]; then
+        found_exec=true
+        if is_git_binary "$prefix"; then return 0; fi
+      fi
+      break
+    fi
+  done
+  if $found_exec; then return 1; fi
+  if [[ -n $pid ]]; then
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
+    comm=${comm#"${comm%%[![:space:]]*}"}
+    comm=${comm%"${comm##*[![:space:]]}"}
+    if [[ -n $comm ]]; then
+      if [[ $comm == */* && -f $comm && -x $comm ]]; then
+        if is_git_binary "$comm"; then return 0; fi
+        return 1
+      fi
+      base=${comm##*/}
+      if [[ $base == git && ( $args == git || $args == git[[:space:]]* || $args == */git || $args == */git[[:space:]]* ) ]]; then
+        return 0
+      fi
+      if [[ $base == git-* && -n $exec_path && -f $exec_path/$base ]] &&
+        is_git_binary "$exec_path/$base" &&
+        [[ $args == */"$base" || $args == */"$base"[[:space:]]* ]]; then
+        return 0
+      fi
     fi
   fi
   return 1
 }
 
 is_git_pid() {
-  local pid=$1 args=$2 exe argv0 cmd comm g
-  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
-  if [[ -n $exe ]]; then
-    exe=${exe% (deleted)}
-    if [[ ${exe##*/} == git || ( -n $exec_path && $exe == "$exec_path/"* ) ]]; then return 0; fi
-    for g in "${git_bins[@]}"; do
-      [[ /proc/$pid/exe -ef $g ]] && return 0
-    done
+  local pid=$1 args=$2
+  if [[ -z ${GDA_HOOK_NO_PROC:-} && -e /proc/$pid/exe ]]; then
+    if is_git_binary "/proc/$pid/exe"; then return 0; fi
     return 1
   fi
-  if [[ -e /proc/$pid/exe ]]; then
-    for g in "${git_bins[@]}"; do
-      [[ /proc/$pid/exe -ef $g ]] && return 0
-    done
-    argv0=
-    if [[ -r /proc/$pid/cmdline ]]; then
-      IFS= read -r -d '' argv0 <"/proc/$pid/cmdline" || :
-    fi
-    if [[ -n $argv0 && ( $argv0 == git || ${argv0##*/} == git || ( -n $exec_path && $argv0 == "$exec_path/"* ) ) ]]; then
-      return 0
-    fi
-    if [[ -n $argv0 ]] && is_git_process "$argv0"; then return 0; fi
-    return 1
-  fi
-  if [[ -n $args ]]; then
-    if is_git_process "$args"; then return 0; fi
-    if [[ $args == */git || $args == */git[[:space:]]* ]]; then
-      cmd=${args%%[[:space:]]*}
-      if ! [[ -f $cmd && -x $cmd ]] && { [[ $cmd == */* ]] || ! command -v -- "$cmd" >/dev/null 2>&1; }; then
-        comm=$(ps -o comm= -p "$pid" 2>/dev/null || :)
-        comm=${comm#"${comm%%[![:space:]]*}"}
-        comm=${comm%"${comm##*[![:space:]]}"}
-        [[ ${comm##*/} == git ]] && return 0
-      fi
-    fi
-  fi
+  if [[ -n $args ]] && is_git_process "$args" "$pid"; then return 0; fi
   return 1
+}
+
+add_git_bin() {
+  local g=$1 seen
+  [[ -n $g && -f $g && -x $g ]] && ! is_script "$g" || return 0
+  if ((${#git_bins[@]} > 0)); then
+    for seen in "${git_bins[@]}"; do
+      [[ $g -ef $seen ]] && return 0
+    done
+  fi
+  if [[ ! -r $g ]] || has_git_signature "$g"; then
+    git_bins+=("$g")
+  fi
 }
 
 called_back() {
@@ -90,15 +128,15 @@ called_back() {
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
   exec_path=$(git --exec-path)
   while IFS= read -r g; do
-    [[ -n $g ]] && git_bins+=("$g")
+    add_git_bin "$g"
   done < <(type -aP git 2>/dev/null || :)
-  git_bins+=("$exec_path/git")
+  if [[ -n $exec_path ]]; then add_git_bin "$exec_path/git"; fi
   while :; do
     parent=
     args=
     if read -r parent args < <(ps -o ppid= -o args= -p "$pid" 2>/dev/null) && [[ $parent =~ ^[0-9]+$ ]]; then
       :
-    elif [[ -r /proc/$pid/status ]]; then
+    elif [[ -z ${GDA_HOOK_NO_PROC:-} && -r /proc/$pid/status ]]; then
       while read -r key value; do
         if [[ $key == PPid: ]]; then
           parent=$value
@@ -110,7 +148,7 @@ called_back() {
       echo "$name: cannot read the parent of process $pid, so this hook might loop. Install ps." >&2
       exit 1
     fi
-    if is_git_pid "$pid" "$args"; then return 1; fi
+    if [[ $pid != "$$" ]] && is_git_pid "$pid" "$args"; then return 1; fi
     if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
     if [[ $parent -le 1 ]]; then return 1; fi
     pid=$parent

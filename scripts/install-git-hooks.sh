@@ -56,11 +56,11 @@ if [[ $(git config --bool --get extensions.worktreeConfig 2>/dev/null || :) == t
   has_wt_config=true
 fi
 scope=--local
-if $has_wt_config && git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
+if $has_wt_config && git config --includes --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
 scope_paths=()
 while IFS= read -r path; do
   scope_paths+=("$path")
-done < <(git config "$scope" --get-all core.hooksPath 2>/dev/null || :)
+done < <(git config --includes "$scope" --get-all core.hooksPath 2>/dev/null || :)
 scope_last=
 if ((${#scope_paths[@]} > 0)); then scope_last=${scope_paths[${#scope_paths[@]} - 1]}; fi
 in_scope_paths() {
