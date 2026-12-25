@@ -34,7 +34,11 @@ export interface Decision {
   decidedBy: string;
 }
 
-const PLATFORM_LABEL: Record<Platform, string> = { pc: "PC (Windows)", mac: "Mac" };
+const PLATFORM_LABEL: Record<Platform, string> = {
+  pc: "PC (Windows)",
+  mac: "Mac",
+  switch: "Nintendo Switch",
+};
 
 export function decisionInput(
   store: string,

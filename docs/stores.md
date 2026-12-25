@@ -66,6 +66,21 @@ The protected deploy defaults `ESHOP_PRICE_INGEST` to `off`. Set it to `on` alon
 
 The December 5 first-page source probe found 45 distinct GB candidates and 47 DE candidates. One exact-price call per region returned 42 GBP offers and 44 EUR offers. Nintendo marked three NSUIDs unavailable in each region and omitted none.
 
+## Nintendo eShop catalog links
+
+Each full sweep of the US eShop links its base games (NSUIDs that start with `7001`) to catalog games. A product links when exactly one catalog game has its name and runs on a Nintendo Switch or Switch 2. It stays unlinked when a game of that name has no platform data, or when the name is only that of an edition, an add-on or a former name. The Canadian eShop shares the US NSUIDs, so it gets the same links. Great Britain and Germany have their own NSUIDs and get links only from IGDB.
+
+The eShop sells a game once per console. When more products have the name of a game than it has Switch consoles in IGDB, some of them are other games. All of those stay unlinked and are listed at `/v1/catalog/mappings/review/eshop`. No model decides about them. A product that left the store keeps its row there, and so keeps its twin unlinked, until an operator deletes the row.
+
+IGDB's own eShop links always win. A link from a title has a row in `reseller_link_judged`, and a link from IGDB has none. A catalog import keeps the first kind, and removes the second when IGDB no longer lists it. After that a title can link the product again. To remove every link from a title after a rollback, run these in order:
+
+```sql
+DELETE FROM game_external_ids WHERE provider = 'eshop'
+  AND external_id IN (SELECT external_id FROM reseller_link_judged WHERE provider = 'eshop');
+DELETE FROM catalog_map_review WHERE provider = 'eshop';
+DELETE FROM reseller_link_judged WHERE provider = 'eshop';
+```
+
 ## Price scheduling
 
 Shared staging refreshes the Steam and Xbox products in `STAGING_PRICE_SAMPLE` at 00:07 and 12:07 UTC in the US and Great Britain. The regular canary gates and hourly health snapshots still run for the sample. The staging profile pauses full store sweeps, manifest seeds, Global sampling, catalog imports and mapping decisions, and subscription refreshes. The signed ingest endpoint accepts opted-in canaries and returns empty sweep plans. Use local D1 for bulk imports and isolated test sites with small fixtures for release checks that need additional data.

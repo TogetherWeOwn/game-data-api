@@ -42,9 +42,23 @@ const keeping = queries(`
       AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)
   )`);
 
+// IGDB lists eShop products too, and its word outweighs a title. Its links have no `judged` row.
+const byTitle = queries(`
+  observed AS (
+    SELECT value->>'id' AS id, value->>'at' AS at, value->>'gameId' AS game_id,
+      value->>'title' AS title, value->>'candidates' AS candidates
+    FROM json_each(?2)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM game_external_ids AS igdb
+      WHERE igdb.provider = ?1 AND igdb.external_id = value->>'id' AND NOT EXISTS (
+        SELECT 1 FROM reseller_link_judged WHERE provider = ?1 AND external_id = igdb.external_id
+      )
+    )
+  )`);
+
 export async function publishCatalogLinks(
   db: D1Database,
-  provider: ResellerLinkedProvider | StoreLinkedProvider,
+  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,
@@ -63,7 +77,8 @@ export async function publishCatalogLinks(
     }),
   );
   const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
-  const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
+  const { observations, accepted, desired } =
+    provider === "eshop" ? byTitle : mayKeep ? keeping : ordinary;
   const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>([
     db
       .prepare(`
