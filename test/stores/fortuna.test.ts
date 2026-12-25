@@ -243,9 +243,7 @@ describe("fortuna canary", () => {
   });
 
   it("fails when the product's own price disagrees with the batch", async () => {
-    const result = await fortunaCanary(
-      reads({ product: { ...productPrice, discounted_srp: 30, discount_rate: 14.26 } }),
-    );
+    const result = await fortunaCanary(reads({ product: { ...productPrice, discounted_srp: 30 } }));
     expect(result.failures).toContain("edge-of-memories: batch 3149/3499, product 3000/3499");
   });
 });

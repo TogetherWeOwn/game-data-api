@@ -4,7 +4,6 @@ import {
   type Contents,
   contents,
   isPackWith,
-  isSameTitle,
   isVersionOf,
   ownSlugKeys,
   partNames,
@@ -25,65 +24,49 @@ export const MAX_MERGE_HOPS = 32;
 
 interface Row {
   key: string;
-  /** The name of the record that the key found, before any merge. */
-  record: string;
-  /** The game that the record's merges end at, or null in a loop or past the limit. */
-  game_id: string | null;
-  name: string;
-  source: string;
-  platforms: string | null;
-  released: number | null;
+  game_id: string;
+  name?: string;
 }
 
-/** Keys to look up with one of the statements below. */
-type Lookup = [sql: string, keys: Iterable<string>];
-
-/** Runs the lookups in one D1 round trip. Without a key there is none. */
-async function lookUp<T = Row>(db: D1Database, ...lookups: Lookup[]): Promise<T[][]> {
-  const parts = lookups.flatMap(([sql, keys], lookup) => {
-    const all = [...new Set(keys)];
-    return Array.from({ length: Math.ceil(all.length / BATCH) }, (_, n) => ({
-      lookup,
-      statement: db.prepare(sql).bind(JSON.stringify(all.slice(n * BATCH, (n + 1) * BATCH))),
-    }));
-  });
-  const found: T[][] = lookups.map(() => []);
-  if (parts.length === 0) return found;
-  const results = await db.batch<T>(parts.map(({ statement }) => statement));
-  for (const [n, { lookup }] of parts.entries()) found[lookup].push(...results[n].results);
+async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]> {
+  const found: Row[] = [];
+  for (let offset = 0; offset < keys.length; offset += BATCH) {
+    const { results } = await db
+      .prepare(sql)
+      .bind(JSON.stringify(keys.slice(offset, offset + BATCH)))
+      .all<Row>();
+    found.push(...results);
+  }
   return found;
 }
 
-// The records that the keys find, each with the end of its merges. `hops = 0` keeps a record whose
-// merges never end, so its key still counts as found. CROSS JOIN keeps the keys as the outer loop,
-// so each key is one seek. Without table statistics, a plain JOIN let SQLite walk every row of the
-// provider (the literal PK prefix) and rescan the keys for each: ~76M rows read per 500-key batch
-// on staging.
-const RECORD =
-  "games.id, games.display_name, games.display_source, games.display_metadata, games.merged_into";
-const recordSql = (
-  records: string,
-) => `WITH RECURSIVE chain(key, record, hops, id, name, source, metadata, merged_into) AS (
-    SELECT keys.value, games.display_name, 0, ${RECORD} FROM json_each(?) AS keys ${records}
-    UNION ALL
-    SELECT chain.key, chain.record, chain.hops + 1, ${RECORD}
-      FROM chain CROSS JOIN games ON games.id = chain.merged_into WHERE chain.hops < ${MAX_MERGE_HOPS}
-  )
-  SELECT key, record, CASE WHEN merged_into IS NULL THEN id END AS game_id, name, source,
-    metadata->>'$.platforms' AS platforms, metadata->>'$.first_release_date' AS released
-  FROM chain WHERE hops = 0 OR merged_into IS NULL`;
-const idSql = (provider: "steam" | "igdb") =>
-  recordSql(`CROSS JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value
-      CROSS JOIN games ON games.id = ids.game_id`);
+// CROSS JOIN keeps the keys as the outer loop, so each key is one primary-key seek. Without table
+// statistics, a plain JOIN let SQLite walk every row of the provider (the literal PK prefix) and
+// rescan the keys for each: ~76M rows read per 500-key batch on staging.
+const idSql = (provider: "steam" | "igdb") => `SELECT ids.external_id AS key, ids.game_id AS game_id
+  FROM json_each(?) AS keys
+  CROSS JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value`;
 export const STEAM_SQL = idSql("steam");
 export const IGDB_SQL = idSql("igdb");
-export const NAME_SQL = recordSql(
-  "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value",
-);
-export const SLUG_SQL = recordSql("CROSS JOIN games ON games.slug = keys.value");
+export const NAME_SQL = `SELECT keys.value AS key, games.id AS game_id
+  FROM json_each(?) AS keys
+  JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value`;
+export const SLUG_SQL = `SELECT keys.value AS key, games.id AS game_id, games.display_name AS name
+  FROM json_each(?) AS keys
+  JOIN games ON games.slug = keys.value`;
+const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
+    SELECT value, value, 0 FROM json_each(?)
+    UNION ALL
+    SELECT chain.start, games.merged_into, chain.hops + 1
+      FROM chain JOIN games ON games.id = chain.id
+      WHERE games.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}
+  )
+  SELECT chain.start AS key, chain.id AS game_id, games.display_name AS name, games.display_source AS source,
+    games.display_metadata->>'$.platforms' AS platforms, games.display_metadata->>'$.first_release_date' AS released
+  FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL`;
 /** For games whose id is known already. */
-export const GAME_SQL = recordSql("CROSS JOIN games ON games.id = keys.value");
-const PC_STORE_SQL = `SELECT keys.value AS game_id
+const GAME_SQL = "SELECT value AS key, value AS game_id FROM json_each(?)";
+const PC_STORE_SQL = `SELECT keys.value AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
   JOIN game_external_ids AS ids INDEXED BY game_external_ids_game ON ids.game_id = keys.value
   WHERE ids.provider IN ('steam', 'gog', 'epic')`;
@@ -92,8 +75,8 @@ export async function terminals(
   db: D1Database,
   gameIds: Iterable<string>,
 ): Promise<Map<string, string>> {
-  const [found] = await lookUp(db, [GAME_SQL, gameIds]);
-  return new Map(found.flatMap(({ key, game_id }) => (game_id === null ? [] : [[key, game_id]])));
+  const found = await rows(db, TERMINAL_SQL, [...new Set(gameIds)]);
+  return new Map(found.map((row) => [row.key, row.game_id]));
 }
 
 interface CatalogGame {
@@ -105,19 +88,37 @@ interface CatalogGame {
 
 interface Matches {
   games: Map<string, Set<string>>;
-  /** The name of the record that each key found. */
-  found: Map<string, string>;
+  found: Map<string, Row>;
 }
 
-function matches(rows: Row[], known: Map<string, CatalogGame>): Matches {
-  const games = new Map<string, Set<string>>();
-  for (const { key, game_id, name, source, platforms, released } of rows) {
-    if (game_id === null) continue;
+async function matches(
+  db: D1Database,
+  sql: string,
+  keys: string[],
+  known: Map<string, CatalogGame>,
+  keep: (row: Row) => boolean = () => true,
+): Promise<Matches> {
+  const found = (await rows(db, sql, [...new Set(keys)])).filter(keep);
+  const ends = (await rows(db, TERMINAL_SQL, [
+    ...new Set(found.map((row) => row.game_id)),
+  ])) as (Row & {
+    name: string;
+    source: string;
+    platforms: string | null;
+    released: number | null;
+  })[];
+  const canonical = new Map(ends.map((row) => [row.key, row.game_id]));
+  for (const { game_id, name, source, platforms, released } of ends) {
     const year = released === null ? null : new Date(released * 1000).getUTCFullYear();
     known.set(game_id, { name, source, platforms: gamePlatforms(platforms), year });
-    games.set(key, (games.get(key) ?? new Set()).add(game_id));
   }
-  return { games, found: new Map(rows.map(({ key, record }) => [key, record])) };
+  const games = new Map<string, Set<string>>();
+  for (const row of found) {
+    const game = canonical.get(row.game_id);
+    if (game === undefined) continue;
+    games.set(row.key, (games.get(row.key) ?? new Set()).add(game));
+  }
+  return { games, found: new Map(found.map((row) => [row.key, row])) };
 }
 
 function catalogSlug(title: string): string | null {
@@ -142,7 +143,7 @@ function only(games: Set<string>): string | undefined {
 function prefixed(prefix: string, found: Matches): Matches {
   return {
     games: new Map([...found.games].map(([key, games]) => [`${prefix}${key}`, games])),
-    found: new Map([...found.found].map(([key, name]) => [`${prefix}${key}`, name])),
+    found: new Map([...found.found].map(([key, row]) => [`${prefix}${key}`, row])),
   };
 }
 
@@ -153,16 +154,11 @@ export function titleHint(productId: string, meta: OfferMeta | undefined): Catal
   return { productId, title: meta.title, edition: meta.edition, exactTitle: true };
 }
 
-export type Platform = "pc" | "mac" | "switch";
+export type Platform = "pc" | "mac";
 
-const PLATFORM_NAMES: Record<Platform, readonly string[]> = {
-  pc: ["PC (Microsoft Windows)"],
-  mac: ["Mac"],
-  switch: ["Nintendo Switch", "Nintendo Switch 2"],
-};
+const PLATFORM_NAMES: Record<Platform, string> = { pc: "PC (Microsoft Windows)", mac: "Mac" };
 
 export function storePlatform(store: string): Platform {
-  if (store === "eshop") return "switch";
   return store === "macgamestore" ? "mac" : "pc";
 }
 
@@ -191,12 +187,7 @@ export function runsOnPlatform(
   platforms: readonly string[],
 ): boolean | null {
   if (platform === "pc" && (source === "steam" || source === "gog")) return true;
-  return platforms.length > 0 ? namesOn(platform, platforms).length > 0 : null;
-}
-
-/** The names that IGDB has for this platform, of those that a game runs on. */
-export function namesOn(platform: Platform, platforms: readonly string[]): string[] {
-  return platforms.filter((name) => PLATFORM_NAMES[platform].includes(name));
+  return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
 }
 
 // A game only on these cannot be what a computer store sells today, unless it was released again.
@@ -265,50 +256,6 @@ interface Product {
   edition?: string;
 }
 
-/**
- * For a console store, which gives no more than a title. Most games never came to a console, so the
- * title has to be the name of exactly one game there, and of none whose platforms are unknown.
- */
-async function resolveConsoleTitles(
-  db: D1Database,
-  hints: readonly CatalogHint[],
-  platform: Platform,
-): Promise<Resolution> {
-  const titles = new Map(
-    hints.flatMap(({ productId, title, edition }) => {
-      if (!title || !searchName(title)) return [];
-      // Steam writes "Quillon™" and IGDB "Quillon". Each spelling can lead to another game.
-      const spellings = titleTiers(title, edition)
-        .filter(({ method, year }) => method !== "edition_base" && year === undefined)
-        .flatMap(({ names }) => names);
-      return [[productId, { title, names: [searchName(title), ...spellings] }] as const];
-    }),
-  );
-  const known = new Map<string, CatalogGame>();
-  const [nameRows] = await lookUp(db, [
-    NAME_SQL,
-    [...titles.values()].flatMap(({ names }) => names),
-  ]);
-  const named = matches(nameRows, known);
-  const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
-  for (const [productId, { title, names }] of titles) {
-    const games = new Set(names.flatMap((name) => [...(named.games.get(name) ?? [])]));
-    const candidates = [...games].flatMap((id) => {
-      const { name, source, platforms } = known.get(id)!;
-      const runs = runsOnPlatform(platform, source, platforms);
-      return isSameTitle(title, name) && runs !== false ? [{ id, runs }] : [];
-    });
-    if (candidates.length === 1 && candidates[0].runs)
-      resolution.mapped.set(productId, { gameId: candidates[0].id, method: "platform" });
-    else if (candidates.length > 0)
-      resolution.ambiguous.set(productId, {
-        title,
-        candidates: candidates.map(({ id }) => id).sort(),
-      });
-  }
-  return resolution;
-}
-
 /** The games with the name of a title, or else with the closest similar name, or else with its slug. */
 interface Lead {
   title: string;
@@ -322,7 +269,6 @@ export async function resolveCatalogMatches(
   hints: readonly CatalogHint[],
   platform: Platform = "pc",
 ): Promise<Resolution> {
-  if (platform === "switch") return resolveConsoleTitles(db, hints, platform);
   const products = new Map<string, Product>();
   for (const hint of hints) {
     const product: Product = products.get(hint.productId) ?? {
@@ -352,13 +298,8 @@ export async function resolveCatalogMatches(
       [...product.ids].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)),
     );
   const known = new Map<string, CatalogGame>();
-  const [steamRows, igdbRows] = await lookUp(
-    db,
-    [STEAM_SQL, wanted("steam:")],
-    [IGDB_SQL, wanted("igdb:")],
-  );
-  const steam = prefixed("steam:", matches(steamRows, known));
-  const igdb = prefixed("igdb:", matches(igdbRows, known));
+  const steam = prefixed("steam:", await matches(db, STEAM_SQL, wanted("steam:"), known));
+  const igdb = prefixed("igdb:", await matches(db, IGDB_SQL, wanted("igdb:"), known));
   const ids: Matches = {
     games: new Map([...steam.games, ...igdb.games]),
     found: new Map([...steam.found, ...igdb.found]),
@@ -368,24 +309,19 @@ export async function resolveCatalogMatches(
     (product) => foundIds(product).length === 0 || product.packs.length > 0,
   );
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
-  const names = [
-    ...titles.map((title) => searchName(title)),
-    ...all.flatMap((product) => product.packs.flatMap(partNames)),
-  ];
+  const byName = await matches(
+    db,
+    NAME_SQL,
+    [
+      ...titles.map((title) => searchName(title)),
+      ...all.flatMap((product) => product.packs.flatMap(partNames)),
+    ],
+    known,
+  );
   const sourceIds = all.flatMap(({ sources }) =>
     sources.flatMap(({ page, parent }) => [...(page?.gameIds ?? []), ...(parent?.gameIds ?? [])]),
   );
-  const slugs = needTitles
-    .filter((product) => !product.exact)
-    .flatMap((product) => [...product.titles].flatMap((title) => catalogSlug(title) || []));
-  const [nameRows, sourceRows, slugRows] = await lookUp(
-    db,
-    [NAME_SQL, names],
-    [GAME_SQL, sourceIds],
-    [SLUG_SQL, slugs],
-  );
-  const byName = matches(nameRows, known);
-  const sourceGames = matches(sourceRows, known).games;
+  const sourceGames = (await matches(db, GAME_SQL, sourceIds, known)).games;
   const gamesOfSource = (gameIds: string[] = []) =>
     gameIds.flatMap((id) => [...(sourceGames.get(id) ?? [])]);
   const nameOf = (id: string) => known.get(id)!.name;
@@ -394,11 +330,17 @@ export async function resolveCatalogMatches(
   const inPack = (productId: string, game: string) =>
     products.get(productId)!.packs.some((pack) => share(pack, game) === "part");
   // Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
-  const bySlug = matches(
-    slugRows.filter(
-      ({ key, record }) => key.length < TITLE_SLUG_MAX - 1 || catalogSlug(record) === key,
+  const slugTitles = [
+    ...new Set(
+      needTitles.filter((product) => !product.exact).flatMap((product) => [...product.titles]),
     ),
+  ];
+  const bySlug = await matches(
+    db,
+    SLUG_SQL,
+    slugTitles.flatMap((title) => catalogSlug(title) || []),
     known,
+    (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
   /** Exact titles are not read as slugs, even if another product of the batch has the same one. */
   const slugGames = (title: string, exact: boolean) =>
@@ -406,7 +348,7 @@ export async function resolveCatalogMatches(
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title) ?? "";
-    const name = bySlug.found.get(slug) ?? "";
+    const name = bySlug.found.get(slug)?.name ?? "";
     // A store can write the pack "Quillon + Cinder Vale" with any other separator.
     const sameName =
       title === slug ||
@@ -534,11 +476,12 @@ export async function resolveCatalogMatches(
       ];
     }),
   );
-  const [tierRows] = await lookUp(db, [
+  const byTier = await matches(
+    db,
     NAME_SQL,
     [...tiers.values()].flat(2).flatMap((tier) => tier.names),
-  ]);
-  const byTier = matches(tierRows, known);
+    known,
+  );
   for (const [productId, lists] of tiers) {
     const { edition, exact, titles } = products.get(productId)!;
     const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
@@ -613,11 +556,11 @@ export async function resolveCatalogMatches(
 
   const open = [...several].filter(([, candidates]) => candidates.size <= MAX_CANDIDATES);
   const alone = open.flatMap(([, candidates]) => only(candidates) ?? []);
-  const [pcRows] = await lookUp<{ game_id: string }>(db, [
-    PC_STORE_SQL,
-    platform === "pc" ? alone : [],
-  ]);
-  const inPcStore = new Set(pcRows.map((row) => row.game_id));
+  const inPcStore = new Set(
+    platform === "pc"
+      ? (await rows(db, PC_STORE_SQL, [...new Set(alone)])).map((row) => row.game_id)
+      : [],
+  );
   for (const [productId, candidates] of open) {
     const { titles, packs, noPcOffer } = products.get(productId)!;
     const runsHere = (id: string) =>

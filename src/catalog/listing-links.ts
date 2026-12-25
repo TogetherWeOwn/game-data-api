@@ -64,21 +64,10 @@ const keeping = queries(`
       AND value->'keep'->>'gameId' IN (kept.game_id, (SELECT merged_into FROM games WHERE id = kept.game_id))
       AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)`);
 
-// IGDB lists eShop products too, and its word outweighs a title. Its links have no `judged` row.
-const byTitle = queries(`
-    SELECT value->>'id' AS id, value->>'at' AS at, value->>'gameId' AS game_id,
-      value->>'title' AS title, value->>'candidates' AS candidates
-    FROM (SELECT value FROM json_each(?2) WHERE NOT EXISTS (
-      SELECT 1 FROM game_external_ids AS igdb
-      WHERE igdb.provider = ?1 AND igdb.external_id = value->>'id' AND NOT EXISTS (
-        SELECT 1 FROM reseller_link_judged WHERE provider = ?1 AND external_id = igdb.external_id
-      )
-    ))`);
-
 /** The statements of one transaction, for callers that must commit more with the links. */
 export function catalogLinkStatements(
   db: D1Database,
-  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
+  provider: ResellerLinkedProvider | StoreLinkedProvider,
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,
@@ -101,8 +90,7 @@ export function catalogLinkStatements(
   // `confirmed` needs the oldest read. Finding it in SQL reads the whole page again in each statement.
   const page = [provider, values, Math.min(...ids.map(observedAt))];
   const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
-  const { observations, accepted, desired } =
-    provider === "eshop" ? byTitle : mayKeep ? keeping : ordinary;
+  const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
   return [
     db
       .prepare(`
@@ -195,7 +183,7 @@ export function catalogLinkStatements(
 
 export async function publishCatalogLinks(
   db: D1Database,
-  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
+  provider: ResellerLinkedProvider | StoreLinkedProvider,
   ids: readonly string[],
   resolution: Resolution,
   observedAt: (productId: string) => number,

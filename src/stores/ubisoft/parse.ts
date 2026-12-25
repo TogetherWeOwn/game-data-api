@@ -1,4 +1,4 @@
-import { majorToMinor, parsePriceJson } from "../../prices/money";
+import { majorToMinor } from "../../prices/money";
 import {
   FetchFailure,
   type Offer,
@@ -66,7 +66,7 @@ const DISCOUNT_TOLERANCE = 1;
 export function parseUbisoftListing(body: string, region: Region): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
   try {
-    data = parsePriceJson(body) as typeof data;
+    data = JSON.parse(body);
   } catch {
     throw new FetchFailure("broken_ubisoft:not_index_json", false);
   }
@@ -141,29 +141,10 @@ function toOffer(
   if (finalMinor === null) {
     return { productId, reason: `bad_price:${String(finalRaw)}` };
   }
-  const baseRaw = isRecord(hit.default_price) ? hit.default_price[currency] : undefined;
   if (finalMinor === 0) {
-    if (baseRaw === undefined || baseRaw === null || baseRaw === 0) {
-      return { productId, status: "no_price", meta };
-    }
-    const baseMinor = typeof baseRaw === "number" ? majorToMinor(baseRaw, currency) : null;
-    if (baseMinor === null) {
-      return { productId, reason: `bad_base_price:${String(baseRaw)}` };
-    }
-    if (hit.promotion_percentage === 100) {
-      return {
-        productId,
-        status: "priced",
-        currency,
-        initialMinor: baseMinor,
-        finalMinor: 0,
-        discountPercent: 100,
-        saleEndsAt: null,
-        meta,
-      };
-    }
-    return { productId, reason: "unconfirmed_free_price" };
+    return { productId, status: "no_price", meta };
   }
+  const baseRaw = isRecord(hit.default_price) ? hit.default_price[currency] : undefined;
   const initialMinor =
     baseRaw === undefined || baseRaw === null
       ? finalMinor
@@ -176,21 +157,10 @@ function toOffer(
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
-  const computed =
-    finalMinor === initialMinor
-      ? 0
-      : Math.min(99, Math.max(1, Math.round((100 * (initialMinor - finalMinor)) / initialMinor)));
-  // Ubisoft sends "" for a product that has no promotion.
-  const stated = hit.promotion_percentage ?? "";
-  if (
-    stated !== "" &&
-    !(
-      typeof stated === "number" &&
-      stated >= computed - DISCOUNT_TOLERANCE &&
-      stated <= computed + DISCOUNT_TOLERANCE
-    )
-  ) {
-    return { productId, reason: `discount_mismatch:${String(stated)}/${computed}` };
+  const computed = Math.round((1 - finalMinor / initialMinor) * 100);
+  const stated = hit.promotion_percentage;
+  if (typeof stated === "number" && Math.abs(stated - computed) > DISCOUNT_TOLERANCE) {
+    return { productId, reason: `discount_mismatch:${stated}/${computed}` };
   }
   return {
     productId,

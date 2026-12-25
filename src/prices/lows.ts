@@ -1,5 +1,4 @@
 import { DAY_MS } from "./engine";
-import { isValidMinorAmount } from "./money";
 
 export interface HistoryPoint {
   observed_at: number;
@@ -24,11 +23,7 @@ export interface Lows {
 export const WINDOWS = { months3: 90 * DAY_MS, months12: 365 * DAY_MS } as const;
 
 function effectiveFinal(point: HistoryPoint, currency: string): number | null {
-  return point.status === "priced" &&
-    point.currency === currency &&
-    isValidMinorAmount(point.final_minor)
-    ? point.final_minor
-    : null;
+  return point.status === "priced" && point.currency === currency ? point.final_minor : null;
 }
 
 function isLower(low: Low | null, finalMinor: number, at: number): boolean {

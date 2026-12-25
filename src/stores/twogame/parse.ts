@@ -166,9 +166,6 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  if (initialMinor === 0 || current.priceMinor === 0) {
-    return "unconfirmed_free_price";
-  }
   let saleEndsAt: number | null | undefined = null;
   if (initialMinor > current.priceMinor) {
     let last = at;

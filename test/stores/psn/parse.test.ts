@@ -194,32 +194,6 @@ describe("parseProduct", () => {
     ]);
   });
 
-  it.each<[shown: string | null, tiers: string[] | undefined]>([
-    ["Included", ["PS_PLUS_EXTRA"]],
-    ["Im Abo enthalten", ["PS_PLUS_EXTRA"]],
-    ["구독 지원", ["PS_PLUS_EXTRA"]],
-    [null, ["PS_PLUS_EXTRA"]],
-    ["$0.00", ["PS_PLUS_EXTRA"]],
-    ["$7.49", undefined],
-    ["R$0.00", undefined],
-    ["$７.４９", undefined],
-    ["$٧.٤٩", undefined],
-    ["$--", undefined],
-    ["--円", undefined],
-    ["--원", undefined],
-  ])("reads the tiers of an offer with value 0 that shows %s", (shown, tiers) => {
-    const page = structuredClone(prodPlusCatalog);
-    const { price } = page.data.productRetrieve.webctas.find(
-      (c) => c.type === "UPSELL_PS_PLUS_GAME_CATALOG",
-    )!;
-    Object.assign(price, { discountedValue: 0, discountedPrice: shown });
-    const [game] = parseProduct(
-      productKey("US", "UP3643-PPSA36332_00-0420289286760563"),
-      page,
-    ).offers;
-    expect([game.priceMinor, game.subscriptions]).toEqual([1499, tiers]);
-  });
-
   it("uses zero-decimal minor units for JPY and KRW", () => {
     const [jp] = parseProduct(
       productKey("JP", "JP0367-PPSA31245_00-00EDF62DXEDITION"),
@@ -253,12 +227,6 @@ describe("helpers", () => {
     expect(valueToMinor(1299, "R$0.13", "USD")).toBeNull();
     expect(valueToMinor(1299, "A$12.99", "USD")).toBeNull();
     expect(valueToMinor(1299, "€12,99", "USD")).toBeNull();
-    expect(valueToMinor(1499, "¥１,４９９", "JPY")).toBe(1499);
-    expect(valueToMinor(1499, "１，４９９円", "JPY")).toBe(1499);
-    expect(valueToMinor(1499, "＄１４．９９", "USD")).toBe(1499);
-    expect(valueToMinor(1499, "¥７,４９９", "JPY")).toBeNull();
-    expect(valueToMinor(1499, "¥１４,９９", "JPY")).toBeNull();
-    expect(valueToMinor(1499, "－¥１,４９９", "JPY")).toBeNull();
   });
 
   it("extracts edition labels", () => {

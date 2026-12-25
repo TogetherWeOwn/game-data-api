@@ -131,36 +131,6 @@ describe("wingamestore listing", () => {
     ).toThrow();
   });
 
-  it("takes a zero price as a giveaway signal only when the whole discount label is -100%", () => {
-    const read = (label: string) =>
-      parseWingamestoreListing(
-        all
-          .replace("<em><i>$</i>1.09</em>", "<em><i>$</i>0.00</em>")
-          .replace('<span class="percentoff">-86<i>%</i></span>', label),
-        us,
-        wingamestorePageEntry(us, "full", 1),
-      );
-    const label = (text: string) => `<span class="percentoff">${text}</span>`;
-    expect(read(label("-100<i>%</i>")).offers[0]).toMatchObject({
-      productId: "6398",
-      finalMinor: 0,
-      discountPercent: 100,
-    });
-    for (const text of [
-      label("-0.100<i>%</i>"),
-      label("-1100<i>%</i>"),
-      label("-100"),
-      label("-100<i>%</i> extra"),
-      label("-100<i>%</i> -50<i>%</i>"),
-      label("-100<i>%</i>") + label("-50<i>%</i>"),
-      label("-50<i>%</i>") + label("-100<i>%</i>"),
-    ]) {
-      expect(read(text).rejected, text).toEqual([
-        { productId: "6398", reason: "unconfirmed_free_price" },
-      ]);
-    }
-  });
-
   it("tells kinds and editions from the title", () => {
     expect(wingamestoreMeta("Sonic Mania – Encore DLC").kind).toBe("dlc");
     expect(wingamestoreMeta("Farming Simulator 22 - Year 1 Bundle").kind).toBe("bundle");

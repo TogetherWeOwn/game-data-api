@@ -17,8 +17,8 @@ interface GridPrice {
   isFree?: boolean | null;
   isTiedToSubscription?: boolean | null;
   serviceBranding?: string[] | null;
-  upsellServiceBranding?: unknown;
-  upsellText?: unknown;
+  upsellServiceBranding?: string[] | null;
+  upsellText?: string | null;
 }
 
 interface GridProduct {
@@ -117,25 +117,11 @@ export function productUrl(r: PsnRegion, productId: string): string {
   return `https://store.playstation.com/${r.locale.toLowerCase()}/product/${productId}`;
 }
 
-/**
- * Only a complete "-100%" confirms a free sale, or "–100 %" as German pages write it. A match inside
- * a longer text such as "-1100%", "-0.100%" or "-100% extra" does not.
- */
-const FULL_DISCOUNT = /^[-–−]?100\s*%$/;
-
-function isFullDiscount(text: unknown): boolean {
-  return typeof text === "string" && FULL_DISCOUNT.test(text.trim());
-}
-
-/** The first percentage in the text. It only cross-checks a paid sale's amounts. */
-function parseDiscountText(t: unknown): number | undefined {
-  if (typeof t !== "string") return undefined;
+function parseDiscountText(t: string | null | undefined): number | undefined {
+  if (!t) return undefined;
   const m = /(\d{1,3})\s*%/.exec(t.replace(/ /g, " "));
   return m ? Number(m[1]) : undefined;
 }
-
-/** A number in any script. `\d` finds only 0 to 9 and would take "$７.４９" for words. */
-const NUMBER = /\p{N}/u;
 
 /**
  * The API's `*Value` fields are ISO minor units in every region we read
@@ -145,21 +131,13 @@ const NUMBER = /\p{N}/u;
  * amount: there is no rescaling, so a foreign or contradicting display
  * ("R$0.13" beside USD 1299) rejects the amount.
  */
-const PSN_ZERO_WORD = /^(?:free|included|gratis|kostenlos|gratuit|無料|무료)$/i;
-
 export function valueToMinor(
   value: unknown,
   display: string | null | undefined,
   currency: string,
 ): number | null {
   if (!isValidMinor(value)) return null;
-  if (value === 0) {
-    if (typeof display !== "string") return null;
-    const trimmed = display.trim();
-    if (trimmed.length === 0) return null;
-    return PSN_ZERO_WORD.test(trimmed) || displayIn(trimmed, currency) === 0 ? 0 : null;
-  }
-  if (!display || !NUMBER.test(display)) return value;
+  if (!display || !/\d/.test(display)) return value;
   return displayIn(display, currency) === value ? value : null;
 }
 
@@ -184,31 +162,12 @@ const CURRENCY_MARKS: Record<string, readonly string[]> = {
   KRW: ["₩", "원", "￦"],
 };
 
-/** Full-width forms of the ASCII characters, as in "¥１，４９９". */
-const FULL_WIDTH = /[\uFF01-\uFF5E]/g;
-
 function displayIn(display: string | null | undefined, currency: string): number | null {
   if (!display || display.length > 40) return null;
-  const text = display.replace(FULL_WIDTH, (char) => char.normalize("NFKC"));
-  const token = text.replace(/[\d.,'\s]/g, "");
+  const token = display.replace(/[\d.,'\s]/g, "");
   if (!CURRENCY_MARKS[currency]?.includes(token)) return null;
-  return displayPriceToMinor(text, currency);
+  return displayPriceToMinor(display, currency);
 }
-
-/** Text without an amount, such as "Included", is in every currency. */
-const shownIn = (display: unknown, currency: string) =>
-  display == null ||
-  (typeof display === "string" &&
-    (!/\p{N}/u.test(display) || displayIn(display, currency) !== null));
-
-/** The store's JSON is not checked, so a code can be any type. */
-const codeIs = (code: unknown, currency: string) =>
-  code == null || (typeof code === "string" && code.toUpperCase() === currency);
-
-const pricedIn = (price: CtaPrice, currency: string) =>
-  codeIs(price.currencyCode, currency) &&
-  shownIn(price.basePrice, currency) &&
-  shownIn(price.discountedPrice, currency);
 
 function subscriptionLabel(
   service: string | undefined,
@@ -232,19 +191,6 @@ function subscriptionLabel(
   }
 }
 
-const isText = (value: unknown): value is string | null | undefined =>
-  value == null || typeof value === "string";
-
-const isServices = (value: unknown): value is string[] | null | undefined =>
-  value == null || (Array.isArray(value) && value.every((service) => typeof service === "string"));
-
-/** What a grid price says about memberships. Malformed data says nothing. */
-function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridPrice) {
-  return isServices(services) && isText(text)
-    ? { services: services ?? [], text: (text ?? "").trim() }
-    : { services: [], text: "" };
-}
-
 /**
  * Grid prices are display strings only (no currency code, no sale end, no
  * member price), so the currency comes from the region. Catalog inclusion is
@@ -252,8 +198,8 @@ function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridP
  * and "Premium" also marks 1-hour trials, so product reads are authoritative.
  */
 function gridSubscriptions(p: GridPrice): string[] | undefined {
-  const { services, text } = gridUpsell(p);
-  const service = services.find((s) => s !== "NONE");
+  const service = p.upsellServiceBranding?.find((s) => s !== "NONE");
+  const text = (p.upsellText ?? "").trim();
   if (!service) return undefined;
   if (service === "PS_PLUS" && text === "Extra") return ["PS_PLUS_EXTRA"];
   if (text === "Included") {
@@ -270,17 +216,17 @@ function gridSubscriptions(p: GridPrice): string[] | undefined {
  * read has. Anything else says nothing.
  */
 function memberUpsell(p: GridPrice): "none" | "discount" | undefined {
-  const { services, text } = gridUpsell(p);
-  if (services.length === 1 && services[0] === "NONE") return "none";
-  if (services.includes("PS_PLUS") && !/^(Extra|Premium|Essential|Included)$/i.test(text))
+  const b = p.upsellServiceBranding;
+  if (Array.isArray(b) && b.length === 1 && b[0] === "NONE") return "none";
+  if (
+    b?.includes("PS_PLUS") &&
+    !/^(Extra|Premium|Essential|Included)$/i.test((p.upsellText ?? "").trim())
+  )
     return "discount";
   return undefined;
 }
 
-function gridOffer(
-  r: PsnRegion,
-  p: GridProduct,
-): NormalizedOffer | "unconfirmed_free_price" | null {
+function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   const price = p.price;
   if (!price || typeof p.name !== "string" || p.name.length > MAX_TITLE) return null;
   const kind = kindFromClassification(p.storeDisplayClassification);
@@ -293,12 +239,6 @@ function gridOffer(
   const base = isFree ? 0 : displayIn(price.basePrice, r.currency);
   const now = isFree ? 0 : displayIn(price.discountedPrice, r.currency);
   if (base === null || now === null || now > base) return null;
-  const statedPct = parseDiscountText(price.discountText);
-  if (!isFree) {
-    if (now === 0 && (base === 0 || !isFullDiscount(price.discountText)))
-      return "unconfirmed_free_price";
-    if (now > 0 && statedPct === 100) return null;
-  }
   const offer: NormalizedOffer = {
     store: "psn",
     storeProductId: p.id,
@@ -346,20 +286,10 @@ function unpricedOffer(
   };
 }
 
-/** A number, a currency symbol, or the yen or won sign on its own: a price, even one that cannot be read. */
-const PRICE_SIGN = /[\p{N}\p{Sc}]|(?<!\p{L})[円원](?!\p{L})/u;
-
-/** A zero with no price beside it. */
-function isUnshownZero(value: unknown, display: unknown): boolean {
-  return (
-    value === 0 && (display == null || (typeof display === "string" && !PRICE_SIGN.test(display)))
-  );
-}
-
 function freeDisplay(display: string | null | undefined, currency: string): boolean {
   if (typeof display !== "string" || display.trim().length === 0 || display.length > 40)
     return false;
-  return !NUMBER.test(display) || displayIn(display, currency) === 0;
+  return !/\d/.test(display) || displayIn(display, currency) === 0;
 }
 
 /** Grid status texts verified on the live store to mean "listed, not for
@@ -438,9 +368,8 @@ export function parseGrid(key: string, body: unknown): ParseResult {
       continue;
     }
     const o = gridOffer(r, p);
-    if (o === null || typeof o === "string")
-      rejected.push({ productId: p.id, reason: o ?? "unparsed_grid_price" });
-    else offers.push(o);
+    if (o) offers.push(o);
+    else rejected.push({ productId: p.id, reason: "unparsed_grid_price" });
   }
   const next: FetchRequest[] = [];
   const info = validPageInfo(grid?.pageInfo);
@@ -472,12 +401,6 @@ const PURCHASE_CTAS: ReadonlySet<string> = new Set(["ADD_TO_CART", "PREORDER"]);
 const MEMBER_CTA = "UPSELL_PS_PLUS_DISCOUNT";
 
 const MAX_CTAS = 20;
-
-/** Whether what makes an offer a tier has the types that `CtaPrice` states. */
-const isSoundTier = ({ serviceBranding, upsellText, isTiedToSubscription }: CtaPrice) =>
-  isServices(serviceBranding) &&
-  isText(upsellText) &&
-  typeof (isTiedToSubscription ?? false) === "boolean";
 
 export function parseProduct(
   key: string,
@@ -525,12 +448,12 @@ export function parseProduct(
     };
   }
 
-  const reject = (reason: string, priceOnly?: true): ParseResult => ({
+  const reject = (reason: string): ParseResult => ({
     offers: [],
     next: [],
     seen: 1,
     parsed: 0,
-    rejected: [{ productId: k.productId, reason, ...(priceOnly && { priceOnly }) }],
+    rejected: [{ productId: k.productId, reason }],
   });
   const errors = (body as { errors?: unknown }).errors;
   if (Array.isArray(errors) && errors.length > 0) return reject("graphql_errors");
@@ -571,17 +494,8 @@ export function parseProduct(
       : p.isFree === true
         ? 0
         : amount(p.discountedValue, p.discountedPrice, currency);
-  if (base === null || currency !== r.currency) return reject("invalid_amount");
-  if (now === null && isUnshownZero(p.discountedValue, p.discountedPrice))
-    return reject("unconfirmed_free_price", true);
-  if (now === null || now > base) return reject("invalid_amount");
-  const statedPct = parseDiscountText(p.discountText);
-  if (p.isFree !== true) {
-    if (base === 0 && now === 0) return reject("unconfirmed_free_price", true);
-    if (now === 0 && base > 0 && !isFullDiscount(p.discountText))
-      return reject("unconfirmed_free_price", true);
-    if (now > 0 && statedPct === 100) return reject("invalid_amount");
-  }
+  if (base === null || now === null || currency !== r.currency || now > base)
+    return reject("invalid_amount");
   const kind = hint.kind ?? "other";
 
   const offer: NormalizedOffer = {
@@ -607,15 +521,12 @@ export function parseProduct(
   for (const c of ctas) {
     if (c.type !== MEMBER_CTA) continue;
     const cp = c.price;
-    const member =
-      cp && isText(cp.discountedPrice)
-        ? amount(cp.discountedValue, cp.discountedPrice, currency)
-        : null;
+    const cur = cp?.currencyCode ? cp.currencyCode.toUpperCase() : currency;
+    const member = cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null;
     if (
       !cp ||
-      !codeIs(cp.currencyCode, currency) ||
+      cur !== currency ||
       member === null ||
-      !isServices(cp.serviceBranding) ||
       !cp.serviceBranding?.includes("PS_PLUS") ||
       cp.isTiedToSubscription
     ) {
@@ -636,15 +547,10 @@ export function parseProduct(
   for (const c of ctas) {
     if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
       continue;
-    if (!isSoundTier(c.price) || !pricedIn(c.price, currency)) continue;
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
     if (!service) continue;
     const cp = c.price;
-    if (
-      cp.isTiedToSubscription &&
-      (isUnshownZero(cp.discountedValue, cp.discountedPrice) ||
-        amount(cp.discountedValue, cp.discountedPrice, currency) === 0)
-    ) {
+    if (cp.isTiedToSubscription && amount(cp.discountedValue, cp.discountedPrice, currency) === 0) {
       const label = subscriptionLabel(service, cp.upsellText);
       if (label) subs.add(label);
     }

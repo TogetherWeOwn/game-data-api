@@ -1,4 +1,4 @@
-import { decimalTextToMinor, majorToMinor } from "../../prices/money";
+import { majorToMinor } from "../../prices/money";
 import {
   FetchFailure,
   type ListingParse,
@@ -39,8 +39,6 @@ const CLICK_BOX =
 const PRICE_EM =
   /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
 const PERCENT_OFF = /<span class="(?:percentoff|save)">\s*-([0-9]{1,3})\s*<i>%<\/i>/;
-const PERCENT_LABEL = /<span class="(?:percentoff|save)">[\s\S]*?<\/span>/g;
-const FULL_DISCOUNT = /^<span class="(?:percentoff|save)">\s*-100\s*<i>%<\/i>\s*<\/span>$/;
 const TOTAL = /<span id="list-results-total">\s*([0-9][0-9,]*)\s+MATCHING\b/;
 
 const DLC =
@@ -71,13 +69,9 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   if (price === null) return { productId, status: "no_price", meta };
   if (price[3].trim() !== CURRENCY_SYMBOL[region.currency])
     return { productId, reason: `currency_${price[3].trim()}` };
-  const finalMinor = decimalTextToMinor(price[4], region.currency);
+  const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  const labels = cost.match(PERCENT_LABEL) ?? [];
-  if (finalMinor === 0 && !(labels.length === 1 && FULL_DISCOUNT.test(labels[0]))) {
-    return { productId, reason: "unconfirmed_free_price" };
-  }
   return {
     productId,
     status: "priced",
@@ -205,13 +199,12 @@ export function parseWingamestoreProduct(
   if (!BUYABLE.has(availability)) return fail(`availability ${JSON.stringify(offer.availability)}`);
   if (offer.priceCurrency !== region.currency)
     return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
-  const ldMinor =
-    typeof offer.price === "string"
-      ? decimalTextToMinor(offer.price.trim(), region.currency)
-      : typeof offer.price === "number"
-        ? majorToMinor(offer.price, region.currency)
-        : null;
-  if (ldMinor === null) return fail(`unreadable price ${JSON.stringify(offer.price)}`);
+  const ldPrice =
+    typeof offer.price === "string" || typeof offer.price === "number"
+      ? Number(offer.price)
+      : Number.NaN;
+  if (!Number.isFinite(ldPrice) || ldPrice < 0)
+    return fail(`unreadable price ${JSON.stringify(offer.price)}`);
 
   const barStart = html.indexOf('<div id="price-bar"');
   if (barStart === -1) return fail("no price bar");
@@ -220,11 +213,10 @@ export function parseWingamestoreProduct(
   const symbol = CURRENCY_SYMBOL[region.currency];
   if (bar[3].trim() !== symbol || (bar[1] !== undefined && bar[1].trim() !== symbol))
     return fail("price bar not in dollars");
-  const barMinor = decimalTextToMinor(bar[4], region.currency);
-  if (barMinor === null || barMinor !== ldMinor) {
+  const now = Number(bar[4]);
+  if (majorToMinor(now, region.currency) !== majorToMinor(ldPrice, region.currency)) {
     return fail(`price bar ${bar[4]} disagrees with structured data ${String(offer.price)}`);
   }
-  const now = Number(bar[4]);
   const regular = bar[2] === undefined ? now : Number(bar[2]);
   const priced = pricedOffer(
     productId,

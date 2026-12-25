@@ -7,7 +7,7 @@ import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent, isValidMinorAmount } from "./money";
+import { currencyExponent } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -84,18 +84,9 @@ function money(
   if (row.currency === null) {
     return null;
   }
-  const exponent = currencyExponent(row.currency);
-  if (
-    exponent === null ||
-    !isValidMinorAmount(row.initial_minor) ||
-    !isValidMinorAmount(row.final_minor) ||
-    row.final_minor > row.initial_minor
-  ) {
-    return null;
-  }
   return {
     currency: row.currency,
-    exponent,
+    exponent: currencyExponent(row.currency),
     initialMinor: row.initial_minor,
     finalMinor: row.final_minor,
     discountPercent: row.discount_percent,
@@ -117,16 +108,10 @@ function currentPrice(
   const stale = expiresAt <= now;
   const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
   const changedAt = iso(row.changed_at);
-  const amount = stale || withheld ? null : money(row);
-  const status = stale
-    ? "stale"
-    : row.status === "priced" && amount === null
-      ? "no_price"
-      : row.status;
   return {
     [priceExpiry]: expiresAt,
-    status,
-    price: amount,
+    status: stale ? "stale" : withheld ? "no_price" : row.status,
+    price: stale || withheld ? null : money(row),
     changedAt,
     checkedAt: confirmedAt === row.changed_at ? changedAt : iso(confirmedAt),
     fetched_at: changedAt,
@@ -830,8 +815,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
          SUM(MAX(0, stored_changes - changes)) AS uncountedChanges, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
          SUM(check_rows_written) AS checkRowsWritten,
-         SUM(bookkeeping_batches - counter_rows_saved + observation_counter_rows) AS counterRowsWritten,
-         SUM(observation_rows_written) AS observationRowsWritten
+         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
     env.DB.prepare(
@@ -850,16 +834,13 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   ]);
   return json({
     d1RowsWrittenIsEstimate: true,
-    days: (daily.results as Record<string, number | string>[]).map(
-      ({ observationRowsWritten, ...row }) => ({
-        ...row,
-        d1RowsWritten:
-          Number(row.priceRowsWritten) +
-          Number(row.checkRowsWritten) +
-          Number(row.counterRowsWritten) +
-          Number(observationRowsWritten),
-      }),
-    ),
+    days: (daily.results as Record<string, number | string>[]).map((row) => ({
+      ...row,
+      d1RowsWritten:
+        Number(row.priceRowsWritten) +
+        Number(row.checkRowsWritten) +
+        Number(row.counterRowsWritten),
+    })),
     health: health.results,
     freshness: (freshness.results as Record<string, number | string | null>[]).map((row) => ({
       ...row,

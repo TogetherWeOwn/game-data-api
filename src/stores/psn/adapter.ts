@@ -10,7 +10,6 @@ import type {
   ResponseClass,
 } from "../../prices/types";
 import type { FetchRequest, NormalizedOffer, ParseResult as StoreParse } from "../types";
-import { parsePriceJson } from "../../prices/money";
 import { FetchFailure } from "../../prices/types";
 import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } from "./parse";
 import {
@@ -91,11 +90,10 @@ export function validOffer(o: Offer): boolean {
   if (!Number.isSafeInteger(discountPercent) || discountPercent < 0 || discountPercent > 100)
     return false;
   // The stated discount must match the amounts (the store rounds, so within 1 point).
-  const implied =
-    initialMinor === 0 ? 0 : Math.round((100 * (initialMinor - finalMinor)) / initialMinor);
+  const implied = initialMinor === 0 ? 0 : Math.round((1 - finalMinor / initialMinor) * 100);
   const consistent =
     Math.abs(implied - discountPercent) <= 1 ||
-    Math.abs(100 * finalMinor - initialMinor * (100 - discountPercent)) <= 100;
+    Math.abs(finalMinor - initialMinor * (1 - discountPercent / 100)) <= 1;
   if (!consistent || discountPercent > 0 !== finalMinor < initialMinor) return false;
   if (saleEndsAt != null && !Number.isSafeInteger(saleEndsAt)) return false;
   if (member) {
@@ -187,7 +185,7 @@ function listingParse(
 
 function parseJson(body: string): unknown {
   try {
-    return parsePriceJson(body);
+    return JSON.parse(body);
   } catch {
     return null;
   }

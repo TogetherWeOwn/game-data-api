@@ -1,4 +1,4 @@
-import { currencyExponent, writtenFraction } from "../../prices/money";
+import { currencyExponent } from "../../prices/money";
 import type {
   KnownProduct,
   ListingParse,
@@ -32,16 +32,12 @@ const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = {
 export function fortunaShownMinor(amount: number, currency: string): number | null {
   const exponent = currencyExponent(currency);
   if (exponent === null || !Number.isFinite(amount) || amount < 0) return null;
-  if (exponent === 0) {
-    const minor = Math.floor(amount + 1e-6);
-    return amount > 0 && minor === 0 ? null : minor;
-  }
+  if (exponent === 0) return Math.floor(amount + 1e-6);
   const decimal = /^(\d+)(?:\.(\d+))?$/.exec(String(amount));
   if (decimal === null) return null;
   const fraction = (decimal[2] ?? "").padEnd(exponent + 1, "0");
   const minor = Number(decimal[1]) * 10 ** exponent + Number(fraction.slice(0, exponent));
-  const rounded = Number(fraction[exponent]) >= 5 ? minor + 1 : minor;
-  return amount > 0 && rounded === 0 ? null : rounded;
+  return Number(fraction[exponent]) >= 5 ? minor + 1 : minor;
 }
 
 function shownMajor(amount: number, currency: string): number | null {
@@ -138,29 +134,21 @@ export function fortunaOffer(
   const base =
     typeof record.base_srp === "number" ? shownMajor(record.base_srp, region.currency) : null;
   if (base === null || base <= 0) return "missing base price";
-  const rate = record.discount_rate ?? 0;
-  if (typeof rate !== "number" || !(rate >= 0 && rate <= 100)) return "unreadable discount rate";
-  const discounted = record.discounted_srp ?? null;
-  const sale = typeof discounted === "number" ? shownMajor(discounted, region.currency) : null;
-  if (rate > 0 ? sale === null : discounted !== null && sale !== base)
-    return "unreadable sale price";
+  const discounted = record.discounted_srp;
+  const onSale =
+    typeof record.discount_rate === "number" &&
+    record.discount_rate > 0 &&
+    typeof discounted === "number";
+  const sale = onSale ? shownMajor(discounted, region.currency) : null;
+  if (onSale && sale === null) return "unreadable sale price";
   // The batch names no sale end; the engine keeps one another read recorded.
-  const offer = pricedOffer(
+  return pricedOffer(
     product.id,
     region.currency,
     base,
-    rate > 0 && sale !== null ? { major: sale } : null,
+    sale === null ? null : { major: sale },
     meta(product),
-    { allowFree: rate === 100 },
   );
-  if (typeof offer === "string") return offer;
-  // The store works the sale price out from the rate, so they agree to a point or a rounded cent.
-  // Either limit can fall on any fraction, so this compares whole numbers and never a rounded one.
-  const { initialMinor, finalMinor } = offer;
-  const [top, bottom] = writtenFraction(record, "discount_rate", rate);
-  const gap = BigInt(100 * (finalMinor - initialMinor)) * bottom + BigInt(initialMinor) * top;
-  const limit = BigInt(Math.max(100, initialMinor)) * bottom;
-  return gap > limit || gap < -limit ? "discount_mismatch" : offer;
 }
 
 /**

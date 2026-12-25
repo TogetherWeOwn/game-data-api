@@ -88,9 +88,6 @@ function offerOfHit(
   if (initialMinor === 0) {
     return { productId, status: "no_price", meta };
   }
-  if (finalMinor === 0) {
-    return { productId, reason: "unconfirmed_free_price" };
-  }
   return {
     productId,
     status: "priced",
@@ -306,9 +303,6 @@ export function parseGmgProductPage(html: string, region: Region, entry: PlanEnt
   }
   if (initialMinor < finalMinor) {
     return fail(`price ${finalMinor} above was-price ${initialMinor}`);
-  }
-  if (initialMinor === 0 || finalMinor === 0) {
-    return fail("unconfirmed_free_price");
   }
   const discounted = initialMinor > finalMinor;
   return {

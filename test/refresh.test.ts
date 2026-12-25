@@ -578,7 +578,6 @@ describe("refreshBucket", () => {
     const productId = "181234567";
     const body = structuredClone(us["620"]);
     body.data.price_overview.currency = "GBP";
-    body.data.price_overview.final_formatted = "£9.99";
     const work = message([productId], "gb", 940);
     const beforeMidnight = Date.parse("2026-12-10T23:59:00Z");
     const midnight = beforeMidnight + 60_000;
@@ -710,7 +709,6 @@ describe("refreshBucket", () => {
     const work = message(products, "br", 941);
     const priced = structuredClone(us["620"]);
     priced.data.price_overview.currency = "BRL";
-    priced.data.price_overview.final_formatted = "R$ 9,99";
     const isFirst = (url: string) => new URL(url).searchParams.get("appids")!.includes(products[0]);
     const answer = (url: string, entry: unknown = priced) =>
       Object.fromEntries(

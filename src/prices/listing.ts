@@ -1,4 +1,3 @@
-import { linkEshopProducts } from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
@@ -33,21 +32,18 @@ import {
   addRefreshDay,
   applyOffers,
   CanaryGateClosed,
-  countUnconfirmedZeros,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
   recordFailure,
-  reportMostlyZeroPage,
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
 import { isObservedSaleOpen } from "./observed-sale";
 import { isHeldPage, recordHeldRefusal } from "./page-hold";
 import { isStoreSaleActive } from "./sale-calendar";
-import { subscriptionObservations } from "./subscriptions";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -366,9 +362,7 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  // The parse rate finds a store that no longer answers normally. An entry refused only for its price is no such sign.
-  const unconfirmed = countUnconfirmedZeros(parsed.rejected);
-  const judged = entries - unconfirmed;
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
   const nothingJudged = entries > 0 && judged === 0;
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
@@ -404,7 +398,6 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
-  reportMostlyZeroPage(adapter.store, region.code, entry.key, unconfirmed, entries);
 
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
@@ -564,7 +557,6 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    // A page of refused zeros would make a good read that arrives late look out of date.
     recordCheck: !productPage && !nothingJudged,
     ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
@@ -582,13 +574,6 @@ export async function refreshListingEntry(
     ...(productPage && { pageProductUuid: observedEntry.productUuid }),
     before,
     after: after.filter((statement) => statement !== null),
-    observations: subscriptionObservations(
-      db,
-      adapter.store,
-      region.code,
-      parsed.offers,
-      fetchedAt,
-    ),
     unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
     rawResponses,
     conditionalArchive: psnDetail,
@@ -632,19 +617,6 @@ export async function refreshListingEntry(
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);
-    } catch (error) {
-      console.log({
-        event: "store_link_failed",
-        store: adapter.store,
-        key: entry.key,
-        error: String(error),
-      });
-    }
-  }
-  // The Canadian eShop shares the US product IDs, and the European ones have their own.
-  if (fullListing && adapter.store === "eshop" && region.code === "us") {
-    try {
-      await linkEshopProducts(db, parsed.offers, fetchedAt);
     } catch (error) {
       console.log({
         event: "store_link_failed",
@@ -757,7 +729,6 @@ export async function refreshListingEntry(
     }
   }
 
-  // Nor does it show that the store recovered.
   if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }

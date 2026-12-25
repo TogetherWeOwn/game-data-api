@@ -235,53 +235,6 @@ describe("Battle.net prices", () => {
     });
   });
 
-  it("rejects a zero sale whose stated percentage is not 100", () => {
-    expect(
-      priceFields({
-        currency: "USD",
-        fullAmount: "$$19.99",
-        discountAmount: "$$0.00",
-        raw: 0,
-        discountPercentage: 99,
-      }),
-    ).toBe("invalid");
-  });
-
-  it("reads a blank sale display as omitted only when both discount fields confirm the giveaway", () => {
-    const giveaway = {
-      currency: "USD",
-      fullAmount: "$$19.99",
-      discountAmount: "",
-      rawDiscountAmount: 19.99,
-      raw: 0,
-      discountPercentage: 100,
-    };
-    const free = { priceMinor: 0, basePriceMinor: 1999, discountPercent: 100 };
-    expect(priceFields(giveaway)).toMatchObject(free);
-    expect(priceFields({ ...giveaway, discountAmount: " " })).toMatchObject(free);
-    expect(priceFields({ ...giveaway, discountAmount: null })).toMatchObject(free);
-    for (const change of [
-      { raw: null },
-      { raw: "0" },
-      { raw: 0.01 },
-      { rawDiscountAmount: null },
-      { rawDiscountAmount: 0 },
-      { rawDiscountAmount: 19.98 },
-      { rawDiscountAmount: "19.99" },
-      { discountPercentage: null },
-      { discountPercentage: 0 },
-      { discountPercentage: 99 },
-      { discountPercentage: "100" },
-      { fullAmount: null },
-      { fullAmount: "" },
-      { fullAmount: "$$0.00" },
-      { fullAmount: "$$9.99" },
-      { fullAmount: "€19.99" },
-    ]) {
-      expect(priceFields({ ...giveaway, ...change }), JSON.stringify(change)).toBe("invalid");
-    }
-  });
-
   it("classifies kinds", () => {
     expect(kindOf("Hearthstone® Runestones Bundle")).toBe("currency");
     expect(kindOf("Standard Packs")).toBe("other");

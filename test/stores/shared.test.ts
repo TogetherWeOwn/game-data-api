@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { discountPercent as psnDiscountPercent } from "../../src/stores/money";
 import { discountPercent, editionFromTitle, pricedOffer } from "../../src/stores/shared";
 import { classifyJson as classifyJsonBody } from "../../src/stores/shared";
 
@@ -8,25 +7,6 @@ describe("discountPercent", () => {
     expect(discountPercent(6999, 3499)).toBe(50);
     expect(discountPercent(10000, 9990)).toBe(1);
     expect(discountPercent(999, 999)).toBe(0);
-  });
-
-  it.each([
-    { name: "shared", percent: discountPercent, floor: 1 },
-    {
-      name: "PSN",
-      percent: (base: number, price: number) => psnDiscountPercent(price, base),
-      floor: 0,
-    },
-  ])("rounds every exact half point up in the $name helper", ({ percent, floor }) => {
-    for (const base of [2000, 9_999_999_800, 10_000_000_000]) {
-      for (let whole = 0; whole < 99; whole += 1) {
-        const half = base - (base / 200) * (2 * whole + 1);
-        expect(
-          [half + 1, half, half - 1].map((price) => percent(base, price)),
-          `${whole}.5% off ${base}`,
-        ).toEqual([Math.max(floor, whole), whole + 1, whole + 1]);
-      }
-    }
   });
 });
 

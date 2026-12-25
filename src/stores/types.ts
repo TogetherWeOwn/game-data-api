@@ -1,5 +1,3 @@
-import type { Rejected } from "../prices/types";
-
 export interface FetchRequest {
   url: string;
   method?: "GET" | "POST";
@@ -40,5 +38,5 @@ export interface ParseResult {
   next: FetchRequest[];
   seen: number;
   parsed: number;
-  rejected?: Rejected[];
+  rejected?: { productId: string; reason: string }[];
 }

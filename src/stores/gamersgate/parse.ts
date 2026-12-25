@@ -88,14 +88,12 @@ function parseProduct(
     return { productId, reason: `bad_baseprice_${JSON.stringify(item.baseprice)}` };
   if (typeof item.price !== "string" || displayAmount(item.price, symbol) !== now)
     return { productId, reason: "price_mismatch" };
-  const allowFree = now === 0 && regular > 0 && item.discount_percent === 100;
   const offer = pricedOffer(
     productId,
     region.currency,
     regular,
     now === regular ? null : { major: now },
     meta,
-    { allowFree },
   );
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }

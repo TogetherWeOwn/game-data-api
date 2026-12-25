@@ -188,8 +188,6 @@ export interface EmeraldPage extends ParseResult {
 
 /**
  * Uses the public offer (eligibility `None`); member-only prices are never sold as the store price.
- * A zero price is a giveaway only when emerald also states a discount of exactly 100. Displaycatalog
- * states no discount, so its zeros stay unconfirmed and keep what this listing stored.
  */
 export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPage {
   const page: EmeraldPage = { offers: [], rejected: [], productIds: [] };
@@ -275,7 +273,5 @@ function parseEmeraldSummary(
   }
   const sale =
     listPrice < msrp ? { major: listPrice, endsAt: parseEmeraldDate(offer.endDateUtc) } : null;
-  return pricedOffer(productId, market.currency, Math.max(listPrice, msrp), sale, meta, {
-    allowFree: offer.discountPercentage === 100,
-  });
+  return pricedOffer(productId, market.currency, Math.max(listPrice, msrp), sale, meta);
 }

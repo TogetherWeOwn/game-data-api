@@ -88,10 +88,6 @@ export function parseMacGameStoreListing(
       rejected.push({ productId, reason: "unreadable_price" });
       continue;
     }
-    if (finalMinor === 0) {
-      rejected.push({ productId, reason: "unconfirmed_free_price" });
-      continue;
-    }
     const percent = Number(PERCENT_OFF.exec(item)?.[1] ?? 0);
     offers.push({
       productId,
@@ -185,7 +181,6 @@ export function parseMacGameStoreProduct(
     wasMajor === undefined ? finalMinor : decimalTextToMinor(wasMajor, region.currency);
   if (initialMinor === null || initialMinor < finalMinor)
     return fail(`unreadable was-price ${wasMajor}`);
-  if (initialMinor === 0 || finalMinor === 0) return fail("unconfirmed_free_price");
   const onSale = initialMinor > finalMinor;
   return {
     offers: [

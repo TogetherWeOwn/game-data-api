@@ -88,10 +88,6 @@ export function parseGamesplanetFeed(
       rejected.push({ productId, reason: "inconsistent_discount" });
       continue;
     }
-    if (initialMinor === 0 || finalMinor === 0) {
-      rejected.push({ productId, reason: "unconfirmed_free_price" });
-      continue;
-    }
     offers.push({
       productId,
       status: "priced",

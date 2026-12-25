@@ -20,7 +20,6 @@ import { GMG_REGIONS, gmgSliceEntry } from "../../src/stores/gmg/plan";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
 import gmgSlice from "../fixtures/gmg/algolia-us-58000-60000.json";
 import { migrate } from "../helpers";
-import { onWrites } from "./write-batches";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -56,13 +55,16 @@ async function state(provider: string, externalId: string) {
 /** Counts the rows D1 bills for the batches that publish links, index rows included. */
 function metered(failOn?: number) {
   const meter = { batches: 0, rowsWritten: 0 };
-  const db = onWrites(async (statements) => {
-    meter.batches += 1;
-    if (meter.batches === failOn) throw new Error("D1 down");
-    const results = await env.DB.batch(statements);
-    for (const { meta } of results) meter.rowsWritten += meta.rows_written;
-    return results;
-  });
+  const db = {
+    prepare: env.DB.prepare.bind(env.DB),
+    batch: async (statements: D1PreparedStatement[]) => {
+      meter.batches += 1;
+      if (meter.batches === failOn) throw new Error("D1 down");
+      const results = await env.DB.batch(statements);
+      for (const { meta } of results) meter.rowsWritten += meta.rows_written;
+      return results;
+    },
+  } as D1Database;
   return { meter, db };
 }
 

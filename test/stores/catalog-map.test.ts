@@ -1,17 +1,14 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
 import {
-  GAME_SQL,
   IGDB_SQL,
   NAME_SQL,
   resolveCatalogGames,
   SLUG_SQL,
   STEAM_SQL,
-  terminals,
 } from "../../src/stores/catalog-map";
-import { countD1Usage } from "../../src/d1-usage";
 import { twoGameTitleSlug } from "../../src/stores/twogame/parse";
 
 const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
@@ -32,8 +29,6 @@ beforeAll(async () => {
     { external_id: "20006", name: "Loop B" },
     { external_id: "20007", name: "大神" },
     { external_id: "20010", name: "Game Dev Tycoon" },
-    { external_id: "20011", name: "Fern Hollow+" },
-    { external_id: "20012", name: "Fern Hollow Complete" },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
 });
@@ -129,16 +124,6 @@ describe("reseller products to catalog games", () => {
     expect(Object.fromEntries(mapped)).toEqual({ m: canonical, n: canonical });
   });
 
-  it("compares a title found by its slug with the merged record, not with the game it became", async () => {
-    const [record, complete] = [await steam("20011"), await steam("20012")];
-    await merge(record, complete);
-    const mapped = await resolveCatalogGames(env.DB, [
-      { productId: "plus", title: "Fern-Hollow+" },
-      { productId: "plain", title: "Fern-Hollow" },
-    ]);
-    expect(Object.fromEntries(mapped)).toEqual({ plus: complete });
-  });
-
   it("matches the reserved-prefix slug catalog imports store for `game-` titles", async () => {
     const mapped = await resolveCatalogGames(env.DB, [
       { productId: "gdt", title: "game-dev-tycoon" },
@@ -151,29 +136,28 @@ describe("reseller products to catalog games", () => {
     expect(mapped.get("okami")).toBe(await steam("20007"));
   });
 
-  it("looks every key up by a seek, not by scanning the catalog or walking a provider", async () => {
-    const seeks = {
-      [STEAM_SQL]: "ids USING PRIMARY KEY (provider=? AND external_id=?)",
-      [IGDB_SQL]: "ids USING PRIMARY KEY (provider=? AND external_id=?)",
-      [NAME_SQL]: "games USING INDEX games_search_name_all (search_name=?)",
-      [SLUG_SQL]: "games USING INDEX sqlite_autoindex_games_2 (slug=?)",
-      [GAME_SQL]: "games USING INDEX sqlite_autoindex_games_1 (id=?)",
-    };
-    const byId = "SEARCH games USING INDEX sqlite_autoindex_games_1 (id=?)";
-    for (const [sql, seek] of Object.entries(seeks)) {
+  it("looks titles up through indexes, not by scanning the catalog", async () => {
+    for (const sql of [NAME_SQL, SLUG_SQL]) {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
         .bind("[]")
         .all<{ detail: string }>();
-      const reads = results
-        .map((row) => row.detail)
-        .filter((detail) => /^(SCAN|SEARCH)/.test(detail));
-      expect(reads).toEqual([
+      const games = results.map((row) => row.detail).filter((detail) => /\bgames\b/.test(detail));
+      expect(games.length).toBeGreaterThan(0);
+      for (const detail of games)
+        expect(detail).toMatch(
+          /^SEARCH games USING (COVERING )?INDEX \S+ \((search_name|slug)=\?\)/,
+        );
+    }
+  });
+
+  it("looks store ids up one primary-key seek per id, not by walking the provider", async () => {
+    for (const sql of [STEAM_SQL, IGDB_SQL]) {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .bind("[]")
+        .all<{ detail: string }>();
+      expect(results.map((row) => row.detail)).toEqual([
         expect.stringMatching(/^SCAN keys VIRTUAL TABLE/),
-        `SEARCH ${seek}`,
-        ...(seek.startsWith("ids") ? [byId] : []),
-        "SCAN chain",
-        byId,
-        "SCAN chain",
+        "SEARCH ids USING PRIMARY KEY (provider=? AND external_id=?)",
       ]);
     }
     await env.DB.prepare(
@@ -184,65 +168,5 @@ describe("reseller products to catalog games", () => {
     const keys = Array.from({ length: 500 }, (_, i) => `absent-${i}`);
     const { meta } = await env.DB.prepare(STEAM_SQL).bind(JSON.stringify(keys)).all();
     expect(meta.rows_read).toBeLessThanOrEqual(2 * keys.length);
-  });
-
-  it("gives the end of each merge chain, and nothing for a loop or an unknown game", async () => {
-    const [a, c, loop] = [await steam("20002"), await steam("20004"), await steam("20005")];
-    expect(Object.fromEntries(await terminals(env.DB, [a, c, loop, "unknown"]))).toEqual({
-      [a]: c,
-      [c]: c,
-    });
-  });
-
-  it("asks D1 three times about a page, whatever the page says", async () => {
-    const absolum = await gog("1207666");
-    const page = [
-      { productId: "steam", steamAppId: "20002" },
-      { productId: "igdb", igdbId: "4231820" },
-      { productId: "slug", title: "game-dev-tycoon" },
-      {
-        productId: "parent",
-        title: "Absolum: Gold Edition",
-        exactTitle: true,
-        parent: { gameIds: [absolum], linkable: true },
-      },
-      // More names than one statement takes, with a known one in the first and in the last.
-      { productId: "first", title: "Castlevania: Belmont’s Curse" },
-      ...Array.from({ length: 600 }, (_, n) => ({
-        productId: `new-${n}`,
-        title: `Unlisted Game ${n}: Deluxe Edition (EU)`,
-      })),
-      { productId: "last", title: "The Blood of Dawnwalker" },
-    ];
-    const mapped = {
-      steam: await steam("20004"),
-      igdb: await steam("3751260"),
-      slug: await steam("20010"),
-      parent: absolum,
-      first: await steam("4231820"),
-      last: await steam("3751260"),
-    };
-    const batches = vi.spyOn(env.DB, "batch");
-    const queries = vi.spyOn(Object.getPrototypeOf(env.DB.prepare("SELECT 1")), "all");
-    try {
-      expect(Object.fromEntries(await resolveCatalogGames(env.DB, page))).toEqual(mapped);
-      expect(batches.mock.calls.length + queries.mock.calls.length).toBe(3);
-    } finally {
-      batches.mockRestore();
-      queries.mockRestore();
-    }
-  });
-
-  it("reads the game of a title once, not again for its merges", async () => {
-    const page = Array.from({ length: 100 }, (_, n) => ({
-      productId: `absolum-${n}`,
-      title: "Absolum",
-      exactTitle: true,
-    }));
-    const { db, usage } = countD1Usage(env.DB);
-    expect((await resolveCatalogGames(db, page)).size).toBe(100);
-    // One key, its index entry, the game, and two steps of the merge walk. A second statement for
-    // the merges read eight.
-    expect(usage().d1_rows_read).toBeLessThanOrEqual(5);
   });
 });
