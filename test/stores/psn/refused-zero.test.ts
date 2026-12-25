@@ -297,6 +297,14 @@ describe("a PlayStation product page that is not proven to be sound", () => {
   });
 });
 
+it("stores a PlayStation price that shows its amount in full-width digits", async () => {
+  const id = nextGame();
+  const fullWidth = price({ basePrice: "$１４.９９", discountedPrice: "$１４.９９" });
+  await deliver(t0, [[id, shows(id, fullWidth)]]);
+  expect(await stored(id)).toEqual(FULL);
+  expect(await nextGameAfter(t0)).toEqual({ calls: 1, price: 1499 });
+});
+
 describe("the PlayStation back-off around an unconfirmed zero price", () => {
   it("is neither ended nor made longer by it", async () => {
     await deliver(t0, [[nextGame(), status(503)]]);

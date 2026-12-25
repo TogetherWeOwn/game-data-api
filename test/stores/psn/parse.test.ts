@@ -253,6 +253,12 @@ describe("helpers", () => {
     expect(valueToMinor(1299, "R$0.13", "USD")).toBeNull();
     expect(valueToMinor(1299, "A$12.99", "USD")).toBeNull();
     expect(valueToMinor(1299, "€12,99", "USD")).toBeNull();
+    expect(valueToMinor(1499, "¥１,４９９", "JPY")).toBe(1499);
+    expect(valueToMinor(1499, "１，４９９円", "JPY")).toBe(1499);
+    expect(valueToMinor(1499, "＄１４．９９", "USD")).toBe(1499);
+    expect(valueToMinor(1499, "¥７,４９９", "JPY")).toBeNull();
+    expect(valueToMinor(1499, "¥１４,９９", "JPY")).toBeNull();
+    expect(valueToMinor(1499, "－¥１,４９９", "JPY")).toBeNull();
   });
 
   it("extracts edition labels", () => {
