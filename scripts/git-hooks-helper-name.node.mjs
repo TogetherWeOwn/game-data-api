@@ -13,7 +13,7 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { MAKE, fixture } from "./git-hooks-fixture.mjs";
+import { MAKE, fixture, limitPs } from "./git-hooks-fixture.mjs";
 
 // Stops every process that the command started, so a loop or a blocked read cannot outlive the test.
 const runLimited = async (f, command, extra = {}, started) => {
@@ -51,7 +51,9 @@ const runLimited = async (f, command, extra = {}, started) => {
   return { status, timedOut, output: readFileSync(file, "utf8") };
 };
 
-const withoutProc = (f) => {
+// The dispatcher finds the parent of a process with ps, and reads /proc only if ps fails.
+const useOnly = (f, source) => {
+  if (source === "/proc") return limitPs(f, "a failing");
   const file = join(f.clone, "scripts/git-hooks/dispatch");
   writeFileSync(file, readFileSync(file, "utf8").replaceAll("/proc/", "/no-proc/"));
 };
@@ -196,11 +198,11 @@ test("a push does not need a temporary directory", async (t) => {
   }
 });
 
-for (const proc of ["with", "without"]) {
+for (const source of ["ps", "/proc"]) {
   // The documentation tells people to use such a name.
-  test(`a script named notify-push calls back once ${proc} /proc`, async (t) => {
+  test(`a script named notify-push calls back once if only ${source} works`, async (t) => {
     const f = fixture(t);
-    if (proc === "without") withoutProc(f);
+    useOnly(f, source);
     f.git("config", "--global", "core.hooksPath", f.hooks);
     f.ok(MAKE);
     const before = f.remoteHead();
@@ -239,9 +241,9 @@ ${call}"\${0%/*}/notify-push" "$@" <&7`,
     }
   });
 
-  test(`every real nested push gets its own check ${proc} /proc`, async (t) => {
+  test(`every real nested push gets its own check if only ${source} works`, async (t) => {
     const f = fixture(t);
-    if (proc === "without") withoutProc(f);
+    useOnly(f, source);
     const mirror = join(f.base, "mirror.git");
     f.git("init", "-q", "--bare", mirror);
     f.git("remote", "add", "mirror", mirror);
