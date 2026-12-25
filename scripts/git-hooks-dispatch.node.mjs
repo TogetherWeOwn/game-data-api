@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import {
@@ -228,7 +228,42 @@ exec "${realGit}" push -q mirror main`,
   }
 });
 
-for (const helper of ["git-push", "git-check"]) {
+for (const dirName of ["reloc", "reloc git"]) {
+  for (const call of ["exec ", ""]) {
+    test(`a push started with a copied git in ${dirName} outside PATH (${call ? "exec" : "child"}) gets its own check`, (t) => {
+      for (const ps of ["a working", "no", "a failing"]) {
+        const f = fixture(t);
+        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const execPath = f.git("--exec-path");
+        const relocDir = join(f.base, dirName);
+        mkdirSync(relocDir, { recursive: true });
+        const copiedGit = join(relocDir, "git");
+        copyFileSync(realGit, copiedGit);
+        limitPs(f, ps);
+        f.hook(
+          f.hooks,
+          "pre-push",
+          `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+GIT_EXEC_PATH="${execPath}" ${call}"${copiedGit}" push -q mirror main`,
+        );
+        f.git("config", "--global", "core.hooksPath", f.hooks);
+        const mirror = join(f.base, "mirror.git");
+        f.git("init", "-q", "--bare", mirror);
+        f.git("remote", "add", "mirror", mirror);
+        f.ok(MAKE);
+        f.assertPushRejected();
+        assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+        assert.equal(
+          f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output,
+          "",
+        );
+      }
+    });
+  }
+}
+
+for (const helper of ["git-push", "git-check", "git-remote-http", "git"]) {
   for (const ps of ["a working", "no", "a failing"]) {
     test(`a global pre-push that execs ${helper} with ${ps} ps does not loop`, (t) => {
       const f = fixture(t);

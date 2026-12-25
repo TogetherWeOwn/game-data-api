@@ -387,3 +387,54 @@ test("main checkout recognizes a dispatcher installed by a worktree with its own
   f.assertStagedCheck(linked);
   f.assertPushCheck(linked, "linked");
 });
+
+test("gda.setupHooksBlob stays single-valued for older installers while preserving history", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const dispatch = join(f.clone, "scripts/git-hooks/dispatch");
+  const v1 = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  f.ok(T3);
+
+  writeFileSync(dispatch, `${readFileSync(dispatch, "utf8")}# version 2\n`);
+  const v2 = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  f.ok(T3);
+
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [v2]);
+  const known = f.git("config", "--local", "--get-all", "gda.setupHooksKnownBlob").split("\n");
+  assert.ok(known.includes(v1), `missing ${v1} in ${known}`);
+  assert.ok(known.includes(v2), `missing ${v2} in ${known}`);
+
+  assert.equal(f.run(["git", "config", "--local", "gda.setupHooksBlob", v1]).status, 0);
+  f.ok(T3);
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [v2]);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    ["gda-setup-hooks"],
+  );
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup recovers multivalued gda.setupHooksBlob without losing user edits", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const editedContent = edit(file, "echo rejecting >&2; exit 7");
+  const current = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  const prior = "1111111111111111111111111111111111111111";
+  f.git("config", "--local", "--add", "gda.setupHooksBlob", prior);
+  assert.equal(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n").length, 2);
+
+  for (const setup of [T3, MAKE]) f.ok(setup);
+
+  assert.equal(readFileSync(file, "utf8"), editedContent);
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [
+    current,
+  ]);
+  const known = f.git("config", "--local", "--get-all", "gda.setupHooksKnownBlob").split("\n");
+  assert.ok(known.includes(prior), `missing ${prior} in ${known}`);
+  assert.ok(known.includes(current), `missing ${current} in ${known}`);
+  assert.equal(f.run(["git", "config", "--local", "gda.setupHooksBlob", prior]).status, 0);
+  f.assertPushRejected();
+  f.assertStagedCheck();
+});
