@@ -1,4 +1,4 @@
-// Counts every D1 row written, not only those of the links, by the real 2Game redirect path and the
+// Counts every D1 row written and read, not only those of the links, by the real 2Game redirect path and the
 // real GMG page refresh: the checkout, #337 and the per-product confirmations before it. All reads
 // are synthetic or recorded, and it uses only local D1 and R2.
 //   node scripts/benchmark-link-paths.mjs [#337 ref] [per-product ref]
@@ -33,7 +33,9 @@ const worker = (names, roots) => `
 
   function metered(inner) {
     let written = {};
+    let read = 0;
     const add = (sql, result) => {
+      read += result.meta.rows_read;
       if (result.meta.rows_written === 0) return result;
       const table = /(?:INSERT INTO|DELETE FROM|UPDATE)\\s+(\\w+)/.exec(sql)[1];
       written[table] = (written[table] ?? 0) + result.meta.rows_written;
@@ -44,9 +46,10 @@ const worker = (names, roots) => `
       bind: (...values) => wrap(sql, statement.bind(...values)),
       run: async () => add(sql, await statement.run()),
       all: async () => add(sql, await statement.all()),
-      first: (column) => {
-        if (/INSERT INTO|DELETE FROM|UPDATE /.test(sql)) throw new Error("first() hides its writes: " + sql);
-        return column === undefined ? statement.first() : statement.first(column);
+      // first() returns no meta, which would hide its rows.
+      first: async (column) => {
+        const [row] = add(sql, await statement.all()).results;
+        return row === undefined ? null : column === undefined ? row : row[column];
       },
     });
     return {
@@ -58,6 +61,7 @@ const worker = (names, roots) => `
         },
       },
       take: () => { const taken = written; written = {}; return taken; },
+      takeRead: () => { const taken = read; read = 0; return taken; },
     };
   }
 
@@ -75,7 +79,7 @@ const worker = (names, roots) => `
         return Response.json([]);
       }
       const code = versions[version];
-      const { db, take } = metered(env["DB" + version]);
+      const { db, take, takeRead } = metered(env["DB" + version]);
       const out = [];
       const HOUR = 3_600_000;
       if (path === "gmg") {
@@ -87,7 +91,7 @@ const worker = (names, roots) => `
             async () => new Response(JSON.stringify(gmgPage)), () => start + hour * HOUR,
           );
           if (outcome.result !== "written" && outcome.result !== "unchanged") throw new Error("GMG page: " + outcome.result);
-          out.push({ hour, written: take() });
+          out.push({ hour, written: take(), rowsRead: takeRead() });
         }
         return Response.json(out);
       }
@@ -117,7 +121,7 @@ const worker = (names, roots) => `
           const page = take();
           reads = 0;
           for (const message of messages) await code.read(inner, code.twoGame, message, fetchSlug, () => clock);
-          out.push({ hour, written: page, redirect: take(), reads });
+          out.push({ hour, written: page, redirect: take(), reads, rowsRead: takeRead() });
         }
       }
       return Response.json(out);
@@ -225,6 +229,7 @@ try {
             pagesWithoutAWrite: quiet.length,
             redirectsRead: inside.reduce((n, { reads }) => n + reads, 0),
             rowsWritten: total(all),
+            rowsRead: inside.reduce((n, { rowsRead }) => n + rowsRead, 0),
             linkRows: total(linksOf(all)),
             tables: all,
           }),
@@ -237,7 +242,8 @@ try {
     assert.equal(linked, PRODUCTS / 10, "every tenth product must be linked");
   }
   for (const [version, pages] of (await run({ path: "gmg" })).entries()) {
-    const written = sum(pages.filter(({ hour }) => hour >= 26).map((page) => page.written));
+    const inside = pages.filter(({ hour }) => hour >= 26);
+    const written = sum(inside.map((page) => page.written));
     console.log(
       JSON.stringify({
         path: "GMG page refresh, unchanged",
@@ -245,6 +251,7 @@ try {
         phase: "hours 26-49",
         pages: 24,
         rowsWritten: total(written),
+        rowsRead: inside.reduce((n, { rowsRead }) => n + rowsRead, 0),
         linkRows: total(linksOf(written)),
         tables: written,
       }),

@@ -1027,3 +1027,23 @@ redirect again once and include the expiry of those reads.
 | 2Game, 200 cached pages with no redirect or expiry due |           0 |     0 |                 0 |
 
 A 2Game redirect read again so costs about four rows, two of them leases, where it cost two.
+
+#### Rows read
+
+The same two scripts count `meta.rows_read`. "Before" is the commit this change was built on, passed as
+the first argument. A written row costs as much as 1,000 read rows.
+
+| Reads                                                       |  Before | One row per chunk |
+| ----------------------------------------------------------- | ------: | ----------------: |
+| Links of one unchanged GMG page, 24 products                |     313 |               385 |
+| Links of one unchanged GMG page, 96 products                |   1,243 |             1,459 |
+| Links of one unchanged GMG page, 400 products               |   5,171 |             5,995 |
+| Links of one GMG page of 96, 1% changed, 5% of pages late   |   1,244 |             2,244 |
+| Whole path, 24 unchanged refreshes of one recorded GMG page |  10,728 |            12,384 |
+| Whole path, 480 2Game redirects read again over 30 days     | 680,970 |         1,047,060 |
+| Whole path, 28 days of cached 2Game sweeps after a burst    | 622,664 |         2,379,104 |
+
+A page reads every kept confirmation newer than its oldest read. For a 2Game page that is the oldest stored
+slug, up to 30 days back. In the last row all 480 redirects were read again within three days, and nothing
+newer let those confirmations expire. A late page also reads all confirmations since. With 4,800 of them, a
+day of a large store, a page 23 hours late read 889,347 rows in about 140 ms.
