@@ -1713,6 +1713,37 @@ describe("POST /v1/billing/webhook", () => {
     },
   );
 
+  it("a plan edit during a first link is not overwritten by the older Stripe read", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    const event = completed(await session(created.accountId, "starter"), customer, subscription);
+    const realFake = stripeHttp.fetch;
+    let edited = false;
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await realFake(input, init);
+      if (!edited) {
+        edited = true;
+        subscriptions.set(subscription, { customer, status: "active", price: "price_unmapped" });
+        const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", {
+          plan: "pro",
+          monthlyQuota: 7,
+        });
+        expect(edit.status).toBe(200);
+      }
+      return response;
+    };
+    try {
+      expect(await (await sendEvent(event)).json()).toEqual({ received: true, applied: true });
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(await account(created.accountId)).toMatchObject({
+      plan: "pro",
+      limits: { monthlyQuota: 7 },
+      billing: { subscriptionActive: true },
+    });
+  });
+
   it("links a paid Checkout whose current price maps to no plan, without granting a paid plan", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_unrelated");
