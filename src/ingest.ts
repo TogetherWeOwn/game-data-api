@@ -123,7 +123,30 @@ export async function signIngest(
   );
 }
 
-let unverifiedBytes = 0;
+interface HeldBody {
+  bytes: number;
+  until: number;
+}
+
+const heldBodies = new Set<HeldBody>();
+
+/**
+ * Raises the buffer `body` holds to `size`, unless this isolate would then hold too much. When a
+ * connection is reset, the runtime drops its request without running `finally`, so each body also
+ * stops counting at `until`, just after its read must have ended.
+ */
+function holdUnverified(body: HeldBody, size: number): boolean {
+  const now = Date.now();
+  let total = size;
+  for (const other of heldBodies) {
+    if (other.until <= now) heldBodies.delete(other);
+    else if (other !== body) total += other.bytes;
+  }
+  if (total > MAX_UNVERIFIED_BYTES) return false;
+  body.bytes = size;
+  heldBodies.add(body);
+  return true;
+}
 
 /**
  * Reads a request body and returns its text once its signature matches. The body is read in behind
@@ -145,7 +168,7 @@ async function readSigned(
   const end = start.byteLength + limit;
   let bytes = start;
   let total = start.byteLength;
-  let held = 0;
+  const held: HeldBody = { bytes: 0, until: Date.now() + BODY_READ_MS + 5_000 };
   const reader = request.body?.getReader();
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"incomplete">((resolve) => {
@@ -166,12 +189,10 @@ async function readSigned(
       }
       if (needed > bytes.byteLength) {
         const size = Math.min(end, Math.max(bytes.byteLength * 2, needed));
-        if (unverifiedBytes + size - held > MAX_UNVERIFIED_BYTES) {
+        if (!holdUnverified(held, size)) {
           await reader.cancel();
           return { refused: "busy" };
         }
-        unverifiedBytes += size - held;
-        held = size;
         const grown = new Uint8Array(size);
         grown.set(bytes.subarray(0, total));
         bytes = grown;
@@ -190,7 +211,7 @@ async function readSigned(
     return { text: new TextDecoder().decode(bytes.subarray(start.byteLength, total)) };
   } finally {
     clearTimeout(deadline);
-    unverifiedBytes -= held;
+    heldBodies.delete(held);
   }
 }
 
