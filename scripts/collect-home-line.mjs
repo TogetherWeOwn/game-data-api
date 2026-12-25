@@ -12,6 +12,7 @@ import {
   readSpaced,
   storeAnswer,
 } from "./collector-lib.mjs";
+import { hostProblem } from "./public-host.mjs";
 
 const BNET_SHOP_HOSTS = [
   "us.shop.battle.net",
@@ -195,9 +196,29 @@ async function postOnce(body) {
 
 const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
 
-function read(entry) {
+function logReadFailure(entry, code) {
+  console.error(
+    JSON.stringify({
+      event: "collector_read_failed",
+      key: String(entry.key).slice(0, 120),
+      code,
+    }),
+  );
+}
+
+const relayed = (answer) =>
+  answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer;
+
+async function read(entry) {
   const host = allowedHost(entry?.url);
-  if (host === null || entry.init) return Promise.resolve(null);
+  if (host === null || entry.init) return null;
+  const refusal = await hostProblem(host);
+  if (refusal !== null) {
+    logReadFailure(entry, refusal);
+    // Like a redirect off the store's hosts, a private address stops the store. A name that does
+    // not resolve is not the store's answer, so the read is tried again.
+    return relayed(refusal === "private_address" ? { status: 403, body: "" } : null);
+  }
   const tier = HOME_LINE_HOSTS[store].includes(host) ? "home" : "plain";
   if (tier === "home") {
     const day = new Date().toISOString().slice(0, 10);
@@ -239,17 +260,9 @@ function read(entry) {
             problem === "no_answer"
               ? (error?.code ?? (error ? "page_read_failed" : "no_answer"))
               : problem;
-          console.error(
-            JSON.stringify({
-              event: "collector_read_failed",
-              key: String(entry.key).slice(0, 120),
-              code,
-            }),
-          );
+          logReadFailure(entry, code);
         }
-        resolve(
-          answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer,
-        );
+        resolve(relayed(answer));
       },
     );
   });
