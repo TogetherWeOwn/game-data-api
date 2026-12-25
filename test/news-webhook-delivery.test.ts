@@ -518,7 +518,41 @@ it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives 
   await receiver.consume(lost, lost.dispatchAt);
   expect(receiver.receipts).toEqual([]);
 
-  await receiver.consume(reclaimed, lost.dispatchAt, true);
+  receiver.fail();
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    expect(
+      (await receiver.consume(reclaimed, lost.dispatchAt + attempt * 10, false, attempt)).retry,
+    ).toHaveBeenCalledOnce();
+  }
+  const fourthAt = lost.dispatchAt + 100;
+  const fourthHold = receiver.holdNextPost();
+  const fourthRun = receiver.consume(reclaimed, fourthAt, false, 4);
+  try {
+    await fourthHold.started;
+    await receiver.consume(lost, fourthAt + 31_000, true);
+    expect(
+      await env.DB.prepare("SELECT state FROM news_webhook_deliveries WHERE id = ?")
+        .bind(lost.id)
+        .first("state"),
+    ).toBe("pending");
+    await receiver.consume(reclaimed, fourthAt + 1_000, true);
+    expect(
+      await env.DB.prepare("SELECT state FROM news_webhook_deliveries WHERE id = ?")
+        .bind(lost.id)
+        .first("state"),
+    ).toBe("pending");
+    await receiver.consume(reclaimed, fourthAt + 31_000, true);
+    expect(
+      await env.DB.prepare("SELECT state FROM news_webhook_deliveries WHERE id = ?")
+        .bind(lost.id)
+        .first("state"),
+    ).toBe("dead_letter");
+  } finally {
+    fourthHold.finish.resolve(new Response(null, { status: 204 }));
+    await fourthRun;
+  }
+
+  receiver.succeed();
   const path = `/v1/admin/news-webhooks/deliveries/${lost.id}/retry`;
   const redrive = (token?: string) =>
     worker.fetch(
@@ -535,7 +569,7 @@ it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives 
   const [retry] = await receiver.dispatch(reclaimed.dispatchAt);
   expect(retry.id).toBe(lost.id);
   expect((await receiver.consume(retry, reclaimed.dispatchAt)).ack).toHaveBeenCalledOnce();
-  expect(receiver.receipts).toHaveLength(1);
+  expect(receiver.receipts).toHaveLength(4);
 });
 
 it("retries a repeated news webhook after a stopped delivery's 30-second lease ends instead of waiting 15 minutes", async () => {
