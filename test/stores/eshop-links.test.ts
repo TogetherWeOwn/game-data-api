@@ -76,6 +76,7 @@ beforeEach(async () => {
       "DELETE FROM game_external_ids",
       "DELETE FROM game_slugs",
       "DELETE FROM reseller_link_judged",
+      "DELETE FROM reseller_link_confirmed",
       "DELETE FROM catalog_map_review",
       "DELETE FROM catalog_page_hashes",
       "DELETE FROM price_check",
@@ -339,7 +340,7 @@ describe("eShop links and IGDB", () => {
     expect(await eshopLinks()).toEqual({});
   });
 
-  it("writes each link once and nothing when a sweep changes nothing", async () => {
+  it("writes each link once and only a confirmation when a sweep changes nothing", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),
       igdb("2", "Fern Hollow", [SWITCH], [listed]),
@@ -357,7 +358,7 @@ describe("eShop links and IGDB", () => {
     // One link, a judgement for it and for both refused products, and a review for each of these.
     expect(await written(t0)).toBe(1 + 3 + 2);
     const first = await stored();
-    expect(await written(t0 + 6 * HOUR)).toBe(0);
+    expect(await written(t0 + 6 * HOUR)).toBe(1);
     expect(await stored()).toEqual(first);
   });
 });

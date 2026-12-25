@@ -9,6 +9,7 @@ import { linkResellerPage, readSlugRedirects, type SlugFetcher } from "../../src
 import type { Offer, PriceSlugsMessage } from "../../src/prices/types";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
 import { migrate } from "../helpers";
+import { onWrites } from "./write-batches";
 
 const DAY = 86_400_000;
 const t0 = Date.parse("2026-12-03T12:00:00Z");
@@ -372,24 +373,21 @@ describe("every order of two overlapping 2Game redirect reads", () => {
   ]);
   const orders = ["OONN", "ONON", "ONNO", "NOON", "NONO", "NNOO"];
 
-  /** A read that stops before each of its batches until `step` lets it go on. */
+  /** A read that stops before each of its writes until `step` lets it go on. */
   async function stepped(answer: Answer, at: number, failAt: number) {
     let batches = 0;
     let proceed = () => {};
     let stopped = () => {};
     const stop = () => new Promise<void>((resolve) => (stopped = resolve));
     let next = stop();
-    const db = {
-      prepare: env.DB.prepare.bind(env.DB),
-      batch: async (statements: D1PreparedStatement[]) => {
-        const go = new Promise<void>((resolve) => (proceed = resolve));
-        stopped();
-        await go;
-        batches += 1;
-        if (batches === failAt) throw new Error("D1 down");
-        return env.DB.batch(statements);
-      },
-    } as D1Database;
+    const db = onWrites(async (statements) => {
+      const go = new Promise<void>((resolve) => (proceed = resolve));
+      stopped();
+      await go;
+      batches += 1;
+      if (batches === failAt) throw new Error("D1 down");
+      return env.DB.batch(statements);
+    });
     let ended = false;
     const run = read(answer, at, db)
       .catch((error: Error) => expect(error.message).toBe("D1 down"))
