@@ -109,26 +109,33 @@ async function readEntryResponse(
     await response.body?.cancel();
     throw new FetchFailure(`classified_blocked_${response.status}`, true);
   }
-  let body: string;
+  const { status, headers } = response;
+  const location = headers.get("Location");
+  const redirectVerdict =
+    status >= 300 && status < 400 ? adapter.classify({ status, location, body: "" }) : null;
+  if (redirectVerdict !== null) {
+    const signal =
+      challengeSignal(headers, "") ??
+      (redirectVerdict !== "empty" && isLoginUrl(location, url) ? "login_redirect" : null) ??
+      (redirectVerdict === "blocked" ? `classified_blocked_${status}` : null);
+    if (signal !== null) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new FetchFailure(signal, true);
+    }
+  }
+  let body = "";
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+    if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
+    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
+    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
   }
-  const challenge = challengeSignal(response.headers, body);
+  const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
-  const location = response.headers.get("Location");
-  const verdict = adapter.classify({ status: response.status, location, body });
-  if (
-    verdict !== "empty" &&
-    response.status >= 300 &&
-    response.status < 400 &&
-    isLoginUrl(location, url)
-  ) {
-    throw new FetchFailure("login_redirect", true);
-  }
-  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
-  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
+  const verdict = redirectVerdict ?? adapter.classify({ status, location, body });
+  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${status}`, true);
+  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${status}`, false);
   return verdict === "empty" ? null : body;
 }
 
@@ -340,7 +347,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -531,7 +540,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage,
+    recordCheck: !productPage && !nothingJudged,
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -694,7 +704,7 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 
@@ -796,13 +806,14 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
+  // A refused product that this page never confirmed is stored as zero or less.
   return (
     (await db
       .prepare(
         `SELECT 1 FROM price_check c, json_each(c.confirmed) p
      JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
      WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
-       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+       AND p.value > 0 AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
       )
       .bind(store, region, checkKey, at)
       .first()) !== null

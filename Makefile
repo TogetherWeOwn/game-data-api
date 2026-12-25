@@ -9,7 +9,7 @@ deps:
 
 setup:
 	npm ci --no-audit --no-fund
-	git config --get core.hooksPath >/dev/null || git config core.hooksPath .githooks
+	bash scripts/install-git-hooks.sh
 
 fmt:
 	bash scripts/fmt-changed.sh
