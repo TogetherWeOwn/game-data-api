@@ -78,7 +78,7 @@ Starter, Pro and Business customers can register rules with `POST /v1/price-aler
 | Pro      |                25 |                                500 |
 | Business |               100 |                              2,000 |
 
-Supply the public HTTPS callback, a lowercase region such as `us`, uppercase currency such as `USD`, and a catalog `gameId`, store, or both. `dropPercent` compares the new final price to the previous observed final price. `targetMinor` fires on a move from above to at or below the target, in currency minor units. First observations, repricing to the same amount, and prices in another currency do not qualify.
+Supply the public HTTPS callback, a lowercase region such as `us`, uppercase currency such as `USD`, and a catalog `gameId`, store, or both. `dropPercent` compares the new final price to the previous observed final price. `targetMinor` fires on a move from above to at or below the target, in currency minor units. First observations, repricing to the same amount, and prices in another currency do not qualify. If the store shows no price for a while, the next price is compared to the last one before the gap.
 
 Store the returned signing secret and verify ownership before the rule starts collecting events. Serve the registration challenge in `X-GDA-Webhook-Challenge` at `GET /.well-known/gda-price-alerts/{id}` on the callback's origin, then call `POST /v1/price-alerts/{id}/verify`. The callback must use default-port HTTPS and cannot include a query, fragment or credentials.
 
