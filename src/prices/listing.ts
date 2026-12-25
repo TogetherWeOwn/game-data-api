@@ -128,8 +128,11 @@ async function readEntryResponse(
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
-    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
-    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
+    // Over the size cap, a broken redirect keeps the verdict of its headers, and so does an empty one unless its adapter needs the body.
+    const headersDecide =
+      redirectVerdict === "broken" ||
+      (redirectVerdict === "empty" && !adapter.emptyRedirectNeedsBody);
+    if (!headersDecide) throw error;
   }
   const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
