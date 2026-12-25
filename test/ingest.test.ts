@@ -1065,3 +1065,119 @@ describe("ingest arrival clock", () => {
     expect(await response.json()).toMatchObject({ error: { code: "bad_ticket" } });
   });
 });
+
+describe("ingest gate epochs (Epic)", () => {
+  const sweptAt = t0 + HOUR_MS;
+  const setGate = (enabledAt: number | null) =>
+    env.DB.prepare("UPDATE store_canary SET enabled_at = ?1 WHERE store = 'epic'")
+      .bind(enabledAt)
+      .run();
+  const pagesAt = async (at: number) =>
+    ((await ingest({ type: "due" }, { at })).body as Work).pages;
+  const priced = () =>
+    env.DB.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n");
+
+  async function onSaleRead() {
+    await openGate();
+    const page = (await pagesAt(sweptAt)).find(
+      ({ entry }) => entry.key === "epic:us:on_sale:editions:0",
+    )!;
+    return { type: "page", ticket: page.ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
+  }
+
+  /** The D1 binding, with `race` run just before the price batch commits. */
+  function racing(race: () => Promise<unknown>) {
+    let gated = false;
+    const DB = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            gated ||= sql.includes("canary_gate_");
+            return target.prepare(sql);
+          };
+        }
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (gated) await race();
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return { ...ingestEnv, DB };
+  }
+
+  it("refuses a page issued before the gate closed and opened again", async () => {
+    const read = await onSaleRead();
+    await setGate(sweptAt + 10 * 60_000);
+    const late = await ingest(read, { at: sweptAt + 20 * 60_000 });
+    expect(late).toMatchObject({ status: 409, body: { error: { code: "stale_ticket" } } });
+    expect(await priced()).toBe(0);
+  });
+
+  it("commits nothing when the gate closes and opens again mid-relay", async () => {
+    const read = await onSaleRead();
+    const target = racing(() => setGate(sweptAt + 1));
+    const raced = await ingest(read, { at: sweptAt, target });
+    expect(raced).toMatchObject({ status: 409, body: { error: { code: "canary_gate_closed" } } });
+    expect(await priced()).toBe(0);
+  });
+
+  it("issues no sweep pages while the gate is closed, and keeps them for when it opens", async () => {
+    await openGate();
+    const full = (pages: Work["pages"]) =>
+      pages.map(({ entry }) => entry.key).filter((key) => !key.includes(":on_sale:"));
+    const started = full(await pagesAt(sweptAt));
+    expect(started).toHaveLength(18);
+    await setGate(null);
+    expect(await pagesAt(sweptAt + 10 * 60_000)).toEqual([]);
+    for (let hour = 1; hour <= 5; hour += 1)
+      expect(await pagesAt(sweptAt + hour * HOUR_MS), `closed hour ${hour}`).toEqual([]);
+
+    const reopenedAt = sweptAt + 6 * HOUR_MS;
+    await setGate(reopenedAt);
+    const again = await pagesAt(reopenedAt + 1);
+    expect(full(again).sort()).toEqual(started.sort());
+    const page = again.find(({ entry }) => entry.key === "epic:us:on_sale:editions:0")!;
+    const relayed = await ingest(
+      { type: "page", ticket: page.ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: reopenedAt + 2 },
+    );
+    expect(relayed).toMatchObject({ status: 200, body: { result: "written" } });
+  });
+
+  it("never hands out a saved ticket from before the gate last opened", async () => {
+    const read = await onSaleRead();
+    await setGate(sweptAt + 5 * 60_000);
+    const pages = await pagesAt(sweptAt + 10 * 60_000);
+    expect(pages.map(({ ticket }) => ticket)).not.toContain(read.ticket);
+  });
+
+  it("leaves another relay's follow-up claim alone when the gate refuses this one", async () => {
+    const read = await onSaleRead();
+    const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at) VALUES (?1, ?2, ?3, ?3)",
+    )
+      .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + 1)
+      .run();
+    const target = racing(() => setGate(null));
+    expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
+    expect(
+      await env.DB.prepare("SELECT sent_at FROM listing_dispatch WHERE name = ?1")
+        .bind(name)
+        .first("sent_at"),
+    ).toBe(sweptAt + 1);
+  });
+
+  it("does not report another batch failure as a closed gate", async () => {
+    const read = await onSaleRead();
+    const target = racing(async () => {
+      await setGate(null);
+      throw new Error("D1_ERROR: storage was reset");
+    });
+    await expect(ingest(read, { at: sweptAt, target })).rejects.toThrow("storage was reset");
+  });
+});
