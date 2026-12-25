@@ -41,6 +41,7 @@ import {
   type RefreshOutcome,
 } from "./refresh";
 import { isObservedSaleOpen } from "./observed-sale";
+import { isHeldPage, recordHeldRefusal } from "./page-hold";
 import { isStoreSaleActive } from "./sale-calendar";
 import {
   FetchFailure,
@@ -224,7 +225,16 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry), health);
+      if (isHeldPage(message)) await recordHeldRefusal(db, adapter.store, error.signal, at);
+      else
+        await recordBlock(
+          db,
+          healthScope,
+          error.signal,
+          at,
+          entryFetchStep(adapter, entry),
+          health,
+        );
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -647,8 +657,12 @@ export async function refreshListingEntry(
         try {
           await sendListingMessages(env.REFRESH_QUEUE, [
             ...(pacePages ? [] : planned.next).map((page): PriceListingMessage => ({
-              ...message,
+              kind: "price.listing",
+              store: adapter.store,
+              region: region.code,
               entry: page,
+              sweep: message.sweep,
+              sweepAt: message.sweepAt,
               first: false,
             })),
             ...(paceDetails ? [] : planned.details).map((detail): PriceDetailMessage => ({
