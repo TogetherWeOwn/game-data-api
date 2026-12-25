@@ -16,6 +16,24 @@ export interface OfferMeta {
   productUuid?: string;
 }
 
+/** What the store calls the parent of a product. */
+export interface ParentHint {
+  /** The games that it can be. */
+  gameIds: string[];
+  /** Whether the product may link to it. A parent that is only known by name can just rule games out. */
+  linkable: boolean;
+}
+
+/** The product's own page, which a shopper opens. */
+export interface PageHint {
+  /** The slug, without a tag or an edition if it names no game with them. */
+  slug: string;
+  /** The games that this slug names. */
+  gameIds: string[];
+  /** Only for the whole slug of the page: the games that are listed with it or have, or had, the name that it spells. */
+  ownIds?: string[];
+}
+
 export interface CatalogHint {
   productId: string;
   steamAppId?: string;
@@ -23,6 +41,10 @@ export interface CatalogHint {
   title?: string;
   exactTitle?: boolean;
   edition?: string;
+  /** The store lists the product without a PC offer, so it can be a console game. */
+  noPcOffer?: true;
+  page?: PageHint;
+  parent?: ParentHint;
 }
 
 export interface PricedOffer {
@@ -90,6 +112,7 @@ interface AdapterBase {
     productId: string,
     meta: OfferMeta | undefined,
     slug: string | null,
+    status?: OfferStatus,
   ): CatalogHint | null;
   slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   readsDirectly?(entry: PlanEntry): boolean;
