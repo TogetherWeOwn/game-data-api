@@ -150,7 +150,8 @@ export async function seedSteamTopList(
     version = step.version;
   }
 
-  if (isBackingOff(await getStoreHealth(db, "steam"), now())) {
+  const health = await getStoreHealth(db, "steam");
+  if (isBackingOff(health, now())) {
     return { result: "skipped", reason: "store_backing_off" };
   }
   const claim = await db
@@ -237,7 +238,7 @@ export async function seedSteamTopList(
     const signal = error instanceof FetchFailure ? error.signal : "seed_parse_error";
     await addRefreshDay(db, utcDay(now()), "steam", "seed", counters(storeCalls, 1));
     if (error instanceof FetchFailure && error.blocked) {
-      await recordBlock(db, "steam", `seed_${signal}`, now());
+      await recordBlock(db, "steam", `seed_${signal}`, now(), "direct", health);
     }
     console.warn({
       event: "price_seed_failed",

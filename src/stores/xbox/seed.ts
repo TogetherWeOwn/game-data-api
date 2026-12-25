@@ -175,7 +175,8 @@ export async function seedXboxFromSitemaps(
   fetcher: Fetcher,
   now: () => number,
 ): Promise<XboxSeedOutcome> {
-  if (isBackingOff(await getStoreHealth(env.DB, "xbox"), now())) {
+  const health = await getStoreHealth(env.DB, "xbox");
+  if (isBackingOff(health, now())) {
     return { result: "skipped", reason: "store_backing_off" };
   }
   const scanner = new SitemapIdScanner();
@@ -211,7 +212,7 @@ export async function seedXboxFromSitemaps(
       throw error;
     }
     if (error.blocked) {
-      await recordBlock(env.DB, "xbox", `seed_${error.signal}`, now());
+      await recordBlock(env.DB, "xbox", `seed_${error.signal}`, now(), "direct", health);
     }
     return fail(error.signal);
   }

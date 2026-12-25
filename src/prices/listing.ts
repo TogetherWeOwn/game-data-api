@@ -224,7 +224,7 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry));
+      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry), health);
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -1281,7 +1281,7 @@ async function probeAndRecord(
     }
   }
   if (blockSignal !== null)
-    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
+    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step, health);
   if (passed) await recordRecovery(env.DB, health, at);
   if (!passed) {
     console.error({
