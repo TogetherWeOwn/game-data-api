@@ -15,6 +15,7 @@ import {
   type FetchStep,
   type Offer,
   type PriceRefreshMessage,
+  type Rejected,
   type StoreAdapter,
 } from "./types";
 
@@ -504,6 +505,28 @@ function priceGroups(offers: readonly Offer[]): Offer[][] {
   return groups;
 }
 
+/**
+ * How many entries are sound apart from a zero price the store does not confirm. The parse rate finds
+ * a store that no longer answers normally. These entries are no such sign, so it leaves them out.
+ */
+export function countUnconfirmedZeros(rejected: readonly Rejected[]): number {
+  return rejected.filter(
+    ({ priceOnly, reason }) => priceOnly || reason === "unconfirmed_free_price",
+  ).length;
+}
+
+/** Zeros on most of a page can be a fault in the store's prices. They do not pause it, so this tells the operator. */
+export function reportMostlyZeroPage(
+  store: string,
+  region: string,
+  checkKey: string,
+  unconfirmed: number,
+  count: number,
+): void {
+  if (count > 1 && unconfirmed > count / 2)
+    console.error({ event: "price_page_mostly_zero", store, region, checkKey, unconfirmed, count });
+}
+
 export interface ApplyInput {
   region: string;
   checkKey: string;
@@ -854,7 +877,7 @@ export async function refreshBucket(
   const unchangedBody = previousHash === bodyHash;
 
   const offers: Offer[] = [];
-  const rejected: { productId: string; reason: string }[] = [];
+  const rejected: Rejected[] = [];
   try {
     fetched.forEach((entry, index) => {
       const parsed = adapter.parseBatch(entry.body, chunks[index], region);
@@ -866,7 +889,10 @@ export async function refreshBucket(
   }
   outcome.rejected = rejected.length;
   const validOpeningPrice = opening && offers.some((offer) => offer.status === "priced");
-  if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * message.productIds.length) {
+  const unconfirmed = countUnconfirmedZeros(rejected);
+  const judged = message.productIds.length - unconfirmed;
+  const nothingJudged = unconfirmed > 0 && judged === 0;
+  if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * judged) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
     await recordFailure(
       env,
@@ -900,6 +926,14 @@ export async function refreshBucket(
     });
   }
 
+  reportMostlyZeroPage(
+    adapter.store,
+    region.code,
+    checkKey,
+    unconfirmed,
+    message.productIds.length,
+  );
+
   // This includes the bucket's own check, whose later answers can be newer than its last_success_at.
   const ownCheckKeys = [checkKey];
   const readAt = Object.fromEntries(
@@ -908,6 +942,7 @@ export async function refreshBucket(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey,
+    recordCheck: !nothingJudged,
     offers,
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
@@ -935,7 +970,8 @@ export async function refreshBucket(
     bookkeepingBatches: 1,
     notModifiedReads,
   });
-  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
+  if (!nothingJudged && (!opening || rejected.length === 0))
+    await recordRecovery(db, health, fetchedAt);
   return outcome;
 }
 

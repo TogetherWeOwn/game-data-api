@@ -31,12 +31,14 @@ import { brokenSignal, countCanaryFailures, countRejections } from "./log-reason
 import {
   addRefreshDay,
   applyOffers,
+  countUnconfirmedZeros,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
   recordFailure,
+  reportMostlyZeroPage,
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
@@ -346,9 +348,10 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  // The parse rate finds a store that no longer answers normally. A sound page without a proven price is no such sign.
-  const priceRefused = parsed.rejected.some(({ priceOnly }) => priceOnly);
-  if (!productPage && !priceRefused && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const unconfirmed = countUnconfirmedZeros(parsed.rejected);
+  const judged = entries - unconfirmed;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -382,6 +385,7 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
+  reportMostlyZeroPage(adapter.store, region.code, entry.key, unconfirmed, entries);
 
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
@@ -539,8 +543,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    // A refused page would make a good read that arrives late look out of date.
-    recordCheck: !productPage && !priceRefused,
+    // A page of refused zeros would make a good read that arrives late look out of date.
+    recordCheck: !productPage && !nothingJudged,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -696,7 +700,7 @@ export async function refreshListingEntry(
   }
 
   // Nor does it show that the store recovered.
-  if (!priceRefused) await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 

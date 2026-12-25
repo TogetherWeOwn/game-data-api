@@ -54,7 +54,7 @@ export type Offer = PricedOffer | UnpricedOffer;
 export interface Rejected {
   productId: string;
   reason: string;
-  /** Set for a sound page of one product where only the price is not confirmed. */
+  /** The entry is sound and only its price is not confirmed. The reason `unconfirmed_free_price` says the same. */
   priceOnly?: true;
 }
 
