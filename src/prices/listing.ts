@@ -346,9 +346,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  // The parse rate finds a store that no longer answers normally. A sound page without a proven price is no such sign.
-  const priceRefused = parsed.rejected.some(({ priceOnly }) => priceOnly);
-  if (!productPage && !priceRefused && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -539,8 +539,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    // A refused page would make a good read that arrives late look out of date.
-    recordCheck: !productPage && !priceRefused,
+    recordCheck: !productPage && !nothingJudged,
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -695,8 +695,7 @@ export async function refreshListingEntry(
     }
   }
 
-  // Nor does it show that the store recovered.
-  if (!priceRefused) await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 
@@ -798,13 +797,14 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
+  // A refused product that this page never confirmed is stored as zero or less.
   return (
     (await db
       .prepare(
         `SELECT 1 FROM price_check c, json_each(c.confirmed) p
      JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
      WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
-       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+       AND p.value > 0 AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
       )
       .bind(store, region, checkKey, at)
       .first()) !== null
