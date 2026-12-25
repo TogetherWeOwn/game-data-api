@@ -18,11 +18,17 @@ let lastTimestamp = 0;
 async function post(body) {
   const text = JSON.stringify(body);
   const timestamp = (lastTimestamp = Math.max(lastTimestamp + 1, Date.now()));
-  const signature = createHmac("sha256", key).update(`${timestamp}.age-ratings.${text}`).digest("hex");
+  const signature = createHmac("sha256", key)
+    .update(`${timestamp}.age-ratings.${text}`)
+    .digest("hex");
   const response = await fetch(ingest, {
     method: "POST",
     body: text,
-    headers: { "content-type": "application/json", "x-gda-timestamp": String(timestamp), "x-gda-signature": signature },
+    headers: {
+      "content-type": "application/json",
+      "x-gda-timestamp": String(timestamp),
+      "x-gda-signature": signature,
+    },
     redirect: "error",
     signal: AbortSignal.timeout(20_000),
   });
@@ -36,10 +42,27 @@ async function post(body) {
 async function homeRating(board, title, url) {
   let page;
   try {
-    const { stdout, stderr } = await exec(pageRead, [
-      "--tier", "home", "--fresh", "--ttl", "0", "--caller", "game-data-api:DATA-BOARD-AGE-RATINGS",
-      "-f", "html", "--", url,
-    ], { maxBuffer: 8 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+    const { stdout, stderr } = await exec(
+      pageRead,
+      [
+        "--tier",
+        "home",
+        "--fresh",
+        "--ttl",
+        "0",
+        "--caller",
+        "game-data-api:DATA-BOARD-AGE-RATINGS",
+        "-f",
+        "html",
+        "--",
+        url,
+      ],
+      {
+        maxBuffer: 8 * 1024 * 1024,
+        timeout: 120_000,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      },
+    );
     const { answer } = storeAnswer(false, stdout, stderr, [new URL(url).hostname]);
     if (answer?.status === 200 && !pageReadMoved(stderr, url)) page = answer.body;
   } catch {
@@ -51,11 +74,17 @@ async function homeRating(board, title, url) {
 
 async function uskRating(title, url) {
   const response = await fetch(url, {
-    headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(20_000),
+    headers: { Accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
   });
   const total = response.headers.get("X-WP-Total");
-  if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/json") ||
-    !response.body || !/^\d+$/.test(total ?? "")) {
+  if (
+    !response.ok ||
+    !response.headers.get("Content-Type")?.startsWith("application/json") ||
+    !response.body ||
+    !/^\d+$/.test(total ?? "")
+  ) {
     await response.body?.cancel();
     throw new Error("unexpected_usk_response");
   }
@@ -82,14 +111,23 @@ async function collect(board) {
   const facts = board === "USK" ? await uskRating(title, url) : await homeRating(board, title, url);
   if (facts === undefined) throw new Error("unverified_board_document");
   await post({ type: "result", lease, facts });
-  console.log(JSON.stringify({ ...log, event: "board_rating_recorded", status: facts ? "verified" : "unknown" }));
+  console.log(
+    JSON.stringify({
+      ...log,
+      event: "board_rating_recorded",
+      status: facts ? "verified" : "unknown",
+    }),
+  );
 }
 
 for (const board of BOARDS) {
   try {
     await collect(board);
   } catch (error) {
-    const code = error instanceof Error && /^[a-z0-9_]+$/.test(error.message) ? error.message : "board_collection_failed";
+    const code =
+      error instanceof Error && /^[a-z0-9_]+$/.test(error.message)
+        ? error.message
+        : "board_collection_failed";
     console.error(JSON.stringify({ event: "board_rating_failed", board, code }));
     process.exitCode = 1;
   }
