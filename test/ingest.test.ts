@@ -903,25 +903,38 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
   const productKey = (slug: string) => `humble:us:product:${slug}`;
   const searchPage = (...slugs: string[]) =>
     `<html>${slugs.map((slug) => `<div data-testid="product-card"><a href="/store/${slug}"></a></div>`).join("")}<p>${slugs.length} of ${slugs.length} products viewed</p></html>`;
-  const relay = async (ticket: string, body: string, overrides = {}) =>
+  const relay = async (
+    ticket: string,
+    body: string,
+    overrides: Record<string, unknown> = {},
+    options: { now?: number; status?: number } = {},
+  ) =>
     (
       await ingest(
-        { type: "page", ticket, status: 200, body },
-        { store: "humble", at, target: { ...target, ...overrides } },
+        { type: "page", ticket, status: options.status ?? 200, body },
+        {
+          store: "humble",
+          at: options.now ?? at,
+          target: { ...target, ...overrides },
+        },
       )
     ).body as { result: string; next: Work["pages"] };
   const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
 
-  async function sortTickets() {
+  async function dueSortTickets(now = at) {
+    const due = (await ingest({ type: "due" }, { store: "humble", at: now, target })).body as Work;
+    return ["bestselling", "newest"].map(
+      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
+    );
+  }
+
+  async function sortTickets(now = at) {
     await env.DATA.delete([
       "ingest/outstanding/humble.json",
       "ingest/outstanding-canary/humble.json",
     ]);
     await openGate("humble");
-    const due = (await ingest({ type: "due" }, { store: "humble", at, target })).body as Work;
-    return ["bestselling", "newest"].map(
-      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
-    );
+    return dueSortTickets(now);
   }
 
   it("hands the second parent only the pages without a used read", async () => {
@@ -938,6 +951,127 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
       "<html><title>Age Verification</title></html>",
     );
     expect(waiting).toMatchObject({ result: "unchanged" });
+  });
+
+  it("drops settled pages when the second parent retries a cached reply", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game"));
+    expect(keys(first.next)).toEqual([productKey("read-game")]);
+
+    const second = await relay(newest, searchPage("read-game", "new-game"));
+    expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
+
+    const settled = await relay(
+      first.next[0].ticket,
+      "<html><title>Age Verification</title></html>",
+    );
+    expect(settled).toMatchObject({ result: "unchanged", next: [] });
+
+    const retried = await relay(newest, searchPage("read-game", "new-game"));
+    expect(keys(retried.next)).toEqual([productKey("new-game")]);
+  });
+
+  it("reissues no tickets for a superseded sweep after a distinct sweep starts, while the distinct sweep reads the page", async () => {
+    const firstSweepAt = t0 + 11 * HOUR_MS + 45 * 60_000;
+    const secondSweepAt = t0 + 12 * HOUR_MS;
+    const overlapAt = secondSweepAt + 5 * 60_000;
+    const [bestselling1, newest1] = await sortTickets(firstSweepAt);
+    const first = await relay(bestselling1, searchPage("read-game"), {}, { now: firstSweepAt });
+    expect(keys(first.next)).toEqual([productKey("read-game")]);
+    expect(
+      await relay(
+        first.next[0].ticket,
+        "<html><title>Age Verification</title></html>",
+        {},
+        { now: firstSweepAt },
+      ),
+    ).toMatchObject({ result: "unchanged", next: [] });
+
+    const [bestselling2] = await dueSortTickets(secondSweepAt);
+    const stale = await relay(newest1, searchPage("read-game", "new-game"), {}, { now: overlapAt });
+    expect(keys(stale.next)).toEqual([]);
+
+    const staleRetry = await relay(bestselling1, searchPage("read-game"), {}, { now: overlapAt });
+    expect(keys(staleRetry.next)).toEqual([]);
+
+    const fresh = await relay(bestselling2, searchPage("read-game"), {}, { now: overlapAt });
+    expect(keys(fresh.next)).toEqual([productKey("read-game")]);
+    expect(
+      await relay(
+        fresh.next[0].ticket,
+        "<html><title>Age Verification</title></html>",
+        {},
+        { now: overlapAt },
+      ),
+    ).toMatchObject({ result: "unchanged", next: [] });
+  });
+
+  it("never reissues a settled or broken page when the second parent retries after an R2 failure, while a distinct sweep reads both", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game", "broken-game", "raced-game"));
+    expect(keys(first.next)).toEqual([
+      productKey("read-game"),
+      productKey("broken-game"),
+      productKey("raced-game"),
+    ]);
+    expect(
+      await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>"),
+    ).toMatchObject({ result: "unchanged", next: [] });
+    const alert = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await relay(first.next[1].ticket, "error", {}, { status: 500 })).toMatchObject({
+        result: "broken",
+        next: [],
+      });
+    } finally {
+      alert.mockRestore();
+    }
+
+    const failingData = new Proxy(env.DATA, {
+      get(source, property) {
+        if (property === "put") return () => Promise.reject(new Error("r2 down"));
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const secondBody = searchPage("read-game", "broken-game", "raced-game", "new-game");
+    await expect(relay(newest, secondBody, { DATA: failingData })).rejects.toThrow("r2 down");
+
+    expect(
+      await relay(first.next[2].ticket, "<html><title>Age Verification</title></html>"),
+    ).toMatchObject({ result: "unchanged", next: [] });
+
+    const retried = await relay(newest, secondBody);
+    expect(keys(retried.next)).toEqual([productKey("new-game")]);
+    expect(await relay(newest, secondBody)).toEqual(retried);
+
+    const later = (
+      await ingest({ type: "due" }, { store: "humble", at: at + PAGE_TICKET_MS + 1, target })
+    ).body as Work;
+    expect(keys(later.pages)).toContain(productKey("new-game"));
+    expect(keys(later.pages)).not.toContain(productKey("read-game"));
+    expect(keys(later.pages)).not.toContain(productKey("broken-game"));
+    expect(keys(later.pages)).not.toContain(productKey("raced-game"));
+
+    const nextSweepAt = at + DAY_MS;
+    const [bestselling2] = await dueSortTickets(nextSweepAt);
+    const nextSweep = await relay(
+      bestselling2,
+      searchPage("read-game", "broken-game"),
+      {},
+      { now: nextSweepAt },
+    );
+    expect(keys(nextSweep.next)).toEqual([productKey("read-game"), productKey("broken-game")]);
+    for (const page of nextSweep.next) {
+      expect(
+        await relay(
+          page.ticket,
+          "<html><title>Age Verification</title></html>",
+          {},
+          { now: nextSweepAt },
+        ),
+      ).toMatchObject({ result: "unchanged", next: [] });
+    }
   });
 
   it("hands out every planned page when D1 fails right after the claim", async () => {
@@ -969,6 +1103,66 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
     });
     const second = await relay(newest, searchPage("read-game", "new-game"), { DB: db });
     expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
+  });
+});
+
+describe("ingest cached reply settled filtering (GameBillet)", () => {
+  it("drops settled listing pages on cached retry while keeping detail tickets and failing open on D1 error", async () => {
+    const at = t0 + HOUR_MS;
+    const target = { ...ingestEnv, INGEST_KEY_GAMEBILLET: collectorKey };
+    const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
+    const send = async (ticket: string, body: string, overrides: Record<string, unknown> = {}) =>
+      (
+        await ingest(
+          { type: "page", ticket, status: 200, body },
+          { store: "gamebillet", at, target: { ...target, ...overrides } },
+        )
+      ).body as { result: string; next: Work["pages"] };
+
+    await env.DATA.delete([
+      "ingest/outstanding/gamebillet.json",
+      "ingest/outstanding-canary/gamebillet.json",
+    ]);
+    await openGate("gamebillet");
+    const due = (await ingest({ type: "due" }, { store: "gamebillet", at, target })).body as Work;
+    const start = due.pages.find((page) => page.entry.key === "gamebillet:us:full:p1")!.ticket;
+    const first = await send(start, gamebilletListing);
+    expect(first.next).toHaveLength(3);
+    const [nextListing, ...details] = first.next;
+    expect(nextListing.entry.key).toBe("gamebillet:us:full:p2");
+
+    const alert = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await send(nextListing.ticket, gamebilletListing)).toMatchObject({
+        result: "broken",
+        next: [],
+      });
+    } finally {
+      alert.mockRestore();
+    }
+
+    const retried = await send(start, gamebilletListing);
+    expect(keys(retried.next)).toEqual(keys(details));
+
+    const failingDb = new Proxy(env.DB, {
+      get(source, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("FROM ingest_followup")) throw new Error("d1 down");
+            return source.prepare(sql);
+          };
+        }
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const lookupError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failOpen = await send(start, gamebilletListing, { DB: failingDb });
+      expect(keys(failOpen.next)).toEqual(keys(first.next));
+    } finally {
+      lookupError.mockRestore();
+    }
   });
 });
 
