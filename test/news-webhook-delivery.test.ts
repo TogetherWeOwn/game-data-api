@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import wrangler from "../wrangler.jsonc?raw";
 import type { WorkerEnv } from "../src/env";
 import worker from "../src/index";
 import { handleNewsWebhookMessage } from "../src/news-webhooks/delivery";
@@ -158,12 +159,21 @@ function lane() {
   const receipts: { body: Record<string, unknown>; sentAt: number }[] = [];
   let status = 204;
   let dnsChange: (() => Promise<void>) | undefined;
+  let postHold:
+    | { started: PromiseWithResolvers<void>; finish: PromiseWithResolvers<Response> }
+    | undefined;
   fetcher.mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     if (url.hostname === "cloudflare-dns.com") {
       const a = url.searchParams.get("type") === "A";
       if (a) await dnsChange?.();
       return Response.json({ Status: 0, Answer: a ? [{ type: 1, data: "93.184.215.14" }] : [] });
+    }
+    if (postHold) {
+      const hold = postHold;
+      postHold = undefined;
+      hold.started.resolve();
+      return hold.finish.promise;
     }
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     const headers = new Headers(init?.headers);
@@ -178,14 +188,14 @@ function lane() {
     receipts.push({ body, sentAt: Number(timestamp) });
     return new Response(null, { status });
   });
-  async function consume(body: unknown, at: number, dlq = false) {
+  async function consume(body: unknown, at: number, dlq = false, attempts = 1) {
     const ack = vi.fn();
     const retry = vi.fn();
     await expect(
       handleNewsWebhookMessage(
         isolated,
         dlq ? "site-altdlq" : "site-alerts",
-        { body, ack, retry, attempts: 1 } as unknown as Message<unknown>,
+        { body, ack, retry, attempts } as unknown as Message<unknown>,
         () => at,
         fetcher,
       ),
@@ -224,6 +234,12 @@ function lane() {
     },
     changeDuringDns: (run: () => Promise<void>) => {
       dnsChange = run;
+    },
+    holdNextPost: () => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<Response>();
+      postHold = { started, finish };
+      return { started: started.promise, finish };
     },
   };
 }
@@ -520,4 +536,151 @@ it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives 
   expect(retry.id).toBe(lost.id);
   expect((await receiver.consume(retry, reclaimed.dispatchAt)).ack).toHaveBeenCalledOnce();
   expect(receiver.receipts).toHaveLength(1);
+});
+
+it("retries a repeated news webhook after a stopped delivery's 30-second lease ends instead of waiting 15 minutes", async () => {
+  const appid = 971111;
+  await subscriber(await fixture(appid));
+  expect(await poll(appid, NOW)).toBe("ok");
+  const receiver = lane();
+  const [delivery] = await receiver.dispatch(NOW);
+  expect(delivery.dispatchAt).toBe(NOW + 15 * 60_000);
+
+  const hold = receiver.holdNextPost();
+  const firstDelivery = receiver.consume(delivery, NOW, false, 1);
+  try {
+    await hold.started;
+    const repeated = await receiver.consume(delivery, NOW + 1_000, false, 2);
+    expect(await receiver.dispatch(NOW + 5 * 60_000, true)).toEqual([]);
+    expect(await receiver.dispatch(NOW + 10 * 60_000, true)).toEqual([]);
+    expect(repeated.ack).not.toHaveBeenCalled();
+    expect(repeated.retry).toHaveBeenCalledOnce();
+    const { delaySeconds } = repeated.retry.mock.calls[0][0] as { delaySeconds: number };
+    expect(delaySeconds).toBe(29);
+    expect(receiver.receipts).toEqual([]);
+    expect(
+      await env.DB.prepare(
+        "SELECT state, attempts, lease_until FROM news_webhook_deliveries WHERE id = ?",
+      )
+        .bind(delivery.id)
+        .first(),
+    ).toEqual({ state: "pending", attempts: 1, lease_until: NOW + 30_000 });
+
+    const afterLease = NOW + 1_000 + delaySeconds * 1_000;
+    const recovered = await receiver.consume(delivery, afterLease, false, 3);
+    expect(recovered.ack).toHaveBeenCalledOnce();
+    expect(recovered.retry).not.toHaveBeenCalled();
+    expect(receiver.receipts).toHaveLength(1);
+    expect(
+      await env.DB.prepare("SELECT state, attempts FROM news_webhook_deliveries WHERE id = ?")
+        .bind(delivery.id)
+        .first(),
+    ).toEqual({ state: "delivered", attempts: 2 });
+  } finally {
+    hold.finish.resolve(new Response(null, { status: 204 }));
+    await firstDelivery;
+  }
+});
+
+it("does not double-send a live news webhook and keeps live or deliverable events pending when lease waits hit the DLQ", async () => {
+  const maxRetries = (
+    JSON.parse(wrangler) as {
+      queues: { consumers: { queue: string; max_retries: number }[] };
+    }
+  ).queues.consumers.find(({ queue }) => queue.endsWith("-alerts"))!.max_retries;
+  expect(maxRetries).toBe(3);
+
+  const liveApp = 971112;
+  await subscriber(await fixture(liveApp));
+  expect(await poll(liveApp, NOW)).toBe("ok");
+  const liveReceiver = lane();
+  const [liveDeliveryMsg] = await liveReceiver.dispatch(NOW);
+  const liveHold = liveReceiver.holdNextPost();
+  const liveRun = liveReceiver.consume(liveDeliveryMsg, NOW, false, 1);
+  let liveDelay = 0;
+  try {
+    await liveHold.started;
+    for (let attempt = 2; attempt <= maxRetries + 1; attempt += 1) {
+      const waited = await liveReceiver.consume(
+        liveDeliveryMsg,
+        NOW + attempt * 1_000,
+        false,
+        attempt,
+      );
+      expect(waited.ack).not.toHaveBeenCalled();
+      expect(waited.retry).toHaveBeenCalledOnce();
+      liveDelay = (waited.retry.mock.calls[0][0] as { delaySeconds: number }).delaySeconds;
+    }
+    expect(
+      (await liveReceiver.consume(liveDeliveryMsg, NOW + 5_000, true, 1)).ack,
+    ).toHaveBeenCalledOnce();
+    expect(
+      await env.DB.prepare(
+        "SELECT state, attempts, lease_until FROM news_webhook_deliveries WHERE id = ?",
+      )
+        .bind(liveDeliveryMsg.id)
+        .first(),
+    ).toEqual({ state: "pending", attempts: 1, lease_until: NOW + 30_000 });
+    expect(liveReceiver.receipts).toEqual([]);
+  } finally {
+    liveHold.finish.resolve(new Response(null, { status: 204 }));
+    const settled = await liveRun;
+    expect(settled.ack).toHaveBeenCalledOnce();
+  }
+  const afterLive = await liveReceiver.consume(
+    liveDeliveryMsg,
+    NOW + (maxRetries + 1) * 1_000 + liveDelay * 1_000,
+    false,
+    3,
+  );
+  expect(afterLive.ack).toHaveBeenCalledOnce();
+  expect(afterLive.retry).not.toHaveBeenCalled();
+  expect(
+    await env.DB.prepare("SELECT state, attempts FROM news_webhook_deliveries WHERE id = ?")
+      .bind(liveDeliveryMsg.id)
+      .first(),
+  ).toEqual({ state: "delivered", attempts: 1 });
+
+  const deliverableApp = 971113;
+  await subscriber(await fixture(deliverableApp));
+  expect(await poll(deliverableApp, NOW)).toBe("ok");
+  const deliverableReceiver = lane();
+  const [deliverableMsg] = await deliverableReceiver.dispatch(NOW);
+  const stoppedHold = deliverableReceiver.holdNextPost();
+  const stoppedRun = deliverableReceiver.consume(deliverableMsg, NOW, false, 1);
+  try {
+    await stoppedHold.started;
+    for (let attempt = 2; attempt <= maxRetries + 1; attempt += 1) {
+      const waited = await deliverableReceiver.consume(
+        deliverableMsg,
+        NOW + attempt * 1_000,
+        false,
+        attempt,
+      );
+      expect(waited.retry).toHaveBeenCalledOnce();
+    }
+    expect(
+      (await deliverableReceiver.consume(deliverableMsg, NOW + 31_000, true, 1)).ack,
+    ).toHaveBeenCalledOnce();
+    expect(
+      await env.DB.prepare("SELECT state, attempts FROM news_webhook_deliveries WHERE id = ?")
+        .bind(deliverableMsg.id)
+        .first(),
+    ).toEqual({ state: "pending", attempts: 1 });
+
+    const [redisp] = await deliverableReceiver.dispatch(deliverableMsg.dispatchAt, true);
+    expect(redisp.id).toBe(deliverableMsg.id);
+    expect(
+      (await deliverableReceiver.consume(redisp, deliverableMsg.dispatchAt + 10, false, 1)).ack,
+    ).toHaveBeenCalledOnce();
+    expect(deliverableReceiver.receipts).toHaveLength(1);
+    expect(
+      await env.DB.prepare("SELECT state, attempts FROM news_webhook_deliveries WHERE id = ?")
+        .bind(deliverableMsg.id)
+        .first(),
+    ).toEqual({ state: "delivered", attempts: 2 });
+  } finally {
+    stoppedHold.finish.resolve(new Response(null, { status: 204 }));
+    await stoppedRun;
+  }
 });
