@@ -6,28 +6,67 @@ name=HOOK_NAME
 
 # The variables apply only when a hook that this file started calls back. A hook can also start another Git
 # command, whose own hooks must all run.
+is_git_process() {
+  local args=$1 cmd resolved g
+  for g in "${git_bins[@]}"; do
+    if [[ $args == "$g" || $args == "$g "* ]]; then return 0; fi
+  done
+  if [[ $args == "$exec_path/"* ]]; then return 0; fi
+  cmd=${args%%[[:space:]]*}
+  if [[ $cmd == git ]]; then return 0; fi
+  if [[ $cmd == */* ]]; then
+    for g in "${git_bins[@]}"; do
+      [[ $cmd -ef $g ]] && return 0
+    done
+    [[ ${cmd##*/} == git-* && $cmd -ef $exec_path/${cmd##*/} ]] && return 0
+    return 1
+  fi
+  if [[ $cmd == git-* ]]; then
+    resolved=$(command -v -- "$cmd" 2>/dev/null || :)
+    if [[ -n $resolved ]]; then
+      for g in "${git_bins[@]}"; do
+        [[ $resolved -ef $g ]] && return 0
+      done
+      [[ $resolved -ef $exec_path/$cmd ]] && return 0
+    fi
+  fi
+  return 1
+}
+
 called_back() {
-  local pid=$$ parent command key value
+  local pid=$$ parent args argv0 key value exec_path g
+  local -a git_bins=()
   [[ -n ${GDA_HOOK_PID:-} ]] || return 1
+  exec_path=$(git --exec-path)
+  while IFS= read -r g; do
+    [[ -n $g ]] && git_bins+=("$g")
+  done < <(type -aP git 2>/dev/null || :)
+  git_bins+=("$exec_path/git")
   while :; do
     parent=
-    if ! read -r parent command < <(ps -o ppid= -o comm= -p "$pid" 2>/dev/null) && [[ -r /proc/$pid/status ]]; then
+    args=
+    if read -r parent args < <(ps -o ppid= -o args= -p "$pid" 2>/dev/null) && [[ $parent =~ ^[0-9]+$ ]]; then
+      if is_git_process "$args"; then return 1; fi
+    elif [[ -r /proc/$pid/status ]]; then
       while read -r key value; do
-        case $key in
-        Name:) command=$value ;;
-        PPid:) parent=$value ;;
-        esac
+        if [[ $key == PPid: ]]; then
+          parent=$value
+          break
+        fi
       done <"/proc/$pid/status"
+      for g in "${git_bins[@]}"; do
+        if [[ /proc/$pid/exe -ef $g ]]; then return 1; fi
+      done
+      argv0=
+      if [[ -r /proc/$pid/cmdline ]]; then
+        IFS= read -r -d '' argv0 <"/proc/$pid/cmdline" || :
+      fi
+      if [[ -n $argv0 ]] && is_git_process "$argv0"; then return 1; fi
     fi
     if [[ -z $parent ]]; then
       echo "$name: cannot read the parent of process $pid, so this hook might loop. Install ps." >&2
       exit 1
     fi
-    command=${command##*/}
-    # Check this first, because a hook can replace its own process with Git through exec.
-    if [[ $command == git ]]; then return 1; fi
-    # Linux cuts this name to 15 characters. Other tools also use names that start with git-.
-    if [[ $command == git-* ]] && compgen -G "$(git --exec-path)/$command*" >/dev/null; then return 1; fi
     if [[ $pid == "$GDA_HOOK_PID" ]]; then return 0; fi
     if [[ $parent -le 1 ]]; then return 1; fi
     pid=$parent
@@ -44,20 +83,26 @@ is_running() {
 }
 
 # Run the hook from the path before this directory. If this directory is not listed, the last path called this file.
+top=$(git rev-parse --show-toplevel 2>/dev/null || :)
 recorded=$(git config --get-all gda.setupHooksPath || :)
-hook=$(git rev-parse --git-common-dir)/hooks/$name
+hook=$(git rev-parse --path-format=absolute --git-common-dir)/hooks/$name
 before=
 listed=false
 while IFS= read -r path; do
-  if [[ $path -ef ${0%/*} ]]; then
+  if [[ -n $path && $path != /* && -n $top ]]; then path=$top/$path; fi
+  if [[ -n $path && $path -ef ${0%/*} ]]; then
     listed=true
     before=$hook
     continue
   fi
   if ! $listed; then before=$hook; fi
+  if [[ -z $path ]]; then
+    hook=
+    continue
+  fi
   candidate=$path/$name
   # The staged check runs below. Earlier setups could hide other hook paths behind .githooks.
-  if [[ $path -ef .githooks && ( $name == pre-commit || ! -x $candidate ) ]]; then continue; fi
+  if [[ -n $top && $path -ef $top/.githooks && ( $name == pre-commit || ! -x $candidate ) ]]; then continue; fi
   # Setup added these paths, so what they hide must still run.
   if grep -qxF -- "$path" <<<"$recorded" && { [[ ! -x $candidate ]] || is_running "$candidate"; }; then continue; fi
   hook=$candidate
@@ -81,4 +126,4 @@ if [[ -x $hook ]]; then
   if [[ -s $GDA_CHECKED_TREE && $(<"$GDA_CHECKED_TREE") == "$(git write-tree)" ]]; then exit 0; fi
 fi
 # Older branches in linked worktrees may not have the check.
-if [[ -x .githooks/pre-commit ]]; then .githooks/pre-commit; fi
+if [[ -n $top && -x $top/.githooks/pre-commit ]]; then "$top/.githooks/pre-commit"; fi

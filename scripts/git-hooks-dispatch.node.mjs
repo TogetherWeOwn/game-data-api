@@ -204,6 +204,30 @@ exec "$(git --exec-path)/git-push" -q mirror main`,
   }
 });
 
+test("a push started with the real git binary behind a PATH shim gets its own check", (t) => {
+  for (const ps of ["a working", "a failing"]) {
+    const f = fixture(t);
+    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    f.hook(join(f.base, "bin"), "git", `exec "${realGit}" "$@"`);
+    limitPs(f, ps);
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+exec "${realGit}" push -q mirror main`,
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    const mirror = join(f.base, "mirror.git");
+    f.git("init", "-q", "--bare", mirror);
+    f.git("remote", "add", "mirror", mirror);
+    f.ok(MAKE);
+    f.assertPushRejected();
+    assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+    assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+  }
+});
+
 for (const helper of ["git-push", "git-check"]) {
   for (const ps of ["a working", "no", "a failing"]) {
     test(`a global pre-push that execs ${helper} with ${ps} ps does not loop`, (t) => {

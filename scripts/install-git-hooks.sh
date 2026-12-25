@@ -9,7 +9,7 @@ recorded=$(git config --get-all gda.setupHooksPath || :)
 record() {
   if grep -qxF -- "$1" <<<"$recorded"; then return; fi
   git config --local --add gda.setupHooksPath "$1"
-  recorded+=$'\n'$1
+  recorded=${recorded:+$recorded$'\n'}$1
 }
 while IFS=$'\t' read -r scope path; do
   moved=$common/${path##*/}
@@ -29,14 +29,16 @@ fi
 stage=$(mktemp -d "$common/gda-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 written=$(git hash-object --no-filters scripts/git-hooks/dispatch)
-known=$(git config --get-all gda.setupHooksBlob || :)$'\n'$written
+local_blobs=$(git config --local --get-all gda.setupHooksBlob || :)
+known=$(git config --get-all gda.setupHooksBlob || :)
+known=${known:+$known$'\n'}$written
 # Succeeds when the directory holds nothing except files that setup wrote and nobody changed.
 is_ours() {
   local file blob
   [[ -d $1 && ! -L $1 ]] || return 1
   find "$1" -mindepth 1 -maxdepth 1 -print0 >"$stage/.list" || return 1
   while IFS= read -r -d '' file; do
-    [[ -f $file && ! -L $file ]] || return 1
+    [[ -f $file && ! -L $file && ${file##*/} =~ ^[a-z0-9-]+$ ]] || return 1
     blob=$(sed "s/^name=${file##*/}\$/name=HOOK_NAME/" "$file" | git hash-object --stdin) || return 1
     grep -qxF -- "$blob" <<<"$known" || return 1
   done <"$stage/.list"
@@ -48,6 +50,9 @@ while [[ -e $installed || -L $installed ]] && ! is_ours "$installed"; do
   installed=$common/gda-setup-hooks-$suffix
 done
 
+if ! grep -qxF -- "$written" <<<"$local_blobs"; then
+  git config --local --add gda.setupHooksBlob "$written"
+fi
 mkdir -p "$installed"
 # Other worktrees can run a hook during setup, so move complete files into place.
 publish() {
@@ -61,25 +66,37 @@ for name in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-c
   reference-transaction sendemail-validate; do
   publish "$name"
 done
-previous=$common/hooks
+dirs=("$common/hooks")
 while IFS= read -r path; do
-  if ! grep -qxF -- "$path" <<<"$recorded"; then previous=$path; fi
+  if [[ -n $path ]] && { [[ $path -ef .githooks || $path -ef $installed ]] || grep -qxF -- "$path" <<<"$recorded"; }; then
+    dirs+=("$path")
+  else
+    dirs=("$path")
+  fi
 done < <(git config --path --get-all core.hooksPath)
-for hook in "$active"/* "$previous"/*; do
-  if [[ -f $hook && -x $hook && ${hook##*/} =~ ^[a-z0-9-]+$ ]]; then publish "${hook##*/}"; fi
+dirs+=("$active")
+for dir in "${dirs[@]}"; do
+  [[ -n $dir && -d $dir ]] || continue
+  for hook in "$dir"/*; do
+    if [[ -f $hook && -x $hook && ${hook##*/} =~ ^[a-z0-9-]+$ ]]; then publish "${hook##*/}"; fi
+  done
 done
 
 # Record the path before Git uses it, so an interrupted setup never leaves a path that the next one cannot recognize.
 record "$installed"
 scope=--local
-if [[ $(git config --show-scope --get core.hooksPath) == worktree* ]]; then scope=--worktree; fi
-if [[ $active != "$installed" ]]; then
-  # Replace only a value that setup wrote, because the dispatcher needs any other.
-  old=$installed
-  if grep -qxF -- "$active" <<<"$recorded" && { [[ ! -e $active ]] || is_ours "$active"; }; then old=$active; fi
-  git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$old"
+if git config --worktree --get core.hooksPath >/dev/null 2>&1; then scope=--worktree; fi
+scope_last=$(git config "$scope" --get core.hooksPath 2>/dev/null || :)
+if [[ $scope_last != "$installed" ]]; then
+  if git config "$scope" --get-all core.hooksPath 2>/dev/null | grep -qxF -- "$installed"; then
+    git config "$scope" --fixed-value --unset-all core.hooksPath "$installed"
+  fi
+  if [[ -n $scope_last ]] && grep -qxF -- "$scope_last" <<<"$recorded" && { [[ ! -e $scope_last ]] || is_ours "$scope_last"; }; then
+    git config "$scope" --fixed-value --replace-all core.hooksPath "$installed" "$scope_last"
+  else
+    git config "$scope" --add core.hooksPath "$installed"
+  fi
 fi
-if [[ $(git config --get gda.setupHooksBlob) != "$written" ]]; then git config "$scope" gda.setupHooksBlob "$written"; fi
 if [[ $(git rev-parse --git-path hooks) != "$installed" ]]; then
   echo "The staged check is not installed, because the environment sets core.hooksPath." >&2
 fi
