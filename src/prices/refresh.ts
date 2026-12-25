@@ -5,12 +5,8 @@ import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import {
-  isSteamOpeningRefresh,
-  productCheckKeys,
-  STEAM_OPENING_BUCKET,
-  steamCheckKeys,
-} from "./heat";
+import { isSteamOpeningRefresh, productCheckKeys, STEAM_OPENING_BUCKET } from "./heat";
+import { countRejections } from "./log-reasons";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -178,7 +174,8 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-// One group of offers read at ?4 by check ?9. ?14, when set, lists product IDs handled as late readings.
+// One group of offers that one store call returned at ?4 to check ?9, whose last call answered at ?14. ?15, when set,
+// lists product IDs handled as late readings.
 const INCOMING = `incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
@@ -186,11 +183,20 @@ const INCOMING = `incoming AS (
     value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
-    value->'otherCheckKeys' AS other_check_keys
+    COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
   FROM json_each(CASE WHEN EXISTS (
-    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4
+    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?14
   ) THEN '[]' ELSE ?1 END)
-  WHERE ?14 IS NULL OR value->>'productId' NOT IN (SELECT value FROM json_each(?14))
+  WHERE ?15 IS NULL OR value->>'productId' NOT IN (SELECT value FROM json_each(?15))
+)`;
+
+// Reads of one check can overlap and commit in any order. An answer older than the one this check already
+// confirmed for the product writes nothing.
+const OWN_CHECK = `own_check AS MATERIALIZED (
+  SELECT confirmed FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND checked_at >= ?4
+)`;
+const NOT_SUPERSEDED = `NOT EXISTS (
+  SELECT 1 FROM own_check WHERE json_extract(confirmed, '$."' || i.product_id || '"') >= ?4
 )`;
 
 // Public prices: the only ones in price_current, lows, alerts and public history. A private or affiliate-feed
@@ -205,22 +211,23 @@ const publicAt = (
       WHERE g.store = ?2 AND g.region = ?3 AND g.product_id = i.product_id AND g.observed_at ${op} ?4
         AND ${isPublic("g")})`;
 
-// Other readers' checks that succeeded at or after ?4: the keys an offer names, or with ?15 every non-bucket key.
-// Their source and previous success are unknown (NULL) unless written by the read that set last_success_at.
+// Other readers' checks that may have succeeded at or after ?4: the keys an offer names, or with ?16 every non-bucket
+// key. Their source and previous success are unknown (NULL) unless written by the read that set last_success_at, and
+// when that read overlapped an earlier one.
 const known = (column: string) =>
   `CASE WHEN source_read_at = last_success_at THEN ${column} END AS ${column}`;
 const LATER_CHECKS = `later_checks AS MATERIALIZED (
   SELECT check_key, confirmed, last_success_at, ${["previous_success_at", "previous_read", "source_ref", "source_route", "fetch_step", "api_sellable"].map(known).join(", ")}
   FROM price_check
-  WHERE store = ?2 AND region = ?3 AND check_key != ?9 AND last_success_at >= ?4
+  WHERE store = ?2 AND region = ?3 AND check_key != ?9 AND checked_at >= ?4
     AND api_sellable IS NOT 0 AND source_route IS NOT 'affiliate_feed'
-    AND (check_key IN (SELECT value FROM json_each(?11)) OR (?15 AND check_key NOT LIKE 'bucket:%'))
+    AND (check_key IN (SELECT value FROM json_each(?11)) OR (?16 AND check_key NOT LIKE 'bucket:%'))
 )`;
 
 const otherReader = (
   offer: string,
 ) => `(later.check_key IN (SELECT value FROM json_each(${offer}.other_check_keys))
-    OR (?15 AND later.check_key NOT LIKE 'bucket:%'))`;
+    OR (?16 AND later.check_key NOT LIKE 'bucket:%'))`;
 
 const confirmedAt = (map: string, offer: string) =>
   `json_extract(${map}, '$."' || ${offer}.product_id || '"')`;
@@ -229,7 +236,10 @@ const previousAt = (offer: string) =>
 // Another reader confirmed the product at or after ?4, in its last read or the read before it.
 const confirmedSince = (offer: string) =>
   `(${confirmedAt("later.confirmed", offer)} >= ?4 OR ${previousAt(offer)} >= ?4)`;
-// The recorded source of the other reader's read at `at`: its last read or the one before, else NULL.
+// The first answer of the other reader's read before its last. Every answer of a read with a known source came after
+// all earlier ones, so a confirmation at or after a read's first answer is that read's own.
+const PREVIOUS_FIRST_AT = "later.previous_read ->> 'firstAt'";
+// The recorded source of the other reader's read that answered at `at`: its last read or the one before, else NULL.
 const readSource = (at: string) =>
   [
     ["sourceRef", "source_ref"],
@@ -238,8 +248,8 @@ const readSource = (at: string) =>
     ["apiSellable", "api_sellable"],
   ]
     .map(
-      ([field, column]) => `CASE WHEN later.last_success_at = ${at} THEN later.${column}
-        WHEN later.previous_success_at = ${at} THEN later.previous_read ->> '${field}' END AS ${column}`,
+      ([field, column]) => `CASE WHEN later.last_success_at <= ${at} THEN later.${column}
+        WHEN ${PREVIOUS_FIRST_AT} <= ${at} THEN later.previous_read ->> '${field}' END AS ${column}`,
     )
     .join(", ");
 
@@ -249,7 +259,7 @@ const PRIOR_STATE = `c.state_key AS previous_key, c.sale_ends_at AS previous_sal
     c.member_price_ends_at AS previous_member_ends,
     i.keep_sale_end AND c.status = 'priced' AND c.currency = i.currency
       AND c.initial_minor = i.initial_minor AND c.final_minor = i.final_minor
-      AND c.discount_percent = i.discount_percent AND c.final_minor < c.initial_minor
+      AND c.final_minor < c.initial_minor
       AND c.sale_ends_at IS NOT NULL AND (c.sale_ends_at > ?4 OR ?13) AS inherit_sale_end,
     i.keep_member AND c.status = 'priced' AND c.currency = i.currency AND c.member_program IS NOT NULL
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
@@ -280,7 +290,7 @@ const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
 // reader confirmed the product at or after its instant. A late change aborts the batch (json() of a non-JSON
 // value raises) so applyOffers can record it in time order or as a point; a late reading that matches the
 // price in effect writes nothing. A second reading of one instant from the same source is the first one again.
-const SNAPSHOT_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, eligible AS (
+const SNAPSHOT_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, c.changed_at > ?4 AS late_order, c.changed_at = ?4 AS same_instant,
     NOT (${isPublic("c")}) AS private_current
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
@@ -291,7 +301,7 @@ const SNAPSHOT_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, eligible AS (
       SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
     ) END AS late
   FROM keyed i
-  WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${PAGE_GUARD}
+  WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${NOT_SUPERSEDED} AND ${PAGE_GUARD}
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -302,11 +312,11 @@ SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, dis
 FROM changed
 RETURNING product_id`;
 
-// A private or affiliate-feed reading, bound like SNAPSHOT_SQL up to ?14: kept as a point of its reader ?9
+// A private or affiliate-feed reading, bound like SNAPSHOT_SQL up to ?15: kept as a point of its reader ?9
 // when it differs from that reader's private point in effect at ?4. Points are keyed by reader, so a public
 // snapshot of the same instant never collides with it. It never touches price_current, lows, alerts or
 // public history, and a replay or an unchanged private price writes nothing.
-const PRIVATE_POINT_SQL = `WITH ${INCOMING}, eligible AS (
+const PRIVATE_POINT_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}
   FROM incoming i LEFT JOIN price_point c
     ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id AND c.check_key = ?9
@@ -321,14 +331,14 @@ INSERT INTO price_point (store, region, product_id, observed_at, status, currenc
 SELECT ?2, ?3, product_id, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
   state_key, ?5, ?6, ?7, ?8, ?9, 0, member_program, member_price_minor, member_price_ends_at
 FROM keyed i
-WHERE previous_key IS NOT state_key AND ${PAGE_GUARD}
+WHERE previous_key IS NOT state_key AND ${NOT_SUPERSEDED} AND ${PAGE_GUARD}
 ON CONFLICT DO NOTHING
 RETURNING product_id`;
 
 // The late readings of one group, bound like SNAPSHOT_SQL: each offer against the snapshot in effect at ?4,
 // the next snapshot after it, the earliest later confirmation by another reader before that, and whether
 // another reader confirmed the product at ?4 itself.
-const LATE_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, around AS (
+const LATE_SQL = `WITH ${INCOMING}, ${OWN_CHECK}, ${LATER_CHECKS}, around AS (
   SELECT i.product_id,
     ${publicAt("<=", "MAX")} AS prior_at, ${publicAt(">", "MIN")} AS next_at
   FROM incoming i
@@ -344,12 +354,12 @@ const LATE_SQL = `WITH ${INCOMING}, ${LATER_CHECKS}, around AS (
   WHERE cur.changed_at IS NULL OR cur.changed_at != ?4 OR cur.source_ref IS NOT ?8
 ), ${resolvedState("prior_at, next_at, current_at, current_key, late_order, private_current")},
 -- Each other reader's first confirmation after ?4: from the read before its last when that read confirmed the
--- product after ?4, else from its last read. It is complete when that read set the confirmation and the read
--- before it predates ?4 (or never confirmed the product after ?4), so no earlier confirmation was lost.
+-- product after ?4, else from its last read. It is complete when that read set the confirmation and no read
+-- before it answered after ?4 (or it never confirmed the product after ?4), so no earlier confirmation was lost.
 firsts AS (
   SELECT later.product_id, CASE WHEN pa > ?4 THEN pa ELSE la END AS at, ${readSource("CASE WHEN pa > ?4 THEN pa ELSE la END")},
-    COALESCE(CASE WHEN pa > ?4 THEN later.previous_success_at = pa AND later.previous_read ->> 'previousSuccessAt' < ?4
-      ELSE later.last_success_at = la AND (later.previous_success_at < ?4 OR (later.previous_read IS NOT NULL
+    COALESCE(CASE WHEN pa > ?4 THEN ${PREVIOUS_FIRST_AT} <= pa AND later.previous_read ->> 'previousSuccessAt' < ?4
+      ELSE later.last_success_at <= la AND (later.previous_success_at < ?4 OR (later.previous_read IS NOT NULL
         AND (pa IS NULL OR pa <= ?4))) END, 0) AS complete
   FROM (SELECT i.product_id, later.*, ${confirmedAt("later.confirmed", "i")} AS la, ${previousAt("i")} AS pa
     FROM keyed i JOIN later_checks AS later ON ${otherReader("i")}) AS later
@@ -372,7 +382,7 @@ SELECT i.product_id, i.status, i.currency, i.initial_minor, i.final_minor, i.dis
         AND (${confirmedAt("later.confirmed", "i")} = ?4 OR ${previousAt("i")} = ?4))) AS same_instant,
   EXISTS (SELECT 1 FROM firsts AS f WHERE f.product_id = i.product_id AND NOT f.complete) AS reread
 FROM keyed i
-WHERE ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
+WHERE ${NOT_SUPERSEDED} AND ${PAGE_GUARD} AND (i.late_order OR i.private_current OR i.current_at = ?4 OR EXISTS (
   SELECT 1 FROM later_checks AS later WHERE ${otherReader("i")} AND ${confirmedSince("i")}
 ))`;
 
@@ -411,7 +421,10 @@ WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND NOT (${isPublic("price_
 const PRIVATE_CURRENT_SQL = `DELETE FROM price_current
 WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND NOT (${isPublic("price_current")})`;
 
-const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
+const currentSql = (
+  stored: string,
+  replaces: string,
+) => `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   first_seen_at, low_currency, low_minor, low_since, member_program, member_price_minor, member_price_ends_at)
 SELECT s.store, s.product_id, s.region, s.observed_at, s.status, s.currency, s.initial_minor, s.final_minor,
@@ -419,7 +432,7 @@ SELECT s.store, s.product_id, s.region, s.observed_at, s.status, s.currency, s.i
   s.observed_at, CASE WHEN s.status = 'priced' THEN s.currency END, CASE WHEN s.status = 'priced' THEN s.final_minor END,
   CASE WHEN s.status = 'priced' THEN s.observed_at END, s.member_program, s.member_price_minor, s.member_price_ends_at
 FROM json_each(?1) AS ids
-CROSS JOIN game_price_snapshot s ON s.store = ?2 AND s.region = ?3 AND s.product_id = ids.value AND s.observed_at = ?4
+CROSS JOIN ${stored} s ON s.store = ?2 AND s.region = ?3 AND s.product_id = ids.value AND s.observed_at = ?4
 WHERE s.source_ref = ?5
 ON CONFLICT (store, product_id, region) DO UPDATE SET
   changed_at = excluded.changed_at, status = excluded.status, currency = excluded.currency,
@@ -436,41 +449,80 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
   low_since = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor
       OR (excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE}))
     THEN excluded.changed_at ELSE price_current.low_since END
-WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
+WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at${replaces}`;
+const CURRENT_SQL = currentSql("game_price_snapshot", "");
+// A price we may not resell is current only while the product has no public price: internal keys get its amount and
+// other keys its store link. The first public reading removes it (PRIVATE_CURRENT_SQL), and its points stay.
+const UNSELLABLE_CURRENT_SQL = currentSql("price_point", " AND price_current.api_sellable = 0");
+
+// SQLite rewrites the entry of every index with a column in SET, even when the value is equal. For a change that leaves
+// the price as it was, this sets no indexed column but changed_at, and CURRENT_SQL then finds the row already current.
+// changes() counts what SNAPSHOT_SQL just stored in the same batch, so a group without changes looks nothing up.
+const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_ends_at, state_key, source_route,
+  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at) = (
+    SELECT s.observed_at, s.initial_minor, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.source_ref,
+      s.member_program, s.member_price_minor, s.member_price_ends_at
+    FROM game_price_snapshot s
+    WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
+WHERE store = ?2 AND region = ?3
+  AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
+  AND status = 'priced' AND changed_at < ?4 AND EXISTS (
+    SELECT 1 FROM game_price_snapshot s
+    WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4
+      AND s.source_ref = ?5 AND s.state_key != price_current.state_key
+      AND s.status = 'priced' AND s.currency = price_current.currency AND s.final_minor = price_current.final_minor
+      AND s.discount_percent = price_current.discount_percent AND s.api_sellable = price_current.api_sellable
+      AND s.currency = price_current.low_currency AND s.final_minor >= price_current.low_minor)`;
 
 const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(*) FROM (
-      SELECT id, CAST(?4 AS INTEGER) AS at FROM fresh
+      SELECT id, at FROM fresh
       UNION ALL
       SELECT rejected.value, json_extract(price_check.confirmed, '$."' || rejected.value || '"')
-      FROM json_each(?7) AS rejected
-      WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
+      FROM json_each(?9) AS rejected
+      WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') <= ?4
     )
   )`;
 
+// ?4 is the first answer's time and ?8 the last one's. ?7 maps products to their own answer's time if those differ.
+// Reads of one bucket can overlap and commit in any order. `stored` has a row only if one of its confirmations is later
+// than ?4, and `fresh` then keeps the later time of each product.
+// ?11 to ?14 are the source of this read. It is recorded as known only when every answer of this read came after all
+// earlier ones, and previous_success_at is then the time of the last of those.
 const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean) => `
-WITH fresh(id) AS (
-  SELECT value FROM json_each(?6) AS candidate
+WITH stored(confirmed) AS MATERIALIZED (
+  SELECT confirmed FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND checked_at > ?4
+    AND last_success_at < ?8 AND EXISTS (SELECT 1 FROM json_each(confirmed) AS later WHERE later.value > ?4)
+), fresh(id, at) AS (
+  SELECT value, MAX(COALESCE(?7 ->> candidate.value, CAST(?4 AS INTEGER)), COALESCE((SELECT confirmed FROM stored) ->> candidate.value, 0))
+  FROM json_each(?6) AS candidate
   ${
     matchSignals
       ? `WHERE EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
-      AND signal.signal_key = (?8 ->> candidate.value)
+      AND signal.signal_key = (?10 ->> candidate.value)
   )`
       : ""
   }
+  UNION ALL
+  SELECT later.key, later.value FROM stored CROSS JOIN json_each(stored.confirmed) AS later
+  WHERE later.value > ?4 AND later.key NOT IN (SELECT value FROM json_each(?6))
 )
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
   source_read_at)
-VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(id, CAST(?4 AS INTEGER)) FROM fresh),
-  ${matchSignals ? "(SELECT COUNT(*) FROM fresh)" : "json_array_length(?6)"}, NULL, ?9, ?10, ?11, ?12, 0, ?4)
+SELECT ?1, ?2, ?3, ?8, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?11, ?12, ?13, ?14, 0, ?4
+FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
-  checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
-  source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
-  previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
+  checked_at = MAX(price_check.checked_at, ?8),
+  last_success_at = MAX(COALESCE(price_check.last_success_at, ?4), ?4), body_hash = ?5,
+  source_ref = ?11, source_route = ?12, fetch_step = ?13, api_sellable = ?14,
+  source_read_at = CASE WHEN price_check.checked_at < ?4 THEN ?4 END,
+  previous_success_at = COALESCE(CASE WHEN price_check.checked_at != price_check.last_success_at
+    THEN (SELECT MAX(value) FROM json_each(price_check.confirmed)) END, price_check.last_success_at, 0),
   previous_read = json_object('confirmed', json(price_check.confirmed), ${[
+    ["firstAt", "last_success_at"],
     ["sourceRef", "source_ref"],
     ["route", "source_route"],
     ["fetchStep", "fetch_step"],
@@ -483,8 +535,8 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
     )
     .join(", ")}),
   ${hasRejections ? MERGE_REJECTED_CONFIRMATIONS : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
-  last_error = CASE WHEN price_check.checked_at > ?4 THEN price_check.last_error ELSE NULL END
-WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4
+  last_error = CASE WHEN price_check.checked_at > ?8 THEN price_check.last_error ELSE NULL END
+WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?8
 ${matchSignals ? "RETURNING confirmed" : ""}`;
 
 const CHECK_FAILURE_SQL = `
@@ -578,6 +630,8 @@ export function collectRefreshDays(db: D1Database) {
   };
   return {
     record,
+    pending: () => [...pending.values()],
+    /** Never retried: these upserts add, and D1 does not say whether a failed batch was applied. */
     async flush() {
       if (pending.size === 0) return;
       await db.batch(
@@ -614,7 +668,7 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function snapshotOffer(offer: Offer, otherCheckKeys: string[]) {
+function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
   const priced = offer.status === "priced" ? offer : null;
   return {
     productId: offer.productId,
@@ -635,7 +689,8 @@ function snapshotOffer(offer: Offer, otherCheckKeys: string[]) {
   };
 }
 
-const PRICE_GROUP_SIZE = 250;
+// Every group compiles its own statements, so few large groups keep a full page cheap. Its JSON must stay under D1's 2 MB.
+const PRICE_GROUP_SIZE = 1000;
 
 function priceGroups(offers: readonly Offer[]): Offer[][] {
   const groups: Offer[][] = [];
@@ -808,6 +863,8 @@ const DELETE_AT = (table: string) =>
 
 const LATE_ATTEMPTS = 4;
 
+const NO_CHECK_KEYS: string[] = [];
+
 export interface ApplyInput {
   region: string;
   checkKey: string;
@@ -827,7 +884,10 @@ export interface ApplyInput {
   observationFetchStep?: FetchStep;
   notModifiedReads?: number;
   bodyHash: string;
+  /** When the store answered. For a read of several store calls, when it answered the first one. */
   fetchedAt: number;
+  /** For a read of several store calls, when the answer for each product asked for arrived, usable or not. */
+  readAt?: ConfirmedMap;
 }
 
 export interface ApplyResult {
@@ -870,7 +930,12 @@ export async function applyOffers(
   const { offers } = input;
   const before = input.before ?? [];
   const after = input.after ?? [];
-  const groups = priceGroups(offers);
+  const readAt = (productId: string) => input.readAt?.[productId] ?? input.fetchedAt;
+  const lastReadAt = Math.max(input.fetchedAt, ...Object.values(input.readAt ?? {}));
+  // Every group is stored with one observed_at.
+  const groups = [...Map.groupBy(offers, (offer) => readAt(offer.productId)).values()].flatMap(
+    priceGroups,
+  );
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
   const ensureSource = async () => {
     if (input.conditionalArchive || (await env.DATA.head(sourceRef)) === null) {
@@ -901,24 +966,36 @@ export async function applyOffers(
     input.crossCheckKeys?.(productId) ??
     (adapter.mode === "batch"
       ? productCheckKeys(adapter, productId).filter((key) => key !== input.checkKey)
-      : []);
-  const groupBindings = groups.map((group) => {
-    const incoming = group.map((offer) => snapshotOffer(offer, otherCheckKeys(offer.productId)));
-    return (late: readonly string[]) => [
-      JSON.stringify(incoming),
-      adapter.store,
-      input.region,
-      input.fetchedAt,
-      ...reader,
-      sourceRef,
-      input.checkKey,
-      input.pageReadAt ?? null,
-      JSON.stringify([...new Set(incoming.flatMap((offer) => offer.otherCheckKeys))]),
-      input.pageProductUuid ?? null,
-      keepExpiredSaleEnd ? 1 : 0,
-      late.length === 0 ? null : JSON.stringify(late),
-      scanListingKeys ? 1 : 0,
-    ];
+      : NO_CHECK_KEYS);
+  const prepared = groups.map((group) => {
+    const observedAt = readAt(group[0].productId);
+    const lists = group.map((offer) => otherCheckKeys(offer.productId));
+    // Offers that share one list send it once, as ?11. A full eShop page would repeat it 5,000 times.
+    const shared = new Set(lists).size === 1;
+    const incoming = JSON.stringify(
+      group.map((offer, index) => snapshotOffer(offer, shared ? undefined : lists[index])),
+    );
+    const checkKeys = JSON.stringify(shared ? lists[0] : [...new Set(lists.flat())]);
+    return {
+      group,
+      observedAt,
+      bindings: (late: readonly string[]) => [
+        incoming,
+        adapter.store,
+        input.region,
+        observedAt,
+        ...reader,
+        sourceRef,
+        input.checkKey,
+        input.pageReadAt ?? null,
+        checkKeys,
+        input.pageProductUuid ?? null,
+        keepExpiredSaleEnd ? 1 : 0,
+        lastReadAt,
+        late.length === 0 ? null : JSON.stringify(late),
+        scanListingKeys ? 1 : 0,
+      ],
+    };
   });
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
@@ -927,16 +1004,16 @@ export async function applyOffers(
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
 
-  function lateStatements(reading: LateReading): D1PreparedStatement[] {
+  function lateStatements(reading: LateReading, observedAt: number): D1PreparedStatement[] {
     const { row } = reading;
     const key = [adapter.store, input.region, row.product_id] as const;
     const guard = db
       .prepare(LATE_GUARD_SQL)
-      .bind(...key, row.current_at, row.current_key, input.fetchedAt, row.prior_at);
+      .bind(...key, row.current_at, row.current_key, observedAt, row.prior_at);
     if (reading.kind === "skip") return [guard];
     const observed = [
       ...key,
-      input.fetchedAt,
+      observedAt,
       row.status,
       row.currency,
       row.initial_minor,
@@ -956,7 +1033,7 @@ export async function applyOffers(
             .prepare(SAME_INSTANT_SQL)
             .bind(
               ...key,
-              input.fetchedAt,
+              observedAt,
               other.checkKey,
               other.route,
               other.fetchStep,
@@ -970,7 +1047,7 @@ export async function applyOffers(
       .prepare(SNAPSHOT_ROW_SQL)
       .bind(...observed, row.member_program, row.member_price_minor, row.member_price_ends_at);
     const firstSeen =
-      row.prior_at === null ? [db.prepare(FIRST_SEEN_SQL).bind(...key, input.fetchedAt)] : [];
+      row.prior_at === null ? [db.prepare(FIRST_SEEN_SQL).bind(...key, observedAt)] : [];
     const low = db.prepare(PUBLIC_LOW_SQL).bind(...key);
     if (reading.kind === "earlier") {
       const moved = (table: string) => db.prepare(DELETE_AT(table)).bind(...key, reading.nextAt);
@@ -982,7 +1059,7 @@ export async function applyOffers(
         recorded,
         db
           .prepare(CURRENT_START_SQL)
-          .bind(...key, input.fetchedAt, sourceRef, ...reader, reading.nextAt),
+          .bind(...key, observedAt, sourceRef, ...reader, reading.nextAt),
         low,
         ...firstSeen,
       ];
@@ -1022,35 +1099,52 @@ export async function applyOffers(
 
   function build(late: ReadonlyMap<string, LateReading>) {
     const statements: D1PreparedStatement[] = [...before];
-    const groupIndex: { late: [number, number]; snapshot: number; current: number }[] = [];
-    if (groups.length > 0 && !publicReader) {
-      const snapshot = db.prepare(PRIVATE_POINT_SQL);
-      for (const bindings of groupBindings) {
-        const index = statements.length;
-        statements.push(snapshot.bind(...bindings([]).slice(0, 14)));
-        groupIndex.push({ late: [index, index], snapshot: index, current: -1 });
+    const groupIndex: { group: Offer[]; start: number; snapshot: number; end: number }[] = [];
+    if (!publicReader) {
+      const point = db.prepare(PRIVATE_POINT_SQL);
+      const upsert = db.prepare(UNSELLABLE_CURRENT_SQL);
+      for (const { group, observedAt, bindings } of prepared) {
+        const start = statements.length;
+        statements.push(point.bind(...bindings([]).slice(0, 15)));
+        if (!adapter.apiSellable)
+          statements.push(
+            upsert.bind(
+              JSON.stringify(group.map((offer) => offer.productId)),
+              adapter.store,
+              input.region,
+              observedAt,
+              sourceRef,
+            ),
+          );
+        groupIndex.push({ group, start, snapshot: start, end: statements.length });
       }
-    } else if (groups.length > 0) {
-      const snapshot = db.prepare(SNAPSHOT_SQL);
+    } else if (prepared.length > 0) {
+      const insert = db.prepare(SNAPSHOT_SQL);
+      const saleEnd = db.prepare(SALE_END_SQL);
       const upsert = db.prepare(CURRENT_SQL);
-      for (const [index, group] of groups.entries()) {
+      for (const { group, observedAt, bindings } of prepared) {
+        const start = statements.length;
         const handled = group
           .map((offer) => late.get(offer.productId))
           .filter((reading) => reading !== undefined);
-        const lateStart = statements.length;
-        for (const reading of handled) statements.push(...lateStatements(reading));
-        const lateEnd = statements.length;
-        statements.push(
-          snapshot.bind(...groupBindings[index](handled.map((reading) => reading.row.product_id))),
-          upsert.bind(
-            JSON.stringify(group.map((offer) => offer.productId)),
-            adapter.store,
-            input.region,
-            input.fetchedAt,
-            sourceRef,
-          ),
+        for (const reading of handled) statements.push(...lateStatements(reading, observedAt));
+        const snapshot = statements.length;
+        statements.push(insert.bind(...bindings(handled.map((reading) => reading.row.product_id))));
+        const stored = [adapter.store, input.region, observedAt, sourceRef];
+        const dated = group.filter(
+          (offer) =>
+            offer.status === "priced" &&
+            offer.finalMinor < offer.initialMinor &&
+            offer.saleEndsAt !== undefined,
         );
-        groupIndex.push({ late: [lateStart, lateEnd], snapshot: lateEnd, current: lateEnd + 1 });
+        if (dated.length > 0)
+          statements.push(
+            saleEnd.bind(JSON.stringify(dated.map((offer) => offer.productId)), ...stored),
+          );
+        statements.push(
+          upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), ...stored),
+        );
+        groupIndex.push({ group, start, snapshot, end: statements.length });
       }
     }
     if (recordCheck)
@@ -1064,6 +1158,8 @@ export async function applyOffers(
             input.fetchedAt,
             input.bodyHash,
             JSON.stringify(confirmedIds),
+            input.readAt === undefined ? null : JSON.stringify(input.readAt),
+            lastReadAt,
             JSON.stringify(input.unconfirmedIds),
             matchSignals ? JSON.stringify(input.confirmedSignalKeys) : null,
             groups.length > 0 ? sourceRef : null,
@@ -1074,7 +1170,11 @@ export async function applyOffers(
     statements.push(...after);
     const alertIndex = groups.length > 0 && publicReader ? statements.length : -1;
     if (alertIndex !== -1)
-      statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
+      statements.push(
+        priceDropAt(db, adapter.store, input.region, [
+          ...new Set(prepared.map(({ observedAt }) => observedAt)),
+        ]),
+      );
     const offset = gated ? 1 : 0;
     if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
     const shift = (index: number) => (index === -1 ? -1 : index + offset);
@@ -1082,10 +1182,11 @@ export async function applyOffers(
       statements,
       checkIndex: shift(checkIndex),
       alertIndex: shift(alertIndex),
-      groupIndex: groupIndex.map(({ late: [start, end], snapshot, current }) => ({
-        late: [start + offset, end + offset] as const,
+      groupIndex: groupIndex.map(({ group, start, snapshot, end }) => ({
+        group,
+        start: start + offset,
         snapshot: snapshot + offset,
-        current: current === -1 ? -1 : current + offset,
+        end: end + offset,
       })),
     };
   }
@@ -1095,12 +1196,12 @@ export async function applyOffers(
     const privateCurrent: string[] = [];
     const statement = db.prepare(LATE_SQL);
     const results = await db.batch<LateRow>(
-      groupBindings.map((bindings) => statement.bind(...bindings([]))),
+      prepared.map(({ bindings }) => statement.bind(...bindings([]))),
     );
-    for (const { results: rows } of results)
+    for (const [index, { results: rows }] of results.entries())
       for (const row of rows)
         if (row.private_current) privateCurrent.push(row.product_id);
-        else late.set(row.product_id, lateReading(row, input.fetchedAt));
+        else late.set(row.product_id, lateReading(row, prepared[index].observedAt));
     return { late, privateCurrent };
   }
 
@@ -1151,21 +1252,11 @@ export async function applyOffers(
     checkRowsWritten: check?.meta.rows_written ?? 0,
     changedProductIds: [],
   };
-  for (const [
-    index,
-    {
-      late: [start, end],
-      snapshot,
-      current,
-    },
-  ] of built.groupIndex.entries()) {
-    for (const statement of results.slice(start, end))
-      result.priceRowsWritten += statement.meta.rows_written ?? 0;
-    result.priceRowsWritten +=
-      (results[snapshot].meta.rows_written ?? 0) +
-      (current === -1 ? 0 : (results[current].meta.rows_written ?? 0));
+  for (const { group, start, snapshot, end } of built.groupIndex) {
+    for (const { meta } of results.slice(start, end))
+      result.priceRowsWritten += meta.rows_written ?? 0;
     const changed = new Set(results[snapshot].results.map((row) => row.product_id));
-    for (const offer of groups[index]) {
+    for (const offer of group) {
       const reading = late.get(offer.productId);
       const transitions =
         reading === undefined
@@ -1179,9 +1270,7 @@ export async function applyOffers(
     await notifyPriceDrop(env);
   const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
   const archivedIds =
-    committed === null
-      ? confirmedIds
-      : confirmedIds.filter((id) => committed[id] === input.fetchedAt);
+    committed === null ? confirmedIds : confirmedIds.filter((id) => committed[id] === readAt(id));
   if (result.checkRowsWritten > 0 && archivedIds.length > 0 && input.rawResponses.length > 0) {
     try {
       await archiveConfirmation(
@@ -1191,6 +1280,7 @@ export async function applyOffers(
           region: input.region,
           checkKey: input.checkKey,
           fetchedAt: input.fetchedAt,
+          readAt: input.readAt,
           productIds: archivedIds,
           sourceRoute: adapter.route,
           fetchStep: input.observationFetchStep ?? adapter.fetchStep,
@@ -1245,7 +1335,7 @@ export async function refreshBucket(
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
   let budget = MAX_BUCKET_BYTES;
-  let lastFetchedAt: number | undefined;
+  const fetchedAts: number[] = [];
   let notModifiedReads = 0;
   try {
     for (const productIds of chunks) {
@@ -1253,7 +1343,7 @@ export async function refreshBucket(
       outcome.storeCalls += 1;
       const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
       const read = isKeyedSteamWebApi(url)
-        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
+        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now() }
         : await readConditionalGet(
             env.DATA,
             adapter.store,
@@ -1263,12 +1353,12 @@ export async function refreshBucket(
             (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
             (response) => readStoreJson(response, limit, url),
             now,
+            () => (notModifiedReads += 1),
           );
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
       budget -= read.body.length;
       fetched.push({ url, body: read.body });
-      lastFetchedAt = read.fetchedAt;
-      notModifiedReads += read.notModifiedReads;
+      fetchedAts.push(read.fetchedAt);
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -1280,7 +1370,7 @@ export async function refreshBucket(
       adapter.store,
       region.code,
       checkKey,
-      outcome,
+      { ...outcome, notModifiedReads },
       error.signal,
       at,
       error.blocked,
@@ -1292,7 +1382,7 @@ export async function refreshBucket(
     }
     throw error;
   }
-  const fetchedAt = lastFetchedAt ?? now();
+  const fetchedAt = fetchedAts.at(-1) ?? now();
   const bodyHash = await sha256Hex(JSON.stringify(fetched));
   outcome.productsChecked = message.productIds.length;
 
@@ -1322,7 +1412,7 @@ export async function refreshBucket(
       adapter.store,
       region.code,
       checkKey,
-      outcome,
+      { ...outcome, notModifiedReads },
       signal,
       fetchedAt,
       true,
@@ -1332,7 +1422,11 @@ export async function refreshBucket(
     return { ...outcome, result: "blocked" };
   }
   if (validOpeningPrice && rejected.length > 0) {
-    console.warn({ event: "steam_sale_opening_partial", region: region.code, rejected });
+    console.warn({
+      event: "steam_sale_opening_partial",
+      region: region.code,
+      rejected: countRejections(rejected),
+    });
   }
   if (rejected.length > 0) {
     console.warn({
@@ -1340,11 +1434,14 @@ export async function refreshBucket(
       store: adapter.store,
       region: region.code,
       checkKey,
-      rejected: rejected.slice(0, 20),
+      rejected: countRejections(rejected),
       count: rejected.length,
     });
   }
 
+  const readAt = Object.fromEntries(
+    chunks.flatMap((productIds, index) => productIds.map((id) => [id, fetchedAts[index]])),
+  );
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey,
@@ -1354,16 +1451,13 @@ export async function refreshBucket(
     notModifiedReads,
     bodyHash,
     requireOpenGate: options.requireOpenGate,
-    fetchedAt,
-    ...(adapter.store === "steam" && {
-      crossCheckKeys: (id: string) => steamCheckKeys(id).filter((key) => key !== checkKey),
-    }),
+    fetchedAt: fetchedAts[0] ?? fetchedAt,
+    ...(fetched.length > 1 && { readAt }),
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
-  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
@@ -1377,6 +1471,7 @@ export async function refreshBucket(
     bookkeepingBatches: 1,
     notModifiedReads,
   });
+  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
   return outcome;
 }
 
@@ -1385,7 +1480,7 @@ export async function recordFailure(
   store: string,
   region: string,
   checkKey: string | null,
-  outcome: Pick<RefreshOutcome, "storeCalls" | "rejected">,
+  outcome: Pick<DayCounters, "storeCalls" | "rejected" | "notModifiedReads">,
   signal: string,
   at: number,
   blocked = false,
@@ -1405,6 +1500,7 @@ export async function recordFailure(
     failures: 1,
     priceRowsWritten: 0,
     bookkeepingBatches: 1,
+    notModifiedReads: outcome.notModifiedReads,
   });
   if (!blocked) console.warn({ event: "price_refresh_failed", store, region, checkKey, signal });
 }

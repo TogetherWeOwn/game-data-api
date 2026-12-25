@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 2
+          persist-credentials: false
           sparse-checkout: |
             /.github/scripts/ci-changes.cjs
             /.github/actions/ci-changes/
@@ -42,8 +43,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
+      # Depth 2 brings the base commit that picks the tests run 400 days ahead.
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Reject repository-owned PR assets
         run: |
@@ -52,6 +57,9 @@ jobs:
             printf 'PR evidence must be uploaded to GitHub, not committed:\n%s\n' "$files" >&2
             exit 1
           fi
+
+      - name: Lint workflows
+        run: bash scripts/lint-workflows.sh
 
       - name: Test workflow scripts
         run: node --test .github/scripts/*.test.cjs
@@ -67,6 +75,9 @@ jobs:
       - name: Check lints
         run: make lint
 
+      - name: Test the change 400 days ahead
+        run: scripts/test-later.sh
+
   migration-safety:
     name: Migration safety
     runs-on: ubuntu-24.04
@@ -77,6 +88,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 2
+          persist-credentials: false
           sparse-checkout: |
             /migrations/
             /scripts/check-migration-safety.mjs
@@ -95,6 +107,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -118,6 +132,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps

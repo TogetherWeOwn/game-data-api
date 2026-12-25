@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
+import { refreshListingEntry } from "../../src/prices/listing";
 import { FetchFailure, type PlanEntry } from "../../src/prices/types";
 import {
   classifyDreamgame,
@@ -7,9 +9,10 @@ import {
   dreamgameCanary,
 } from "../../src/stores/dreamgame/adapter";
 import { pageModel, parseListingPage } from "../../src/stores/dreamgame/parse";
-import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
+import { DREAMGAME_REGIONS, entryKind, pageEntry } from "../../src/stores/dreamgame/plan";
 import deals from "../fixtures/dreamgame/deals_p1.html?raw";
 import games from "../fixtures/dreamgame/games_p2.html?raw";
+import { migrate } from "../helpers";
 
 const us = DREAMGAME_REGIONS[0];
 
@@ -112,6 +115,69 @@ describe("dreamgame parse", () => {
       ).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
     }
   });
+});
+
+describe("dreamgame stored prices", () => {
+  beforeAll(migrate);
+
+  const at = Date.parse("2026-12-19T12:00:00Z");
+  const id = (value: number) => value.toString(16).padStart(24, "0");
+  // Four healthy neighbours keep one rejected product above the sweep's minimum parse rate.
+  const neighbours = [1, 2, 3, 4].map((value) => ({
+    Id: id(value),
+    ProductPrice: { DisableBuyButton: true },
+  }));
+
+  // Page, Price, PriceValue, OldPrice, OldPriceValue, then the stored row or null.
+  it.each([
+    [1, "$37.99", 37.99, null, 0, { initial: 3799, final: 3799, percent: 0 }],
+    [2, "$3,799.00", 3799, null, 0, { initial: 379900, final: 379900, percent: 0 }],
+    [3, "$3799.00", 3799, null, 0, { initial: 379900, final: 379900, percent: 0 }],
+    [4, "$37.99", 37.99, "$59.99", 59.99, { initial: 5999, final: 3799, percent: 37 }],
+    [5, "$37.99", 37.99, "$3,799.00", 3799, { initial: 379900, final: 3799, percent: 99 }],
+    [6, "$37,99", 3799, null, 0, null],
+    [7, "$37,99", 37.99, null, 0, null],
+    [8, "$0,037.99", 37.99, null, 0, null],
+    [9, "$37.99", 47.99, null, 0, null],
+    [10, "$37.99", 37.99, "$37,99", 3799, null],
+    [11, "$37.99", 37.99, "$59,99", 59.99, null],
+    [12, "$37.99", 37.99, "$59.99", 69.99, null],
+  ])(
+    "page %i stores %s (%d), was %s (%d), as %o",
+    async (page, Price, PriceValue, OldPrice, OldPriceValue, row) => {
+      const productId = id(100 + page);
+      const model = {
+        PagingFilteringContext: { PageNumber: page, PageSize: 24, TotalItems: 288, TotalPages: 12 },
+        Products: [
+          { Id: productId, ProductPrice: { Price, PriceValue, OldPrice, OldPriceValue } },
+          ...neighbours,
+        ],
+      };
+      const outcome = await refreshListingEntry(
+        env,
+        dreamgameAdapter,
+        {
+          kind: "price.listing",
+          store: "dreamgame",
+          region: us.code,
+          sweep: "full",
+          sweepAt: at,
+          first: false,
+          entry: pageEntry(us, "full", page),
+        },
+        async () => new Response(`<html><script>this.Model = ${JSON.stringify(model)};</script>`),
+        () => at,
+      );
+      const stored = await env.DB.prepare(
+        `SELECT initial_minor AS initial, final_minor AS final, discount_percent AS percent
+       FROM price_current WHERE store = 'dreamgame' AND product_id = ?1`,
+      )
+        .bind(productId)
+        .first();
+      expect(stored).toEqual(row);
+      expect(outcome).toMatchObject({ productsChecked: 5, rejected: row === null ? 1 : 0 });
+    },
+  );
 });
 
 describe("dreamgame registration and canary", () => {

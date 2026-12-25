@@ -6,6 +6,7 @@ import { recordBlock } from "../../src/prices/health";
 import { refreshListingEntry } from "../../src/prices/listing";
 import { priceHealth } from "../../src/prices/overview";
 import type { PlanEntry } from "../../src/prices/types";
+import { handleQueue } from "../../src/queue";
 import { eshopAdapter } from "../../src/stores/eshop/adapter";
 import { ESHOP_REGIONS, solrRequest } from "../../src/stores/eshop/plan";
 import { call, createAccount, migrate } from "../helpers";
@@ -341,5 +342,233 @@ it("records every deferred ID a 50-ID batch leaves out, in the reservation and i
     });
   } finally {
     log.mockRestore();
+  }
+});
+
+/** One queue delivery of a first page Nintendo answered at `at`. Call order is commit order. */
+async function deliver(region: typeof gb, scope: "all" | "deals", at: number, docs: unknown[]) {
+  const ack = vi.fn();
+  const body = {
+    kind: "price.listing",
+    store: "eshop",
+    region: region.code,
+    sweep: scope === "all" ? "full" : "hot",
+    entry: solrRequest(region, scope, 0),
+    sweepAt: at,
+    first: true,
+  };
+  await handleQueue(
+    {
+      queue: "test",
+      messages: [{ id: "test", body, attempts: 1, ack, retry: vi.fn() }],
+    } as unknown as MessageBatch,
+    target,
+    {
+      fetcher: direct,
+      now: () => at,
+      fetchEntry: async () =>
+        Response.json({ response: { numFound: docs.length, start: 0, docs } }),
+    },
+  );
+  expect(ack).toHaveBeenCalledOnce();
+}
+
+const doc = (nsuid: string, discounted?: number) => ({
+  nsuid_txt: [nsuid],
+  type: "GAME",
+  price_regular_f: 20,
+  price_discounted_f: discounted,
+  price_has_discount_b: discounted !== undefined,
+});
+
+const storedPrice = (region: typeof gb, nsuid: string) =>
+  env.DB.prepare(
+    "SELECT final_minor FROM price_current WHERE store = 'eshop' AND region = ? AND product_id = ?",
+  )
+    .bind(region.code, nsuid)
+    .first<number>("final_minor");
+
+it("lets a late listing read change a price only when no newer read of another feed confirmed it", async () => {
+  const id = "70010000200001";
+  const other = doc("70010000200002", 10);
+  for (const region of [gb, de]) {
+    let at = now + 6 * eshopAdapter.sweepEveryMs;
+    await deliver(region, "deals", at, [doc(id, 10)]);
+    await deliver(region, "deals", at + 2, [doc(id, 10)]);
+    await deliver(region, "all", at + 1, [doc(id)]);
+    expect(await storedPrice(region, id)).toBe(1000);
+
+    await deliver(region, "deals", at + 4, [other]);
+    await deliver(region, "all", at + 3, [doc(id)]);
+    expect(await storedPrice(region, id)).toBe(2000);
+
+    at += eshopAdapter.sweepEveryMs;
+    await deliver(region, "all", at + 1, [doc(id)]);
+    await deliver(region, "deals", at, [doc(id, 10)]);
+    expect(await storedPrice(region, id)).toBe(2000);
+
+    await deliver(region, "deals", at + 2, [doc(id, 10)]);
+    expect(await storedPrice(region, id)).toBe(1000);
+  }
+});
+
+it("keeps a newer exact price when an older listing read commits late", async () => {
+  const id = "70010000230001";
+  const at = now + 10 * eshopAdapter.sweepEveryMs;
+  await deliver(gb, "all", at, [
+    doc(id),
+    { ...doc(id), nsuid_txt: [id, "70010000230002"] },
+    ...Array.from({ length: 4 }, (_, i) => doc(`7001000024000${i}`)),
+  ]);
+  const { pages } = await ingest({ type: "due" }, at + 1);
+  expect(pages).toHaveLength(1);
+  const exact = {
+    title_id: id,
+    sales_status: "onsale",
+    regular_price: { currency: "GBP", raw_value: "20.00" },
+  };
+  await ingest(
+    {
+      type: "page",
+      ticket: pages![0].ticket,
+      status: 200,
+      observedAt: at + 3,
+      body: JSON.stringify({ country: "GB", personalized: false, prices: [exact] }),
+    },
+    at + 4,
+  );
+  await deliver(gb, "deals", at + 2, [doc(id, 10)]);
+  expect(await storedPrice(gb, id)).toBe(2000);
+});
+
+/** What customers read for one product, plus the price drops its alert rule recorded. */
+async function published(region: typeof gb, nsuid: string, key: string) {
+  type Price = { price: { finalMinor: number }; checkedAt: string };
+  const read = async <T>(path: string) => {
+    const response = await call(`/v1/prices/eshop/${nsuid}${path}?region=${region.code}`, { key });
+    expect(response.status).toBe(200);
+    return response.json<T>();
+  };
+  const { prices } = await read<{ prices: Price[] }>("");
+  const { changes } = await read<{ changes: Price[] }>("/history");
+  const { results: drops } = await env.DB.prepare(
+    "SELECT final_minor FROM price_alert_drops WHERE store = 'eshop' AND region = ? AND product_id = ?",
+  )
+    .bind(region.code, nsuid)
+    .all<{ final_minor: number }>();
+  return {
+    price: prices[0].price.finalMinor,
+    checkedAt: Date.parse(prices[0].checkedAt),
+    history: changes.map((change) => change.price.finalMinor),
+    drops: drops.map((drop) => drop.final_minor),
+  };
+}
+
+const storeState = () =>
+  env.DB.prepare("SELECT state FROM store_health WHERE store = 'eshop'").first<string>("state");
+
+it("leaves only the disputed price alone when a small page lists one product at two prices", async () => {
+  const { key, keyId } = await createAccount({ plan: "business" });
+  let at = now + 12 * eshopAdapter.sweepEveryMs;
+  let next = 70010000210001;
+  for (const region of [gb, de]) {
+    await env.DB.prepare(
+      `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, created_at, verified_at)
+       VALUES (?1, ?2, 'https://hooks.example.com/price', 'secret', 'challenge', '', 'eshop', ?1, ?3, 10, 0, 0)`,
+    )
+      .bind(region.code, keyId, region.currency)
+      .run();
+    for (const [first, second] of [
+      [10, undefined],
+      [undefined, 10],
+    ]) {
+      const disputed = String(next++);
+      const neighbor = String(next++);
+      await deliver(region, "all", at, [doc(disputed), doc(neighbor)]);
+      for (const read of [1, 2])
+        await deliver(region, "all", at + read, [
+          doc(disputed, first),
+          doc(disputed, second),
+          doc(neighbor, 10),
+        ]);
+      expect(await published(region, disputed, key)).toEqual({
+        price: 2000,
+        checkedAt: at,
+        history: [2000],
+        drops: [],
+      });
+      expect(await published(region, neighbor, key)).toEqual({
+        price: 1000,
+        checkedAt: at + 2,
+        history: [1000, 2000],
+        drops: [1000],
+      });
+      expect(await storeState()).not.toBe("blocked");
+
+      await deliver(region, "all", at + 3, [doc(disputed, 10), doc(disputed, 10)]);
+      expect(await storedPrice(region, disputed)).toBe(1000);
+      at += 10;
+    }
+  }
+});
+
+it("never blocks the store for a page that holds only disputed prices", async () => {
+  const { key } = await createAccount({ plan: "business" });
+  const at = now + 13 * eshopAdapter.sweepEveryMs;
+  const disputed = "70010000220001";
+  for (const region of [gb, de]) {
+    await deliver(region, "all", at, [doc(disputed)]);
+    for (const read of [1, 2]) {
+      await deliver(region, "all", at + read, [doc(disputed, 10), doc(disputed)]);
+      expect(await storeState()).not.toBe("blocked");
+    }
+    expect(await published(region, disputed, key)).toEqual({
+      price: 2000,
+      checkedAt: at,
+      history: [2000],
+      drops: [],
+    });
+  }
+});
+
+it("counts repeated and disputed documents as parsed when a page also holds a malformed one", async () => {
+  const [id, neighbor, other, broken] = [1, 2, 3, 4].map((i) => `7001000024001${i}`);
+  const malformed = { ...doc(broken), price_regular_f: "20" };
+  let at = now + 14 * eshopAdapter.sweepEveryMs;
+  for (const region of [gb, de])
+    for (const repeat of [doc(id), doc(id, 10)]) {
+      await deliver(region, "all", at, [doc(id), doc(neighbor), doc(other)]);
+      await deliver(region, "all", at + 1, [
+        repeat,
+        doc(id),
+        doc(neighbor, 10),
+        doc(other),
+        malformed,
+      ]);
+      expect(await storeState()).not.toBe("blocked");
+      expect(await storedPrice(region, id)).toBe(2000);
+      expect(await storedPrice(region, neighbor)).toBe(1000);
+      at += eshopAdapter.sweepEveryMs;
+    }
+});
+
+it("still blocks a malformed page when it also holds a disputed price", async () => {
+  const disputed = "70010000230011";
+  const valid = "70010000230012";
+  const malformed = { ...doc("70010000230013"), price_regular_f: "20" };
+  let at = now + 18 * eshopAdapter.sweepEveryMs;
+  for (const region of [gb, de]) {
+    await deliver(region, "all", at, [doc(disputed), doc(valid)]);
+    expect(await storeState()).not.toBe("blocked");
+    await deliver(region, "all", at + 1, [
+      doc(disputed, 10),
+      doc(disputed),
+      doc(valid, 10),
+      malformed,
+    ]);
+    expect(await storeState()).toBe("blocked");
+    expect(await storedPrice(region, disputed)).toBe(2000);
+    expect(await storedPrice(region, valid)).toBe(2000);
+    at += eshopAdapter.sweepEveryMs;
   }
 });

@@ -45,8 +45,16 @@ cron, queue, and Durable Object handlers. Staging uses the same sampling setting
   Clean first-attempt price refresh, listing, and detail jobs that leave prices
   unchanged emit their routine `queue_done` line 10% of the time. Retries, changed
   prices, skips, rejected products, and abnormal results keep their completion line.
-  Use the D1-backed `/v1/prices/status` refresh-day counters for exact refresh
-  and store-call totals. Counts from `queue_done` are sampled.
+  Use the D1-backed `/v1/prices/status` refresh-day counters for refresh and
+  store-call totals. Counts from `queue_done` are sampled. Counters are written after the
+  prices commit, so a failed counter write loses them: once the day is archived,
+  `uncountedChanges` gives the stored price changes they missed. The D1 rows, store calls and
+  products behind those changes are unknown, so treat that day's other totals as minimums.
+  `null` means no gap was recorded, which includes days that were never compared. The
+  `price_refresh_day_flush_failed` line lists the counters that write held. D1 does not say
+  whether a failed write was applied, so check the day's totals before adding them back.
+  An attempt that stops on an unexpected error before it adds its counters, with no price change,
+  leaves no gap and no failure, so the counters are minimums on every day.
 - OBS-ALERTS reads Cloudflare GraphQL analytics for failed requests, latency, queue
   backlog and lag, and failed crons. Its inputs and thresholds are independent of
   Workers Logs and Traces. Customer request IDs, RUM, and query-string redaction

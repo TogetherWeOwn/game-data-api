@@ -7,13 +7,21 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { balancedObject, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import {
+  balancedObject,
+  editionFromTitle,
+  groupedNumber,
+  isRecord,
+  parseJson,
+  pricedOffer,
+} from "../shared";
 import { DREAMGAME_PRODUCT_ID, pageEntry, type SweepKind } from "./plan";
 
 const MAX_PAGES = 500;
 /** The store's fixed page size (`AllowCustomersToSelectPageSize: false`). */
 const PAGE_SIZE = 24;
 
+const DOLLARS = /^\$([0-9,]+(?:\.[0-9]{1,2})?)$/;
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection)\b/i;
 
@@ -26,9 +34,8 @@ export function pageModel(html: string): Record<string, unknown> | null {
 }
 
 function dollars(text: unknown): number | null {
-  const match =
-    typeof text === "string" ? /^\$([0-9][0-9,]*(?:\.[0-9]{1,2})?)$/.exec(text.trim()) : null;
-  return match === null ? null : Number(match[1].replace(/,/g, ""));
+  const match = typeof text === "string" ? DOLLARS.exec(text.trim()) : null;
+  return match === null ? null : groupedNumber(match[1]);
 }
 
 function parseProduct(

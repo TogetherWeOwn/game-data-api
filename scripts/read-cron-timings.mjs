@@ -109,6 +109,7 @@ async function main() {
   const invocations = analytics.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
   if (
     !Array.isArray(events?.events) ||
+    !count(events.count) ||
     events.events.length >= EVENT_LIMIT ||
     events.count > events.events.length ||
     !Array.isArray(invocations) ||
@@ -211,9 +212,9 @@ async function main() {
     }))
     .sort((a, b) => b.wall_ms.p95 - a.wall_ms.p95 || a.name.localeCompare(b.name));
   const [invocation] = invocations;
-  const requests = invocation?.sum?.requests ?? 0;
+  const requests = invocation ? invocation.sum?.requests : null;
   const { wallTimeP50, wallTimeP95 } = invocation?.quantiles ?? {};
-  if (invocation && (!duration(requests) || !duration(wallTimeP50) || !duration(wallTimeP95))) {
+  if (invocation && (!count(requests) || !duration(wallTimeP50) || !duration(wallTimeP95))) {
     throw new CronTimingError("Invalid cron invocation analytics");
   }
   const expectedSlots = Array.from({ length: 24 }, (_, i) => from + i * HOUR_MS + CRON_MINUTE_MS);

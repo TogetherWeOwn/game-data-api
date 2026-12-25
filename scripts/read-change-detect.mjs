@@ -3,6 +3,12 @@ const BUCKETS = {
   production: "game-data-api-production-data",
   staging: "game-data-api-staging-data",
 };
+/**
+ * The first UTC day each environment counted 304s from start to end. Migration 0049 gave every older row
+ * a 0, so earlier days are unknown. Deploy run 47561716079 applied it and verified the counting Worker on
+ * both on 2026-12-05 (staging 19:57, production 20:03 UTC). Every deployment up to 2026-12-19 contains it.
+ */
+const FIRST_304_DAY = { production: "2026-12-06", staging: "2026-12-06" };
 const PAGE = 1000;
 const CONCURRENCY = 4;
 const DEFAULT_MIN_READS = 20;
@@ -138,43 +144,100 @@ export function summarizeValidators(objects, now = Date.now()) {
   };
 }
 
-export function storeRow(day, store, confirmations, validators, statusRow, minReads) {
-  const { known, unknown, notModified } = confirmations;
-  const storeCalls = count(statusRow?.storeCalls) ? statusRow.storeCalls : null;
-  const authoritative =
+/**
+ * What is known about the day's counters. A failed counter write loses reads and 304s together.
+ * - A gap of 0 means the archived price changes were compared and all counted.
+ * - A null gap also means "never compared", so it needs the archive's own change count.
+ * - A file without the field was not compared.
+ * A confirmation's reads are always counted too, so confirmations that show more are also a loss.
+ * No state proves that every attempt was counted: one that fails before its counter write and changes
+ * no price leaves nothing in D1 or R2.
+ */
+function counterState(statusRow, listed, sampleNotModified, archivedChanges) {
+  if (!count(statusRow?.storeCalls)) return "missing";
+  const { storeCalls, notModifiedReads, changes, uncountedChanges: gap } = statusRow;
+  if (
+    (gap !== undefined && gap !== null && gap !== 0) ||
+    listed > storeCalls ||
+    (count(notModifiedReads) && sampleNotModified > notModifiedReads)
+  )
+    return "incomplete";
+  if (gap === 0) return "reconciled";
+  if (gap === undefined) return "gap_not_reported";
+  if (archivedChanges === null || !count(changes)) return "not_compared";
+  return archivedChanges > changes ? "incomplete" : "no_gap_recorded";
+}
+
+const UNVERIFIED = new Set(["gap_not_reported", "not_compared"]);
+/** Exact figures need a record of every attempt, which nothing stored gives. The keys stay for readers. */
+const WITHHELD = {
+  reads: null,
+  notModifiedReads: null,
+  notModifiedShare: null,
+  fullBodyReads: null,
+  estimatedBytesAvoided: null,
+};
+
+export function storeRow(
+  day,
+  store,
+  confirmations,
+  validators,
+  statusRow,
+  minReads,
+  archivedChanges = null,
+  first304Day = null,
+) {
+  const { known, unknown } = confirmations;
+  const sampleNotModified = known > 0 ? confirmations.notModified : null;
+  const listed = confirmations.listed ?? confirmations.confirmations;
+  const counted304s = first304Day !== null && day >= first304Day;
+  const counters = counterState(
+    statusRow,
+    listed,
+    counted304s ? sampleNotModified : null,
+    archivedChanges,
+  );
+  const storeCalls = counters === "missing" ? null : statusRow.storeCalls;
+  const counted =
     storeCalls !== null &&
-    count(statusRow?.notModifiedReads) &&
-    statusRow.notModifiedReads <= storeCalls;
-  const notModifiedReads = authoritative ? statusRow.notModifiedReads : null;
-  const confirmed = confirmations.listed ?? confirmations.confirmations;
-  const reads = storeCalls ?? (confirmed > 0 ? confirmed : null);
-  let label = "measured";
-  const homeLine = confirmations.confirmations > 0 && !confirmations.fetchSteps.direct;
-  if (reads === null) label = "no_direct_reads";
-  else if (homeLine) label = "home_line_no_conditional_get";
-  else if (validators.objects === 0) label = "no_validators_returned";
-  else if (!authoritative) label = "304_count_unknown";
-  else if (notModifiedReads === 0) label = "zero_304";
+    count(statusRow.notModifiedReads) &&
+    statusRow.notModifiedReads <= storeCalls &&
+    (counted304s || statusRow.notModifiedReads > 0)
+      ? statusRow.notModifiedReads
+      : null;
+  const atLeast = {
+    reads: Math.max(storeCalls ?? 0, listed),
+    notModifiedReads:
+      counted === null && sampleNotModified === null
+        ? null
+        : Math.max(counted ?? 0, sampleNotModified ?? 0),
+  };
+  let label = "304_count_unknown";
+  const seen304 = atLeast.notModifiedReads > 0;
+  const homeLine = listed > 0 && confirmations.fetchSteps.home_proxy === listed;
+  // What is wrong with the counters comes first, so no other fact about the store can hide it.
+  if (counters === "incomplete") label = "counters_incomplete";
+  else if (UNVERIFIED.has(counters)) label = "counters_unverified";
+  else if (atLeast.reads === 0) label = "no_reads_recorded";
+  else if (homeLine && !seen304) label = "home_line_no_conditional_get";
+  else if (validators.objects === 0 && !seen304) label = "no_validators_returned";
   return {
     day,
     store,
     label,
-    reads,
+    counters,
+    failures: count(statusRow?.failures) ? statusRow.failures : null,
     readsSource: storeCalls === null ? "confirmations" : "status",
-    notModifiedReads,
-    notModifiedShare: authoritative && storeCalls > 0 ? notModifiedReads / storeCalls : null,
-    fullBodyReads: authoritative ? storeCalls - notModifiedReads : null,
-    meetsMinReads: reads !== null && reads >= minReads,
-    estimatedBytesAvoided:
-      authoritative && validators.medianBodyBytes !== null
-        ? notModifiedReads * validators.medianBodyBytes
-        : null,
+    ...WITHHELD,
+    atLeast,
+    meetsMinReads: atLeast.reads >= minReads ? true : null,
     firstReadSample: {
       confirmations: confirmations.confirmations,
-      listed: confirmed,
+      listed,
       withKnown304Count: known,
       withUnknown304Count: unknown,
-      notModifiedReads: known > 0 ? notModified : null,
+      notModifiedReads: sampleNotModified,
       fetchSteps: confirmations.fetchSteps,
       regions: confirmations.regions,
     },
@@ -182,33 +245,37 @@ export function storeRow(day, store, confirmations, validators, statusRow, minRe
   };
 }
 
-export function worstStores(rows, limit = 3) {
-  const candidates = rows.filter(
-    (row) =>
-      row.meetsMinReads &&
-      (row.notModifiedReads === 0 ||
-        (row.notModifiedReads === null &&
-          row.firstReadSample.withKnown304Count > 0 &&
-          row.firstReadSample.notModifiedReads === 0)),
-  );
-  return candidates
-    .map((row) => ({
-      ...row,
-      rankBasis: row.notModifiedReads === 0 ? "status" : "first_read_sample",
-      rankReads: row.fullBodyReads ?? row.reads,
-    }))
-    .toSorted((a, b) => b.rankReads - a.rankReads || a.store.localeCompare(b.store))
-    .slice(0, limit)
-    .map(({ store, label, rankBasis, rankReads }) => ({
+/** Stores with no 304 on record. Any of them may have had one, so the list is not a ranking. */
+export function unrankedStores(rows) {
+  return rows
+    .filter((row) => !(row.atLeast.notModifiedReads > 0))
+    .map(({ store, label, counters, meetsMinReads, atLeast }) => ({
       store,
       label,
-      rankBasis,
-      fullBodyReads: rankReads,
+      counters,
+      meetsMinReads,
+      atLeast,
     }));
 }
 
 function statusRowFor(status, day, store) {
   return status?.days?.find((entry) => entry.day === day && entry.store === store) ?? null;
+}
+
+/** The newest store success in the file. The file was saved at or after it, whatever its own date. */
+const savedAfter = (status) =>
+  Math.max(
+    ...(status?.freshness ?? [])
+      .map(({ newestSuccess }) => Date.parse(newestSuccess))
+      .filter(Number.isFinite),
+  );
+
+/** The price changes the archive stored that day, or null unless the status file is newer than it. */
+async function readArchivedChanges(request, base, token, key, status) {
+  const { objects } = await listObjects(request, base, token, key);
+  if (!(Date.parse(objects[0]?.last_modified) < savedAfter(status))) return null;
+  const { rows } = await readJson(request, `${base}/objects/${key}`, token);
+  return count(rows) ? rows : null;
 }
 
 export async function readChangeDetect(args, env, request = fetch, readFile) {
@@ -238,6 +305,10 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
   const stores = prefixes
     .map((prefix) => prefix.slice("history/".length, -1))
     .filter((store) => store && !store.startsWith("_"));
+  const statusOnly = (status?.days ?? [])
+    .filter((entry) => entry.day === day && !stores.includes(entry.store))
+    .map((entry) => entry.store);
+  const unlisted = status === null ? "unknown, no status file" : statusOnly.join(", ") || "none";
   const dayPath = day.replaceAll("-", "/");
   const rows = [];
   for (const store of stores) {
@@ -253,26 +324,42 @@ export async function readChangeDetect(args, env, request = fetch, readFile) {
       return readJson(request, url, token);
     });
     const validators = await listObjects(request, base, token, `raw/validators/v1/${store}/`);
+    const statusRow = statusRowFor(status, day, store);
+    const archivedChanges =
+      statusRow?.uncountedChanges === null
+        ? await readArchivedChanges(
+            request,
+            base,
+            token,
+            `history/${store}/${dayPath}/_complete.json`,
+            status,
+          )
+        : null;
     rows.push(
       storeRow(
         day,
         store,
         { ...summarizeConfirmations(records), listed: objects.length },
         summarizeValidators(validators.objects),
-        statusRowFor(status, day, store),
+        statusRow,
         minReads,
+        archivedChanges,
+        FIRST_304_DAY[target],
       ),
     );
   }
   return {
     day,
     target,
+    first304Day: FIRST_304_DAY[target],
     minReads,
-    readsNote: status
-      ? "reads and 304s from status"
-      : "no status file: reads are first-read confirmations and the 304 count is unknown",
+    readsNote: rows.some((row) => row.readsSource === "status")
+      ? "reads and 304s from status, as lower bounds in atLeast: an attempt can fail without a trace, so no total, share or ranking is given"
+      : "no status counters for this day: atLeast.reads counts first-read confirmations, the 304 count is unknown and no store can be ranked",
+    storesNote: `only stores with history in R2 are listed, here and in notRanked. Stores with a status row for this day that are not listed: ${unlisted}`,
     stores: rows,
-    worstThree: worstStores(rows),
+    worstThree: [],
+    notRanked: unrankedStores(rows),
   };
 }
 

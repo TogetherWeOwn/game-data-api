@@ -56,7 +56,7 @@ Only `GDA_SMOKE_FREE_KEY` is required, and the mode runs against production only
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `outside_opening_slot`                                                           | The last check predates 18:07 UTC. Look for the `steam_sale_opening_dispatch` and `queue_*` logs                      |
 | `steam_reported_no_price` / `steam_reported_unavailable`                         | Steam answered for that app and market without a price. This is a recorded source result                              |
-| `outside_opening_slot` for one app while the other app in the same market passed | Look for `steam_sale_opening_partial` in the logs. It lists the app Steam's response rejected and the reason          |
+| `outside_opening_slot` for one app while the other app in the same market passed | Look for `steam_sale_opening_partial` in the logs. It counts rejected apps by reason code. This check names the app   |
 | `stale_current_price`, `unexpected_price_source`                                 | Check the Steam entry in `/v1/health` for a block and its `blocked_until`, and the `store_blocked` log for the signal |
 
 At 18:30 UTC, record each check as confirmed (`priced`) or as a source failure, using the health block state, the `store_blocked` signal or the Steam response outcome.

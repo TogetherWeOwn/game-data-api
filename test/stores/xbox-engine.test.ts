@@ -26,6 +26,47 @@ describe("Xbox on the engine", () => {
     expect(registered.canary).toBeTypeOf("function");
   });
 
+  it("writes a product with no public offer once, however often the two readers check it", async () => {
+    const productId = "9XBCLAIM0001";
+    const market = xboxMarket({ code: "gb" });
+    const claim = {
+      Actions: ["Details", "Fulfill", "Purchase"],
+      OrderManagementData: { Price: { ListPrice: 0, MSRP: 0, CurrencyCode: market.currency } },
+    };
+    const catalog = {
+      ProductId: productId,
+      DisplaySkuAvailabilities: [{ Availabilities: [claim] }],
+    };
+    const card = { productId, specificPrices: { purchaseable: [] } };
+    const entry = emeraldBrowseEntry("gamepass", market);
+    const hot = xboxAdapter.parseHotListing(
+      JSON.stringify({ ...saleUs, productSummaries: [card] }),
+      market,
+      entry,
+    );
+    const batch = xboxAdapter.parseBatch(
+      JSON.stringify({ Products: [catalog] }),
+      [productId],
+      market,
+    );
+    const bucket = { checkKey: bucketCheckKey(bucketOf(productId)), offers: batch.offers };
+    const listing = { checkKey: entry.key, offers: hot.offers };
+    const changes: number[] = [];
+    for (const [read, reader] of [listing, bucket, listing, bucket].entries()) {
+      const fetchedAt = T + read * HOUR_MS;
+      const applied = await applyOffers(env, xboxAdapter, {
+        ...reader,
+        region: market.code,
+        rawResponses: [],
+        bodyHash: `${reader.checkKey}:${fetchedAt}`,
+        fetchedAt,
+        unconfirmedIds: [],
+      });
+      changes.push(applied.changes);
+    }
+    expect(changes).toEqual([1, 0, 0, 0]);
+  });
+
   it("hides an expired HOT discount on keyed current reads, even after an unchanged batch refresh", async () => {
     const productId = "9NJ6F163VF8C";
     const gameId = "00000000-0000-4000-8000-000000000001";

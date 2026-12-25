@@ -9,7 +9,7 @@ deps:
 
 setup:
 	npm ci --no-audit --no-fund
-	git config core.hooksPath .githooks
+	bash scripts/install-git-hooks.sh
 
 fmt:
 	bash scripts/fmt-changed.sh
@@ -34,4 +34,5 @@ check: fmt-check lint typecheck test
 check-changed:
 	bash scripts/check-changed.sh
 
-staged: fmt-check lint
+staged:
+	bash .githooks/pre-commit

@@ -146,15 +146,16 @@ async function read(
     origin: `https://${crypto.randomUUID()}.test`,
   });
   const { prices } = await response.json<{
-    prices: { price: { finalMinor: number }; provenance: { fetchedAt: string } }[];
+    prices: { price: { finalMinor: number } | null; provenance: { fetchedAt: string } }[];
   }>();
+  const shown = prices?.[0];
   return {
     applied,
-    // A restricted reader's price is never public, so there may be no current price to show.
+    // A restricted reader's price is never public, so there may be no current price, or only its store link.
     current:
-      prices?.[0] === undefined
+      shown === undefined || shown.price === null
         ? "none@0"
-        : `${prices[0].price.finalMinor}@${Date.parse(prices[0].provenance.fetchedAt) - day}`,
+        : `${shown.price.finalMinor}@${Date.parse(shown.provenance.fetchedAt) - day}`,
   };
 }
 

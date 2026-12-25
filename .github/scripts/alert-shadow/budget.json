@@ -1,0 +1,54 @@
+{
+  "cap": 2500,
+  "note": "Rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup with scripts/ci-d1-row-budget.mjs. pre-setup reserves what the hosted deploy writes beyond the measured migrations (811 against 798 on two runs, unattributed): it is held, never proven.",
+  "steps": {
+    "migrations": {
+      "rows": 0,
+      "tries": 1
+    },
+    "pre-setup": {
+      "rows": 50,
+      "tries": 1
+    },
+    "shadow-setup": {
+      "rows": 10,
+      "tries": 1
+    },
+    "seed": {
+      "rows": 30,
+      "tries": 2
+    },
+    "reading-baseline": {
+      "rows": 25,
+      "tries": 1
+    },
+    "reading-drop": {
+      "rows": 75,
+      "tries": 1
+    },
+    "verify-a": {
+      "rows": 10,
+      "tries": 1
+    },
+    "restart-drop": {
+      "rows": 65,
+      "tries": 1
+    },
+    "verify-b": {
+      "rows": 10,
+      "tries": 1
+    },
+    "verify-fresh": {
+      "rows": 10,
+      "tries": 1
+    },
+    "rollback": {
+      "rows": 120,
+      "tries": 1
+    },
+    "cleanup": {
+      "rows": 10,
+      "tries": 1
+    }
+  }
+}

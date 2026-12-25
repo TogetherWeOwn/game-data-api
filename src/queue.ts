@@ -398,6 +398,7 @@ export async function handleQueue(
   } catch (error) {
     console.error({
       event: "price_refresh_day_flush_failed",
+      unconfirmed: refreshDays.pending(),
       error: error instanceof Error ? error.message : String(error),
     });
   }

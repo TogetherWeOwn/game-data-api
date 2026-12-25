@@ -1,9 +1,9 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
-import { MAX_BODY_BYTES } from "../src/prices/refresh";
+import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
 import {
   CANARY_GATE_RUNS,
   canaryGateOpen,
@@ -19,11 +19,12 @@ import {
   LISTING_DISPATCH,
   wakeListingDispatch,
 } from "../src/prices/listing-dispatch";
-import type {
-  BatchAdapter,
-  ListingAdapter,
-  PriceDetailMessage,
-  PriceListingMessage,
+import {
+  FetchFailure,
+  type BatchAdapter,
+  type ListingAdapter,
+  type PriceDetailMessage,
+  type PriceListingMessage,
 } from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
@@ -32,12 +33,18 @@ import { handleQueue } from "../src/queue";
 import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
 import { pageEntry as dreamgamePage } from "../src/stores/dreamgame/plan";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
+import { gamersgateAdapter } from "../src/stores/gamersgate/adapter";
+import { gamersgatePageEntry } from "../src/stores/gamersgate/plan";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import { macGameStoreAdapter } from "../src/stores/macgamestore/adapter";
+import { macGameStoreDetailEntry } from "../src/stores/macgamestore/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { twoGameShardEntry } from "../src/stores/twogame/plan";
+import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
+import gamersgateGames from "./fixtures/gamersgate/games_p1.json";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 import psnProduct from "./fixtures/psn/product-en-us-sale.json";
 import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
@@ -463,6 +470,49 @@ it("keeps a DreamGame sweep healthy when a previously priced page is past the ne
       "last_success_at",
     ),
   ).toBe(later.sweepAt);
+});
+
+it("stores exact GamersGate cents and never a discount from a misgrouped regular price", async () => {
+  const page = structuredClone(gamersgateGames);
+  const price = (index: number, raw_price: string, shown: string, baseprice: string) =>
+    Object.assign(page.catalog[index], { raw_price, price: shown, baseprice });
+  price(0, "37.99", "$37.99", "$37,99");
+  price(1, "37.99", "$37.99", "$37.99");
+  price(2, "3799.00", "$3,799.00", "$3,799.00");
+  price(3, "37.99", "$37.99", "$3,799.00");
+  price(4, "3799", "$37,99", "$3,799.00");
+  const outcome = await refreshListingEntry(
+    env,
+    gamersgateAdapter,
+    {
+      kind: "price.listing",
+      store: "gamersgate",
+      region: us.code,
+      sweep: "full",
+      sweepAt: t0,
+      first: true,
+      entry: gamersgatePageEntry(us, "full", 1),
+    },
+    respond({ "*": page }),
+    () => t0,
+  );
+  expect(outcome).toMatchObject({ result: "written", productsChecked: 11, rejected: 2 });
+  const { results } = await env.DB.prepare(
+    "SELECT product_id, initial_minor, final_minor, discount_percent FROM price_current WHERE store = 'gamersgate'",
+  ).all();
+  const stored = new Map(results.map(({ product_id, ...row }) => [product_id, row]));
+  const row = (initial_minor: number, final_minor: number, discount_percent: number) => ({
+    initial_minor,
+    final_minor,
+    discount_percent,
+  });
+  const id = (index: number) => String(page.catalog[index].id);
+  expect(stored.size).toBe(9);
+  expect(stored.has(id(0))).toBe(false);
+  expect(stored.get(id(1))).toEqual(row(3799, 3799, 0));
+  expect(stored.get(id(2))).toEqual(row(379900, 379900, 0));
+  expect(stored.get(id(3))).toEqual(row(379900, 3799, 99));
+  expect(stored.has(id(4))).toBe(false);
 });
 
 describe("canary gate", () => {
@@ -937,6 +987,35 @@ describe("refreshListingEntry with classify and detail reads", () => {
     ]);
   });
 
+  it("counts the 304 of every retry when the stored page still fails to parse", async () => {
+    const { env: queued } = capturingEnv();
+    const page = JSON.stringify({
+      rejected: [],
+      offers: [priced("e", 999)],
+      next: Array.from({ length: 1001 }, (_, index) => ({ key: `n${index}`, url: "https://n" })),
+    });
+    const at = t0 + 4 * DAY_MS;
+    const read = (minute: number) =>
+      refreshListingEntry(
+        queued,
+        fakeAdapter,
+        fakeMessage(),
+        async (entry) =>
+          entry.init?.headers?.["If-None-Match"]
+            ? new Response(null, { status: 304 })
+            : new Response(page, { headers: { ETag: '"page"' } }),
+        () => at + minute * 60_000,
+      );
+    for (const minute of [0, 2, 6]) expect((await read(minute)).result).toBe("broken");
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls, not_modified_reads, failures FROM price_refresh_day WHERE store = 'fake' AND day = ?",
+      )
+        .bind(new Date(at).toISOString().slice(0, 10))
+        .first(),
+    ).toEqual({ store_calls: 3, not_modified_reads: 2, failures: 3 });
+  });
+
   it("treats a block page too large to read as a block", async () => {
     const { env: queued } = capturingEnv();
     const huge = "x".repeat(MAX_BODY_BYTES + 1);
@@ -1058,6 +1137,283 @@ describe("refreshListingEntry with classify and detail reads", () => {
     },
   );
 
+  it("stops queued PSN details when a redirect's body is a challenge page", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Access Denied</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const results: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "psn",
+        region: "us",
+        sweepAt: t0,
+        entry: psnAdapter.detailRequest(`UP0001-CUSA0000${index}_00-FIXTURE000000000`, us),
+      };
+      const at = t0 + index * 60_000;
+      results.push((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result);
+    }
+    expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare(
+        "SELECT state, consecutive_blocks, blocked_until, last_signal FROM store_health WHERE store = 'psn'",
+      ).first(),
+    ).toEqual({
+      state: "blocked",
+      consecutive_blocks: 1,
+      blocked_until: t0 + 15 * 60_000,
+      last_signal: "challenge_access_denied",
+    });
+  });
+
+  it.each([
+    ["Access Denied", "<html><h1>Access Denied</h1></html>", "challenge_access_denied"],
+    ["Cloudflare", "<html><title>Just a moment...</title></html>", "challenge_cloudflare"],
+    ["ordinary", "<html><h1>Moved</h1></html>", null],
+  ])(
+    "reads a removed MacGameStore product's redirect with an %s page",
+    async (_name, page, signal) => {
+      const region = macGameStoreAdapter.regions[0];
+      const message: PriceDetailMessage = {
+        kind: "price.detail",
+        store: "macgamestore",
+        region: region.code,
+        sweepAt: t0,
+        entry: macGameStoreDetailEntry("1", region),
+      };
+      const fetcher = vi.fn<EntryFetcher>(
+        async () => new Response(page, { status: 302, headers: { Location: "/" } }),
+      );
+      const read = async (at: number) =>
+        (await refreshListingEntry(env, macGameStoreAdapter, message, fetcher, () => at)).result;
+      expect([await read(t0), await read(t0 + 60_000)]).toEqual(
+        signal === null ? ["unchanged", "unchanged"] : ["blocked", "skipped_backoff"],
+      );
+      expect(fetcher).toHaveBeenCalledTimes(signal === null ? 2 : 1);
+      expect(
+        await env.DB.prepare(
+          "SELECT last_signal FROM store_health WHERE store = 'macgamestore'",
+        ).first("last_signal"),
+      ).toBe(signal);
+    },
+  );
+
+  it.each(
+    [
+      { store: "PSN", adapter: psnAdapter, location: "/moved" },
+      { store: "MacGameStore", adapter: macGameStoreAdapter, location: "/" },
+    ].flatMap((target) =>
+      ["<html><h1>Moved</h1></html>", "<html><h1>Access Denied</h1></html>"].map((page) => ({
+        ...target,
+        page,
+      })),
+    ),
+  )(
+    "stops queued $store details when the connection drops partway through a redirect with $page",
+    async ({ adapter, location, page }) => {
+      const region = adapter.regions[0];
+      const fetcher = vi.fn<EntryFetcher>(async () => {
+        const chunks = [new TextEncoder().encode(page)];
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              const chunk = chunks.shift();
+              if (chunk === undefined) controller.error(new Error("connection reset"));
+              else controller.enqueue(chunk);
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, {
+          status: 302,
+          headers: { Location: location, "Content-Length": "5000" },
+        });
+      });
+      const results: string[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        const message: PriceDetailMessage = {
+          kind: "price.detail",
+          store: adapter.store,
+          region: region.code,
+          sweepAt: t0,
+          entry: adapter.detailRequest!(String(index + 1), region),
+        };
+        const at = t0 + index * 60_000;
+        results.push((await refreshListingEntry(env, adapter, message, fetcher, () => at)).result);
+      }
+      expect(results).toEqual(["blocked", ...Array(4).fill("skipped_backoff")]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT blocked_until, last_signal FROM store_health WHERE store = ?")
+          .bind(adapter.store)
+          .first(),
+      ).toEqual({ blocked_until: t0 + 15 * 60_000, last_signal: "body_read_error" });
+    },
+  );
+
+  it("keeps reading PSN after an ordinary redirect", async () => {
+    const fetcher = vi.fn<EntryFetcher>(
+      async () =>
+        new Response("<html><h1>Moved</h1></html>", {
+          status: 302,
+          headers: { Location: "/moved" },
+        }),
+    );
+    const message: PriceDetailMessage = {
+      kind: "price.detail",
+      store: "psn",
+      region: "us",
+      sweepAt: t0,
+      entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
+    };
+    for (const at of [t0, t0 + 60_000]) {
+      expect((await refreshListingEntry(env, psnAdapter, message, fetcher, () => at)).result).toBe(
+        "broken",
+      );
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+  });
+
+  const badBodies = [
+    "declares a size over the cap",
+    "streams past the cap",
+    "fails to read",
+  ] as const;
+
+  function badBody(problem: (typeof badBodies)[number]) {
+    const cancel = vi.fn();
+    const read = vi.fn();
+    const chunk = new Uint8Array(MAX_BODY_BYTES);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          read();
+          if (problem === "fails to read") controller.error(new Error("connection lost"));
+          else controller.enqueue(chunk);
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    );
+    const headers: Record<string, string> =
+      problem === "declares a size over the cap"
+        ? { "Content-Length": String(MAX_BODY_BYTES + 1) }
+        : {};
+    return { body, headers, cancel, read };
+  }
+
+  it.each(
+    badBodies.flatMap((problem) =>
+      (
+        [
+          ["/account/sign-in", "ok", "blocked", "login_redirect"],
+          ["/account/sign-in", "empty", "unchanged", null],
+          ["/", "empty", "unchanged", null],
+          ["/moved", "broken", "broken", null],
+          ["/queue", "blocked", "blocked", "classified_blocked_302"],
+        ] as const
+      ).map(([location, verdict, result, signal]) => {
+        const decided = result === "blocked";
+        const interrupted = !decided && problem === "fails to read";
+        return {
+          problem,
+          location,
+          verdict,
+          decided,
+          result: interrupted ? "blocked" : result,
+          signal: interrupted ? "body_read_error" : signal,
+        };
+      }),
+    ),
+  )(
+    "reads a redirect to $location judged $verdict as $result when its body $problem",
+    async ({ problem, location, verdict, decided, result, signal }) => {
+      const { body, headers, cancel, read } = badBody(problem);
+      const outcome = await refreshListingEntry(
+        capturingEnv().env,
+        { ...fakeAdapter, classify: () => verdict },
+        fakeMessage(),
+        async () =>
+          new Response(body, { status: 302, headers: { ...headers, Location: location } }),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ result, changes: 0 });
+      if (decided) expect(read).not.toHaveBeenCalled();
+      if (signal !== "body_read_error") expect(cancel).toHaveBeenCalledTimes(1);
+      expect(
+        await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+          "last_signal",
+        ),
+      ).toBe(signal);
+    },
+  );
+
+  it("records a challenge header on a redirect without reading its body", async () => {
+    const { body, cancel, read } = badBody("fails to read");
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      { ...fakeAdapter, classify: () => "empty" },
+      fakeMessage(),
+      async () =>
+        new Response(body, {
+          status: 302,
+          headers: { Location: "/", "cf-mitigated": "challenge" },
+        }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(read).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("challenge_cloudflare");
+  });
+
+  it("records a login redirect whose body already failed", async () => {
+    const body = new ReadableStream({
+      start: (controller) => controller.error(new Error("connection lost")),
+    });
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      fakeAdapter,
+      fakeMessage(),
+      async () => new Response(body, { status: 302, headers: { Location: "/login" } }),
+      () => t0,
+    );
+    expect(outcome.result).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first(
+        "last_signal",
+      ),
+    ).toBe("login_redirect");
+  });
+
+  it.each(["declares a size over the cap", "streams past the cap"] as const)(
+    "cancels a page that is not a redirect when its body %s",
+    async (problem) => {
+      const { body, headers, cancel } = badBody(problem);
+      await expect(
+        refreshListingEntry(
+          capturingEnv().env,
+          fakeAdapter,
+          fakeMessage(),
+          async () => new Response(body, { headers }),
+          () => t0,
+        ),
+      ).rejects.toThrow("body_too_large");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+    },
+  );
+
   it("blocks an unexplained empty parse of a previously priced page", async () => {
     const { env: queued } = capturingEnv();
     const message = fakeMessage();
@@ -1111,6 +1467,147 @@ describe("refreshListingEntry with classify and detail reads", () => {
   });
 });
 
+describe("diagnostic logs", () => {
+  function logged(level: "warn" | "error") {
+    const log = vi.spyOn(console, level).mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    return log.mock.calls;
+  }
+
+  it("counts every rejected row by fixed code and still writes the page's prices", async () => {
+    const calls = logged("warn");
+    const letters = [..."abcdefghijklmnopqrstuvwxyz"];
+    const offers = letters.flatMap((a) => letters.slice(0, 4).map((b) => priced(a + b, 999)));
+    const reasons = [
+      ...new Array<string>(21).fill("bad_id"),
+      "FAKE_UNKNOWN",
+      "FAKE text on a region, a price and a duplicate",
+    ];
+    const rejected = reasons.map((reason) => ({ productId: "FAKE-ID", reason }));
+    const outcome = await refreshListingEntry(
+      capturingEnv().env,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, JSON.stringify({ offers, rejected })),
+      () => t0,
+    );
+    expect(outcome).toMatchObject({ result: "written", changes: 104, rejected: 23 });
+    expect(calls).toEqual([
+      [
+        {
+          event: "price_rejected",
+          store: "fake",
+          region: "us",
+          checkKey: "fake:us:1",
+          rejected: { identity: 21, other: 2 },
+          count: 23,
+        },
+      ],
+    ]);
+  });
+
+  const failures = [
+    '2 rejected: unusable url "/games/fake-game/?session=FAKE"',
+    'us: 1 rejected (currency "FAKE only 3 prices")',
+    "only 3 priced products on page 1",
+    ...new Array<string>(20).fill("fake-game: listing 1999/999, product 1999/1499"),
+    "fake-game product page: FAKE only 3 prices disagree",
+    "FAKE_UNKNOWN",
+    "FAKE text with 3 rejected prices that disagree",
+  ];
+  const thrown = (signal: string) => async () => {
+    throw new FetchFailure(signal, false);
+  };
+  it.each([
+    [
+      "reported",
+      async () => ({ failures, storeCalls: 1, productsChecked: 1 }),
+      failures,
+      { rejected_offers: 2, too_few_products: 1, price_mismatch: 20, product_page: 1, other: 2 },
+    ],
+    [
+      "thrown Ubisoft",
+      thrown("broken_ubisoft:FAKE: only 3 rejected"),
+      ["broken_ubisoft:FAKE: only 3 rejected"],
+      { read_failed: 1 },
+    ],
+    [
+      "thrown EA",
+      thrown("ea:detail_mismatch:ea:us:fake-game/FAKE: 7 rejected"),
+      ["ea:detail_mismatch:ea:us:fake-game/FAKE: 7 rejected"],
+      { read_failed: 1 },
+    ],
+  ])(
+    "counts %s canary failures by fixed code and keeps their text in the outcome and D1",
+    async (_, canary, texts, counts) => {
+      const calls = logged("error");
+      const outcome = await runCanary(
+        env,
+        { ...fakeAdapter, canary },
+        { kind: "price.canary", store: "fake", scheduledAt: t0 },
+        status(200),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ passed: false, failures: texts });
+      expect(
+        await env.DB.prepare("SELECT last_failure FROM store_canary WHERE store = 'fake'").first(
+          "last_failure",
+        ),
+      ).toBe(texts.slice(0, 5).join("; "));
+      expect(calls).toEqual([
+        [{ event: "price_canary_failed", store: "fake", failures: counts, scheduledAt: t0 }],
+      ]);
+    },
+  );
+
+  it.each([
+    [{ message: "FAKE ?region=FAKE" }, "broken_ubisoft:FAKE ?region=FAKE", "broken_other"],
+    [{ message: "FAKE_UNKNOWN" }, "broken_ubisoft:FAKE_UNKNOWN", "broken_other"],
+    [{ message: "currency_mismatch" }, "broken_ubisoft:currency_mismatch", "broken_other"],
+    [{ results: [] }, "broken_ubisoft:index_shape", "broken_ubisoft:index_shape"],
+    [
+      { hits: [{ price: { FAKE: 9.99 } }], nbHits: 1 },
+      "broken_ubisoft:currency_mismatch:us/USD",
+      "broken_ubisoft:currency_mismatch",
+    ],
+    [
+      { hits: [], nbHits: 1999 },
+      "broken_ubisoft:slice_over_cap:0/1999",
+      "broken_ubisoft:slice_over_cap",
+    ],
+  ])(
+    "logs a fixed signal for the broken page %j and keeps %s in D1",
+    async (body, stored, safe) => {
+      const calls = logged("error");
+      const [entry] = ubisoftIndexEntries(us, "0".repeat(32));
+      const outcome = await refreshListingEntry(
+        env,
+        ubisoftAdapter,
+        { ...fakeMessage(), store: "ubisoft", entry },
+        status(200, JSON.stringify(body)),
+        () => t0,
+      );
+      expect(outcome).toMatchObject({ result: "broken", changes: 0 });
+      expect(
+        await env.DB.prepare("SELECT last_error FROM price_check WHERE check_key = ?")
+          .bind(entry.key)
+          .first("last_error"),
+      ).toBe(stored);
+      expect(calls).toEqual([
+        [
+          {
+            event: "price_listing_broken",
+            store: "ubisoft",
+            region: "us",
+            key: entry.key,
+            signal: safe,
+          },
+        ],
+      ]);
+    },
+  );
+});
+
 describe("follow-up dispatch", () => {
   it("keeps follow-ups and detail reads through a failed queue send, then sends them once", async () => {
     let fail = true;
@@ -1121,6 +1618,10 @@ describe("follow-up dispatch", () => {
         sent.push(...batch.map((m) => m.body));
       },
     };
+    const counted: DayCounters[] = [];
+    const recordDay: RecordRefreshDay = async (_day, _store, _region, counters) => {
+      counted.push(counters);
+    };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     const page = JSON.stringify({
       rejected: [],
@@ -1128,7 +1629,9 @@ describe("follow-up dispatch", () => {
       next: [{ key: "fake:us:2", url: "https://store.test/list?page=2" }],
     });
     await expect(
-      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0),
+      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0, {
+        recordDay,
+      }),
     ).rejects.toThrow("queue unavailable");
     fail = false;
     const retry = await refreshListingEntry(
@@ -1137,7 +1640,13 @@ describe("follow-up dispatch", () => {
       fakeMessage(),
       status(200, page),
       () => t0 + 60_000,
+      { recordDay },
     );
+    // The first attempt committed both prices, so it is the one that counts them.
+    expect(counted.map(({ storeCalls, changes }) => [storeCalls, changes])).toEqual([
+      [1, 2],
+      [1, 0],
+    ]);
     expect(retry).toMatchObject({ result: "unchanged", next: [{ key: "fake:us:2" }] });
     expect(retry.details).toHaveLength(2);
     expect(sent.map((m) => m.kind)).toEqual(["price.listing", "price.detail", "price.detail"]);

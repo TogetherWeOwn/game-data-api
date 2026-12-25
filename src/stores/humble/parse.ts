@@ -1,5 +1,6 @@
 import { currencyExponent } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
+import { groupedNumber } from "../shared";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import {
   HUMBLE_PRODUCT_ID,
@@ -185,7 +186,7 @@ export function parseSearchCards(html: string): {
     slugs,
     cards: blocks.length - placeholders,
     placeholders,
-    results: results === undefined ? null : Number(results.replace(/,/g, "")),
+    results: results === undefined ? null : groupedNumber(results),
   };
 }
 

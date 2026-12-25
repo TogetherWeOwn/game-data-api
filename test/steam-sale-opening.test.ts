@@ -211,8 +211,9 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       expect(warn).toHaveBeenCalledWith({
         event: "steam_sale_opening_partial",
         region: "us",
-        rejected: [{ productId: portal, reason: "missing" }],
+        rejected: { availability: 1 },
       });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(portal);
     } finally {
       resume.resolve();
       // Recorded at its read time and followed by the opening read, which stays current.

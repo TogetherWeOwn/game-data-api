@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { handleIngest, signIngest } from "../../src/ingest";
 import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
 import { getStoreHealth, isBackingOff } from "../../src/prices/health";
@@ -158,6 +158,52 @@ describe("gmg signal-only sweeps", () => {
       "SELECT COUNT(*) AS n FROM listing_signal WHERE store = 'gmg' AND read_at IS NULL",
     ).first<number>("n");
     expect(signals).toBe(offers.length);
+  });
+
+  it("logs rejected hits by fixed code whatever their url quotes, and keeps the other hits' signals", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const broken = structuredClone(us);
+    broken.hits[0].Url = "/games/fake-game/?session=FAKE";
+    broken.hits[1].Url = "/games/fake-game/?region=FAKE";
+    broken.hits[2].Url = "/games/fake-game/?price=currency_mismatch";
+    broken.hits[3].Regions!.US.CurrencyCode = "FAKE region";
+    const { offers } = parseGmgSlice(sliceBody, region, sliceEntry);
+    const kept = parseGmgSlice(JSON.stringify(broken), region, sliceEntry);
+    expect(kept.offers).toEqual(offers.slice(4));
+    expect(kept.rejected.map(({ reason }) => reason)).toEqual([
+      'unusable url "/games/fake-game/?session=FAKE"',
+      'unusable url "/games/fake-game/?region=FAKE"',
+      'unusable url "/games/fake-game/?price=currency_mismatch"',
+      'currency "FAKE region"',
+    ]);
+
+    const outcome = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0),
+      serve(JSON.stringify(broken)),
+      () => t0,
+    );
+    expect(outcome).toMatchObject({ productsChecked: us.hits.length, rejected: 4 });
+    expect(warn.mock.calls).toEqual([
+      [
+        {
+          event: "price_rejected",
+          store: "gmg",
+          region: "us",
+          checkKey: sliceEntry.key,
+          rejected: { identity: 3, currency: 1 },
+          count: 4,
+        },
+      ],
+    ]);
+    const signals = await env.DB.prepare(
+      "SELECT product_id FROM listing_signal WHERE store = 'gmg' ORDER BY product_id",
+    ).all<{ product_id: string }>();
+    expect(signals.results.map((row) => row.product_id)).toEqual(
+      kept.offers.map((offer) => offer.productId).sort(),
+    );
   });
 
   it("writes the page's price, confirms it from an unchanged index, and reads the page again only on change", async () => {
@@ -544,7 +590,10 @@ describe("gmg signal-only sweeps", () => {
   });
 
   it("serves a discount past its stored end without an amount, on both price endpoints", async () => {
-    const now = Date.now();
+    // The fixture's sale ends on 2026-12-31.
+    const now = t0;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    onTestFinished(() => void vi.useRealTimers());
     await refreshListingEntry(
       env,
       gmgAdapter,

@@ -101,6 +101,15 @@ export function analyticsConfigured(config: AnalyticsConfig): boolean {
   return Boolean(config.accountId && config.token);
 }
 
+/** Analytics Engine sends some numbers as strings. `Number` alone would read null and "" as a measured 0. */
+export function analyticsNumber(value: unknown): number | null {
+  const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+const upstreamError = () =>
+  new HttpError(502, "analytics_upstream_error", "Usage analytics are temporarily unavailable");
+
 export async function readUsage(
   config: AnalyticsConfig,
   accountId: string,
@@ -124,18 +133,20 @@ export async function readUsage(
     },
   );
   if (!response.ok) {
-    throw new HttpError(
-      502,
-      "analytics_upstream_error",
-      "Usage analytics are temporarily unavailable",
-    );
+    throw upstreamError();
   }
   const body = (await response.json()) as { data?: Record<string, unknown>[] };
-  return (body.data ?? []).map((row) => ({
-    route: String(row.route),
-    outcome: String(row.outcome),
-    requests: Number(row.requests),
-    billable: Number(row.billable),
-    overheadP95Ms: Number(row.overheadP95Ms),
-  }));
+  return (body.data ?? []).map((row) => {
+    const requests = analyticsNumber(row.requests);
+    const billable = analyticsNumber(row.billable);
+    const overheadP95Ms = analyticsNumber(row.overheadP95Ms);
+    if (requests === null || billable === null || overheadP95Ms === null) throw upstreamError();
+    return {
+      route: String(row.route),
+      outcome: String(row.outcome),
+      requests,
+      billable,
+      overheadP95Ms,
+    };
+  });
 }

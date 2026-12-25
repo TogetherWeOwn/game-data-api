@@ -6,7 +6,14 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  isRecord,
+  parseJson,
+  pricedOffer,
+} from "../shared";
 import {
   GAMERSGATE_MAX_PAGES,
   GAMERSGATE_PAGE_SIZE,
@@ -27,13 +34,14 @@ import {
 
 const SLUG = /^\/product\/([a-z0-9][a-z0-9-]{0,199})\/$/;
 const DECIMAL = /^[0-9]{1,6}(?:\.[0-9]{1,2})?$/;
+const DISPLAY_DECIMAL = /^(?:[0-9]{1,6}|[1-9][0-9]{0,2},[0-9]{3})(?:\.[0-9]{1,2})?$/;
 const BUNDLE = /\b(?:Bundle|Collection|Pack)\b/i;
 
 export function displayAmount(text: string, symbol: string): number | null {
   const decoded = decodeXmlText(text).replace(/\s+/g, " ").trim();
   if (!decoded.startsWith(symbol)) return null;
-  const amount = decoded.slice(symbol.length).trim().replaceAll(",", "");
-  return DECIMAL.test(amount) ? Number(amount) : null;
+  const amount = decoded.slice(symbol.length).trim();
+  return DISPLAY_DECIMAL.test(amount) ? groupedNumber(amount) : null;
 }
 
 const SYMBOLS: Readonly<Record<string, string>> = { USD: "$" };

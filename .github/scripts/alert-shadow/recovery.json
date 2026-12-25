@@ -1,0 +1,70 @@
+{
+  "cap": 2500,
+  "note": "The recovery rehearsal's own plan, on its own fresh site and key: rows per try for each step, about twice a calibration run's writes. migrations is measured on the bundle before setup. pre-setup reserves what the hosted deploy writes beyond the measured migrations (811 against 798 on two runs, unattributed): it is held, never proven.",
+  "steps": {
+    "migrations": {
+      "rows": 0,
+      "tries": 1
+    },
+    "pre-setup": {
+      "rows": 50,
+      "tries": 1
+    },
+    "shadow-setup": {
+      "rows": 10,
+      "tries": 1
+    },
+    "seed": {
+      "rows": 30,
+      "tries": 2
+    },
+    "recovery-baseline": {
+      "rows": 25,
+      "tries": 1
+    },
+    "recovery-start": {
+      "rows": 70,
+      "tries": 1
+    },
+    "recovery-hold": {
+      "rows": 10,
+      "tries": 1
+    },
+    "recovery-under-hold": {
+      "rows": 95,
+      "tries": 1
+    },
+    "recovery-end": {
+      "rows": 10,
+      "tries": 1
+    },
+    "recovery-after-lift": {
+      "rows": 70,
+      "tries": 1
+    },
+    "apply-revoked": {
+      "rows": 15,
+      "tries": 1
+    },
+    "apply-partial": {
+      "rows": 15,
+      "tries": 1
+    },
+    "apply-whole": {
+      "rows": 70,
+      "tries": 1
+    },
+    "apply-again": {
+      "rows": 10,
+      "tries": 1
+    },
+    "rollback": {
+      "rows": 75,
+      "tries": 1
+    },
+    "cleanup": {
+      "rows": 10,
+      "tries": 1
+    }
+  }
+}

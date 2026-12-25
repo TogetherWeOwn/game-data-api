@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import { chmodSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  source,
+  GOOD,
+  BAD,
+  MAKE,
+  INSTALLED,
+  T3,
+  fixture,
+  edit,
+  edited,
+  retiredDispatcher,
+} from "./git-hooks-fixture.mjs";
+
+for (const setup of [MAKE, T3]) {
+  test(`${setup.join(" ")} adds the staged check beside global push checks`, (t) => {
+    const f = fixture(t);
+    f.hook(f.hooks, "pre-push", f.record("pre-push"));
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    const config = readFileSync(f.globalConfig, "utf8");
+
+    for (let run = 0; run < 2; run++) {
+      f.ok(setup);
+      f.assertStagedCheck();
+      f.assertPushCheck();
+      f.git("rm", "-q", "-f", "check.ts");
+      f.git("commit", "-qm", "reset");
+    }
+    assert.equal(readFileSync(f.globalConfig, "utf8"), config);
+    assert.deepEqual(readdirSync(f.hooks), ["pre-push"]);
+  });
+}
+
+test("setup keeps the clone's own hooks when no hook path is set", (t) => {
+  const f = fixture(t);
+  f.hook(join(f.clone, ".git/hooks"), "pre-push", f.record("pre-push"));
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup restores push checks that .githooks replaced", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "core.hooksPath", ".githooks");
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("a linked worktree and its main checkout both keep every check", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+  f.ok(T3, { cwd: linked });
+  f.assertStagedCheck(linked);
+  f.assertPushCheck(linked, "linked");
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("a hook path set for one worktree keeps its hooks there only", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  const own = join(f.base, "own");
+  f.hook(own, "commit-msg", f.record("commit-msg"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+  f.ok(["git", "config", "--worktree", "core.hooksPath", own], { cwd: linked });
+  f.ok(MAKE);
+  f.ok(MAKE, { cwd: linked });
+  f.assertStagedCheck(linked);
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertStagedCheck();
+  assert.equal(f.calls("commit-msg").length, 1);
+  f.assertPushCheck();
+});
+
+test("existing hooks run once with their arguments and exit status", (t) => {
+  const f = fixture(t);
+  for (const name of ["pre-commit", "commit-msg"]) f.hook(f.hooks, name, f.record(name));
+  f.git("config", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.ok(MAKE);
+
+  const rejected = f.commit(GOOD, GOOD, { REJECT: "pre-commit" });
+  assert.notEqual(rejected.status, 0);
+  rmSync(f.log);
+  f.assertStagedCheck();
+  assert.equal(f.calls("pre-commit").length, 2);
+  assert.deepEqual(f.calls("commit-msg"), ["commit-msg .git/COMMIT_EDITMSG"]);
+  for (const name of ["pre-commit", "commit-msg"]) {
+    assert.equal(f.run(["git", "hook", "run", name], { REJECT: name }).status, 7);
+  }
+
+  f.hook(f.hooks, "post-commit", f.record("post-commit"));
+  f.git("commit", "-q", "--allow-empty", "-m", "later");
+  assert.equal(f.calls("post-commit").length, 1, "Git skipped a hook added after setup");
+});
+
+for (const [scope, name] of [
+  ["--global", "gda-hooks"],
+  ["--global", "gda-setup-hooks"],
+  ["--local", "gda-hooks"],
+  ["--local", "gda-setup-hooks"],
+]) {
+  test(`push checks in an unrelated ${scope} ${name} directory still run`, (t) => {
+    const f = fixture(t);
+    const own = join(f.base, name);
+    f.hook(own, "pre-push", f.record("pre-push"));
+    f.git("config", scope, "core.hooksPath", own);
+    f.ok(MAKE);
+    f.ok(MAKE);
+    f.assertStagedCheck();
+    f.assertPushCheck();
+  });
+}
+
+for (const [label, scope, dir, hooksPath] of [
+  [".githooks", "--global", ".githooks", () => ".githooks"],
+  [".githooks", "--local", ".githooks", () => ".githooks"],
+  ["an absolute .githooks", "--global", ".githooks", (clone) => join(clone, ".githooks")],
+  ["the install directory", "--global", INSTALLED, () => INSTALLED],
+  ["the install directory", "--local", INSTALLED, () => INSTALLED],
+  ["an absolute install directory", "--global", INSTALLED, (clone) => join(clone, INSTALLED)],
+  ["an equivalent install directory", "--global", INSTALLED, () => `.git/../${INSTALLED}/`],
+]) {
+  test(`existing hooks in ${label} (${scope}) stay unchanged and still run`, (t) => {
+    const f = fixture(t);
+    const own = join(f.clone, dir);
+    for (const name of ["pre-push", "commit-msg"]) f.hook(own, name, f.record(name));
+    f.git("config", scope, "core.hooksPath", hooksPath(f.clone));
+    const read = () =>
+      readdirSync(own).map((name) => [name, readFileSync(join(own, name), "utf8")]);
+    const before = read();
+    for (const setup of [MAKE, T3]) f.ok(setup);
+    assert.deepEqual(read(), before);
+    const good = f.commit(GOOD, BAD);
+    assert.equal(good.output.match(/Checking formatting/g)?.length, 1, good.output);
+    assert.equal(f.calls("commit-msg").length, 1);
+    assert.equal(f.run(["git", "hook", "run", "commit-msg"], { REJECT: "commit-msg" }).status, 7);
+    f.assertPushCheck();
+    assert.notEqual(f.commit(BAD, GOOD).status, 0, "Git committed a badly formatted staged file");
+  });
+}
+
+for (const dir of [".githooks", INSTALLED, "gda-hooks"]) {
+  test(`a pre-push in ${dir} with the dispatcher's header line still rejects`, (t) => {
+    const f = fixture(t);
+    const own = join(f.clone, dir);
+    f.hook(
+      own,
+      "pre-push",
+      "# Installed by scripts/install-git-hooks.sh.\necho rejecting >&2\nexit 7",
+    );
+    f.git("config", "--global", "core.hooksPath", dir);
+    const before = readFileSync(join(own, "pre-push"), "utf8");
+    f.assertPushRejected();
+    for (const setup of [MAKE, T3]) {
+      f.ok(setup);
+      assert.equal(readFileSync(join(own, "pre-push"), "utf8"), before);
+      f.assertPushRejected();
+    }
+    assert.equal(f.run(["git", "hook", "run", "pre-push"]).status, 7);
+    f.assertStagedCheck();
+  });
+}
+
+test("a hook path that names the install directory before setup creates it does not loop", (t) => {
+  const f = fixture(t);
+  f.git("config", "--global", "core.hooksPath", INSTALLED);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  f.assertStagedCheck();
+  f.ok(["git", "push", "-q", "origin", "main"]);
+});
+
+for (const [mention, line] of [
+  ["a comment", "# scripts/git-hooks/pre-commit"],
+  ["a message", "echo 'see scripts/git-hooks/pre-commit'"],
+]) {
+  test(`${mention} that names the staged check does not stop setup`, (t) => {
+    const f = fixture(t);
+    f.hook(f.hooks, "pre-commit", line);
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    f.ok(MAKE);
+    f.assertStagedCheck();
+  });
+}
+
+test("a hook that runs the staged check itself does not make it run twice", (t) => {
+  const f = fixture(t);
+  f.hook(
+    f.hooks,
+    "pre-commit",
+    'scripts/git-hooks/pre-commit "$@" || exit\n[ -z "$EDIT" ] || { cp "$EDIT" check.ts; git add check.ts; }',
+  );
+  f.git("config", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  const checks = (args) => {
+    const result = f.run(["git", "commit", "-qm", "again", ...args]);
+    assert.equal(result.status, 0, result.output);
+    return result.output.match(/Checking formatting/g).length;
+  };
+  writeFileSync(join(f.clone, "check.ts"), GOOD.replace("1", "2"));
+  assert.equal(checks(["-a"]), 1);
+  writeFileSync(join(f.clone, "check.ts"), GOOD.replace("1", "3"));
+  assert.equal(checks(["check.ts"]), 1);
+
+  const late = join(f.base, "late");
+  writeFileSync(late, BAD);
+  assert.notEqual(
+    f.commit(GOOD, GOOD, { EDIT: late }).status,
+    0,
+    "Git committed a change made after the check",
+  );
+});
+
+test("a file staged while the check runs is checked before the commit", (t) => {
+  const f = fixture(t);
+  // The check links node_modules after it has read the index.
+  f.hook(
+    f.hooks,
+    "pre-commit",
+    `scripts/git-hooks/pre-commit & check=$!
+until ls -d "$TMPDIR"/*/tree/node_modules >/dev/null 2>&1; do sleep 0.01; done
+if [ -n "$LATE" ]; then cp "$LATE" check.ts; git add check.ts; fi
+wait $check`,
+  );
+  f.git("config", "core.hooksPath", f.hooks);
+  f.ok(MAKE);
+  const late = join(f.base, "late");
+  writeFileSync(late, BAD);
+  const result = f.commit(GOOD, GOOD, { LATE: late });
+  assert.notEqual(result.status, 0, "Git committed a file staged during the check");
+  assert.equal(f.commit(GOOD, GOOD).status, 0);
+});
+
+test("setup leaves the retired dispatcher, which already runs the staged check", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  const dispatcher = retiredDispatcher(f, f.hooks);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+  assert.equal(f.git("config", "--get-all", "core.hooksPath"), dispatcher);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test(
+  "setup keeps an edited hook in a directory that it cannot list",
+  { skip: process.getuid() === 0 && "root can list every directory" },
+  (t) => {
+    const f = edited(t);
+    const dir = f.installed();
+    const file = join(dir, "pre-push");
+    const before = edit(file, "echo rejecting >&2; exit 7");
+    chmodSync(dir, 0o300);
+    for (const setup of [MAKE, T3]) {
+      f.ok(setup);
+      assert.equal(readFileSync(file, "utf8"), before);
+      f.assertPushRejected();
+    }
+    chmodSync(dir, 0o700);
+    f.assertStagedCheck();
+  },
+);
+
+test("hooks added after setup still run", (t) => {
+  const f = edited(t);
+  const reject = (name) => f.hook(f.hooks, name, `echo "${name} $*" >>"$HOOK_LOG"\nexit 7`);
+  reject("sendemail-validate");
+  assert.equal(f.run(["git", "hook", "run", "sendemail-validate", "--", "x.patch"]).status, 7);
+  assert.deepEqual(f.calls("sendemail-validate"), ["sendemail-validate x.patch"]);
+  reject("reference-transaction");
+  assert.notEqual(f.run(["git", "branch", "late"]).status, 0);
+  assert.notEqual(f.run(["git", "rev-parse", "-q", "--verify", "late"]).status, 0);
+  // Newer Git versions ask in the preparing phase first. The aborted phase that follows cannot refuse.
+  const refusals = f.calls("reference-transaction").filter((call) => / prepar(ing|ed)$/.test(call));
+  assert.equal(refusals.length, 1);
+
+  // Git has more hook names than setup installs up front. Another setup run finds them.
+  reject("post-index-change");
+  f.ok(MAKE);
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
+});

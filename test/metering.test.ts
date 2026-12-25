@@ -15,12 +15,20 @@ describe("Analytics Engine readback", () => {
   });
 
   it("builds a validated route latency query over successful, measured requests", () => {
-    const sql = routeLatencyQuery("game_data_api_production_metering", "2026-12-04 20:02:00", "2026-12-05 20:02:00");
+    const sql = routeLatencyQuery(
+      "game_data_api_production_metering",
+      "2026-12-04 20:02:00",
+      "2026-12-05 20:02:00",
+    );
     expect(sql).toContain("FROM game_data_api_production_metering");
     expect(sql).toContain("quantileExactWeighted(0.95)(double5, _sample_interval)");
     expect(sql).toContain("blob4 = 'ok' AND double5 > 0");
-    expect(sql).toContain("timestamp >= toDateTime('2026-12-04 20:02:00') AND timestamp < toDateTime('2026-12-05 20:02:00')");
-    expect(() => routeLatencyQuery("bad; DROP", "2026-12-04 20:02:00", "2026-12-05 20:02:00")).toThrow();
+    expect(sql).toContain(
+      "timestamp >= toDateTime('2026-12-04 20:02:00') AND timestamp < toDateTime('2026-12-05 20:02:00')",
+    );
+    expect(() =>
+      routeLatencyQuery("bad; DROP", "2026-12-04 20:02:00", "2026-12-05 20:02:00"),
+    ).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04'", "2026-12-05 20:02:00")).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04 20:02:00", "x")).toThrow();
   });
@@ -29,21 +37,67 @@ describe("Analytics Engine readback", () => {
     let seen: { url: string; init: RequestInit } | undefined;
     const fetcher = (async (url: string, init: RequestInit) => {
       seen = { url, init };
-      return Response.json({ data: [{ route: "/v1/account", outcome: "ok", requests: "12", billable: 12, overheadP95Ms: 0.4 }] });
+      return Response.json({
+        data: [
+          { route: "/v1/account", outcome: "ok", requests: "12", billable: 12, overheadP95Ms: 0.4 },
+        ],
+      });
     }) as typeof fetch;
-    const rows = await readUsage({ accountId: "cfacct", token: "tok", dataset: "game_data_api_local_metering" }, accountId, new Date("2026-12-01T00:00:00Z"), fetcher);
-    expect(rows).toEqual([{ route: "/v1/account", outcome: "ok", requests: 12, billable: 12, overheadP95Ms: 0.4 }]);
-    expect(seen?.url).toBe("https://api.cloudflare.com/client/v4/accounts/cfacct/analytics_engine/sql");
+    const rows = await readUsage(
+      { accountId: "cfacct", token: "tok", dataset: "game_data_api_local_metering" },
+      accountId,
+      new Date("2026-12-01T00:00:00Z"),
+      fetcher,
+    );
+    expect(rows).toEqual([
+      { route: "/v1/account", outcome: "ok", requests: 12, billable: 12, overheadP95Ms: 0.4 },
+    ]);
+    expect(seen?.url).toBe(
+      "https://api.cloudflare.com/client/v4/accounts/cfacct/analytics_engine/sql",
+    );
     expect(new Headers(seen?.init.headers).get("Authorization")).toBe("Bearer tok");
     expect(String(seen?.init.body)).toContain("toDateTime('2026-12-01 00:00:00')");
   });
 
+  it("keeps measured zeros and refuses rows with an unmeasured number", async () => {
+    const config = { accountId: "a", token: "t", dataset: "x" };
+    const read = (row: object) =>
+      readUsage(config, accountId, new Date(), (async () =>
+        Response.json({
+          data: [
+            {
+              route: "/v1/deals",
+              outcome: "ok",
+              requests: "2",
+              billable: 0,
+              overheadP95Ms: 0,
+              ...row,
+            },
+          ],
+        })) as typeof fetch);
+    expect(await read({})).toEqual([
+      { route: "/v1/deals", outcome: "ok", requests: 2, billable: 0, overheadP95Ms: 0 },
+    ]);
+    for (const field of ["requests", "billable", "overheadP95Ms"]) {
+      for (const value of [null, undefined, "", "NaN", "Infinity", -1])
+        await expect(read({ [field]: value }), `${field} ${value}`).rejects.toMatchObject({
+          code: "analytics_upstream_error",
+        });
+    }
+  });
+
   it("reports unconfigured analytics and upstream failures as errors", async () => {
     expect(analyticsConfigured({ dataset: "x" })).toBe(false);
-    await expect(readUsage({ dataset: "x" }, accountId, new Date())).rejects.toMatchObject({ code: "analytics_unavailable" });
+    await expect(readUsage({ dataset: "x" }, accountId, new Date())).rejects.toMatchObject({
+      code: "analytics_unavailable",
+    });
     const failing = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
-    await expect(readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), failing)).rejects.toMatchObject({ code: "analytics_upstream_error" });
+    await expect(
+      readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), failing),
+    ).rejects.toMatchObject({ code: "analytics_upstream_error" });
     const empty = (async () => Response.json({})) as unknown as typeof fetch;
-    expect(await readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), empty)).toEqual([]);
+    expect(
+      await readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), empty),
+    ).toEqual([]);
   });
 });

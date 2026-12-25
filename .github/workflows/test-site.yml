@@ -43,20 +43,74 @@ on:
         description: Verify the Starter system requirements for Cyberpunk 2077 on macOS, then delete the site
         type: boolean
         default: false
+      verify_alert_shadow:
+        description: Build the pinned candidate here (no PR or preview), run the price-alert shadow proof on synthetic Steam, DNS and receiver fakes within its planned write budget, delete the site, then run the candidate's verifier in a job with no secrets
+        type: boolean
+        default: false
+      verify_alert_recovery:
+        description: Build the pinned candidate here (no PR or preview), rehearse the price-alert hold and release on a fresh synthetic site within its own write budget, replay its exports with the candidate's recovery tool in a job with no secrets, apply only the reviewed release, roll back, then delete the site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: deploy-ts-${{ inputs.key }}
+  # the site key the run targets: a shadow proof's own key, so a delete or sweep of that site waits for the proof
+  group: deploy-ts-${{ inputs.operation == 'deploy' && (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
   queue: max
 
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
+  shadow-build:
+    # The pinned candidate's own build, as Deploy preview runs it, in a job with no environment, secrets or write
+    # token. Its install and build run only in a container (run.mjs build), so candidate code never shares the runner
+    # with the job's cache token. The deploy job takes only the bytes, and its precheck refuses them unless every byte
+    # equals pins.json.
+    name: Build the pinned alert shadow candidate without credentials
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && (inputs.verify_alert_shadow || inputs.verify_alert_recovery)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read the pinned commit
+        id: pin
+        run: |
+          commit="$(jq -r .commit .github/scripts/alert-shadow/pins.json)"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || { echo '::error::pins.json names no commit'; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build in pinned containers with no token (network only for npm ci)
+        run: node .github/scripts/alert-shadow/run.mjs build "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/test-site-bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-bundle-${{ github.run_id }}
+          path: ${{ runner.temp }}/test-site-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: shadow-build
+    # shadow-build is skipped unless the shadow proof is on; a shadow proof deploys only what that job built
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' &&
+      ((inputs.verify_alert_shadow || inputs.verify_alert_recovery) && needs.shadow-build.result == 'success' || !(inputs.verify_alert_shadow || inputs.verify_alert_recovery))
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && 40 || 15 }}
     environment:
       name: staging
       deployment: false
@@ -64,8 +118,12 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+      recovery: ${{ steps.recovery_site.outcome }}
+      migration_rows: ${{ steps.shadow_precheck.outputs.migration_rows }}
     env:
-      SITE_KEY: ${{ inputs.key }}
+      SITE_KEY: ${{ (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && format('{0}r{1}', inputs.key, github.run_id) || inputs.key }}
     steps:
       - name: Resolve approved source
         id: source
@@ -81,8 +139,20 @@ jobs:
           AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
           AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
           REQUIREMENTS_PROOF: ${{ inputs.verify_system_requirements }}
+          ALERT_SHADOW: ${{ (inputs.verify_alert_shadow || inputs.verify_alert_recovery) }}
+          BOTH: ${{ inputs.verify_alert_shadow && inputs.verify_alert_recovery }}
+          PINNED: ${{ needs.shadow-build.outputs.commit }}
         run: |
           set -euo pipefail
+          [[ "$BOTH" != true ]] || { echo '::error::The alert shadow proof and the recovery rehearsal each need their own run'; exit 1; }
+          [[ "$ALERT_SHADOW" != true || "$PRICE_ALERT_PROOF$AGE_RATING_PROOF$PAID_NEWS_PROOF$NEWS_WEBHOOK_PROOF$AVAILABILITY_PROOF$REQUIREMENTS_PROOF" == falsefalsefalsefalsefalsefalse ]] || {
+            echo '::error::The alert shadow proof runs alone'
+            exit 1
+          }
+          [[ "$ALERT_SHADOW" != true || "$SITE_KEY" =~ ^[a-z0-9]{1,38}$ ]] || {
+            echo '::error::The alert shadow site key, the key and the run id, must be at most 38 characters'
+            exit 1
+          }
           [[ "$PRICE_ALERT_PROOF" != true || "$CLEANUP" == true ]] || {
             echo '::error::The price-alert proof requires cleanup_after_smoke'
             exit 1
@@ -108,6 +178,16 @@ jobs:
             exit 1
           }
           [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          if [[ "$ALERT_SHADOW" == true ]]; then
+            # shadow-build built the pinned commit in this run: no PR, preview or label takes part
+            [[ -z "$PR" && ! "$KEY" =~ ^pr[0-9] && ( -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$PINNED" ) ]] || {
+              echo "::error::The alert shadow proof builds the pinned commit $PINNED itself: use a row slug, no pull_request, and sha blank or $PINNED"
+              exit 1
+            }
+            echo "sha=$PINNED" >> "$GITHUB_OUTPUT"
+            echo "built=alert-shadow-bundle-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$KEY" =~ ^pr([1-9][0-9]*)$ ]]; then
             [[ -z "$PR" || "$PR" == "${BASH_REMATCH[1]}" ]] || exit 1
             PR="${BASH_REMATCH[1]}"
@@ -150,7 +230,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - name: Build the selected main commit
-        if: steps.source.outputs.artifact == ''
+        if: steps.source.outputs.artifact == '' && steps.source.outputs.built == ''
         run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
       - name: Fetch and validate the PR build artifact
         if: steps.source.outputs.artifact != ''
@@ -160,11 +240,35 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/test-site.zip"
           python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
+      - name: Fetch and validate the bundle shadow-build made
+        if: steps.source.outputs.built != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ steps.source.outputs.built }}
+        run: |
+          artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -r --arg name "$ARTIFACT_NAME" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+          [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::shadow-build uploaded no $ARTIFACT_NAME artifact"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/test-site.zip"
+          python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
+      - name: Check the alert shadow proof's bytes, pins, site and write budget before setup
+        id: shadow_precheck
+        if: (inputs.verify_alert_shadow || inputs.verify_alert_recovery)
+        env:
+          PHASE: ${{ inputs.verify_alert_recovery && 'recovery-precheck' || 'precheck' }}
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+          BUNDLE: ${{ runner.temp }}/test-site-bundle
+          PRICE_ALERT_PROOF: true
+          ALERT_SHADOW: true
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted "$PHASE"
       - name: Apply migrations and deploy the isolated Worker
         id: deploy
         env:
           SITE_SHA: ${{ steps.source.outputs.sha }}
-          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
+          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts || (inputs.verify_alert_shadow || inputs.verify_alert_recovery) }}
+          ALERT_SHADOW: ${{ (inputs.verify_alert_shadow || inputs.verify_alert_recovery) }}
           NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
           AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -223,12 +327,302 @@ jobs:
           SITE_URL: ${{ steps.deploy.outputs.url }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: python3 -B .github/scripts/test_site_system_requirements.py "$SITE_KEY" "$SITE_URL"
+      - name: Run the price-alert shadow proof on workers.dev
+        id: alert_shadow
+        if: inputs.verify_alert_shadow
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+          BUNDLE: ${{ runner.temp }}/test-site-bundle
+          PRICE_ALERT_PROOF: true
+          ALERT_SHADOW: true
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted proof
+      - name: Keep the site's readings for the verifier
+        if: inputs.verify_alert_shadow && steps.alert_shadow.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-verifier-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/alert-shadow/verifier-input.json
+          if-no-files-found: error
+          retention-days: 30 # as long as GitHub lets the verifier job be re-run
+      - name: Run the recovery rehearsal's site half on workers.dev
+        id: recovery_site
+        if: inputs.verify_alert_recovery
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+          BUNDLE: ${{ runner.temp }}/test-site-bundle
+          PRICE_ALERT_PROOF: true
+          ALERT_SHADOW: true
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted recovery-site
+      - name: Keep the rehearsal's exports for the replay job
+        if: inputs.verify_alert_recovery && steps.recovery_site.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/alert-recovery/recovery-input
+          if-no-files-found: error
+          retention-days: 1
       - name: Delete the site after the proof
-        if: always() && inputs.cleanup_after_smoke && steps.source.outputs.sha != ''
+        # a rehearsal whose site half passed keeps the site for the apply job, which deletes it
+        if: >-
+          always() && steps.source.outputs.sha != '' && (
+          (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && steps.shadow_precheck.outcome == 'success' && steps.recovery_site.outcome != 'success' ||
+          !(inputs.verify_alert_shadow || inputs.verify_alert_recovery) && inputs.cleanup_after_smoke)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
+      - name: Record the alert shadow proof's writes for the key
+        if: always() && (inputs.verify_alert_shadow || inputs.verify_alert_recovery) && steps.source.outputs.sha != '' && steps.recovery_site.outcome != 'success'
+        env:
+          PHASE: ${{ inputs.verify_alert_recovery && 'recovery-finish' || 'finish' }}
+          PROOF_OUTCOME: ${{ inputs.verify_alert_recovery && steps.recovery_site.outcome || steps.alert_shadow.outcome }}
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          MIGRATION_ROWS: ${{ steps.shadow_precheck.outputs.migration_rows }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted "$PHASE"
+      - name: Keep the attempt's write ledger
+        if: always() && inputs.verify_alert_shadow && steps.source.outputs.sha != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-writes-${{ env.SITE_KEY }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alert-shadow/writes-${{ env.SITE_KEY }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Keep the rehearsal's write ledger and post-setup tables for the apply job
+        if: always() && inputs.verify_alert_recovery && steps.source.outputs.sha != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-site-${{ env.SITE_KEY }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/alert-recovery/writes-${{ env.SITE_KEY }}.jsonl
+            ${{ runner.temp }}/alert-recovery/tables-after-setup.json
+            ${{ runner.temp }}/alert-recovery/site.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+  shadow-verify:
+    # The pinned candidate's verifier, on the readings the deploy job exported, in a job with no environment, secret
+    # or site, and the candidate's install and tests run only in containers (run.mjs verify). Nothing flows back: the
+    # deploy job never checks out, installs or runs the candidate. It runs even when the deploy job failed on late
+    # write counts after a passing proof; without readings it fails.
+    name: Verify the alert shadow proof's readings with the pinned candidate
+    needs: [shadow-build, deploy]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_shadow &&
+      needs.shadow-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the readings the deploy job saved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -r --arg name "alert-shadow-verifier-input-$GITHUB_RUN_ID" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+          [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::The deploy job saved no verifier input"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/verifier-input.zip"
+          python3 -I -c 'import sys, zipfile; open(sys.argv[2], "wb").write(zipfile.ZipFile(sys.argv[1]).read("verifier-input.json"))' \
+            "$RUNNER_TEMP/verifier-input.zip" "$RUNNER_TEMP/verifier-input.json"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.shadow-build.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run the three verifier passes in pinned containers with no token, and check their results
+        run: node .github/scripts/alert-shadow/run.mjs verify "$RUNNER_TEMP/verifier-input.json" "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/alert-shadow-verify"
+      - name: Keep the verifier's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-shadow-verifier-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alert-shadow-verify
+          if-no-files-found: ignore
+          retention-days: 90
+
+  recovery-replay:
+    # The pinned candidate's scripts/alert-recovery.mjs on the exports the deploy job took, in a job with no
+    # environment, secret or site; its install and replay run only in containers (run.mjs replay), with no network for
+    # the replay. Its files are data: the apply job applies only the statements it renders and checks itself.
+    name: Replay the recovery rehearsal's exports with the pinned candidate
+    needs: [shadow-build, deploy]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_recovery &&
+      needs.deploy.outputs.recovery == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the exports the deploy job saved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fetch() { # <artifact> <dir>: this run's artifact, flat plain files only
+            artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+              jq -r --arg name "$1" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"
+            [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::This run saved no $1 artifact"; return 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/artifact.zip"
+            python3 -I -c 'import os, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1]); os.makedirs(sys.argv[2], exist_ok=True)
+          for n in z.namelist():
+              assert "/" not in n and "\\" not in n and not n.startswith("."), n
+              open(os.path.join(sys.argv[2], n), "wb").write(z.read(n))' "$RUNNER_TEMP/artifact.zip" "$2"
+          }
+          fetch "alert-recovery-input-$GITHUB_RUN_ID" "$RUNNER_TEMP/recovery-input"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.shadow-build.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Replay in pinned containers with no token
+        run: node .github/scripts/alert-shadow/run.mjs replay "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/recovery-input" "$RUNNER_TEMP/alert-recovery-replay"
+      - name: Keep the replay's release
+        # only a passing replay leaves release.sql and replay.json, and only this job's success publishes them
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-replay-${{ github.run_id }}
+          path: ${{ runner.temp }}/alert-recovery-replay
+          if-no-files-found: error
+          retention-days: 1
+      - name: Keep the failed replay's log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-replay-log-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/alert-recovery-replay/results.jsonl
+            ${{ runner.temp }}/alert-recovery-replay/replay.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  recovery-apply:
+    # The release, from this checkout's statements only, then rollback, the site's deletion and the run's write total.
+    # It runs whenever the site half passed, so the site is deleted even when the replay failed.
+    name: Apply the reviewed release, roll back and delete the recovery site
+    needs: [deploy, recovery-replay]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && inputs.verify_alert_recovery &&
+      needs.deploy.outputs.recovery == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SITE_KEY: ${{ format('{0}r{1}', inputs.key, github.run_id) }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      # checkout, setup and fetch run on a cancelled run too, so finish closes the site half's ledger; apply does not
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: always()
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: always()
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Fetch the site half's ledger and exports, and the replay's output
+        # Each artifact is fetched on its own and a missing or broken one fails nothing here, so the apply step still
+        # confirms, rolls back and deletes the site. Only fetched=true, set when all three arrived whole, lets it release.
+        id: fetch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLAY_RESULT: ${{ needs.recovery-replay.result }}
+        run: |
+          fetch() { # <artifact> <dir>: this run's artifact, flat plain files only; nonzero on any failure
+            local artifact
+            artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+              jq -r --arg name "$1" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')" || return 1
+            [[ "$artifact" =~ ^[0-9]+$ ]] || { echo "::error::This run saved no $1 artifact"; return 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/artifact.zip" || { echo "::error::$1 did not download"; return 1; }
+            python3 -I -c 'import os, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1]); os.makedirs(sys.argv[2], exist_ok=True)
+          for n in z.namelist():
+              assert "/" not in n and "\\" not in n and not n.startswith("."), n
+              open(os.path.join(sys.argv[2], n), "wb").write(z.read(n))' "$RUNNER_TEMP/artifact.zip" "$2" || { echo "::error::$1 did not unpack"; return 1; }
+          }
+          fetched=true
+          fetch "alert-recovery-site-$SITE_KEY-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/alert-recovery" || fetched=false
+          fetch "alert-recovery-input-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery/recovery-input" || fetched=false
+          # only a replay job that succeeded is fetched; without it the release is refused, and the site still goes
+          if [[ "$REPLAY_RESULT" == success ]]; then
+            fetch "alert-recovery-replay-$GITHUB_RUN_ID" "$RUNNER_TEMP/alert-recovery-replay" || fetched=false
+          else
+            fetched=false
+          fi
+          echo "fetched=$fetched" >> "$GITHUB_OUTPUT"
+      - name: Apply the release this checkout renders, then roll back
+        # it runs after a failed fetch too, so a confirmed site is still rolled back and deleted; a cancelled run waits
+        # for the hourly sweep, as before
+        id: apply
+        if: ${{ !cancelled() }}
+        env:
+          SITE_URL: ${{ needs.deploy.outputs.url }}
+          REPLAY_DIR: ${{ runner.temp }}/alert-recovery-replay
+          REPLAY_RESULT: ${{ needs.recovery-replay.result }}
+          FETCHED: ${{ steps.fetch.outputs.fetched }}
+          PRICE_ALERT_PROOF: true
+          ALERT_SHADOW: true
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted recovery-apply
+      - name: Delete the site after the rehearsal
+        # only the site the apply step confirmed as this run's; any other waits for the hourly sweep
+        if: always() && steps.apply.outputs.confirmed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
+      - name: Record the rehearsal's writes for the key
+        if: always()
+        env:
+          PROOF_OUTCOME: ${{ steps.apply.outcome }}
+          DEPLOY_OUTCOME: success
+          # the site half passed, so its record must say so; one that does not arrived missing or cut short
+          SITE_HALF: ${{ needs.deploy.outputs.recovery }}
+          MIGRATION_ROWS: ${{ needs.deploy.outputs.migration_rows }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node .github/scripts/alert-shadow/run.mjs hosted recovery-finish
+      - name: Keep the rehearsal's final write ledger
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: alert-recovery-writes-${{ env.SITE_KEY }}-${{ github.run_attempt }}-final
+          path: ${{ runner.temp }}/alert-recovery/writes-${{ env.SITE_KEY }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 90
 
   delete:
     if: github.ref == 'refs/heads/main' && (inputs.operation == 'delete' || inputs.operation == 'sweep')
