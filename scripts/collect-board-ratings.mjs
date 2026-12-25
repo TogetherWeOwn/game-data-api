@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { BOARDS, boardLookupUrl } from "../src/age-ratings/boards.ts";
 import { readBoardRating, readUskRating } from "./board-rating-pages.mjs";
 import { pageReadMoved, storeAnswer } from "./collector-lib.mjs";
+import { hostProblem } from "./public-host.mjs";
 
 const exec = promisify(execFile);
 const key = process.env.GDA_INGEST_KEY_AGE_RATINGS;
@@ -108,6 +109,8 @@ async function collect(board) {
   }
   const log = { event: "board_rating_read", game_id, board, reason, url };
   console.log(JSON.stringify(log));
+  const refusal = await hostProblem(new URL(url).hostname);
+  if (refusal !== null) throw new Error(refusal);
   const facts = board === "USK" ? await uskRating(title, url) : await homeRating(board, title, url);
   if (facts === undefined) throw new Error("unverified_board_document");
   await post({ type: "result", lease, facts });

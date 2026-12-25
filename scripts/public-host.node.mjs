@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import dns from "node:dns/promises";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boardLookupUrl } from "../src/age-ratings/boards.ts";
 import { STEAM_SALE_SOURCE } from "../src/prices/steam-sale-source.ts";
+import { hostProblem, isPublicAddress } from "./public-host.mjs";
 
 const INGEST = "https://ingest.test";
 const PUBLIC = ["93.184.216.34"];
@@ -183,4 +186,55 @@ test("the Steam sale calendar is read only from public addresses", async (t) => 
   assert.equal(refused.code, 1);
   const read = await collect(t, ["collect-steam-sale-calendar.mjs"], { addresses: PUBLIC });
   assert.deepEqual(read.reads, [STEAM_SALE_SOURCE]);
+});
+
+test("private, loopback, link-local, metadata and special-purpose addresses are not public", () => {
+  const refused = [
+    ...["0.0.0.0", "10.255.255.255", "100.64.0.1", "100.100.100.200", "127.0.0.53"],
+    ...["168.63.129.16", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.192"],
+    ...["192.0.2.1", "192.88.99.1", "192.168.0.1", "198.18.0.1", "198.51.100.1", "203.0.113.1"],
+    ...["224.0.0.1", "240.0.0.1", "255.255.255.255"],
+    ...[
+      "::",
+      "::1",
+      "::ffff:10.0.0.1",
+      "::ffff:7f00:1",
+      "64:ff9b::7f00:1",
+      "fe80::1",
+      "fe80::1%eth0",
+    ],
+    ...[
+      "fd00:ec2::254",
+      "fc00::1",
+      "ff02::1",
+      "2001::1",
+      "2001:db8::1",
+      "2002:7f00:1::",
+      "3fff::1",
+    ],
+    ...["", "localhost", "127.1", "0x7f000001"],
+  ];
+  assert.deepEqual(refused.filter(isPublicAddress), []);
+  const allowed = [
+    ...["1.1.1.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255"],
+    ...["168.63.129.15", "169.253.255.255", "172.15.255.255", "172.32.0.0", "192.167.255.255"],
+    ...["198.17.255.255", "198.20.0.0", "223.255.255.255"],
+    ...["2001:200::1", "2001:4860:4860::8888", "2606:4700::1111", "2a00:1450::1"],
+  ];
+  assert.deepEqual(
+    allowed.filter((address) => !isPublicAddress(address)),
+    [],
+  );
+});
+
+test("a name with no address is not read, and is not called private", async (t) => {
+  const answers = [Promise.reject(new Error("ENOTFOUND")), Promise.resolve([])];
+  t.mock.method(dns, "lookup", () => answers.shift());
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.equal(await hostProblem("store.test"), "host_unresolved");
+  assert.equal(await hostProblem("store.test"), "host_unresolved");
 });
