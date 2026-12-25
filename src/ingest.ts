@@ -50,6 +50,10 @@ import {
 const MAX_SKEW_MS = 5 * 60_000;
 /** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
+/** Bodies this isolate holds before their signature is checked. It also serves the public API. */
+const MAX_UNVERIFIED_BYTES = 32 * 1024 * 1024;
+/** The collectors give up on a request after 60 s. */
+const BODY_READ_MS = 60_000;
 const CANARY_TICKET_MS = 2 * 3_600_000;
 const BODYLESS = [204, 205, 304];
 const MAX_CANARY_RESPONSES = 16;
@@ -117,6 +121,98 @@ export async function signIngest(
       encoder.encode(`${timestamp}.${store}.${body}`),
     ),
   );
+}
+
+interface HeldBody {
+  bytes: number;
+  until: number;
+}
+
+const heldBodies = new Set<HeldBody>();
+
+/**
+ * Raises the buffer `body` holds to `size`, unless this isolate would then hold too much. When a
+ * connection is reset, the runtime drops its request without running `finally`, so each body also
+ * stops counting at `until`, just after its read must have ended.
+ */
+function holdUnverified(body: HeldBody, size: number): boolean {
+  const now = Date.now();
+  let total = size;
+  for (const other of heldBodies) {
+    if (other.until <= now) heldBodies.delete(other);
+    else if (other !== body) total += other.bytes;
+  }
+  if (total > MAX_UNVERIFIED_BYTES) return false;
+  body.bytes = size;
+  heldBodies.add(body);
+  return true;
+}
+
+/**
+ * Reads a request body and returns its text once its signature matches. The body is read in behind
+ * the prefix that is signed with it, so the check needs no second copy, and nothing decodes a body
+ * that fails it.
+ */
+async function readSigned(
+  request: Request,
+  key: string,
+  prefix: string,
+  signature: string,
+  limit: number,
+): Promise<{ text: string } | { refused: "too_large" | "busy" | "incomplete" | "bad_signature" }> {
+  if (Number(request.headers.get("Content-Length") ?? "0") > limit) {
+    await request.body?.cancel();
+    return { refused: "too_large" };
+  }
+  const start = encoder.encode(prefix);
+  const end = start.byteLength + limit;
+  let bytes = start;
+  let total = start.byteLength;
+  const held: HeldBody = { bytes: 0, until: Date.now() + BODY_READ_MS + 5_000 };
+  const reader = request.body?.getReader();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"incomplete">((resolve) => {
+    deadline = setTimeout(resolve, BODY_READ_MS, "incomplete");
+  });
+  try {
+    while (reader !== undefined) {
+      const chunk = await Promise.race([reader.read(), late]).catch(() => "incomplete" as const);
+      if (chunk === "incomplete") {
+        void reader.cancel().catch(() => {});
+        return { refused: chunk };
+      }
+      if (chunk.done) break;
+      const needed = total + chunk.value.byteLength;
+      if (needed > end) {
+        await reader.cancel();
+        return { refused: "too_large" };
+      }
+      if (needed > bytes.byteLength) {
+        const size = Math.min(end, Math.max(bytes.byteLength * 2, needed));
+        if (!holdUnverified(held, size)) {
+          await reader.cancel();
+          return { refused: "busy" };
+        }
+        const grown = new Uint8Array(size);
+        grown.set(bytes.subarray(0, total));
+        bytes = grown;
+      }
+      bytes.set(chunk.value, total);
+      total = needed;
+    }
+    // crypto.subtle.verify compares in constant time.
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      await hmacKey(key),
+      fromHex(signature),
+      bytes.subarray(0, total),
+    );
+    if (!valid) return { refused: "bad_signature" };
+    return { text: new TextDecoder().decode(bytes.subarray(start.byteLength, total)) };
+  } finally {
+    clearTimeout(deadline);
+    heldBodies.delete(held);
+  }
 }
 
 function base64url(text: string): string {
@@ -719,26 +815,24 @@ export async function handleIngest(
       return fail(429, "rate_limited", "Too many ingest requests");
     }
   }
-  let text: string;
-  try {
-    text = await readBounded(
-      new Response(request.body),
-      snapshotCollector ? 2_048 : MAX_REQUEST_BYTES,
-    );
-  } catch {
-    return fail(413, "too_large", "Body too large");
+  const signed = await readSigned(
+    request,
+    key,
+    `${timestamp}.${store}.`,
+    signature,
+    snapshotCollector ? 2_048 : MAX_REQUEST_BYTES,
+  );
+  if ("refused" in signed) {
+    if (signed.refused === "too_large") return fail(413, "too_large", "Body too large");
+    if (signed.refused === "busy") return fail(429, "rate_limited", "Too many ingest requests");
+    if (signed.refused === "incomplete")
+      return fail(408, "body_incomplete", "The body did not arrive in time");
+    return fail(401, "bad_signature", "Missing, stale or malformed signature");
   }
+  const { text } = signed;
   const now = time();
   if (Math.abs(now - timestamp) > MAX_SKEW_MS)
     return fail(401, "bad_signature", "Missing, stale or malformed signature");
-  // crypto.subtle.verify compares in constant time.
-  const valid = await crypto.subtle.verify(
-    "HMAC",
-    await hmacKey(key),
-    fromHex(signature),
-    encoder.encode(`${timestamp}.${store}.${text}`),
-  );
-  if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
   if (saleCalendar) {
     let input: unknown;
     try {
