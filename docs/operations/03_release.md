@@ -1,6 +1,6 @@
 # Release runbook
 
-How Game Data API ships. Production deploys on its own: every merge to `main` that changes more than tests runs `.github/workflows/deploy-production.yml` ([10_deployments.md](./10_deployments.md)). `.github/workflows/release.yml` only tags what is live, so a version number points at a commit that is serving traffic.
+How Game Data API ships. Production deploys on its own: every merge to `main` runs `.github/workflows/deploy-production.yml`, unless it changes only files in that workflow's `paths-ignore` ([10_deployments.md](./10_deployments.md)). `.github/workflows/release.yml` only tags what is live, so a version number points at a commit that is serving traffic.
 
 ## Channels
 

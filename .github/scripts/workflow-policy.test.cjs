@@ -180,6 +180,9 @@ test("a push that changes only tests deploys nothing, and a manual run always de
     paths-ignore:
       - test/**
       - .github/workflows/deploy-production.yml
+      - .github/scripts/workflow-policy.test.cjs
+      - docs/operations/03_release.md
+      - docs/operations/10_deployments.md
   workflow_dispatch:`,
   );
 });
