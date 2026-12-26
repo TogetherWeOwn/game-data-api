@@ -16,6 +16,24 @@ export interface OfferMeta {
   productUuid?: string;
 }
 
+/** What the store calls the parent of a product. */
+export interface ParentHint {
+  /** The games that it can be. */
+  gameIds: string[];
+  /** Whether the product may link to it. A parent that is only known by name can just rule games out. */
+  linkable: boolean;
+}
+
+/** The product's own page, which a shopper opens. */
+export interface PageHint {
+  /** The slug, without a tag or an edition if it names no game with them. */
+  slug: string;
+  /** The games that this slug names. */
+  gameIds: string[];
+  /** Only for the whole slug of the page: the games that are listed with it or have, or had, the name that it spells. */
+  ownIds?: string[];
+}
+
 export interface CatalogHint {
   productId: string;
   steamAppId?: string;
@@ -23,6 +41,10 @@ export interface CatalogHint {
   title?: string;
   exactTitle?: boolean;
   edition?: string;
+  /** The store lists the product without a PC offer, so it can be a console game. */
+  noPcOffer?: true;
+  page?: PageHint;
+  parent?: ParentHint;
 }
 
 export interface PricedOffer {
@@ -51,9 +73,16 @@ export interface UnpricedOffer {
 
 export type Offer = PricedOffer | UnpricedOffer;
 
+export interface Rejected {
+  productId: string;
+  reason: string;
+  /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
+  priceOnly?: true;
+}
+
 export interface ParseResult {
   offers: Offer[];
-  rejected: { productId: string; reason: string }[];
+  rejected: Rejected[];
 }
 
 export interface Region {
@@ -83,6 +112,7 @@ interface AdapterBase {
     productId: string,
     meta: OfferMeta | undefined,
     slug: string | null,
+    status?: OfferStatus,
   ): CatalogHint | null;
   slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   readsDirectly?(entry: PlanEntry): boolean;
@@ -142,6 +172,11 @@ export interface ListingAdapter extends AdapterBase {
     read: (entry: PlanEntry) => Promise<string | null>,
   ): Promise<PlanEntry>;
   detailKeyPrefix?: string;
+  /**
+   * For an entry whose products no other entry of the region ever reports, tells which IDs are its products. Undefined
+   * for any other entry. It goes by the entry alone, as a listing message can also read a product's own page.
+   */
+  ownedProducts?(entry: PlanEntry): ((productId: string) => boolean) | undefined;
   /** The listing lags the store (GMG's index is rebuilt about daily), so its rows are change signals only (`listing_signal`). */
   listingIsSignalOnly?: boolean;
   detailsPerPage?: number;

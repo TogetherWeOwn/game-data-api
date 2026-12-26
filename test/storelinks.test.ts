@@ -18,7 +18,7 @@ beforeAll(async () => {
 });
 
 describe("store links", () => {
-  it("matches only exact slugs with the same name, or a named parent", () => {
+  it("matches only exact slugs with the same name", () => {
     const bySlug = new Map([
       ["hades", { slug: "hades", game_id: "g-hades", search_name: "hades", same_name: 1 }],
       ["doom", { slug: "doom", game_id: "g-doom", search_name: "doom (1993)", same_name: 1 }],
@@ -33,15 +33,10 @@ describe("store links", () => {
     );
     expect(
       matchProduct(
-        {
-          productId: "game/hades-deluxe",
-          title: "Hades Deluxe",
-          slug: "hades-deluxe",
-          parentSlug: "hades",
-        },
+        { productId: "game/hades-deluxe", title: "Hades Deluxe", slug: "hades" },
         bySlug,
       ),
-    ).toBe("g-hades");
+    ).toBeNull();
     expect(
       matchProduct({ productId: "game/doom", title: "DOOM", slug: "doom" }, bySlug),
     ).toBeNull();
@@ -51,17 +46,6 @@ describe("store links", () => {
     ).toBeNull();
     expect(
       matchProduct({ productId: "game/prey", title: "Prey", slug: "prey" }, bySlug),
-    ).toBeNull();
-    expect(
-      matchProduct(
-        {
-          productId: "game/prey-deluxe",
-          title: "Prey Deluxe",
-          slug: "prey-deluxe",
-          parentSlug: "prey",
-        },
-        bySlug,
-      ),
     ).toBeNull();
   });
 

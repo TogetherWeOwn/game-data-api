@@ -642,11 +642,15 @@ ${matchSignals ? "RETURNING confirmed" : ""}`;
 // which end up as if the responses had arrived in order. It is the read before the last when newer than that
 // one. Otherwise only its confirmations are kept, each unless the product was confirmed twice later. An answer to it can
 // still be newer than those of a read that began later. olderReads tells LATER_READS that the kept reads changed. A row
-// without a trace has no place to give it.
+// without a trace has no place to give it. On a page that alone reports its products (`ownPage`), a product it held
+// from before this read, which this read neither confirmed nor rejected, is dropped as this read would have dropped it
+// in order, unless this read is empty: that may be an outage.
 const PREVIOUS = "?4 > previous_success_at";
+const DROPPED_BY_LATE_READ = ` AND NOT (last < ?4 AND answered = 0 AND json_array_length(?6) > 0
+          AND key NOT IN (SELECT value FROM json_each(?7)))`;
 const heldConfirmation = (map: string) =>
   `COALESCE(json_extract(${map}, '$."' || fresh.id || '"'), 0)`;
-const olderReadSql = (matchSignals: boolean) => `${freshIds(matchSignals)}
+const olderReadSql = (matchSignals: boolean, ownPage: boolean) => `${freshIds(matchSignals)}
 UPDATE price_check SET
   checked_at = MAX(checked_at, ?13),
   last_error = CASE WHEN checked_at > ?13 THEN last_error ELSE NULL END,
@@ -663,7 +667,7 @@ UPDATE price_check SET
       ELSE MAX(previous_read ->> 'previousSuccessAt', ?4) END AS INTEGER))
     FROM (SELECT json_group_object(key, first) FILTER (WHERE listed) AS kept, COUNT(*) FILTER (WHERE listed) AS products,
         ${traceOf("true")} AS trace
-      FROM ${ranked("last > 0 OR answered > price_check.last_success_at")}))
+      FROM ${ranked(`answered > price_check.last_success_at OR (last > 0${ownPage ? DROPPED_BY_LATE_READ : ""})`)}))
 WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at > ?4 AND ${TRACED} AND NOT ${heldRead("?4")}
   AND (?4 > COALESCE(previous_read ->> 'previousSuccessAt', previous_success_at) OR EXISTS (
     SELECT 1 FROM fresh
@@ -1032,6 +1036,11 @@ export interface ApplyInput {
   fetchedAt: number;
   /** For a read of several store calls, when the answer for each product asked for arrived, usable or not. */
   readAt?: ConfirmedMap;
+  /**
+   * The products that only this page reports. When the read lists only those, no other check can confirm them, and a
+   * late read that leaves one out dropped it.
+   */
+  ownsProduct?: (productId: string) => boolean;
 }
 
 export interface ApplyResult {
@@ -1103,8 +1112,13 @@ export async function applyOffers(
   ] as const;
   // A batch can still echo the HOT discount after its published end without reporting a new end.
   const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
-  // A batch read names the bucket checks of its products. Any other check of the store and region can confirm them too.
-  const scanListingKeys = adapter.mode === "batch" || input.crossCheckKeys === undefined;
+  const { ownsProduct } = input;
+  const ownPage =
+    ownsProduct !== undefined && offers.every(({ productId }) => ownsProduct(productId));
+  // A batch read names the bucket checks of its products. Any other check of the store and region can confirm them too,
+  // unless the page alone reports them.
+  const scanListingKeys =
+    adapter.mode === "batch" || (input.crossCheckKeys === undefined && !ownPage);
   const otherCheckKeys = (productId: string) =>
     input.crossCheckKeys?.(productId) ??
     (adapter.mode === "batch"
@@ -1315,7 +1329,7 @@ export async function applyOffers(
     if (recordCheck)
       statements.push(
         db
-          .prepare(older ? olderReadSql(matchSignals) : checkSuccessSql(matchSignals))
+          .prepare(older ? olderReadSql(matchSignals, ownPage) : checkSuccessSql(matchSignals))
           .bind(
             adapter.store,
             input.region,

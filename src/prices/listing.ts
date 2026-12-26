@@ -346,7 +346,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -537,7 +539,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage,
+    recordCheck: !productPage && !nothingJudged,
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -692,7 +695,7 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 

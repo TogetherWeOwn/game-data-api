@@ -2,27 +2,45 @@ import type { Resolution } from "../stores/catalog-map";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
-const observations = `
-  observed AS (
-    SELECT value->>'id' AS id, value->>'at' AS at, value->>'gameId' AS game_id,
-      value->>'title' AS title, value->>'candidates' AS candidates
-    FROM json_each(?2)
-  )`;
-
-const accepted = `
+/** The start of each statement below, from what a page says about its products. */
+function queries(observations: string) {
+  const accepted = `
   WITH ${observations}, accepted AS (
     SELECT observed.* FROM observed
     CROSS JOIN reseller_link_judged AS judged
       ON judged.provider = ?1 AND judged.external_id = observed.id AND judged.judged_at <= observed.at
   )`;
-
-const desired = `
+  const desired = `
   ${accepted}, desired AS (
     SELECT accepted.id, coalesce(accepted.game_id, review.game_id) AS game_id
     FROM accepted
     LEFT JOIN catalog_map_review AS review
       ON review.provider = ?1 AND review.external_id = accepted.id AND review.decision = 'applied'
   )`;
+  return { observations, accepted, desired };
+}
+
+const ordinary = queries(`
+  observed AS (
+    SELECT value->>'id' AS id, value->>'at' AS at, value->>'gameId' AS game_id,
+      value->>'title' AS title, value->>'candidates' AS candidates
+    FROM json_each(?2)
+  )`);
+
+// `kept` is a link that the listing neither proves nor contradicts. Once a product has a review,
+// the review decides. The batch that writes the links also reads them here, so a page that removed
+// one first wins. Only a page with such a product pays for that.
+const keeping = queries(`
+  observed AS (
+    SELECT value->>'id' AS id, value->>'at' AS at,
+      CASE WHEN kept.provider IS NULL THEN value->>'gameId' ELSE value->'keep'->>'gameId' END AS game_id,
+      value->>'title' AS title, CASE WHEN kept.provider IS NULL THEN value->>'candidates' END AS candidates
+    FROM json_each(?2)
+    LEFT JOIN game_external_ids AS kept
+      ON kept.provider = ?1 AND kept.external_id = value->'keep'->>'id'
+      AND value->'keep'->>'gameId' IN (kept.game_id, (SELECT merged_into FROM games WHERE id = kept.game_id))
+      AND NOT EXISTS (SELECT 1 FROM catalog_map_review WHERE provider = ?1 AND external_id = kept.external_id)
+  )`);
 
 export async function publishCatalogLinks(
   db: D1Database,
@@ -40,9 +58,12 @@ export async function publishCatalogLinks(
         gameId: resolution.mapped.get(id)?.gameId,
         title: ambiguous?.title,
         candidates: ambiguous && JSON.stringify(ambiguous.candidates),
+        keep: ambiguous?.keep && { id, gameId: ambiguous.keep },
       };
     }),
   );
+  const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
+  const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
   const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>([
     db
       .prepare(`
