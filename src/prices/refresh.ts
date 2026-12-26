@@ -7,6 +7,7 @@ import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
+import { isValidPricedOffer } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -611,7 +612,20 @@ export async function applyOffers(
     throw new KeyedSteamWebApiRead(adapter.store);
   }
   const db = env.DB;
-  const { offers } = input;
+  const offers: Offer[] = [];
+  const invalidIds: string[] = [];
+  for (const offer of input.offers) {
+    if (offer.status === "priced" && !isValidPricedOffer(offer)) {
+      invalidIds.push(offer.productId);
+    } else {
+      offers.push(offer);
+    }
+  }
+  const invalidSet = invalidIds.length > 0 ? new Set(invalidIds) : null;
+  const refusedIds =
+    invalidIds.length > 0
+      ? [...new Set([...input.unconfirmedIds, ...invalidIds])]
+      : input.unconfirmedIds;
   const before = input.before ?? [];
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
@@ -690,14 +704,16 @@ export async function applyOffers(
     }
     groupStarts.push(statements.length);
   }
-  const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const rawConfirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const confirmedIds =
+    invalidSet === null ? rawConfirmedIds : rawConfirmedIds.filter((id) => !invalidSet.has(id));
   const recordCheck = input.recordCheck !== false;
   const { ownsProduct } = input;
   const offered = new Set(confirmedIds);
   const unconfirmedIds =
     ownsProduct === undefined
-      ? input.unconfirmedIds
-      : [...new Set(input.unconfirmedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
+      ? refusedIds
+      : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
   const hasRejections = unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];

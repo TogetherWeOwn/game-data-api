@@ -55,9 +55,10 @@ export function discoverOffer(
   const endsAt = epoch(pricing.promotionEndDate);
   // The listing keeps showing a promotion for a while after its end; the product's SKU is back at
   // the regular price by then (15 of 15 checked on 2026-12-03), so an ended promotion is ignored.
-  const sale =
-    final < regular && (endsAt === null || endsAt > readAt) ? { major: final, endsAt } : null;
-  return pricedOffer(productId, region.currency, regular, sale, meta);
+  const activeSale = final < regular && (endsAt === null || endsAt > readAt);
+  const sale = activeSale ? { major: final, endsAt } : null;
+  const allowFree = activeSale && final === 0 && regular > 0 && pricing.discount === 100;
+  return pricedOffer(productId, region.currency, regular, sale, meta, { allowFree });
 }
 
 /**
