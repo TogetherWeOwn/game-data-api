@@ -138,8 +138,8 @@ describe("refreshBucket", () => {
       () => at,
     );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    // D1 counts the snapshot/current rows, deal, region-count and history indexes, and history trigger writes.
-    expect(outcome.priceRowsWritten).toBe(11);
+    // D1 counts the snapshot/current rows, deal and region-count indexes, and history trigger writes.
+    expect(outcome.priceRowsWritten).toBe(10);
 
     const current = await env.DB.prepare(
       "SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'",
@@ -572,7 +572,7 @@ describe("refreshBucket", () => {
       changes: 6,
       unchanged_bodies: 1,
     });
-    expect(day?.price_rows_written).toBe(39);
+    expect(day?.price_rows_written).toBe(33);
   });
 
   it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
