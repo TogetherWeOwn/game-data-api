@@ -122,20 +122,22 @@ describe("Playsum US prices", () => {
 describe("Rockstar PC downloads", () => {
   const region = rockstarAdapter.regions[0];
   const [entry] = rockstarAdapter.listingPlan(region);
-  const page = (country: string, discountEndDate = 0) => `<script id="__NEXT_DATA__">${JSON.stringify({
+  const usSku = {
+    itemSkuId: "204185", gameNames: { "en-US": "Red Dead Redemption 2" }, country: "US",
+    currency: "USD", applicationId: "ROCKSTAR_STORE", drm: "Rockstar Games Launcher",
+    isPhysical: false, directFulfillment: true, externalSiteLink: "",
+    visible: true, purchasable: true, originalPrice: 59.99, salePrice: 19.99, discountEndDate: 0,
+  };
+  const listing = (skus: typeof usSku[]) => `<script id="__NEXT_DATA__">${JSON.stringify({
     props: { pageProps: {
       page: { slug: "view-all-games" },
       skus: { item: [
         { itemSkuId: "", drm: "PlayStation", externalSiteLink: "https://store.playstation.com/" },
-        {
-          itemSkuId: "204185", gameNames: { "en-US": "Red Dead Redemption 2" }, country,
-          currency: "USD", applicationId: "ROCKSTAR_STORE", drm: "Rockstar Games Launcher",
-          isPhysical: false, directFulfillment: true, externalSiteLink: "",
-          visible: true, purchasable: true, originalPrice: 59.99, salePrice: 19.99, discountEndDate,
-        },
+        ...skus,
       ] },
     } },
   })}</script>`;
+  const page = (country: string, discountEndDate = 0) => listing([{ ...usSku, country, discountEndDate }]);
 
   it("reads the publisher's US SKU without collecting the console link-out", () => {
     expect(rockstarAdapter.parseListing(page("US"), region, entry)).toMatchObject({
@@ -144,6 +146,23 @@ describe("Rockstar PC downloads", () => {
     });
     expect(rockstarAdapter.parseListing(page("CA"), region, entry)).toMatchObject({
       offers: [], rejected: [{ reason: "unexpected country or currency" }],
+    });
+  });
+
+  it("keeps the US price when a Canadian SKU shares its ID in either order", () => {
+    const caSku = { ...usSku, country: "CA", currency: "CAD", salePrice: 29.99 };
+    for (const skus of [[caSku, usSku], [usSku, caSku]]) {
+      expect(rockstarAdapter.parseListing(listing(skus), region, entry)).toMatchObject({
+        offers: [{ productId: "204185", currency: "USD", initialMinor: 5999, finalMinor: 1999 }],
+        rejected: [{ productId: "204185", reason: "unexpected country or currency" }],
+      });
+    }
+  });
+
+  it("rejects a second US SKU with the same ID", () => {
+    expect(rockstarAdapter.parseListing(listing([usSku, usSku]), region, entry)).toMatchObject({
+      offers: [{ productId: "204185", finalMinor: 1999 }],
+      rejected: [{ productId: "204185", reason: "duplicate SKU" }],
     });
   });
 
