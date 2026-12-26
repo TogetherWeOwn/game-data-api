@@ -206,7 +206,7 @@ function errorsAndData(publicStatus: boolean): SafeHtml {
     <li>Save the returned <code>signingSecret</code>. At your receiver's HTTPS origin, serve <code>GET /.well-known/gda-price-alerts/{id}</code> with a 2xx response and the returned <code>challenge</code> in the <code>X-GDA-Webhook-Challenge</code> response header. Call <code>POST /v1/price-alerts/{id}/verify</code> to activate the rule.</li>
     <li>For each <code>price.drop</code> POST, verify <code>X-GDA-Signature</code> as <code>v1=</code> followed by the hex HMAC-SHA256 of <code>X-GDA-Timestamp</code>, a dot, and the raw body bytes. Use the signing secret as UTF-8 bytes and compare signatures in constant time. Reject stale timestamps and deduplicate by the signed body's <code>id</code> before returning 2xx.</li>
   </ol>
-  <p>Get the last 30 days of delivery statuses and attempt counts from <code>GET /v1/price-alerts/deliveries</code>. An unsuccessful delivery gets up to three retries. Each keeps the same event ID and body. Daily event caps reset at midnight UTC. Rule management and delivery logs belong to the key that registered the rule. See <a href="/pricing">plan limits</a>.</p>
+  <p>Get the last 30 days of delivery statuses and attempt counts from <code>GET /v1/price-alerts/deliveries</code>. An unsuccessful delivery gets up to three retries. Each keeps the same event ID and body. Daily event caps reset at midnight UTC. Rule management and delivery logs belong to the key that registered the rule, and move to its replacement when you rotate it. See <a href="/pricing">plan limits</a>.</p>
   <p><a href="#price-alert-receiver">Run the price-drop webhook receiver example</a> on Cloudflare Workers.</p>
   ${priceAlertQuickstart()}
   <h3>Rank and popularity</h3>

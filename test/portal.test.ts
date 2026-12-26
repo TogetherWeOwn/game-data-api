@@ -1771,6 +1771,12 @@ describe("signup and sign-in", () => {
     );
     const untouched = otherKeys[0].key.plaintext;
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
+    const registered = await call("/v1/price-alerts", {
+      ...bearer(chosen.secret),
+      method: "POST",
+      body: '{"endpoint":"https://hooks.example.com/price","store":"steam","region":"us","currency":"USD","dropPercent":20}',
+    });
+    const { data: alert } = await registered.json<{ data: { id: string } }>();
 
     const token = await emailLink(email);
     const secondToken = await emailLink(email);
@@ -1835,6 +1841,10 @@ describe("signup and sign-in", () => {
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(401);
     expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(200);
     expect((await call("/v1/account", bearer(untouched))).status).toBe(200);
+    for (const key of [predecessor.plaintext, replacement]) {
+      const alerts = await call("/v1/price-alerts", bearer(key));
+      expect(await alerts.json()).toMatchObject({ data: [{ id: alert.id }] });
+    }
     const restored = await call("/v1/account", bearer(replacement));
     expect(restored.status).toBe(200);
     expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
