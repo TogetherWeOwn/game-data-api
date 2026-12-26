@@ -395,6 +395,36 @@ describe("collector: page-read's final URL", () => {
 describe("collector: spaced read retries", () => {
   const answer = { status: 200, body: "<html>store</html>" };
 
+  it("finishes each pause before retrying a read with no store answer", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    try {
+      const readAt: number[] = [];
+      const attempt = async () => {
+        readAt.push(Date.now());
+        return readAt.length === 3 ? answer : null;
+      };
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const result = readSpaced(attempt, true, [7, 11, 23], sleep);
+      const delivered = vi.fn();
+      void result.then(delivered);
+
+      await vi.advanceTimersByTimeAsync(6);
+      expect(readAt).toEqual([0]);
+      expect(delivered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readAt).toEqual([0, 7]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(readAt).toEqual([0, 7]);
+      expect(delivered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readAt).toEqual([0, 7, 18]);
+      await expect(result).resolves.toEqual({ status: 200, body: "<html>store</html>" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tries again after each wait until the read has a store answer", async () => {
     const attempt = vi
       .fn()
