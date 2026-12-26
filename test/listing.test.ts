@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { BLOCK_BACKOFF_MS, getStoreHealth } from "../src/prices/health";
 import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
 import {
   CANARY_GATE_RUNS,
@@ -358,6 +359,29 @@ describe("refreshListingEntry (GOG)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
   });
 
+  it("counts one outage once when two reads overlap, and a failure after the back-off again", async () => {
+    const { env: queued } = capturingEnv();
+    const outage: EntryFetcher = async () => new Response("", { status: 503 });
+    const read = (at: number, fetcher: EntryFetcher) =>
+      refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => at);
+    const outer = await read(t0 + 1_000, async (entry) => {
+      expect((await read(t0, outage)).result).toBe("blocked");
+      return outage(entry);
+    });
+    expect(outer.result).toBe("blocked");
+    const until = t0 + BLOCK_BACKOFF_MS[0];
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 1,
+      blocked_until: until,
+    });
+
+    expect((await read(until, outage)).result).toBe("blocked");
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 2,
+      blocked_until: until + BLOCK_BACKOFF_MS[1],
+    });
+  });
+
   it("fails a truncated page instead of ending the sweep, and accepts an empty partition", async () => {
     const { env: queued } = capturingEnv();
     const short = { ...gamePage1, products: gamePage1.products.slice(0, 40) };
@@ -674,6 +698,37 @@ describe("runCanary (GOG)", () => {
     ).toEqual({
       passes: 1,
       streak_started_at: t0,
+    });
+  });
+
+  it("counts an outage shared with a listing read once, and a failure after the back-off again", async () => {
+    const { env: queued } = capturingEnv();
+    const outage: EntryFetcher = async () => new Response("", { status: 503 });
+    const canary = (scheduledAt: number, fetcher: EntryFetcher) =>
+      runCanary(
+        env,
+        gogAdapter,
+        { kind: "price.canary", store: "gog", scheduledAt },
+        fetcher,
+        () => scheduledAt + 1_000,
+      );
+    const shared = await canary(t0, async (entry) => {
+      await refreshListingEntry(queued, gogAdapter, firstPage(), outage, () => t0);
+      return outage(entry);
+    });
+    expect(shared.failures).toEqual(["http_503"]);
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 1,
+      blocked_until: t0 + BLOCK_BACKOFF_MS[0],
+      last_signal: "http_503",
+    });
+
+    const next = t0 + HOUR_MS;
+    expect((await canary(next, outage)).failures).toEqual(["http_503"]);
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 2,
+      blocked_until: next + 1_000 + BLOCK_BACKOFF_MS[1],
+      last_signal: "canary_http_503",
     });
   });
 

@@ -1,5 +1,5 @@
 import { resolveCatalogMatches, storePlatform, type CatalogHint } from "../stores/catalog-map";
-import { publishCatalogLinks } from "./listing-links";
+import { publishCatalogLinks, type LinkEvidence } from "./listing-links";
 import { normalizeExternalId, type ResellerLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -10,6 +10,7 @@ export async function linkResellerProducts(
   provider: ResellerLinkedProvider,
   hints: readonly CatalogHint[],
   judgedAt: number | ((productId: string) => number),
+  evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
   const at = typeof judgedAt === "number" ? () => judgedAt : judgedAt;
   const outcome: LinkOutcome = { linked: 0, written: 0, unmatched: 0, unlinked: 0 };
@@ -25,7 +26,7 @@ export async function linkResellerProducts(
       valid.filter((hint) => inChunk.has(hint.productId)),
       storePlatform(provider),
     );
-    const result = await publishCatalogLinks(db, provider, chunk, resolution, at);
+    const result = await publishCatalogLinks(db, provider, chunk, resolution, at, evidence);
     outcome.linked += result.linked;
     outcome.written += result.written;
     outcome.unmatched += result.unmatched;

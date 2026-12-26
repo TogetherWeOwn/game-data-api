@@ -31,15 +31,24 @@ export function storeSaleWindows(db: D1Reader, now: number): D1PreparedStatement
     .bind(now);
 }
 
+/** Sales entered by hand in store_sale_window. They set only the canary's cadence. */
+export function operatorSaleWindows(db: D1Reader, now: number): D1PreparedStatement {
+  return db
+    .prepare(`SELECT store, starts_at, ends_at FROM store_sale_window WHERE ends_at > ?1
+    ORDER BY starts_at, store`)
+    .bind(now);
+}
+
 export async function isStoreSaleActive(
   db: D1Reader,
   store: string,
   now: number,
 ): Promise<boolean> {
-  if (store !== "steam") return false;
   return (
     (await db
-      .prepare(`SELECT 1 FROM price_sale_event
+      .prepare(`SELECT 1 FROM store_sale_window WHERE store = ?1 AND starts_at <= ?2 AND ?2 < ends_at
+    UNION ALL
+    SELECT 1 FROM price_sale_event
     WHERE store = ?1 AND source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL
       AND starts_at <= ?2 AND ?2 < ends_at LIMIT 1`)
       .bind(store, now)

@@ -124,6 +124,7 @@ beforeEach(async () => {
       "store_health",
       "listing_dispatch",
       "price_refresh_day",
+      "reseller_link_confirmed",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 });

@@ -343,6 +343,8 @@ const PAID_FUNNEL_FLAG =
 /** A few minutes above Stripe's 30-minute minimum to allow for network time. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
 const UNRESOLVED_CHECKOUT = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
+/** Advances on every account write except limit and status edits, which billing never reads or writes. */
+const BILLING_REVISION = "(revision - limit_edits)";
 const CAN_START_CHECKOUT =
   "id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL";
 const checkoutChanged = () =>
@@ -356,6 +358,9 @@ const checkoutProcessing = () =>
     "A payment for this account is being processed. Your plan updates in a moment.",
   );
 
+/** Stripe refuses an expiry less than 30 minutes ahead, so an attempt this close to its own can't open a session. */
+const CHECKOUT_ATTEMPT_MIN_SECONDS = 31 * 60;
+
 async function reserveCheckout(db: D1Database, accountId: string, request: string) {
   const hash = await sha256Hex(request);
   const id = crypto.randomUUID();
@@ -367,7 +372,7 @@ async function reserveCheckout(db: D1Database, accountId: string, request: strin
      WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT})
        AND EXISTS (SELECT 1 FROM accounts WHERE ${CAN_START_CHECKOUT})
      ON CONFLICT(account_id) DO UPDATE SET id = excluded.id, request_hash = excluded.request_hash, expires_at = excluded.expires_at
-       WHERE checkout_attempts.expires_at <= unixepoch()
+       WHERE checkout_attempts.expires_at <= unixepoch() + ${CHECKOUT_ATTEMPT_MIN_SECONDS}
      RETURNING id, expires_at`,
     )
     .bind(accountId, id, hash, expiresAt, accountId, accountId)
@@ -420,7 +425,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     });
   }
   const db = c.env.DB;
-  await recordWebhookProof(c.env, config, event);
+  await recordWebhookProof(c, config, event);
   let change: BillingChange = billingChangeFor(config, event);
   let checkoutInvoicePaid = false;
   if (change.kind === "ignore") return json({ received: true, applied: false });
@@ -574,7 +579,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   };
   const revisionOf = () =>
     db
-      .prepare("SELECT revision FROM accounts WHERE id = ?")
+      .prepare(`SELECT ${BILLING_REVISION} AS revision FROM accounts WHERE id = ?`)
       .bind(accountId)
       .first<number>("revision");
   const ATTEMPTS = 4;
@@ -602,7 +607,9 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   > => {
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const row = await db
-        .prepare("SELECT plan, revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?")
+        .prepare(
+          `SELECT plan, ${BILLING_REVISION} AS revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?`,
+        )
         .bind(accountId, subscriptionId)
         .first<{ plan: string; revision: number }>();
       if (!row) return { wrote: false, changed: false };
@@ -610,7 +617,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       if (!access) {
         const bumped = await db
           .prepare(
-            "UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND revision = ?",
+            `UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND ${BILLING_REVISION} = ?`,
           )
           .bind(accountId, subscriptionId, row.revision)
           .run();
@@ -625,7 +632,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
             `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
              funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
-           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
+           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ?`,
           )
           .bind(
             plan,
@@ -689,7 +696,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
               `UPDATE accounts SET plan = COALESCE(?1, plan), stripe_customer_id = ?, stripe_subscription_id = ?,
                  funnel_paid = ${PAID_FUNNEL_FLAG},
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
-               WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+               WHERE id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
                    AND (expires_at IS NULL OR expires_at > 0 OR (expires_at = ${HELD_SESSION} AND ?)))`,
@@ -774,11 +781,14 @@ const checkoutOnHold = () =>
   );
 
 const provenWebhooks = new Set<string>();
+const pendingProofs = new Map<string, Promise<void>>();
+/** Longer than one Stripe read may take. */
+const PENDING_PROOF_WAIT_MS = 6_000;
 
 const deployIdOf = (env: WorkerEnv) => env.DEPLOY_ID ?? env.BUILD_COMMIT;
 
 async function recordWebhookProof(
-  env: WorkerEnv,
+  { env, ctx }: BaseContext,
   config: BillingConfig,
   event: StripeEvent,
 ): Promise<void> {
@@ -791,11 +801,39 @@ async function recordWebhookProof(
   )
     return;
   if (await webhookProven(env, config)) return;
-  if (!(await proofSessionExpired(config, object.id, deployIdOf(env)))) {
+  const id = await webhookProofId(config, deployIdOf(env));
+  const key = `${id}:${object.id}`;
+  const pending = pendingProofs.get(key);
+  // The runtime can end the request that owns a pending proof without settling it, so the wait
+  // is bounded and this delivery then reads for itself.
+  if (
+    pending &&
+    (await Promise.race([
+      pending.then(() => true),
+      scheduler.wait(PENDING_PROOF_WAIT_MS).then(() => false),
+    ]))
+  )
+    return;
+  if (provenWebhooks.has(id)) return;
+  const proof = proveWebhook(env, config, object.id, id).finally(() => {
+    if (pendingProofs.get(key) === proof) pendingProofs.delete(key);
+  });
+  pendingProofs.set(key, proof);
+  // Deliveries waiting on this proof outlive a disconnect of this one.
+  ctx.waitUntil(proof.catch(() => undefined));
+  await proof;
+}
+
+async function proveWebhook(
+  env: WorkerEnv,
+  config: BillingConfig,
+  sessionId: string,
+  id: string,
+): Promise<void> {
+  if (!(await proofSessionExpired(config, sessionId, deployIdOf(env)))) {
     console.error({ code: "webhook_proof_rejected" });
     return;
   }
-  const id = await webhookProofId(config, deployIdOf(env));
   await env.DB.prepare(
     "INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)",
   )

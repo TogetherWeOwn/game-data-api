@@ -63,6 +63,7 @@ export interface WorkerEnv {
   INGEST_STORES?: string;
   ESHOP_PRICE_INGEST?: "on" | "off";
   GOG_US_HOT_PILOT_DAY?: string;
+  PSN_DETAIL_DAILY_CAP?: string;
   EA_SUBSCRIPTION_WRITE_PILOT?: "on" | "off";
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
   [ticketSecret: `INGEST_TICKET_SECRET_${string}`]: string | undefined;

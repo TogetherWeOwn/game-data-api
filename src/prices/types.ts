@@ -103,6 +103,8 @@ interface AdapterBase {
   productUrlById?: true;
   maxBodyBytes?: number;
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** An "empty" redirect with a body over the size cap fails the read, as an unread challenge page must not count as a recovery. */
+  emptyRedirectNeedsBody?: true;
   replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   hotListingPlan?(region: Region): PlanEntry[];
   hotSweepEveryMs?: number;
@@ -214,6 +216,8 @@ export interface PriceDetailMessage {
   entry: PlanEntry;
   sweepAt: number;
   requestedAt?: number;
+  /** When the listing read that asked for this product was made. Set only under a PSN daily cap. */
+  stagedAt?: number;
 }
 
 export interface PriceCanaryMessage {

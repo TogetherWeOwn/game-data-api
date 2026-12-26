@@ -1669,6 +1669,50 @@ describe("POST /v1/billing/webhook", () => {
     expect((await account(created.accountId)).plan).toBe("starter");
   });
 
+  it.each(["first link", "later update"])(
+    "limit and status edits during a %s neither block billing nor get overwritten",
+    async (path) => {
+      const created = await createAccount();
+      const { customer, subscription } = stripeSub("active", "price_test_starter");
+      let event = completed(await session(created.accountId, "starter"), customer, subscription);
+      if (path === "later update") {
+        await sendEvent(event);
+        payFor(subscription, "price_test_pro");
+        event = subEvent("customer.subscription.updated", subscription);
+      }
+      const realFake = stripeHttp.fetch;
+      let edits = 0;
+      stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await realFake(input, init);
+        edits++;
+        const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", {
+          monthlyQuota: 5_000 + edits,
+          status: edits % 2 ? "suspended" : "active",
+        });
+        expect(edit.status).toBe(200);
+        return response;
+      };
+      try {
+        const response = await sendEvent(event);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ received: true, applied: true });
+      } finally {
+        stripeHttp.fetch = realFake;
+      }
+      expect(edits).toBeGreaterThan(0);
+      expect(await account(created.accountId)).toMatchObject({
+        plan: path === "first link" ? "starter" : "pro",
+        status: edits % 2 ? "suspended" : "active",
+        limits: { monthlyQuota: 5_000 + edits },
+      });
+      expect(await (await sendEvent(event)).json()).toEqual({
+        received: true,
+        applied: false,
+        reason: "duplicate",
+      });
+    },
+  );
+
   it("links a paid Checkout whose current price maps to no plan, without granting a paid plan", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_unrelated");

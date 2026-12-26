@@ -4,7 +4,7 @@ import { ESHOP_EXACT_CHECK_PREFIX } from "../stores/eshop/adapter";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 import { canaryCadenceMs, type CanaryState } from "./listing";
 import { OBSERVED_SALE_SOURCE, observedSaleWindows, type ObservedSaleRow } from "./observed-sale";
-import { storeSaleWindows, type SaleWindow } from "./sale-calendar";
+import { operatorSaleWindows, storeSaleWindows, type SaleWindow } from "./sale-calendar";
 
 const iso = (epochMs: number | null | undefined): string | null =>
   epochMs === null || epochMs === undefined ? null : new Date(epochMs).toISOString();
@@ -151,18 +151,22 @@ const share = (value: number | null) => (value === null ? null : Math.round(valu
 
 function canarySchedule(
   sales: readonly SaleWindow[],
+  operatorSales: readonly SaleWindow[],
   observed: ObservedSaleRow | undefined,
   gateOpen: boolean,
   now: number,
   pilotWarmup: boolean,
 ) {
   const sale = sales[0];
+  const operatorSale = operatorSales[0];
+  const started = (window: SaleWindow | undefined) =>
+    window !== undefined && window.starts_at <= now;
   const observedOpen = observed !== undefined && observed.closed_at === null;
   return {
     cadence_hours:
       canaryCadenceMs(
         gateOpen,
-        pilotWarmup || observedOpen || (sale !== undefined && sale.starts_at <= now),
+        pilotWarmup || observedOpen || started(sale) || started(operatorSale),
       ) / HOUR_MS,
     observed_sale_window:
       observed === undefined
@@ -176,6 +180,14 @@ function canarySchedule(
             opened_share: share(observed.opened_share),
             closed_share: share(observed.closed_share),
           },
+    operator_sale_window:
+      operatorSale === undefined
+        ? null
+        : {
+            source: "operator",
+            starts_at: iso(operatorSale.starts_at),
+            ends_at: iso(operatorSale.ends_at),
+          },
     sale_window:
       sale === undefined
         ? null
@@ -187,7 +199,9 @@ function canarySchedule(
             after_hours:
               canaryCadenceMs(
                 gateOpen,
-                sales.some((next) => next.starts_at <= sale.ends_at && next.ends_at > sale.ends_at),
+                [...sales, ...operatorSales].some(
+                  (next) => next.starts_at <= sale.ends_at && next.ends_at > sale.ends_at,
+                ),
               ) / HOUR_MS,
           },
   };
@@ -199,11 +213,12 @@ async function loadPriceHealth(
   snapshot: Promise<PriceSnapshot | null>,
   pilotDay?: string,
 ) {
-  const [[canaries, health, sales, observedRows], observation] = await Promise.all([
+  const [[canaries, health, sales, operatorSales, observedRows], observation] = await Promise.all([
     db.batch([
       db.prepare("SELECT * FROM store_canary"),
       db.prepare("SELECT store, state, blocked_until FROM store_health"),
       storeSaleWindows(db, now),
+      operatorSaleWindows(db, now),
       observedSaleWindows(db, now),
     ]),
     snapshot,
@@ -257,6 +272,9 @@ async function loadPriceHealth(
                   gate_opened_at: iso(canary?.enabled_at),
                   ...canarySchedule(
                     (sales.results as SaleWindow[]).filter(({ store }) => store === adapter.store),
+                    (operatorSales.results as SaleWindow[]).filter(
+                      ({ store }) => store === adapter.store,
+                    ),
                     observedBy.get(adapter.store),
                     canary?.enabled_at != null,
                     now,

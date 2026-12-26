@@ -45,6 +45,7 @@ describe("GET /v1/health", () => {
         gate_opened_at: null,
         cadence_hours: 1,
         observed_sale_window: null,
+        operator_sale_window: null,
         sale_window: null,
       },
     });
@@ -103,6 +104,7 @@ describe("GET /v1/health", () => {
           gate_opened_at: new Date(t - 6 * 3_600_000).toISOString(),
           cadence_hours: 6,
           observed_sale_window: null,
+          operator_sale_window: null,
           sale_window: {
             source: "steamworks_calendar",
             starts_at: "2026-12-17T18:00:00.000Z",

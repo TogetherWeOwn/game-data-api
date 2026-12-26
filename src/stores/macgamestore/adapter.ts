@@ -80,6 +80,7 @@ export const macGameStoreAdapter: ListingAdapter = {
   productIdPattern: MACGAMESTORE_PRODUCT_ID,
   productUrl: (productId) => macGameStoreProductUrl(productId),
   classify: classifyMacGameStore,
+  emptyRedirectNeedsBody: true,
   sweepEveryMs: 12 * HOUR_MS,
   listingPlan: macGameStoreListingPlan,
   parseListing: parseMacGameStoreListing,
