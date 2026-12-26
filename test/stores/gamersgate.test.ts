@@ -141,6 +141,68 @@ describe("gamersgate parse", () => {
       expect(displayAmount(malformed, "$"), malformed).toBeNull();
   });
 
+  it("rejects missing or malformed listing amounts without treating them as zero", () => {
+    const cases = [
+      {
+        name: "missing raw price",
+        amounts: { raw_price: undefined },
+        reason: "bad_price_undefined",
+      },
+      { name: "malformed raw price", amounts: { raw_price: "0,00" }, reason: 'bad_price_"0,00"' },
+      {
+        name: "missing regular price",
+        amounts: { baseprice: undefined },
+        reason: "bad_baseprice_undefined",
+      },
+      {
+        name: "malformed regular price",
+        amounts: { baseprice: "$0,00" },
+        reason: 'bad_baseprice_"$0,00"',
+      },
+      { name: "missing display price", amounts: { price: undefined }, reason: "price_mismatch" },
+      { name: "malformed display price", amounts: { price: "$0,00" }, reason: "price_mismatch" },
+      { name: "free sale", amounts: {}, reason: null, initialMinor: 999, discountPercent: 100 },
+      {
+        name: "free regular price",
+        amounts: { baseprice: "$0.00" },
+        reason: null,
+        initialMinor: 0,
+        discountPercent: 0,
+      },
+    ];
+    for (const { name, amounts, reason, initialMinor, discountPercent } of cases) {
+      const body = withCatalog(games, (items) => {
+        items.splice(1);
+        Object.assign(items[0], {
+          raw_price: "0.00",
+          price: "$0.00",
+          baseprice: "$9.99",
+          ...amounts,
+        });
+      });
+      const parsed = parseGamersgateListing(body, us, full1);
+      expect({ offers: parsed.offers, rejected: parsed.rejected }, name).toEqual(
+        reason === null
+          ? {
+              offers: [
+                {
+                  productId: "24852700",
+                  status: "priced",
+                  currency: "USD",
+                  initialMinor,
+                  finalMinor: 0,
+                  discountPercent,
+                  ...(initialMinor === 0 && { saleEndsAt: null }),
+                  meta: { title: "#DRIVE Rally", kind: "game", slug: "drive-rally" },
+                },
+              ],
+              rejected: [],
+            }
+          : { offers: [], rejected: [{ productId: "24852700", reason }] },
+      );
+    }
+  });
+
   it("throws on a body that is not a catalog page, or an absurd page count", () => {
     expect(() => parseGamersgateListing("<html>Just a moment...</html>", us, full1)).toThrow(
       FetchFailure,
