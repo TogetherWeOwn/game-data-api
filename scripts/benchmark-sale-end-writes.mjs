@@ -1,11 +1,11 @@
 // Runs the price writer (applyOffers) from a base commit and from this checkout on two local D1 databases with
 // every migration, feeds both the same synthetic offers, and compares what they store, serve and cost.
-//   node scripts/benchmark-sale-end-writes.mjs [base] [--json <file>]
+//   node scripts/benchmark-sale-end-writes.mjs [base] [--smoke] [--json <file>]
 // With --time <rounds> it instead times both writers, and the base again as the noise control, over SQLite in this
 // process, in CPU time, which other work on the machine moves less than wall time.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,10 +14,15 @@ import { parseArgs } from "node:util";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { formatKey, sha256Hex } from "../src/keys.ts";
 
 const { positionals, values: flags } = parseArgs({
   allowPositionals: true,
-  options: { json: { type: "string" }, time: { type: "string" } },
+  options: {
+    json: { type: "string" },
+    smoke: { type: "boolean", default: false },
+    time: { type: "string" },
+  },
 });
 const base = execFileSync(
   "git",
@@ -30,6 +35,8 @@ const DAY = 24 * HOUR;
 const T0 = Date.UTC(2026, 11, 21, 6);
 const END = T0 + 10 * DAY;
 const SIDES = ["base", "candidate"];
+const BENCH_KEY_ID = "benchbenchbencha";
+const BENCH_KEY = formatKey("test", BENCH_KEY_ID, "a".repeat(32));
 
 const TABLES = [
   "price_current",
@@ -43,101 +50,15 @@ const TABLES = [
 
 async function worker() {
   const baseSrc = JSON.stringify(join(temp, "src/prices/refresh.ts"));
+  const baseArchiveSrc = JSON.stringify(join(temp, "src/prices/archive.ts"));
   const bundle = await build({
     stdin: {
       resolveDir: process.cwd(),
       contents: `
         import { applyOffers as baseWriter } from ${baseSrc};
-        import { applyOffers as candidateWriter } from "./src/prices/refresh.ts";
-        import { ADAPTERS } from "./src/prices/engine.ts";
-        import { archiveDay } from "./src/prices/archive.ts";
-        import { priceHandlers } from "./src/prices/read.ts";
-        import { productHistoricalLows } from "./src/prices/historical.ts";
-        import { listDeals } from "./src/offers/deals.ts";
-        import { priceRows } from "./src/exports/data.ts";
-
-        async function apply(env, { side, store, apiSellable, input }) {
-          const db = env["DB_" + side];
-          const statements = [];
-          const texts = new WeakMap();
-          const recording = {
-            prepare(sql) {
-              const statement = db.prepare(sql);
-              const wrap = (inner) => {
-                texts.set(inner, sql);
-                return inner;
-              };
-              return { bind: (...binds) => wrap(statement.bind(...binds)), first: () => statement.first() };
-            },
-            async batch(list) {
-              const results = await db.batch(list);
-              results.forEach(({ meta }, index) =>
-                statements.push({ sql: texts.get(list[index]), read: meta.rows_read, written: meta.rows_written, sqlMs: meta.duration }));
-              return results;
-            },
-          };
-          const alerts = [];
-          const writer = side === "base" ? baseWriter : candidateWriter;
-          const adapter = { ...ADAPTERS[store], ...(apiSellable === undefined ? {} : { apiSellable }) };
-          const result = await writer(
-            { ...env, DB: recording, DATA: env["DATA_" + side], PRICE_ALERT_QUEUE: { send: async (body) => { alerts.push(body); } } },
-            adapter,
-            input,
-          );
-          return { result, statements, alerts };
-        }
-
-        async function read(env, { side, now, products, archive }) {
-          const DB = env["DB_" + side];
-          const DATA = env["DATA_" + side];
-          Date.now = () => now;
-          const ctx = { waitUntil() {}, passThroughOnException() {} };
-          const out = {};
-          const call = async (name, handler, path, params) => {
-            const url = new URL("https://local.test/" + side + path);
-            const request = new Request(url);
-            try {
-              const response = await handler({
-                request, url, params, ctx, db: DB, env: { ...env, DB, DATA }, principal: { plan: "business" },
-              });
-              out[name] = [response.status, (await response.text()).replaceAll("/" + side + "/", "/")];
-            } catch (error) {
-              out[name] = String(error);
-            }
-          };
-          for (const { store, productId, region } of products) {
-            const params = { store, productId };
-            const key = [store, productId, region].join("/");
-            await call("price " + key, priceHandlers.product, "/p?region=" + region, params);
-            await call("history " + key, priceHandlers.history, "/h?region=" + region, params);
-            await call("lows " + key, productHistoricalLows, "/l?region=" + region, params);
-          }
-          for (const sort of ["discount", "price", "recent"])
-            for (const store of ["", "&store=psn", "&store=steam", "&store=fanatical"])
-              out["deals " + sort + store] = await listDeals({ DB }, new URL("https://local.test/d?limit=100&sort=" + sort + store + (sort === "price" ? "&currency=USD" : "")), now)
-                .then((body) => JSON.stringify(body), String);
-          const usage = { d1_rows_read: 0 };
-          out.export = [];
-          for await (const row of priceRows(DB, now, usage)) out.export.push(row);
-          if (archive) {
-            for (const store of new Set(products.map((p) => p.store))) await archiveDay({ DB, DATA }, store, archive);
-          }
-          out.objects = [];
-          let cursor;
-          do {
-            const page = await DATA.list({ cursor });
-            for (const { key } of page.objects) out.objects.push([key, await (await DATA.get(key)).text()]);
-            cursor = page.truncated ? page.cursor : undefined;
-          } while (cursor);
-          return out;
-        }
-
-        export default {
-          async fetch(request, env) {
-            const body = await request.json();
-            return Response.json(await (body.kind === "apply" ? apply : read)(env, body));
-          },
-        };`,
+        import { archiveDay as baseArchiveDay } from ${baseArchiveSrc};
+        import { createBenchmarkWorker } from "./scripts/benchmark-sale-end-writes-worker.ts";
+        export default createBenchmarkWorker(baseWriter, baseArchiveDay);`,
     },
     nodePaths: [resolve("node_modules")],
     loader: { ".html": "text", ".css": "text", ".txt": "text", ".md": "text" },
@@ -154,8 +75,10 @@ async function worker() {
       compatibilityDate: "2026-12-01",
       compatibilityFlags: ["nodejs_compat"],
       handleStructuredLogs() {},
+      bindings: { KEY_ENV: "test", BUILD_COMMIT: "bench", METERING_DATASET: "bench" },
       d1Databases: ["DB_base", "DB_candidate"],
       r2Buckets: ["DATA_base", "DATA_candidate"],
+      queueProducers: ["PRICE_ALERT_QUEUE"],
     }),
   );
 }
@@ -351,6 +274,7 @@ const many = (count, from, make) => Array.from({ length: count }, (_, index) => 
 
 async function seedAlerts(db) {
   const iso = new Date(T0 - DAY).toISOString();
+  const keyHash = await sha256Hex(BENCH_KEY);
   const game = (id, provider, externalId) => [
     db
       .prepare(
@@ -369,16 +293,16 @@ async function seedAlerts(db) {
       .bind(iso),
     db
       .prepare(
-        "INSERT INTO api_keys (id, account_id, key_hash, last4, status, created_at) VALUES ('benchbenchbench0', 'acct_bench', ?1, 'last', 'active', ?2)",
+        "INSERT INTO api_keys (id, account_id, key_hash, last4, status, created_at) VALUES (?1, 'acct_bench', ?2, ?3, 'active', ?4)",
       )
-      .bind("0".repeat(64), iso),
+      .bind(BENCH_KEY_ID, keyHash, BENCH_KEY.slice(-4), iso),
     ...["psn", "steam", "fanatical"].map((store) =>
       db
         .prepare(
           `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, created_at, verified_at)
-           VALUES (?1, 'benchbenchbench0', 'https://hooks.example.test/', 'secret', 'challenge', '', ?1, 'us', 'USD', 1, ?2, ?2)`,
+           VALUES (?1, ?2, 'https://hooks.example.test/', 'secret', 'challenge', '', ?1, 'us', 'USD', 1, ?3, ?3)`,
         )
-        .bind(store, T0 - DAY),
+        .bind(store, BENCH_KEY_ID, T0 - DAY),
     ),
     ...game("bench-psn", "psn", psn(1).productId),
     ...game("bench-steam", "steam", steam(1).productId),
@@ -716,7 +640,20 @@ async function costs(start) {
   return rows;
 }
 
+async function workerdVmHwmKb() {
+  let maxKb = 0;
+  for (const pid of (await readdir("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name))) {
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+    if (!status.includes(`PPid:\t${process.pid}\n`) || !status.includes("Name:\tworkerd\n"))
+      continue;
+    const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(status);
+    if (match) maxKb = Math.max(maxKb, Number(match[1]));
+  }
+  return maxKb;
+}
+
 async function compareWriters() {
+  const startedAt = performance.now();
   mf = await worker();
   const migrations = await readD1Migrations("migrations");
   for (const side of SIDES) {
@@ -727,9 +664,11 @@ async function compareWriters() {
   }
 
   let end = await equivalence();
-  end = await randomReads(end, "psn", (n, fields) => psn(100 + n, fields), 40);
-  end = await randomReads(end, "fanatical", fanatical, 40);
-  end = await randomReads(end, "steam", (n, fields) => steam(100 + n, fields), 40);
+  if (!flags.smoke) {
+    end = await randomReads(end, "psn", (n, fields) => psn(100 + n, fields), 40);
+    end = await randomReads(end, "fanatical", fanatical, 40);
+    end = await randomReads(end, "steam", (n, fields) => steam(100 + n, fields), 40);
+  }
   const scenarioSteps = measured.length;
   const stored = await compareTables("scenarios");
   assert.ok(stored.price_alert_drops.length > 0, "alerts fired");
@@ -739,20 +678,23 @@ async function compareWriters() {
   );
   const products = [
     ...[1, 2, 3, 4, 5, 6].map((n) => ({ store: "psn", productId: psn(n).productId, region: "us" })),
-    ...[1, 2, 3, 101, 102].map((n) => ({
+    ...(flags.smoke ? [1, 2, 3] : [1, 2, 3, 101, 102]).map((n) => ({
       store: "steam",
       productId: steam(n).productId,
       region: "us",
     })),
-    ...[1, 2, 3].map((n) => ({
-      store: "fanatical",
-      productId: fanatical(n).productId,
-      region: "us",
-    })),
+    ...(flags.smoke
+      ? []
+      : [1, 2, 3].map((n) => ({
+          store: "fanatical",
+          productId: fanatical(n).productId,
+          region: "us",
+        }))),
   ];
   const request = {
     kind: "read",
     now: end + HOUR,
+    key: BENCH_KEY,
     products,
     archive: new Date(T0).toISOString().slice(0, 10),
   };
@@ -763,8 +705,16 @@ async function compareWriters() {
     if (/^(price|history|lows) /.test(name)) assert.equal(value[0], 200, `${name}: ${value}`);
     else if (name.startsWith("deals ")) assert.ok(JSON.parse(value), `${name}: ${value}`);
   assert.ok(served.base.export.length > 0, "the price export has rows");
+  assert.ok(
+    served.base.objects.some(([key]) => key.endsWith(".ndjson")),
+    "daily archive parts are stored and decoded",
+  );
+  assert.ok(
+    served.base.objects.some(([key]) => key.includes("/confirmations/")),
+    "confirmation archives are stored and decoded",
+  );
 
-  const rows = await costs(end + 2 * HOUR);
+  const rows = flags.smoke ? [] : await costs(end + 2 * HOUR);
   const indexes = {};
   const operations = {};
   for (const side of SIDES) {
@@ -776,28 +726,36 @@ async function compareWriters() {
   console.log(
     `${scenarioSteps} scenario steps: same results, rows in ${TABLES.length + 1} tables, ${Object.keys(served.base).length} reads, ${served.base.export.length} export rows, ${served.base.objects.length} stored objects, ${stored.price_alert_drops.length} alert drops`,
   );
-  console.table(
-    measured
-      .slice(0, scenarioSteps)
-      .filter(
-        ({ label, base: b, candidate: c }) =>
-          !label.startsWith("random") && b.rowsWritten !== c.rowsWritten,
-      )
-      .map(({ label, base: b, candidate: c }) => ({
-        label,
-        "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
-      })),
-  );
-  console.table(
-    rows.map(({ label, changes, base: b, candidate: c }) => ({
+  if (flags.smoke) {
+    const rssUnit = process.platform === "darwin" ? 1_048_576 : 1024;
+    const nodeMb = (process.resourceUsage().maxRSS / rssUnit).toFixed(1);
+    const workerdKb = await workerdVmHwmKb();
+    const workerd = workerdKb > 0 ? `, workerd VmHWM ${(workerdKb / 1024).toFixed(1)} MB` : "";
+    const elapsed = ((performance.now() - startedAt) / 1000).toFixed(2);
+    console.log(`smoke: ${elapsed} s (node maxRSS ${nodeMb} MB${workerd})`);
+  }
+  const diffs = measured
+    .slice(0, scenarioSteps)
+    .filter(
+      ({ label, base: b, candidate: c }) =>
+        !label.startsWith("random") && b.rowsWritten !== c.rowsWritten,
+    )
+    .map(({ label, base: b, candidate: c }) => ({
       label,
-      changes,
-      statements: `${b.statements} -> ${c.statements}`,
-      "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
       "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
-      "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
-    })),
-  );
+    }));
+  if (diffs.length > 0) console.table(diffs);
+  if (rows.length > 0)
+    console.table(
+      rows.map(({ label, changes, base: b, candidate: c }) => ({
+        label,
+        changes,
+        statements: `${b.statements} -> ${c.statements}`,
+        "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
+        "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
+        "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
+      })),
+    );
   for (const side of SIDES)
     for (const { indexDeletesPerUpdate, plan } of operations[side])
       console.log(
