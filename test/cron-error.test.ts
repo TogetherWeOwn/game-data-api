@@ -12,6 +12,8 @@ it.each([
   [`R2 binding unavailable ${secret}`, "r2"],
   [`Too many subrequests by single Worker invocation ${secret}`, "subrequests"],
   [`The operation timed out ${secret}`, "timeout"],
+  ["Status refresh exceeded its time budget", "timeout"],
+  ["start time outside allowed range", "other"],
   [`something else ${secret}`, "other"],
 ])("classifies %j as %s", (message, expected) => {
   const errorClass = cronErrorClass(new Error(message));
