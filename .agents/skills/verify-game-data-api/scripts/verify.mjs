@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHmac, randomUUID } from "node:crypto";
 import { appendFile, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const feature = process.argv[2] ?? "all";
 assert.ok(
-  ["doctor", "all", "availability", "catalog", "prices", "ranks"].includes(feature),
+  ["doctor", "all", "availability", "catalog", "offers", "prices", "ranks"].includes(feature),
   feature,
 );
 const head = await run("git", ["rev-parse", "HEAD"]);
@@ -28,9 +30,20 @@ Object.assign(process.env, {
   CLOUDFLARE_CF_FETCH_ENABLED: "false",
 });
 const { createTestHarness } = await import("wrangler");
+const collectorKey = randomUUID();
 const server = createTestHarness({
   root: work,
-  workers: [{ configPath: "wrangler.jsonc", vars: { BUILD_COMMIT: commit } }],
+  workers: [
+    {
+      configPath: "wrangler.jsonc",
+      vars: { BUILD_COMMIT: commit },
+      secrets: {
+        INGEST_TICKET_SECRET: randomUUID(),
+        INGEST_KEY_GAMERSGATE: collectorKey,
+        INGEST_KEY_ZAPAGAMES: collectorKey,
+      },
+    },
+  ],
 });
 try {
   await mkdir(work);
@@ -50,26 +63,51 @@ try {
   ]);
   await appendFile(
     seed,
-    "\nUPDATE api_keys SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', expires_at);\n",
+    `
+    UPDATE api_keys SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', expires_at);
+    INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gamersgate', 0, 0), ('zapagames', 0, 0);
+    INSERT INTO price_alerts
+      (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, created_at, verified_at)
+    SELECT 'offers-fixture', k.id, 'https://alerts.invalid/', '', '', '', 'gamersgate', 'us', 'USD', 1, 0, 0
+    FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE a.plan = 'starter';
+    `,
   );
   const keys = JSON.parse(await readFile(`${work}/keys.json`, "utf8"));
   const { url } = await server.listen();
   assert.equal(url.hostname, "127.0.0.1");
   await server.getWorker().applyD1Migrations("DB");
 
-  async function get(path, plan, expected = 200) {
+  async function send(method, path, { plan, ...init }, expected) {
     const response = await fetch(url.origin + path, {
-      headers: plan ? { Authorization: `Bearer ${keys[plan]}` } : {},
+      method,
+      ...init,
       redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
     const { status } = response;
     const requestId = response.headers.get("x-request-id");
     const body = await response.json();
-    await appendFile(proof, JSON.stringify({ plan, path, status, requestId, body }) + "\n");
-    console.log(`GET ${path} (${plan ?? "public"}) ${status}`);
+    const row = { plan, method, path, status, requestId, body };
+    const redact = (key, value) => (key === "ticket" ? undefined : value);
+    await appendFile(proof, JSON.stringify(row, redact) + "\n");
+    console.log(`${method} ${path} (${plan ?? "public"}) ${status}`);
     assert.equal(status, expected, path);
     return body;
+  }
+
+  function get(path, plan, expected = 200) {
+    const headers = plan ? { Authorization: `Bearer ${keys[plan]}` } : {};
+    return send("GET", path, { plan, headers }, expected);
+  }
+
+  function collect(store, request) {
+    const body = JSON.stringify(request);
+    const timestamp = Date.now();
+    const signature = createHmac("sha256", collectorKey)
+      .update(`${timestamp}.${store}.${body}`)
+      .digest("hex");
+    const headers = { "X-GDA-Timestamp": `${timestamp}`, "X-GDA-Signature": signature };
+    return send("POST", `/v1/ingest/${store}`, { headers, body }, 200);
   }
 
   async function usage(plan) {
@@ -139,6 +177,82 @@ try {
     assert.equal(data.game_id, rankedGameId);
     assert.deepEqual(data.ranking.steam_trend, first.steam_trend);
     assert.deepEqual(data.global.steam_trend, first.steam_trend);
+  }
+  if (feature === "all" || feature === "offers") {
+    const relay = (store, { ticket }, body) =>
+      collect(store, { type: "page", ticket, status: 200, body });
+    const finals = async (store) => {
+      const { items } = await get(`/v1/prices/${store}?region=us`, "free");
+      return Object.fromEntries(items.map((item) => [item.productId, item.price?.finalMinor]));
+    };
+
+    const saved = JSON.parse(await readFile("test/fixtures/gamersgate/games_p1.json", "utf8"));
+    const regular = Object.fromEntries(
+      saved.catalog.map((offer) => [offer.id, Number(offer.raw_price.replace(".", ""))]),
+    );
+    const edits = {
+      24852700: ["0.00", 0],
+      17089236: ["0.00", 100],
+      23872536: ["0.00", JSON.rawJSON("99.99999999999999999")],
+      15188810: ["4.99", 50],
+    };
+    const edited = saved.catalog.map((offer) => {
+      const [price, discount] = edits[offer.id] ?? [offer.raw_price, offer.discount_percent];
+      return { ...offer, raw_price: price, price: `$ ${price}`, discount_percent: discount };
+    });
+    const { pages } = await collect("gamersgate", { type: "due" });
+    const page = (sweep) => pages.find(({ entry }) => entry.key === `gamersgate:us:${sweep}:p1`);
+    await relay("gamersgate", page("full"), JSON.stringify(saved));
+    await relay("gamersgate", page("hot"), JSON.stringify({ ...saved, catalog: edited }));
+
+    const origin = "https://zapagames.com";
+    const card = (id) =>
+      `<div class="product-thumb"><a onclick="wishlist.add(event,'${id}')"></a>
+      <h4><a href="${origin}/fixture-${id}">Fixture ${id}</a></h4><p class="price">$19.99</p></div>`;
+    const product = (id, price) =>
+      `<html><script type="application/ld+json">{"@type":"Product","name":"Fixture ${id}",
+      "url":"${origin}/fixture-${id}","offers":{"priceCurrency":"USD"}}</script>
+      <input name="product_id" value="${id}"><div class="product__stock">In Stock</div>
+      This version of the product can be activated in <strong>United States</strong>
+      <div class="product-price">${price}</div></html>`;
+    const [list] = (await collect("zapagames", { type: "due" })).pages;
+    const { next } = await relay(
+      "zapagames",
+      list,
+      `<html><link rel="canonical" href="${list.entry.url}">"currency":"USD"${card(1)}${card(2)}</html>`,
+    );
+    for (const detail of next) {
+      const id = detail.entry.key.split(":").at(-1);
+      await relay("zapagames", detail, product(id, { 1: "$1,234.50", 2: "$1234,567.00" }[id]));
+    }
+
+    const { DB } = await server.getWorker().getEnv();
+    const drops = DB.prepare("SELECT COUNT(*) AS waiting FROM price_alert_drops");
+    for (let tries = 0; (await drops.first("waiting")) > 0; tries += 1) {
+      assert.ok(tries < 60, "Price drops still wait for the alert queue after 30 seconds");
+      await sleep(500);
+    }
+    const { data } = await get("/v1/price-alerts/deliveries", "starter");
+    const alerts = data.map(({ event }) => [
+      event.productId,
+      event.previousMinor,
+      event.finalMinor,
+    ]);
+    assert.deepEqual(
+      {
+        gamersgate: await finals("gamersgate"),
+        zapagames: await finals("zapagames"),
+        alerts: alerts.sort(),
+      },
+      {
+        gamersgate: { ...regular, 17089236: 0, 15188810: 499 },
+        zapagames: { 1: 123450 },
+        alerts: [
+          ["15188810", 999, 499],
+          ["17089236", 4999, 0],
+        ],
+      },
+    );
   }
 } finally {
   try {
