@@ -147,6 +147,22 @@ describe("2game shards", () => {
     });
   });
 
+  it("restores the regular price at the exact millisecond the sale ends", () => {
+    const id = "01aed71a-9b81-4337-88fe-49ff20b0a269";
+    expect(priced(parse(usShard, "us", SALE_ENDS - 1), id)).toMatchObject({
+      finalMinor: 210,
+      discountPercent: 79,
+      saleEndsAt: SALE_ENDS,
+    });
+    for (const now of [SALE_ENDS, SALE_ENDS + 1]) {
+      expect(priced(parse(usShard, "us", now), id)).toMatchObject({
+        finalMinor: 999,
+        discountPercent: 0,
+        saleEndsAt: null,
+      });
+    }
+  });
+
   it("moves to the next window once the sale is over, without a new release", () => {
     const result = parse(usShard, "us", AFTER_SALE);
     expect(priced(result, "01aed71a-9b81-4337-88fe-49ff20b0a269")).toMatchObject({
