@@ -46,6 +46,15 @@ interface ArchiveTotals {
 }
 
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
+
+/** Older objects hold plain text under the same keys, so a reader has to accept both. */
+function gzip(text: string): Promise<ArrayBuffer> {
+  return new Response(
+    new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")),
+  ).arrayBuffer();
+}
+
+const gzipped = (contentType: string) => ({ contentType, contentEncoding: "gzip" });
 const CONFIRMATION_TTL_MS = 4 * HOUR_MS;
 const MAX_CONFIRMED_KEYS = 4_096;
 const confirmedKeys = new WeakMap<R2Bucket, Map<string, number>>();
@@ -118,8 +127,9 @@ export async function archiveConfirmation(
     return;
   }
   await ensureSource?.();
-  const result = await bucket.put(key, JSON.stringify({ ...confirmation, productIds }), {
-    httpMetadata: { contentType: "application/json" },
+  const body = await gzip(JSON.stringify({ ...confirmation, productIds }));
+  const result = await bucket.put(key, body, {
+    httpMetadata: gzipped("application/json"),
     onlyIf: { etagDoesNotMatch: "*" },
   });
   // A null conditional PUT means another writer already published this key.
@@ -173,8 +183,8 @@ export async function archiveDay(
     if (page.results.length > 0) {
       await env.DATA.put(
         `${prefix}part-${String(parts).padStart(5, "0")}.ndjson`,
-        `${page.results.map((row) => JSON.stringify(row)).join("\n")}\n`,
-        { httpMetadata: { contentType: "application/x-ndjson" } },
+        await gzip(`${page.results.map((row) => JSON.stringify(row)).join("\n")}\n`),
+        { httpMetadata: gzipped("application/x-ndjson") },
       );
       parts += 1;
       rows += page.results.length;
