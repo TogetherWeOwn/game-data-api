@@ -527,6 +527,7 @@ describe("GET /v1/deals", () => {
     expect(await list("region=de")).toEqual([]);
     expect(await list("min_discount=30")).toEqual(["gog:4200"]);
     expect(await list("currency=USD&max_price=1200")).toEqual(["gog:4200"]);
+    expect(await list("currency=USD&max_price=1000")).toEqual(["gog:4200"]);
     expect(await list("currency=USD&sort=price")).toEqual(["gog:4200", "steam:4100"]);
     expect(await list("sort=recent")).toHaveLength(2);
   });
