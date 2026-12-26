@@ -559,6 +559,32 @@ describe("an empty game page after a refused zero", () => {
     expect(await history(`${SECOND}:standard`)).toEqual([[t0 + 8 * MINUTE, 499]]);
   };
 
+  // Code from before this writer kept a refused product that the page had not confirmed, with the time of the read that
+  // dropped it negated, or 0 if the page never confirmed it. Rows it wrote still hold those values.
+  it.each(
+    kinds.flatMap((kind) => [
+      [kind, "the time it was dropped, negated", -(t0 + MINUTE)] as const,
+      [kind, "0", 0] as const,
+    ]),
+  )("does not take a refused %s stored with %s for a price", async (kind, _name, stored) => {
+    const page = pages[kind];
+    await read(entry, page({ a: full, ...siblings }), t0);
+    await read(entry, page(siblings), t0 + MINUTE);
+    await env.DB.prepare(
+      `UPDATE price_check SET confirmed = json_set(confirmed, '$."' || ?1 || '"', ?2) WHERE store = 'ea'`,
+    )
+      .bind(ids[kind], stored)
+      .run();
+    await read(entry, page({ a: refusedZero, ...siblings }), t0 + 2 * MINUTE);
+    expect(await check(FIRST)).toMatchObject({
+      confirmed: { [ids[kind]]: stored },
+      confirmed_count: Object.keys(siblings).length,
+    });
+    expect((await read(entry, page({}), t0 + 3 * MINUTE)).result).toBe("unchanged");
+    expect(await current(ids[kind])).toMatchObject({ final_minor: 1999, changed_at: t0 });
+    await expectNoPause();
+  });
+
   it.each(kinds)("does not pause other games when the %s had left the page", async (kind) => {
     const page = pages[kind];
     await read(entry, page({ a: full, ...siblings }), t0);

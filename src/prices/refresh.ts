@@ -630,7 +630,7 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
   (confirmed, confirmed_count) = (
     SELECT excluded.confirmed, excluded.confirmed_count WHERE ?7 = '[]' AND price_check.checked_at <= ?4
     UNION ALL
-    SELECT json_group_object(id, at), COUNT(*)
+    SELECT json_group_object(id, at), COUNT(*) FILTER (WHERE at > 0)
     FROM (SELECT id, MAX(at) AS at FROM ${CONFIRMED_NEXT} GROUP BY id ORDER BY MIN(place))
     LIMIT 1),
   last_error = CASE WHEN price_check.checked_at > ?13 THEN price_check.last_error ELSE NULL END
