@@ -227,3 +227,21 @@ describe.each<StoreName>(["steam", "xbox"])("%s bucket reads of two store calls"
     exact = kept = 0;
   });
 });
+
+it("keeps a late reading as a point when two reads answered at the instant that confirms it", async () => {
+  const bucket = 120;
+  const ids = bucketIds("steam", bucket);
+  const [first, late] = [ids[0], ids[100]];
+  const start = Date.now() - 2 * HOUR_MS;
+  await refresh("steam", bucket, ids, [start - 60_000, start - 59_000], {});
+  // The first read answers `late` at +3000. The next answers another product at +3000 and `late` at +4000.
+  await refresh("steam", bucket, ids, [start + 1_000, start + 3_000], {});
+  await refresh("steam", bucket, ids, [start + 3_000, start + 4_000], { [first]: 30 });
+  await refresh("steam", bucket, ids, [start + 2_400, start + 2_500], { [late]: 20 });
+  expect(await stored("steam", late)).toMatchObject({
+    changes: [{ at: start - 59_000, price: 40 }],
+    points: [{ at: start + 2_500, price: 20 }],
+    price: 40,
+    checkedAt: start + 4_000,
+  });
+});

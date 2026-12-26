@@ -278,7 +278,9 @@ Late reads of the same page, after migration 0052. The base drops them:
 | Saw 2,000 new prices before the newer one |              0 | 18 → 14,012 | 8,032 → 172,341 |   1 → 24,001 |
 
 Each late price that has to be placed takes its own five to seven statements in the one batch. D1 counts a
-batch as one query, but the whole batch has to finish within 30 s. The largest case is not measured on
+batch as one query, but the whole batch has to finish within 30 s. The table counts the batch that commits.
+Before it, the late read's first batch is rejected: eight more statements here, whose rows read D1 does not
+report. The largest case is not measured on
 hosted D1.
 
 A written row costs as much as 1,000 read rows. The worst mix that saves anything, one date in 250

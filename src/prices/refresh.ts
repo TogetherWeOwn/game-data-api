@@ -271,7 +271,9 @@ const confirmedSince = (offer: string) =>
 // A later check may have confirmed the price recorded before ?4 in a read its trace no longer holds.
 const UNTRACED = "later.traced_since > ?4";
 // The recorded source of the later check's answer at `at`: from its last read or the one before, else NULL. A read
-// keeps the time of each of its answers.
+// keeps the time of each of its answers. When both reads answered at `at`, the answer has no known source.
+const answeredAt = (at: string, times: string) =>
+  `${at} IN (SELECT value FROM json_each(later.previous_read, '$.${times}'))`;
 const readSource = (at: string) =>
   [
     ["sourceRef", "source_ref"],
@@ -283,8 +285,9 @@ const readSource = (at: string) =>
       ([
         field,
         column,
-      ]) => `CASE WHEN ${at} IN (SELECT value FROM json_each(later.previous_read, '$.lastTimes')) THEN later.${column}
-        WHEN ${at} IN (SELECT value FROM json_each(later.previous_read, '$.times')) THEN later.previous_read ->> '${field}' END AS ${column}`,
+      ]) => `CASE WHEN ${answeredAt(at, "lastTimes")} AND ${answeredAt(at, "times")} THEN NULL
+        WHEN ${answeredAt(at, "lastTimes")} THEN later.${column}
+        WHEN ${answeredAt(at, "times")} THEN later.previous_read ->> '${field}' END AS ${column}`,
     )
     .join(", ");
 

@@ -80,7 +80,11 @@ async function worker() {
               return { bind: (...binds) => wrap(statement.bind(...binds)), first: () => statement.first() };
             },
             async batch(list) {
-              const results = await db.batch(list);
+              // A rejected batch writes nothing and reports no rows read, but its statements were sent.
+              const results = await db.batch(list).catch((error) => {
+                for (const inner of list) statements.push({ sql: texts.get(inner), read: 0, written: 0, sqlMs: 0, rejected: true });
+                throw error;
+              });
               results.forEach(({ meta }, index) =>
                 statements.push({ sql: texts.get(list[index]), read: meta.rows_read, written: meta.rows_written, sqlMs: meta.duration }));
               return results;
@@ -230,6 +234,7 @@ async function applyRead(
     result: { ...result, priceRowsWritten: undefined, alerts },
     cost: {
       statements: statements.length,
+      rejectedStatements: statements.filter(({ rejected }) => rejected).length,
       rowsRead: sum(statements, "read"),
       rowsWritten: sum(statements, "written"),
       currentWritten: sum(current, "written"),
@@ -939,7 +944,8 @@ async function compareWriters() {
       label,
       changes,
       statements: `${b.statements} -> ${c.statements}`,
-      "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
+      "of them rejected": `${b.rejectedStatements} -> ${c.rejectedStatements}`,
+      "rows read, committed batches": `${b.rowsRead} -> ${c.rowsRead}`,
       "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
       "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
     })),
