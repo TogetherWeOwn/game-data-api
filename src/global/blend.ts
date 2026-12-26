@@ -241,13 +241,22 @@ export interface Snapshots {
   at_7d: number | null;
 }
 
+const latestBlendAtSql = (where = "") => `
+  SELECT at FROM global_blend ${where}
+  UNION ALL
+  SELECT at FROM global_blend_meta ${where}
+  ORDER BY at DESC LIMIT 1
+`;
+
+export const LATEST_BLEND_AT_SQL = latestBlendAtSql();
+
 async function comparisonAts(
   db: D1Reader,
   at: number,
 ): Promise<{ at_24h: number | null; at_7d: number | null }> {
   const before = (target: number) =>
     db
-      .prepare("SELECT max(at) AS at FROM global_blend WHERE at <= ?1 AND at >= ?2")
+      .prepare(latestBlendAtSql("WHERE at <= ?1 AND at >= ?2"))
       .bind(target, target - PRIOR_SLACK_MS);
   const [day, week] = await db.batch<{ at: number | null }>([
     before(at - 24 * HOUR_MS),
@@ -259,7 +268,7 @@ async function comparisonAts(
 export async function snapshots(db: D1Reader, now: number): Promise<Snapshots | null> {
   const latest = await db
     .prepare(`
-    SELECT b.at, m.at_24h, m.at_7d FROM (SELECT max(at) AS at FROM global_blend) AS b
+    SELECT b.at, m.at_24h, m.at_7d FROM (${LATEST_BLEND_AT_SQL}) AS b
     LEFT JOIN global_blend_meta AS m ON m.at = b.at
   `)
     .first<{ at: number | null; at_24h: number | null; at_7d: number | null }>();
@@ -378,7 +387,7 @@ export async function blendOfGame(
 ): Promise<(BlendView & { as_of: string }) | null> {
   const row = await db
     .prepare(`
-    WITH latest AS (SELECT (SELECT max(at) FROM global_blend) AS at), found AS (
+    WITH latest AS (${LATEST_BLEND_AT_SQL}), found AS (
       SELECT latest.at, CASE
         -- An older Worker stores no map, so its snapshot is searched.
         WHEN m.ranks IS NULL THEN (SELECT rank FROM global_blend WHERE at = latest.at AND subject = ?1)
