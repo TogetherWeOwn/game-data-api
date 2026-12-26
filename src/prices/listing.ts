@@ -41,6 +41,7 @@ import {
   type RefreshOutcome,
 } from "./refresh";
 import { isObservedSaleOpen } from "./observed-sale";
+import { isHeldPage, recordHeldRefusal } from "./page-hold";
 import { isStoreSaleActive } from "./sale-calendar";
 import {
   FetchFailure,
@@ -60,7 +61,7 @@ const MIN_PARSE_RATE = 0.8;
 const MAX_NEXT_PER_PAGE = 1000;
 /** Above the largest sweep an adapter's own page limits allow: GameBillet's 1,000 pages with 2 detail reads each. */
 const MAX_PLANNED_PER_SWEEP = 3000;
-const FETCH_TIMEOUT_MS = 20_000;
+export const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
 export const CANARY_GATE_RUNS = 6;
@@ -224,7 +225,16 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry), health);
+      if (isHeldPage(message)) await recordHeldRefusal(db, adapter.store, error.signal, at);
+      else
+        await recordBlock(
+          db,
+          healthScope,
+          error.signal,
+          at,
+          entryFetchStep(adapter, entry),
+          health,
+        );
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -650,8 +660,12 @@ export async function refreshListingEntry(
         try {
           await sendListingMessages(env.REFRESH_QUEUE, [
             ...(pacePages ? [] : planned.next).map((page): PriceListingMessage => ({
-              ...message,
+              kind: "price.listing",
+              store: adapter.store,
+              region: region.code,
               entry: page,
+              sweep: message.sweep,
+              sweepAt: message.sweepAt,
               first: false,
             })),
             ...(paceDetails ? [] : planned.details).map((detail): PriceDetailMessage => ({
