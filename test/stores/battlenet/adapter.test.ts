@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { adapterFor } from "../../../src/prices/engine";
 import type { PlanEntry, Region } from "../../../src/prices/types";
 import {
   BNET_CANARY_FAMILY,
@@ -25,6 +26,28 @@ describe("bnetAdapter (GAME-PRICE-CORE ListingAdapter)", () => {
     const [home] = bnetAdapter.listingPlan(region("eu"));
     expect(home.url).toBe("https://eu.shop.battle.net/en-gb");
     expect(home.init).toBeUndefined();
+  });
+
+  it("keeps the registered hourly sweep on each region's shop through family discovery", () => {
+    const adapter = adapterFor("battlenet");
+    assert(adapter?.mode === "listing");
+    expect(adapter.sweepEveryMs).toBe(3_600_000);
+
+    const navigation = '0:[{"destination":"/family/diablo-iv"}]\n';
+    const routes = adapter.regions.flatMap((region) =>
+      adapter.listingPlan(region).map((page) => {
+        const { next } = adapter.parseListing(navigation, region, page);
+        return { code: region.code, home: page.url, families: next?.map((entry) => entry.url) };
+      }),
+    );
+    expect(routes.sort((a, b) => a.code.localeCompare(b.code))).toEqual(
+      [
+        ["eu", "https://eu.shop.battle.net/en-gb"],
+        ["kr", "https://kr.shop.battle.net/ko-kr"],
+        ["tw", "https://tw.shop.battle.net/zh-tw"],
+        ["us", "https://us.shop.battle.net/en-us"],
+      ].map(([code, home]) => ({ code, home, families: [`${home}/family/diablo-iv`] })),
+    );
   });
 
   it("expands the home page into family pages", () => {
