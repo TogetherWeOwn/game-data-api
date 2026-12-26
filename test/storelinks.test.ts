@@ -49,6 +49,31 @@ describe("store links", () => {
     ).toBeNull();
   });
 
+  it("matches the listed edition by title when the page slug names its base game", () => {
+    const bySlug = new Map([
+      ["hades", { slug: "hades", game_id: "g-hades", search_name: "hades", same_name: 1 }],
+      [
+        "hades-deluxe",
+        {
+          slug: "hades-deluxe",
+          game_id: "g-hades-deluxe",
+          search_name: "hades deluxe",
+          same_name: 1,
+        },
+      ],
+    ]);
+    const cases = [
+      { title: "Hades Deluxe", expected: "g-hades-deluxe" },
+      { title: "Hades Deluxe Soundtrack", expected: null },
+    ];
+
+    for (const { title, expected } of cases) {
+      expect(
+        matchProduct({ productId: "game/hades-deluxe", title, slug: "hades" }, bySlug),
+      ).toBe(expected);
+    }
+  });
+
   it("writes a link once, moves it with the match, and survives an IGDB refresh", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "1145360", name: "Hades" }]);
     const hades = await resolveExternalGameId(env.DB, "steam", "1145360");
