@@ -60,6 +60,19 @@ describe("fetchStoreBody", () => {
     ).resolves.toBe('{\r\n\t"ok": 1}');
   });
 
+  it("counts UTF-8 bytes including whitespace against the remaining bucket budget", async () => {
+    const body = '{"name":"Café"}\n';
+    const bytes = new TextEncoder().encode(body).byteLength;
+    const fetcher = async () => new Response(body);
+    const url = "https://store.steampowered.com/";
+
+    await expect(fetchStoreBody(fetcher, url, bytes)).resolves.toBe(body);
+    await expect(fetchStoreBody(fetcher, url, bytes - 1)).rejects.toMatchObject({
+      signal: "body_too_large",
+      blocked: false,
+    });
+  });
+
   it("reports a login redirect or explicit challenge on the batch path", async () => {
     const login = await failure(
       new Response(null, { status: 302, headers: { Location: "https://login.example.com/" } }),
