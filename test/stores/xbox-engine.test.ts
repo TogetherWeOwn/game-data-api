@@ -67,6 +67,64 @@ describe("Xbox on the engine", () => {
     expect(changes).toEqual([1, 0, 0, 0]);
   });
 
+  it.each([
+    {
+      name: "paid",
+      listPrice: 12.5,
+      msrp: 25,
+      expected: {
+        status: "priced",
+        currency: "GBP",
+        initialMinor: 2500,
+        finalMinor: 1250,
+        discountPercent: 50,
+      },
+    },
+    { name: "free", listPrice: 0, msrp: 0, expected: { status: "no_price" } },
+  ])("finds a $name public offer after claim-only SKUs", ({ listPrice, msrp, expected }) => {
+    const productId = "9XBCLAIM0002";
+    const market = xboxMarket({ code: "gb" });
+    const claimSkus = [
+      ["Details", "Purchase", "Curate"],
+      ["Details", "Fulfill", "Purchase"],
+    ].map((Actions) => ({
+      Availabilities: [
+        {
+          Actions,
+          OrderManagementData: { Price: { ListPrice: 0, MSRP: 0, CurrencyCode: "GBP" } },
+        },
+      ],
+    }));
+    const result = xboxAdapter.parseBatch(
+      JSON.stringify({
+        Products: [
+          {
+            ProductId: productId,
+            DisplaySkuAvailabilities: [
+              ...claimSkus,
+              {
+                Availabilities: [
+                  {
+                    Actions: ["Details", "Purchase", "Browse"],
+                    OrderManagementData: {
+                      Price: { ListPrice: listPrice, MSRP: msrp, CurrencyCode: "GBP" },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      [productId],
+      market,
+    );
+    expect(result).toEqual({
+      offers: [{ productId, ...expected, meta: { title: "", kind: "game" } }],
+      rejected: [],
+    });
+  });
+
   it("hides an expired HOT discount on keyed current reads, even after an unchanged batch refresh", async () => {
     const productId = "9NJ6F163VF8C";
     const gameId = "00000000-0000-4000-8000-000000000001";
