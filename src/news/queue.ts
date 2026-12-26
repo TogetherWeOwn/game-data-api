@@ -74,15 +74,20 @@ export async function scheduleNews(env: WorkerEnv, scheduledTime: number): Promi
 function classifier(env: WorkerEnv, now: () => number): Classify | undefined {
   const ai = env.AI;
   if (!ai || env.STEAM_NEWS_AI !== "on") return undefined;
+  const modelKey = () => `model:${new Date(now()).toISOString().slice(0, 10)}`;
   return async (title, text) => {
-    const key = `model:${new Date(now()).toISOString().slice(0, 10)}`;
-    const claim = await env.DB.prepare(`
+    const statement = env.DB.prepare(`
       INSERT INTO steam_news_controls (key, value) VALUES (?1, 1)
       ON CONFLICT(key) DO UPDATE SET value = value + 1 WHERE value < 8
       RETURNING value
-    `)
-      .bind(key)
-      .first();
+    `);
+    const key = modelKey();
+    let claim = await statement.bind(key).first();
+    const currentKey = modelKey();
+    if (key !== currentKey) {
+      claim = await statement.bind(currentKey).first();
+      if (currentKey !== modelKey()) return null;
+    }
     if (!claim) return null;
     try {
       const raw = (await runMeasuredAi(ai, env.KEY_ENV, "steam-news", "@cf/cloudflare/clef", {

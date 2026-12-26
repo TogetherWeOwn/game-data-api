@@ -411,6 +411,52 @@ describe("Steam news poll replay", () => {
 });
 
 describe("canary dispatch", () => {
+  it("limits AI calls to eight when the first quota claim crosses UTC midnight", async () => {
+    await setup();
+    expect(await harness(() => response(rss("")), () => json(api([]))).run()).toBe("ok");
+    const midnight = Date.UTC(2026, 11, 5);
+    const slot = midnight - SLOT_MS;
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    const items = Array.from({ length: 9 }, (_, i) =>
+      item("An announcement for players.", official, URL + i, `Community announcement ${i}`, slot)).join("");
+    const calls: number[] = [];
+    const run = async () => {
+      calls.push(Date.now());
+      return { answers: { kind: { choice: "event", probabilities: { event: 0.99 } } } };
+    };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
+    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(rss(items)));
+    const DB = {
+      batch: env.DB.batch.bind(env.DB),
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!sql.includes("INSERT INTO steam_news_controls")) return statement;
+        return {
+          bind: (key: string) => ({
+            async first() {
+              const claim = await statement.bind(key).first();
+              clock.mockReturnValue(midnight);
+              return claim;
+            },
+          }),
+        };
+      },
+    };
+    const withNews = {
+      ...env, DB, AI: { run }, KEY_ENV: "test", STEAM_NEWS: "canary", STEAM_NEWS_QUEUE: {}, STEAM_NEWS_AI: "on",
+    } as unknown as WorkerEnv;
+    const message = { body: { kind: "steam.news", slot, apps: [APP] }, timestamp: new Date(slot), ack: vi.fn() };
+    try {
+      await worker.queue({ queue: "test-news", messages: [message] } as unknown as MessageBatch<unknown>, withNews);
+      expect(calls).toHaveLength(8);
+      expect(calls[0]).toBe(midnight);
+      expect((await getItems()).results.map(row => row.kind)).toEqual([...Array(8).fill("event"), "news"]);
+    } finally {
+      http.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it.each(["disabled", "succeeded", "failed"])("meters only attempted Steam news classifier calls (%s)", async (outcome) => {
     await setup();
     expect(await harness(() => response(rss("")), () => json(api([]))).run()).toBe("ok");
