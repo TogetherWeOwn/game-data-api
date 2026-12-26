@@ -1513,6 +1513,208 @@ describe("POST /v1/billing/webhook", () => {
     expect((await account(created.accountId)).plan).toBe("pro");
   });
 
+  describe("hand-set limits", () => {
+    const FREE = { requestsPerMinute: 60, monthlyQuota: 10_000 };
+    const STARTER = { requestsPerMinute: 300, monthlyQuota: 250_000 };
+    const PRO = { requestsPerMinute: 1_200, monthlyQuota: 2_000_000 };
+    const CONTRACT = { requestsPerMinute: 6_000, monthlyQuota: 50_000_000 };
+    type HandSet = { requestsPerMinute?: number | null; monthlyQuota?: number | null };
+
+    const setLimits = async (accountId: string, limits: HandSet) =>
+      expect((await admin(`/v1/admin/accounts/${accountId}`, "PATCH", limits)).status).toBe(200);
+    const link = async (accountId: string, plan: string) => {
+      const ids = stripeSub("active", `price_test_${plan}`);
+      const event = completed(await session(accountId, plan), ids.customer, ids.subscription);
+      expect(await (await sendEvent(event)).json()).toEqual({ received: true, applied: true });
+      return ids.subscription;
+    };
+    const linked = async (plan: string, limits: HandSet) => {
+      const { accountId } = await createAccount();
+      const subscription = await link(accountId, plan);
+      await setLimits(accountId, limits);
+      return { accountId, subscription };
+    };
+    const update = async (subscription: string) =>
+      (await sendEvent(subEvent("customer.subscription.updated", subscription))).json();
+    const setStatus = (subscription: string, status: string) =>
+      subscriptions.set(subscription, { ...subscriptions.get(subscription)!, status });
+    /** Runs `edit` after the webhook's first Stripe read has its answer and before billing writes. */
+    const duringRead = async (edit: () => Promise<unknown>, deliver: () => Promise<unknown>) => {
+      const realFake = stripeHttp.fetch;
+      let edited = false;
+      stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await realFake(input, init);
+        if (!edited) {
+          edited = true;
+          await edit();
+        }
+        return response;
+      };
+      try {
+        await deliver();
+      } finally {
+        stripeHttp.fetch = realFake;
+      }
+      expect(edited).toBe(true);
+    };
+
+    it.each(["canceled", "incomplete_expired"])(
+      "a subscription that is %s takes Free's limits",
+      async (status) => {
+        const { accountId, subscription } = await linked("pro", CONTRACT);
+        setStatus(subscription, status);
+        await sendEvent(subEvent("customer.subscription.deleted", subscription));
+        expect(await account(accountId)).toMatchObject({ plan: "free", limits: FREE });
+        await admin(`/v1/admin/accounts/${accountId}`, "PATCH", { plan: "pro" });
+        expect(await account(accountId)).toMatchObject({ limits: PRO });
+      },
+    );
+
+    it.each<[string, HandSet, HandSet]>([
+      ["a lower quota is removed", { monthlyQuota: 20_000 }, STARTER],
+      ["higher limits stay", CONTRACT, CONTRACT],
+      [
+        "each limit is compared on its own",
+        { requestsPerMinute: 100, monthlyQuota: 50_000_000 },
+        { requestsPerMinute: 300, monthlyQuota: 50_000_000 },
+      ],
+    ])("buying Starter on Free: %s", async (_name, handSet, limits) => {
+      const { accountId } = await createAccount();
+      await setLimits(accountId, handSet);
+      await link(accountId, "starter");
+      expect(await account(accountId)).toMatchObject({ plan: "starter", limits });
+    });
+
+    it("a paid upgrade applies the same rule, and later events of that plan leave a new edit alone", async () => {
+      const { accountId, subscription } = await linked("starter", {
+        requestsPerMinute: 400,
+        monthlyQuota: 3_000_000,
+      });
+      payFor(subscription, "price_test_pro");
+      await update(subscription);
+      const limits = { requestsPerMinute: 1_200, monthlyQuota: 3_000_000 };
+      expect(await account(accountId)).toMatchObject({ plan: "pro", limits });
+      await setLimits(accountId, { requestsPerMinute: 10, monthlyQuota: 20 });
+      await update(subscription);
+      expect(await account(accountId)).toMatchObject({
+        plan: "pro",
+        limits: { requestsPerMinute: 10, monthlyQuota: 20 },
+      });
+    });
+
+    it.each([
+      ["past_due", "pro"],
+      ["unpaid", "free"],
+    ])("a late payment (%s) keeps a contract, also once it is paid", async (status, plan) => {
+      const { accountId, subscription } = await linked("pro", CONTRACT);
+      setStatus(subscription, status);
+      await update(subscription);
+      expect(await account(accountId)).toMatchObject({ plan, limits: CONTRACT });
+      payFor(subscription, "price_test_pro");
+      await update(subscription);
+      expect(await account(accountId)).toMatchObject({ plan: "pro", limits: CONTRACT });
+    });
+
+    it("an unpaid subscription that then ends takes Free's limits", async () => {
+      const { accountId, subscription } = await linked("pro", CONTRACT);
+      setStatus(subscription, "unpaid");
+      await update(subscription);
+      setStatus(subscription, "canceled");
+      await update(subscription);
+      expect(await account(accountId)).toMatchObject({ plan: "free", limits: FREE });
+    });
+
+    it("a move to a lower paid plan keeps the limits and logs it once, only when some are set", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const kept = () =>
+        warn.mock.calls
+          .map(([entry]) => entry as { code: string })
+          .filter(({ code }) => code === "billing_hand_set_limits_kept");
+      try {
+        const { accountId, subscription } = await linked("pro", CONTRACT);
+        const plain = await linked("pro", {});
+        for (const id of [subscription, plain.subscription]) {
+          payFor(id, "price_test_starter");
+          await update(id);
+          await update(id);
+        }
+        expect(await account(accountId)).toMatchObject({ plan: "starter", limits: CONTRACT });
+        expect(await account(plain.accountId)).toMatchObject({ plan: "starter", limits: STARTER });
+        const entry = { code: "billing_hand_set_limits_kept", from: "pro", to: "starter" };
+        expect(kept()).toEqual([{ ...entry, subscriptionId: subscription }]);
+
+        const granted = await createAccount();
+        await admin(`/v1/admin/accounts/${granted.accountId}`, "PATCH", {
+          plan: "pro",
+          monthlyQuota: 20_000,
+        });
+        const bought = await link(granted.accountId, "starter");
+        expect(await account(granted.accountId)).toMatchObject({
+          plan: "starter",
+          limits: { monthlyQuota: 20_000 },
+        });
+        expect(kept().slice(1)).toEqual([{ ...entry, subscriptionId: bought }]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("never touches an internal account's limits", async () => {
+      const { accountId, subscription } = await linked("pro", CONTRACT);
+      await env.DB.prepare("UPDATE accounts SET plan = 'internal' WHERE id = ?")
+        .bind(accountId)
+        .run();
+      setStatus(subscription, "canceled");
+      await update(subscription);
+      expect(await account(accountId)).toMatchObject({ plan: "internal", limits: CONTRACT });
+    });
+
+    it.each<[string, HandSet, HandSet, HandSet]>([
+      ["a contract agreed", { monthlyQuota: 20_000 }, CONTRACT, CONTRACT],
+      ["a contract removed", CONTRACT, { requestsPerMinute: null, monthlyQuota: null }, PRO],
+      [
+        "a lower limit set",
+        CONTRACT,
+        { monthlyQuota: 5_000 },
+        { ...CONTRACT, monthlyQuota: PRO.monthlyQuota },
+      ],
+    ])(
+      "decides from the row it writes: %s during the Stripe read",
+      async (_name, before, edit, limits) => {
+        const buyer = await createAccount();
+        await setLimits(buyer.accountId, before);
+        await duringRead(
+          () => setLimits(buyer.accountId, edit),
+          () => link(buyer.accountId, "pro"),
+        );
+        expect(await account(buyer.accountId)).toMatchObject({ plan: "pro", limits });
+
+        const { accountId, subscription } = await linked("starter", before);
+        payFor(subscription, "price_test_pro");
+        await duringRead(
+          () => setLimits(accountId, edit),
+          () => update(subscription),
+        );
+        expect(await account(accountId)).toMatchObject({ plan: "pro", limits });
+      },
+    );
+
+    it("keeps an edit made while Stripe is read for a late payment or a lower plan", async () => {
+      for (const [change, plan] of [
+        [(id: string) => setStatus(id, "unpaid"), "free"],
+        [(id: string) => payFor(id, "price_test_starter"), "starter"],
+      ] as const) {
+        const { accountId, subscription } = await linked("pro", { monthlyQuota: 20_000 });
+        change(subscription);
+        await duringRead(
+          () => setLimits(accountId, CONTRACT),
+          () => update(subscription),
+        );
+        expect(await account(accountId)).toMatchObject({ plan, limits: CONTRACT });
+      }
+    });
+  });
+
   it("never links a session that was released for a replacement Checkout", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_pro");
