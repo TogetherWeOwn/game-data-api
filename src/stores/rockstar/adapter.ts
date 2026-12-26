@@ -36,7 +36,6 @@ function skuOffer(sku: Record<string, unknown>, productId: string, region: Regio
   const title = skuTitle.startsWith(`${gameName}: `) && editionFromTitle(skuTitle) !== undefined ? skuTitle : gameName;
   const edition = editionFromTitle(title);
   const meta: OfferMeta = edition === undefined ? { title, kind: "game" } : { title, kind: "edition", edition };
-  if (sku.country !== region.code.toUpperCase() || sku.currency !== region.currency) return "unexpected country or currency";
   if (sku.visible === false || sku.purchasable === false) return { productId, status: "unavailable", meta };
   if (sku.visible !== true || sku.purchasable !== true) return "missing availability";
   const initial = sku.originalPrice;
@@ -76,6 +75,10 @@ export function parseRockstarPage(html: string, region: Region, entry: PlanEntry
       }
       const id = sku.itemSkuId;
       if (typeof id !== "string" || !PRODUCT_PAGES.has(id)) continue;
+      if (sku.country !== region.code.toUpperCase() || sku.currency !== region.currency) {
+        rejected.push({ productId: id, reason: "unexpected country or currency" });
+        continue;
+      }
       if (seen.has(id)) {
         rejected.push({ productId: id, reason: "duplicate SKU" });
         continue;
