@@ -456,10 +456,57 @@ describe("eShop adapter", () => {
         ],
       },
     };
-    const result = eshopAdapter.parseListing(JSON.stringify(groups), GB, solrRequest(GB, "all", 0));
-    expect(result.offers).toEqual([]);
-    expect(result.total).toBeUndefined();
-    expect(result.confirmedEmpty).toBe(true);
+    const single = { nsuid_txt: ["70010000000001"], title: "Single", type: "GAME" };
+    const cases = [
+      {
+        name: "only skipped documents",
+        extra: [],
+        expected: { offers: [], rejected: [], total: undefined, confirmedEmpty: true },
+      },
+      {
+        name: "a rejected price among skipped documents",
+        extra: [{ ...single, price_regular_f: "49.99" }],
+        expected: {
+          offers: [],
+          rejected: [{ productId: "70010000000001", reason: "non_numeric_price" }],
+          total: 3,
+          confirmedEmpty: undefined,
+        },
+      },
+      {
+        name: "a free title among skipped documents",
+        extra: [{ ...single, price_regular_f: 0 }],
+        expected: {
+          offers: [
+            {
+              productId: "70010000000001",
+              status: "no_price",
+              meta: { title: "Single", kind: "game" },
+            },
+          ],
+          rejected: [],
+          total: 3,
+          confirmedEmpty: undefined,
+        },
+      },
+    ];
+    for (const { name, extra, expected } of cases) {
+      const docs = [...groups.response.docs, ...extra];
+      const result = eshopAdapter.parseListing(
+        JSON.stringify({ response: { numFound: docs.length, start: 0, docs } }),
+        GB,
+        solrRequest(GB, "all", 0),
+      );
+      expect(
+        {
+          offers: result.offers,
+          rejected: result.rejected,
+          total: result.total,
+          confirmedEmpty: result.confirmedEmpty,
+        },
+        name,
+      ).toEqual(expected);
+    }
   });
 
   it("links to Nintendo's own product pages", () => {
