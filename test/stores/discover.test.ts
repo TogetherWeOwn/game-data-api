@@ -89,6 +89,18 @@ describe("discover listing", () => {
     ).toHaveLength(13);
   });
 
+  it.each([
+    { totalElements: 4, keys: ["discover:de:page:1"] },
+    { totalElements: 5, keys: ["discover:de:page:1", "discover:de:page:2"] },
+  ])(
+    "uses the returned card count to plan $totalElements products without size or totalPages",
+    ({ totalElements, keys }) => {
+      const body = JSON.stringify({ content: page0.content.slice(0, 2), totalElements });
+      const parsed = parseDiscoverListing(body, de, discoverListingEntry(de), SALE_ENDS - 1);
+      expect(parsed.next?.map((entry) => entry.key)).toEqual(keys);
+    },
+  );
+
   it("rejects an unreadable page", () => {
     expect(parseDiscoverListing("{}", de, discoverListingEntry(de), 0).rejected).toEqual([
       { productId: "discover:de:page:0", reason: "unreadable listing page" },
