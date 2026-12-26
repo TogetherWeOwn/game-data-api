@@ -1573,6 +1573,39 @@ describe("dashboard first price", () => {
     expect(tab.storage.get("gda.key")).toBe("rotated-key");
   });
 
+  it("revokes a rotated key from the dashboard before its grace period ends", async () => {
+    const old = (await redeem(await requestLink(uniqueEmail()))).key!;
+    // The Workers runtime refuses the browser-only fetch options the page also sets.
+    const fetcher = (path: string, { method, headers, body }: RequestInit = {}) =>
+      call(path, { method, headers, body });
+    const tab = dashboardTab(await readScript(), fetcher, { key: old });
+    const rows = () =>
+      tab.get("keys").children.map((row) => {
+        if (typeof row === "string") throw new Error("Expected a key row");
+        const cells = row.children.filter((cell) => typeof cell !== "string");
+        const buttons = cells.at(-1)!.children.filter((child) => typeof child !== "string");
+        return {
+          status: cells[2].textContent,
+          labels: buttons.map((item) => item.textContent),
+          press: (label: string) =>
+            buttons.find((item) => item.textContent === label)!.events.get("click")!(),
+        };
+      });
+    await expect.poll(() => rows().length).toBe(1);
+    await rows()[0].press("Rotate");
+    const inGrace = () => rows().find(({ status }) => status.startsWith("active until "));
+    expect(inGrace()?.labels).toEqual(["Revoke"]);
+    expect((await call("/v1/account", bearer(old))).status).toBe(200);
+
+    await inGrace()!.press("Revoke");
+    expect((await call("/v1/account", bearer(old))).status).toBe(401);
+    expect((await call("/v1/account", bearer(tab.storage.get("gda.key")!))).status).toBe(200);
+    expect(rows().map(({ status, labels }) => [status, labels])).toEqual([
+      ["active", ["Rotate", "Revoke"]],
+      ["revoked", []],
+    ]);
+  });
+
   it("shows stale data and rate or quota denials with no retries", async () => {
     const limited = (code: string, message: string) =>
       Response.json(
