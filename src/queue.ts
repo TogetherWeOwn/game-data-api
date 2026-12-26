@@ -17,7 +17,7 @@ import {
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { getStoreHealth, storeHealthQuery, type StoreHealth } from "./prices/health";
+import { getStoreHealth, isBackingOff, storeHealthQuery, type StoreHealth } from "./prices/health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamOpeningRetryDelay } from "./prices/heat";
 import {
   canaryGateOpen,
@@ -56,6 +56,12 @@ import { eshopCheckKeys } from "./stores/eshop/adapter";
 import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
+import {
+  claimPsnRead,
+  deferPsnRead,
+  finishPsnRead,
+  psnDetailDailyCap,
+} from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
 export interface QueueDeps {
@@ -145,19 +151,31 @@ async function sweepEntry(
   ]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
   if (!gateOpen) return { result: "skipped_canary_gate" };
-  return counts(
-    await refreshListingEntry(
-      env,
-      adapter,
-      body,
-      (entry) => {
-        psn.started();
-        return fetchEntry(entry);
-      },
-      deps.now,
-      { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
-    ),
+  const cap = psnDetailDailyCap(env);
+  const startedAt = deps.now();
+  if (cap !== null && body.kind === "price.detail") {
+    if (isBackingOff(health, startedAt)) {
+      await deferPsnRead(env.DB, body, startedAt);
+      return { result: "skipped_deferred" };
+    }
+    const claim = await claimPsnRead(env.DB, body, startedAt, cap);
+    if (claim !== "read") return { result: `skipped_${claim}` };
+  }
+  const outcome = await refreshListingEntry(
+    env,
+    adapter,
+    body,
+    (entry) => {
+      psn.started();
+      return fetchEntry(entry);
+    },
+    deps.now,
+    { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
   );
+  if (cap !== null && (outcome.result === "written" || outcome.result === "unchanged")) {
+    await finishPsnRead(env.DB, body.entry.key, startedAt);
+  }
+  return counts(outcome);
 }
 
 function directAdapter(store: string): StoreAdapter {

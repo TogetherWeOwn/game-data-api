@@ -1,0 +1,185 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DAY_MS, HOUR_MS } from "../../../src/prices/engine";
+import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
+import type { PriceDetailMessage } from "../../../src/prices/types";
+import { SimulatedPsn } from "./simulated-queue";
+
+const midnight = Date.parse("2026-12-03T00:00:00Z");
+const noon = midnight - 12 * HOUR_MS;
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await SimulatedPsn.reset();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+describe("PSN daily cap on product reads", () => {
+  it("reads every product on the first day when no cap is set", async () => {
+    const psn = new SimulatedPsn(noon, { gb: 60, us: 90 }, undefined);
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect(await psn.report()).toMatchObject({ storeReads: 150, distinctRead: 150, waiting: 0 });
+    const { results } = await env.DB.prepare(
+      "SELECT name FROM listing_dispatch WHERE name GLOB 'psn-read:*' OR name GLOB 'psn-budget:*'",
+    ).all();
+    expect(results).toEqual([]);
+  });
+
+  it("stops at the cap, shares it between regions and finishes the rest after midnight", async () => {
+    const psn = new SimulatedPsn(noon, { de: 90, gb: 90, us: 90 }, 100);
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    const first = await psn.report();
+    expect(first).toMatchObject({ storeReads: 100, waiting: 170, missed: 0 });
+    const { de, gb, us } = first.days["2026-12-02"];
+    expect(Math.max(de, gb, us) - Math.min(de, gb, us)).toBeLessThanOrEqual(24);
+
+    await psn.runUntil(midnight + 2 * DAY_MS);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 270,
+      distinctRead: 270,
+      duplicateReads: 0,
+      waiting: 0,
+      missed: 0,
+      maxReadsInADay: 100,
+    });
+  });
+
+  it("gives the share a small region does not need to the others", async () => {
+    const psn = new SimulatedPsn(noon, { gb: 10, us: 200 }, 100);
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect((await psn.report()).days["2026-12-02"]).toEqual({ total: 100, gb: 10, us: 90 });
+  });
+
+  it("asks once for a product that several sweeps want while it waits", async () => {
+    const psn = new SimulatedPsn(noon, { us: 120 }, 50);
+    for (let day = 0; day < 4; day += 1) {
+      psn.startSweep();
+      await psn.runUntil(noon + (day + 1) * DAY_MS - 1);
+    }
+    await psn.runUntil(noon + 7 * DAY_MS);
+    const report = await psn.report();
+    expect(report).toMatchObject({ duplicateReads: 0, waiting: 0, missed: 0, maxReadsInADay: 50 });
+    expect(report.storeReads).toBeLessThanOrEqual(120 * 4);
+  });
+
+  it("does not read again for a message or listing that is delivered twice", async () => {
+    const psn = new SimulatedPsn(noon, { us: 60 }, 200);
+    psn.faults = { duplicate: 1 };
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect(await psn.report()).toMatchObject({ storeReads: 60, distinctRead: 60, missed: 0 });
+  });
+
+  it("pays for each read it repeats after a failure", async () => {
+    const psn = new SimulatedPsn(noon, { gb: 60, us: 60 }, 50, 7);
+    psn.faults = { lostRead: 0.2, sendError: 0.3, duplicate: 0.2 };
+    psn.startSweep();
+    await psn.runUntil(midnight + 8 * DAY_MS);
+    const report = await psn.report();
+    expect(report.lostReads).toBeGreaterThan(0);
+    expect(report.maxReadsInADay).toBeLessThanOrEqual(50);
+    expect(report).toMatchObject({ distinctRead: 120, waiting: 0, missed: 0, droppedByQueue: 0 });
+  });
+
+  it("counts a read sent before midnight against the day it happens", async () => {
+    const psn = new SimulatedPsn(midnight - 90_000, { us: 60 }, 24);
+    psn.startSweep();
+    await psn.runUntil(midnight - 60_000);
+    const held: PriceDetailMessage[] = [];
+    const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      const bodies = [...batch].map(({ body }) => body as PriceDetailMessage);
+      if (psn.now >= midnight) return accept(batch);
+      held.push(...bodies);
+      return undefined as never;
+    };
+    await psn.runUntil(midnight - 1);
+    expect(held.filter(({ kind }) => kind === "price.detail")).toHaveLength(24);
+    for (const body of held) psn.deliver(body, midnight + 5_000);
+    await psn.runUntil(midnight + DAY_MS - 1);
+    const report = await psn.report();
+    expect(report.days).toEqual({ "2026-12-03": { total: 24, us: 24 } });
+    expect(report).toMatchObject({ waiting: 36, missed: 0, duplicateReads: 0 });
+  });
+
+  it("stays within the cap when a message arrives again while its first read is running", async () => {
+    const psn = new SimulatedPsn(noon, { us: 24 }, 24);
+    const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      const messages = [...batch];
+      return accept(messages.flatMap((message) => [message, message]));
+    };
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect((await psn.report()).storeReads).toBe(24);
+    await psn.runUntil(midnight + DAY_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 24, waiting: 0, missed: 0 });
+  });
+
+  it("keeps the reads that a block holds up and resumes them after the back-off", async () => {
+    const psn = new SimulatedPsn(noon, { us: 60 }, 60);
+    psn.refusals = 1;
+    psn.startSweep();
+    await psn.runUntil(midnight + DAY_MS);
+    const report = await psn.report();
+    expect(report).toMatchObject({ lostReads: 1, waiting: 0, duplicateReads: 0 });
+    expect(report.distinctRead).toBeGreaterThanOrEqual(59);
+    expect(report.maxReadsInADay).toBeLessThanOrEqual(60);
+  });
+
+  it("sends what is waiting once the cap is removed", async () => {
+    const psn = new SimulatedPsn(noon, { gb: 40, us: 40 }, 30);
+    psn.startSweep();
+    await psn.runUntil(noon + 2 * HOUR_MS);
+    psn.env.PSN_DETAIL_DAILY_CAP = undefined;
+    await psn.runUntil(noon + 4 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 80, distinctRead: 80, waiting: 0 });
+  });
+
+  it("defers a message that was queued before the cap was set", async () => {
+    const psn = new SimulatedPsn(noon, { us: 30 }, undefined);
+    const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      const sent = await accept(batch);
+      psn.env.PSN_DETAIL_DAILY_CAP = "10";
+      return sent;
+    };
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect(await psn.report()).toMatchObject({ storeReads: 10, waiting: 20, missed: 0 });
+  });
+
+  it("reads nothing and loses nothing while the setting is unreadable", async () => {
+    const psn = new SimulatedPsn(noon, { us: 30 }, "4k");
+    psn.startSweep();
+    await psn.runUntil(noon + 2 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 0, waiting: 30, missed: 0 });
+    psn.env.PSN_DETAIL_DAILY_CAP = "30";
+    await psn.runUntil(noon + 5 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 30, waiting: 0 });
+  });
+
+  it("keeps finished reads while an older batch waits and removes them after", async () => {
+    const psn = new SimulatedPsn(noon, { us: 60 }, 24);
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    const kept = () =>
+      env.DB.prepare(
+        "SELECT count(*) AS n FROM listing_dispatch WHERE name GLOB 'psn-read:*'",
+      ).first<number>("n");
+    await wakeListingDispatch(psn.env, midnight + 5 * DAY_MS);
+    expect(await kept()).toBe(24);
+    await psn.runUntil(midnight + 3 * DAY_MS);
+    await wakeListingDispatch(psn.env, midnight + 6 * DAY_MS);
+    expect(await kept()).toBe(0);
+  });
+});
