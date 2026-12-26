@@ -120,6 +120,7 @@ beforeEach(async () => {
     [
       "price_current",
       "game_price_snapshot",
+      "price_point",
       "price_check",
       "store_health",
       "listing_dispatch",
@@ -243,14 +244,21 @@ describe("a game page that mixes a refused zero with other editions", () => {
 
       expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: early });
       expect((await history(bad)).at(-1)).toEqual([early, 499]);
-      expect(await current(good)).toMatchObject({ final_minor: 499 });
-      expect(await history(good)).toHaveLength(1);
+      // The late read's older price for the edition that the newer read confirmed is history at its own time.
+      expect(await current(good)).toMatchObject({ final_minor: 499, changed_at: at });
+      expect(await history(good)).toEqual([
+        ...(minutesSinceCheck === null ? [] : [[at - minutesSinceCheck * MINUTE, 499]]),
+        [early, 1999],
+        [at, 499],
+      ]);
+      // A late read confirms only what the check already holds, so an edition it never held stays out.
+      const held = minutesSinceCheck !== null;
       expect(await check(FIRST)).toEqual({
         checked_at: at,
         last_success_at: at,
         last_error: null,
-        confirmed: { [good]: at, [bad]: early },
-        confirmed_count: 2,
+        confirmed: { [good]: at, ...(held && { [bad]: early }) },
+        confirmed_count: held ? 2 : 1,
       });
     },
   );
@@ -279,16 +287,19 @@ describe("a game page that mixes a refused zero with other editions", () => {
     expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: t0 });
     expect(await check(FIRST)).toMatchObject({
       last_success_at: t0 + MINUTE,
-      confirmed: { [good]: t0 + MINUTE, [bad]: t0 },
+      confirmed: { [good]: t0 + MINUTE },
     });
   });
 
-  it("does not bring back an edition that the newer read no longer lists", async () => {
+  it("dates an edition that the newer read no longer lists at the late read", async () => {
     const gone = `${FIRST}:gone`;
     await readGame(FIRST, { good: sale, gone: sale }, t0);
     await readGame(FIRST, { good: sale, bad: refusedZero }, t0 + 60 * MINUTE);
     await readGame(FIRST, { good: sale, gone: full }, t0 + 59 * MINUTE);
-    expect(await history(gone)).toEqual([[t0, 499]]);
+    expect(await history(gone)).toEqual([
+      [t0, 499],
+      [t0 + 59 * MINUTE, 1999],
+    ]);
     expect((await check(FIRST))?.confirmed).not.toHaveProperty([gone]);
     expect(await check(FIRST)).toMatchObject({ confirmed: { [good]: t0 + 60 * MINUTE } });
   });
@@ -304,11 +315,19 @@ describe("a game page that mixes a refused zero with other editions", () => {
     expect(await current(bad)).toBeNull();
   });
 
-  it("ignores a mixed read that finishes after a newer full read", async () => {
+  it("keeps a mixed read that finishes after a newer full read only as history", async () => {
     await readGame(FIRST, { good: full, bad: full }, t0 + 10 * MINUTE);
     const before = [await current(good), await current(bad), await check(FIRST)];
     await readGame(FIRST, { good: sale, bad: refusedZero }, t0);
-    expect([await current(good), await current(bad), await check(FIRST)]).toEqual(before);
+    expect([await current(good), await current(bad), await check(FIRST)]).toEqual([
+      { ...before[0], low_minor: 499 },
+      ...before.slice(1),
+    ]);
+    expect(await history(good)).toEqual([
+      [t0, 499],
+      [t0 + 10 * MINUTE, 1999],
+    ]);
+    expect(await history(bad)).toEqual([[t0 + 10 * MINUTE, 1999]]);
   });
 
   it.each([
@@ -421,11 +440,6 @@ describe("several late reads of an EA game page", () => {
       check: (await check(FIRST)) as { confirmed: Record<string, number> } | null,
     };
   }
-  const unchanged = {
-    price: { final_minor: 1999, low_minor: 1999, changed_at: t0 },
-    history: [[t0, 1999]],
-    check: { last_success_at: t0 + 30 * MINUTE, last_error: null, confirmed_count: 4 },
-  };
   const filledAt = (minute: number) => ({
     price: { final_minor: 499, low_minor: 499, changed_at: t0 + minute * MINUTE },
     history: [
@@ -434,12 +448,17 @@ describe("several late reads of an EA game page", () => {
     ],
     check: { last_success_at: t0 + 30 * MINUTE, last_error: null, confirmed_count: 5 },
   });
+  // As in order: the read at minute 20 stopped listing the product, so the check no longer holds it.
+  const droppedAfter = (minute: number) => ({
+    ...filledAt(minute),
+    check: { ...filledAt(minute).check, confirmed_count: 4 },
+  });
 
-  it.each(kinds)("keep an old sale out when a read between dropped the %s", async (kind) => {
+  it.each(kinds)("date a sale before a read that dropped the %s at its own time", async (kind) => {
     await arrive(kind, [0]);
     const state = await arrive(kind, [30, 20, 5]);
-    expect(state).toMatchObject(unchanged);
-    expect(state.check!.confirmed[ids[kind]]).toBe(-(t0 + 20 * MINUTE));
+    expect(state).toMatchObject(droppedAfter(5));
+    expect(state.check!.confirmed).not.toHaveProperty([ids[kind]]);
     expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("blocked");
     expect(await health()).toMatchObject({ last_signal: "empty_previously_priced_page" });
   });
@@ -447,8 +466,8 @@ describe("several late reads of an EA game page", () => {
   it.each(kinds)("end the same when the read that dropped the %s is on time", async (kind) => {
     await arrive(kind, [0]);
     const state = await arrive(kind, [20, 30, 5]);
-    expect(state).toMatchObject(unchanged);
-    expect(state.check!.confirmed[ids[kind]]).toBe(-(t0 + 20 * MINUTE));
+    expect(state).toMatchObject(droppedAfter(5));
+    expect(state.check!.confirmed).not.toHaveProperty([ids[kind]]);
   });
 
   it.each(kinds)("fill the refused %s when no read dropped it", async (kind) => {
@@ -459,8 +478,9 @@ describe("several late reads of an EA game page", () => {
   it.each(kinds)("fill the refused %s from a read after the one that dropped it", async (kind) => {
     await arrive(kind, [0]);
     const state = await arrive(kind, [30, 20, 25, 5]);
-    expect(state).toMatchObject(filledAt(25));
-    expect(state.check!.confirmed[ids[kind]]).toBe(t0 + 25 * MINUTE);
+    // A late read confirms only what the check holds, and the late read at minute 20 dropped it.
+    expect(state).toMatchObject(droppedAfter(25));
+    expect(state.check!.confirmed).not.toHaveProperty([ids[kind]]);
   });
 
   it.each(kinds)("fill the %s when a read between refused it as well", async (kind) => {
@@ -469,7 +489,7 @@ describe("several late reads of an EA game page", () => {
     expect(await arrive(kind, [30, 20, 5], bodies)).toMatchObject(filledAt(5));
   });
 
-  it.each(kinds)("keep only the dropped one of two refused %ss from an old sale", async (kind) => {
+  it.each(kinds)("date both of two refused %ss from an earlier sale", async (kind) => {
     const two = (a: unknown, b: unknown) => ({ ...others, a, b });
     const bodies = {
       0: two(full, full),
@@ -479,13 +499,11 @@ describe("several late reads of an EA game page", () => {
     };
     await arrive(kind, [0], bodies);
     const state = await arrive(kind, [30, 20, 5], bodies);
-    expect(state.price).toMatchObject(unchanged.price);
+    expect(state.price).toMatchObject(filledAt(5).price);
     const other = ids[kind].replace(/a$/, "b");
     expect(await current(other)).toMatchObject(filledAt(5).price);
-    expect(state.check!.confirmed).toMatchObject({
-      [ids[kind]]: -(t0 + 20 * MINUTE),
-      [other]: t0 + 5 * MINUTE,
-    });
+    expect(state.check!.confirmed).not.toHaveProperty([ids[kind]]);
+    expect(state.check!.confirmed).toMatchObject({ [other]: t0 + 5 * MINUTE });
   });
 
   it.each(kinds)("keep a confirmed %s when a late empty page bounds a new one", async (kind) => {
@@ -493,20 +511,18 @@ describe("several late reads of an EA game page", () => {
     const bodies = { 0: pair(full), 20: {}, 30: pair(refusedZero, refusedZero) };
     await arrive(kind, [0], bodies);
     const state = await arrive(kind, [30, 20], bodies);
-    expect(state.check!.confirmed).toMatchObject({
-      [ids[kind]]: t0,
-      [ids[kind].replace(/a$/, "b")]: -(t0 + 20 * MINUTE),
-    });
+    expect(state.check!.confirmed).toMatchObject({ [ids[kind]]: t0 });
+    expect(state.check!.confirmed).not.toHaveProperty([ids[kind].replace(/a$/, "b")]);
     expect((await read(entry, pages[kind]({}), t0 + 40 * MINUTE)).result).toBe("blocked");
   });
 
-  it.each(kinds)("keep an old sale out when the first check refused the %s", async (kind) => {
-    expect((await arrive(kind, [30, 20, 5])).price).toBeNull();
+  it.each(kinds)("date the sale of a %s that the first check refused", async (kind) => {
+    expect((await arrive(kind, [30, 20, 5])).price).toMatchObject(filledAt(5).price);
   });
 
-  it.each(kinds)("keep an old sale out after an empty read before the first %s", async (kind) => {
+  it.each(kinds)("date the sale of a %s after an empty read before the first", async (kind) => {
     const bodies = { ...reads, 20: {} };
-    expect((await arrive(kind, [30, 20, 5], bodies)).price).toBeNull();
+    expect((await arrive(kind, [30, 20, 5], bodies)).price).toMatchObject(filledAt(5).price);
   });
 
   it.each(kinds.flatMap((kind) => [[kind, [20, 30]] as const, [kind, [30, 20]] as const]))(
@@ -542,6 +558,32 @@ describe("an empty game page after a refused zero", () => {
     expect(await current(`${SECOND}:standard`)).toMatchObject({ final_minor: 499 });
     expect(await history(`${SECOND}:standard`)).toEqual([[t0 + 8 * MINUTE, 499]]);
   };
+
+  // Code from before this writer kept a refused product that the page had not confirmed, with the time of the read that
+  // dropped it negated, or 0 if the page never confirmed it. Rows it wrote still hold those values.
+  it.each(
+    kinds.flatMap((kind) => [
+      [kind, "the time it was dropped, negated", -(t0 + MINUTE)] as const,
+      [kind, "0", 0] as const,
+    ]),
+  )("does not take a refused %s stored with %s for a price", async (kind, _name, stored) => {
+    const page = pages[kind];
+    await read(entry, page({ a: full, ...siblings }), t0);
+    await read(entry, page(siblings), t0 + MINUTE);
+    await env.DB.prepare(
+      `UPDATE price_check SET confirmed = json_set(confirmed, '$."' || ?1 || '"', ?2) WHERE store = 'ea'`,
+    )
+      .bind(ids[kind], stored)
+      .run();
+    await read(entry, page({ a: refusedZero, ...siblings }), t0 + 2 * MINUTE);
+    expect(await check(FIRST)).toMatchObject({
+      confirmed: { [ids[kind]]: stored },
+      confirmed_count: Object.keys(siblings).length,
+    });
+    expect((await read(entry, page({}), t0 + 3 * MINUTE)).result).toBe("unchanged");
+    expect(await current(ids[kind])).toMatchObject({ final_minor: 1999, changed_at: t0 });
+    await expectNoPause();
+  });
 
   it.each(kinds)("does not pause other games when the %s had left the page", async (kind) => {
     const page = pages[kind];
@@ -620,7 +662,36 @@ describe("a late read of an EA list page", () => {
       .results,
   });
 
-  // Games move between list pages, so a page that refused a game cannot tell what another page has since seen of it.
+  const at = (minute: number, finalMinor: number) => [t0 + minute * MINUTE, finalMinor];
+  const usRows = async (table: string) =>
+    (
+      await env.DB.prepare(
+        `SELECT observed_at, final_minor FROM ${table} WHERE store = 'ea' AND region = 'us' AND product_id = ? ORDER BY 1, 2`,
+      )
+        .bind(GAME)
+        .all<{ observed_at: number; final_minor: number }>()
+    ).results.map((row) => [row.observed_at, row.final_minor]);
+  // In order, the late sale at minute 5 is the change after minute 0, and a later confirmation at minute 20 ends it.
+  const ended = { changes: 2, history: [at(0, 1999), at(5, 499), at(20, 1999)], points: [] };
+  const current = { changes: 1, history: [at(0, 1999), at(5, 499)], points: [] };
+  // Another page read the game at minute 5 as well, at another price.
+  const conflict = { changes: 0, history: [at(0, 1999)], points: [at(5, 499), at(5, 1999)] };
+  // The confirmation at minute 20 is no longer traced once that page refused and dropped the game, so the sale
+  // cannot be ordered against it and stays a point.
+  const unordered = { changes: 0, history: [at(0, 1999)], points: [at(5, 499)] };
+  const outcomes: Record<string, { changes: number; history: number[][]; points: number[][] }> = {
+    "confirmed it later": ended,
+    "confirmed it at the same moment": conflict,
+    "confirmed it at another offset": ended,
+    "confirmed it and then stopped listing it": ended,
+    "confirmed it, refused it and then stopped listing it": unordered,
+    "confirmed it earlier": current,
+    "refused it as well": current,
+    "confirmed only other games": current,
+    "confirmed it in another region": current,
+  };
+
+  // Games move between list pages, so a late read is ordered against every page of the region.
   it.each<[string, () => Promise<unknown>]>([
     ["confirmed it later", () => recheck([...others, full], 20)],
     ["confirmed it at the same moment", () => recheck([...others, full], 5)],
@@ -666,7 +737,7 @@ describe("a late read of an EA list page", () => {
         ),
     ],
   ])(
-    "changes nothing after a newer read refused the game and another page %s",
+    "places a late sale as in order after a newer read refused the game and another page %s",
     async (_name, between) => {
       const list = (prices: unknown[], minute: number, release?: Promise<void>) =>
         read(eaListingPage(US, 0), listing(prices), t0 + minute * MINUTE, release, "full");
@@ -678,10 +749,13 @@ describe("a late read of an EA list page", () => {
       const before = await stored();
       finish();
 
-      expect((await late).changes).toBe(0);
-      expect(await stored()).toEqual(before);
-      expect(await history(GAME)).toContainEqual([t0, 1999]);
-      expect(await history(GAME)).not.toContainEqual([t0 + 5 * MINUTE, 499]);
+      const { changes, ...kept } = outcomes[_name];
+      expect((await late).changes).toBe(changes);
+      expect({
+        history: await usRows("game_price_snapshot"),
+        points: await usRows("price_point"),
+      }).toEqual(kept);
+      if (changes === 0) expect((await stored()).price).toEqual(before.price);
     },
   );
 
@@ -776,12 +850,38 @@ describe("a late read of an EA game page", () => {
         [40, refused],
       ],
     ],
-  ])("changes nothing for an edition when the page %s", async (_name, steps) => {
+  ])("places a late sale of an edition as in order when the page %s", async (_name, steps) => {
+    // In order, the sale at minute 5 follows minute 0. A confirmation at minute 20 ends it, and a later refusal keeps
+    // it. Where the page has read the edition twice since, the sale cannot be ordered and stays a point. The page's
+    // own read at minute 5 is the same read.
+    const ordered: Record<string, { changes: number; history: number[][]; low: number }> = {
+      "confirmed it since": {
+        changes: 2,
+        history: [
+          [t0, 1999],
+          [t0 + 5 * MINUTE, 499],
+          [t0 + 20 * MINUTE, 1999],
+        ],
+        low: 499,
+      },
+      "refused it and then stopped listing it": {
+        changes: 1,
+        history: [
+          [t0, 1999],
+          [t0 + 5 * MINUTE, 499],
+        ],
+        low: 499,
+      },
+    };
+    const expected = ordered[_name] ?? { changes: 0, history: [[t0, 1999]], low: 1999 };
     const { changes, before } = await lateAfter(steps);
-    expect(changes).toBe(0);
+    expect(changes).toBe(expected.changes);
     expect(await check(FIRST)).toEqual(before);
-    expect(await current(bad)).toMatchObject({ final_minor: 1999, low_minor: 1999 });
-    expect(await history(bad)).toEqual([[t0, 1999]]);
+    expect(await current(bad)).toMatchObject({
+      final_minor: expected.history.at(-1)![1],
+      low_minor: expected.low,
+    });
+    expect(await history(bad)).toEqual(expected.history);
     const last = t0 + steps.at(-1)![0] * MINUTE;
     expect(before).toMatchObject({ last_success_at: last, confirmed: { [good]: last } });
   });
@@ -816,12 +916,14 @@ describe("a late read of an EA game page", () => {
     expect(changes).toBe(1);
     expect(await current(bad)).toMatchObject({ final_minor: 499, changed_at: t0 + 5 * MINUTE });
     expect(await history(good)).toEqual([[t0, 1999]]);
+    // A late read confirms only what the check already holds, so an edition it never held stays out.
+    const held = steps[0][1].bad !== undefined;
     expect(await check(FIRST)).toEqual({
       checked_at: t0 + 10 * MINUTE,
       last_success_at: t0 + 10 * MINUTE,
       last_error: null,
-      confirmed: { [good]: t0 + 10 * MINUTE, [bad]: t0 + 5 * MINUTE },
-      confirmed_count: 2,
+      confirmed: { [good]: t0 + 10 * MINUTE, ...(held && { [bad]: t0 + 5 * MINUTE }) },
+      confirmed_count: held ? 2 : 1,
     });
   });
 
@@ -831,7 +933,7 @@ describe("a late read of an EA game page", () => {
     await readGame(FIRST, refused, t0 + 30 * MINUTE);
     const page = await check(FIRST);
     expect(page).toMatchObject({ confirmed_count: 1 });
-    expect((page!.confirmed as Record<string, number>)[bad]).toBeLessThanOrEqual(0);
+    expect(page!.confirmed).not.toHaveProperty([bad]);
   });
 
   it("costs the same however many other pages the region has", async () => {

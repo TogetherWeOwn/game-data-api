@@ -122,11 +122,13 @@ describe("a sale end learned without a price change", () => {
     expect(await dealIndexes(1)).toEqual(Array(4).fill([[t0 + 2 * HOUR_MS, 4500, 25]]));
 
     const late = [sale(1, { finalMinor: 4500, discountPercent: 25, saleEndsAt: end + DAY_MS })];
-    expect((await apply(late, t0 + 1.5 * HOUR_MS, { checkKey: "other-page" })).changes).toBe(0);
+    // Recorded at its own read time. The newer reading stays current.
+    expect((await apply(late, t0 + 1.5 * HOUR_MS, { checkKey: "other-page" })).changes).toBe(1);
     expect(await current(1)).toMatchObject(learned);
     expect(await history(1)).toEqual([
       [t0, 3000, null],
       [t0 + HOUR_MS, 4500, null],
+      [t0 + 1.5 * HOUR_MS, 4500, end + DAY_MS],
       [t0 + 2 * HOUR_MS, 4500, end],
     ]);
   });
@@ -331,14 +333,14 @@ describe("a sale end that arrives with another change", () => {
     expect(await dealIndexes(n)).toEqual(Array(4).fill([[t0 + HOUR_MS, final, discount]]));
   });
 
-  it("follows a product in and out of the resellable deals", async () => {
+  it("puts a product in the resellable deals, where a price we may not resell cannot replace it", async () => {
     await apply([sale(30)], t0, { apiSellable: false });
     expect(await dealIndexes(30)).toEqual([[], [], [], []]);
     await apply([sale(30, { saleEndsAt: end })], t0 + HOUR_MS);
     expect(await dealIndexes(30)).toEqual(Array(4).fill([[t0 + HOUR_MS, 3000, 50]]));
     await apply([sale(30, { saleEndsAt: end + DAY_MS })], t0 + 2 * HOUR_MS, { apiSellable: false });
-    expect(await dealIndexes(30)).toEqual([[], [], [], []]);
-    expect(await current(30)).toMatchObject({ api_sellable: 0, sale_ends_at: end + DAY_MS });
+    expect(await dealIndexes(30)).toEqual(Array(4).fill([[t0 + HOUR_MS, 3000, 50]]));
+    expect(await current(30)).toMatchObject({ api_sellable: 1, sale_ends_at: end });
   });
 
   it("stores each kind of change in one read and alerts only for the drop", async () => {

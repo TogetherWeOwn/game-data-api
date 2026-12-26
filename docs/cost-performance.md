@@ -253,8 +253,10 @@ report a date or its absence. Two things keep it from slowing a page:
 
 `node scripts/benchmark-sale-end-writes.mjs <base commit>` runs both writers on local D1 with all
 migrations. It asserts the same results, stored rows, alert drops, API responses, price export and R2
-objects, and that every index matches its table, over 42 single changes and 120 random batches with late
-pages. Local counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
+objects, and that every index matches its table, over 36 single changes and 120 random batches. Late
+readings are compared with the base writer given the same reads in time order: 120 random batches with 33
+late pages, and the late rows below, have to end with the same history, current price and lows. Local
+counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
 
 | Read of 2,000 offers                   | Changes | Statements |       Rows read |    Rows written |
 | -------------------------------------- | ------: | ---------: | --------------: | --------------: |
@@ -263,10 +265,23 @@ pages. Local counts for one read of discounted, resellable Fanatical offers, bas
 | 20% one week later, 5% new prices      |     500 |     18 → 8 | 16,801 → 23,701 |   5,801 → 4,201 |
 | 1 in 250 one week later                |       8 |     18 → 8 |  8,120 → 14,136 |         89 → 57 |
 | Date learned, or withdrawn             |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
-| Late reading with a later date         |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
 | New prices, with or without a new date |   2,000 |     18 → 8 | 64,001 → 72,003 | 28,001 → 28,001 |
 | One offer: one week later              |       1 |      4 → 5 |         19 → 24 |          12 → 8 |
 | One offer: unchanged                   |       0 |      4 → 5 |           7 → 9 |           1 → 1 |
+
+Late reads of the same page, after migration 0052. The base drops them:
+
+| Late read of 2,000 offers                 | Changes stored |  Statements |       Rows read | Rows written |
+| ----------------------------------------- | -------------: | ----------: | --------------: | -----------: |
+| Same prices as the newer read             |              0 |      18 → 8 |  8,032 → 19,521 |        1 → 1 |
+| 1 in 250 had another price for an hour    |             16 |     18 → 52 |  8,184 → 48,489 |     89 → 105 |
+| Saw 2,000 new prices before the newer one |              0 | 18 → 14,012 | 8,032 → 172,341 |   1 → 24,001 |
+
+Each late price that has to be placed takes its own five to seven statements in the one batch. D1 counts a
+batch as one query, but the whole batch has to finish within 30 s. The table counts the batch that commits.
+Before it, the late read's first batch is rejected: eight more statements here, whose rows read D1 does not
+report. The largest case is not measured on
+hosted D1.
 
 A written row costs as much as 1,000 read rows. The worst mix that saves anything, one date in 250
 offers, reads 752 more rows to save four writes. A page of new prices saves nothing and reads four or
@@ -578,9 +593,31 @@ shipped both replacements before this pass. Production on `ff2ba99` showed no le
 current-price statements read 694,716 and 165,837 rows respectively. Production had
 yet to ship the Steam heat schedule and its overlapping confirmation keys.
 
-The snapshot statement now rejects a replay before expanding the offers. For checks
-that overlap, it uses one set of check-key probes per group to decide whether it needs
-to inspect confirmations per product. The confirmation upsert reuses the new map when
+The snapshot statement now rejects a replay before expanding the offers. When a group
+has a changed offer, it collects once the checks that read after it: its own, the named keys
+of a batch read, and every non-bucket key of the store and region, so a
+changed Xbox HOT page reads about one row per check key of its market, and a changed Steam bucket
+reads none of the store's other bucket checks. It inspects
+confirmations per product only when such a check exists. An unchanged group reads no more
+than before. A late reading aborts the batch, and `applyOffers` reads its neighbours and
+records it in time order, or as a `price_point` row when it cannot be ordered (plus one for
+another reader's unchanged confirmation of the same instant it conflicts with): two more
+round trips, only for that reading. A reading recorded in time order dates the all-time low again from the
+offer's public snapshots, since it can sit on either side of a currency change: about 3.5 rows read per
+snapshot (measured locally, 8,759 for 2,500), with no extra write. Each `price_check` update also keeps, in `previous_read`, every product's confirmation before its last and the source of the read before the last, so a confirmation survives one more read that lists its product. That adds no row write and about doubles the check row (measured locally: 4.9 KB to 10.1 KB for a 200-app Steam bucket, 0.6 KB to 1.4 KB for a 25-product page). A read that lists the same products as the one before it copies the map as text, about one row read per store call. Any other read merges the two maps, a few rows per product.
+
+Rows read by one local refresh, main at 43ccaa4f against this writer:
+
+| Read                                       |  main | this writer |
+| ------------------------------------------ | ----: | ----------: |
+| Steam bucket of 200, unchanged (two calls) |   814 |         820 |
+| The same, one price changed                |   840 |         869 |
+| The same, one late price (dropped on main) |   814 |       1,850 |
+| Listing page of 200, unchanged             |   808 |         805 |
+| Listing page of 1,000, one late price      | 4,008 |       9,108 |
+
+The history route reads the product's points in the
+plan window beside its changes; points exist only for such readings. The confirmation upsert reuses the new map when
 all entries validated and counts retained confirmations in the merge when some entries
 were rejected. The batched current-price statement keeps its primary-key probes. Two
 alternative input shapes saved reads there but increased hosted SQL time.

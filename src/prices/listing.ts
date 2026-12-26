@@ -797,7 +797,7 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
-  // A refused product that this page never confirmed is stored as zero or less.
+  // Rows written before 0052 can keep a refused product that the page had not confirmed as zero or less.
   return (
     (await db
       .prepare(

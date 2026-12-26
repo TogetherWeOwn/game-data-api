@@ -52,7 +52,6 @@ import type {
   StoreAdapter,
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
-import { eshopCheckKeys } from "./stores/eshop/adapter";
 import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
@@ -118,7 +117,6 @@ async function sweepEntry(
       requireOpenGate: true,
       recordDay: deps.recordDay,
       ...(body.store === "fanatical" && { authorizeEntry: deps.authorizeFanaticalEntry }),
-      ...(body.store === "eshop" && { crossCheckKeys: eshopCheckKeys(body.region) }),
     };
     if (
       body.kind === "price.listing" &&

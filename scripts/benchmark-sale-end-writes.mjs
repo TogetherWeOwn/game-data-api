@@ -1,5 +1,6 @@
 // Runs the price writer (applyOffers) from a base commit and from this checkout on two local D1 databases with
-// every migration, feeds both the same synthetic offers, and compares what they store, serve and cost.
+// every migration, feeds both the same synthetic offers, and compares what they store, serve and cost. Reads that
+// commit out of time order are compared with the base writer getting the same reads in order, on a third database.
 //   node scripts/benchmark-sale-end-writes.mjs [base] [--json <file>]
 // With --time <rounds> it instead times both writers, and the base again as the noise control, over SQLite in this
 // process, in CPU time, which other work on the machine moves less than wall time.
@@ -30,6 +31,8 @@ const DAY = 24 * HOUR;
 const T0 = Date.UTC(2026, 11, 21, 6);
 const END = T0 + 10 * DAY;
 const SIDES = ["base", "candidate"];
+/** The base writer, given in time order what the others get out of order. */
+const IN_ORDER = "ordered";
 
 const TABLES = [
   "price_current",
@@ -40,6 +43,12 @@ const TABLES = [
   "price_refresh_day",
   "steam_export_regular_price_drops",
 ];
+/** The columns both writers fill. Only the one with migration 0052 also keeps a check's earlier reads. */
+const COLUMNS = {
+  price_check:
+    "store, region, check_key, checked_at, last_success_at, body_hash, confirmed, confirmed_count, last_error",
+};
+const rowsOf = (table) => `SELECT ${COLUMNS[table] ?? "*"} FROM ${table}`;
 
 async function worker() {
   const baseSrc = JSON.stringify(join(temp, "src/prices/refresh.ts"));
@@ -55,6 +64,7 @@ async function worker() {
         import { productHistoricalLows } from "./src/prices/historical.ts";
         import { listDeals } from "./src/offers/deals.ts";
         import { priceRows } from "./src/exports/data.ts";
+        import { PLANS } from "./src/plans.ts";
 
         async function apply(env, { side, store, apiSellable, input }) {
           const db = env["DB_" + side];
@@ -70,14 +80,18 @@ async function worker() {
               return { bind: (...binds) => wrap(statement.bind(...binds)), first: () => statement.first() };
             },
             async batch(list) {
-              const results = await db.batch(list);
+              // A rejected batch writes nothing and reports no rows read, but its statements were sent.
+              const results = await db.batch(list).catch((error) => {
+                for (const inner of list) statements.push({ sql: texts.get(inner), read: 0, written: 0, sqlMs: 0, rejected: true });
+                throw error;
+              });
               results.forEach(({ meta }, index) =>
                 statements.push({ sql: texts.get(list[index]), read: meta.rows_read, written: meta.rows_written, sqlMs: meta.duration }));
               return results;
             },
           };
           const alerts = [];
-          const writer = side === "base" ? baseWriter : candidateWriter;
+          const writer = side === "candidate" ? candidateWriter : baseWriter;
           const adapter = { ...ADAPTERS[store], ...(apiSellable === undefined ? {} : { apiSellable }) };
           const result = await writer(
             { ...env, DB: recording, DATA: env["DATA_" + side], PRICE_ALERT_QUEUE: { send: async (body) => { alerts.push(body); } } },
@@ -98,7 +112,7 @@ async function worker() {
             const request = new Request(url);
             try {
               const response = await handler({
-                request, url, params, ctx, db: DB, env: { ...env, DB, DATA }, principal: { plan: "business" },
+                request, url, params, ctx, db: DB, env: { ...env, DB, DATA }, principal: { plan: "business", entitlements: new Set(PLANS.business.entitlements) },
               });
               out[name] = [response.status, (await response.text()).replaceAll("/" + side + "/", "/")];
             } catch (error) {
@@ -154,8 +168,8 @@ async function worker() {
       compatibilityDate: "2026-12-01",
       compatibilityFlags: ["nodejs_compat"],
       handleStructuredLogs() {},
-      d1Databases: ["DB_base", "DB_candidate"],
-      r2Buckets: ["DATA_base", "DATA_candidate"],
+      d1Databases: [...SIDES, IN_ORDER].map((side) => `DB_${side}`),
+      r2Buckets: [...SIDES, IN_ORDER].map((side) => `DATA_${side}`),
     }),
   );
 }
@@ -173,7 +187,7 @@ const post = async (body) => {
 };
 
 const kindOf = (sql) =>
-  sql.includes("INSERT INTO game_price_snapshot")
+  /(INSERT INTO|DELETE FROM) (game_price_snapshot|price_point|price_history_)/.test(sql)
     ? "snapshot"
     : /(INSERT INTO|UPDATE) price_current/.test(sql)
       ? "current"
@@ -181,14 +195,15 @@ const kindOf = (sql) =>
         ? "check"
         : "other";
 
-const seenSql = { base: new Map(), candidate: new Map() };
+const seenSql = { base: new Map(), candidate: new Map(), [IN_ORDER]: new Map() };
 const measured = [];
 const sum = (rows, field) => rows.reduce((total, row) => total + row[field], 0);
 
-/** Applies one read on both sides, checks the outcome is the same, and records the cost of each side. */
-async function step(
+/** Applies one read on one side, and measures it. */
+async function applyRead(
+  side,
   label,
-  { store = "psn", region = "us", at, offers, apiSellable, checkKey, compare = true, ...rest },
+  { store = "psn", region = "us", at, offers, apiSellable, checkKey, ...rest },
 ) {
   const input = {
     region,
@@ -200,38 +215,43 @@ async function step(
     fetchedAt: at,
     ...rest,
   };
+  const { result, statements, alerts } = await post({
+    kind: "apply",
+    side,
+    store,
+    apiSellable,
+    input,
+  });
+  for (const { sql } of statements) seenSql[side].set(sql, kindOf(sql));
+  const price = statements.filter(({ sql }) => ["snapshot", "current"].includes(kindOf(sql)));
+  const current = statements.filter(({ sql }) => kindOf(sql) === "current");
+  assert.equal(
+    result.priceRowsWritten,
+    sum(price, "written"),
+    `${label}: reported price rows (${side})`,
+  );
+  return {
+    result: { ...result, priceRowsWritten: undefined, alerts },
+    cost: {
+      statements: statements.length,
+      rejectedStatements: statements.filter(({ rejected }) => rejected).length,
+      rowsRead: sum(statements, "read"),
+      rowsWritten: sum(statements, "written"),
+      currentWritten: sum(current, "written"),
+    },
+  };
+}
+
+/** Applies one read on both sides, checks the outcome is the same, and records the cost of each side. */
+async function step(label, { compare = true, ...read }) {
   const sides = {};
-  for (const side of measured.length % 2 === 0 ? SIDES : SIDES.toReversed()) {
-    const { result, statements, alerts } = await post({
-      kind: "apply",
-      side,
-      store,
-      apiSellable,
-      input,
-    });
-    for (const { sql } of statements) seenSql[side].set(sql, kindOf(sql));
-    const price = statements.filter(({ sql }) => ["snapshot", "current"].includes(kindOf(sql)));
-    const current = statements.filter(({ sql }) => kindOf(sql) === "current");
-    assert.equal(
-      result.priceRowsWritten,
-      sum(price, "written"),
-      `${label}: reported price rows (${side})`,
-    );
-    sides[side] = {
-      result: { ...result, priceRowsWritten: undefined, alerts },
-      cost: {
-        statements: statements.length,
-        rowsRead: sum(statements, "read"),
-        rowsWritten: sum(statements, "written"),
-        currentWritten: sum(current, "written"),
-      },
-    };
-  }
+  for (const side of measured.length % 2 === 0 ? SIDES : SIDES.toReversed())
+    sides[side] = await applyRead(side, label, read);
   assert.deepEqual(sides.candidate.result, sides.base.result, `${label}: result`);
   if (compare) await compareTables(label);
   const row = {
     label,
-    offers: offers.length,
+    offers: read.offers.length,
     changes: sides.base.result.changes,
     base: sides.base.cost,
     candidate: sides.candidate.cost,
@@ -240,11 +260,57 @@ async function step(
   return row;
 }
 
+/**
+ * Commits reads of one store out of time order. The base drops the late ones. This checkout has to end with every
+ * change where the base has it after the same reads in time order, and with no reading left unplaced.
+ */
+async function commitLate(label, reads) {
+  const region = "late";
+  const rows = [];
+  for (const [index, read] of reads.entries()) {
+    const name = `${label} ${index}`;
+    const base = await applyRead("base", name, { ...read, region });
+    const candidate = await applyRead("candidate", name, { ...read, region });
+    rows.push({
+      label: name,
+      changes: [base.result.changes, candidate.result.changes],
+      base: base.cost,
+      candidate: candidate.cost,
+    });
+  }
+  // A check key's reads differ only in time, so each read keeps its commit label on every side.
+  for (const [index, read] of [...reads.entries()].toSorted(([, a], [, b]) => a.at - b.at))
+    await applyRead(IN_ORDER, `${label} ${index}`, { ...read, region });
+  const store = reads[0].store ?? "psn";
+  const stored = async (side, table) =>
+    (
+      await databases[side]
+        .prepare(`${rowsOf(table)} WHERE store = ?1 AND region = ?2`)
+        .bind(store, region)
+        .all()
+    ).results
+      .map((row) => JSON.stringify(row))
+      .sort();
+  for (const table of [
+    "game_price_snapshot",
+    "price_current",
+    "price_history_candidate",
+    "price_history_minimum",
+  ])
+    assert.deepEqual(
+      await stored("candidate", table),
+      await stored(IN_ORDER, table),
+      `${label}: ${table} as after reads in time order`,
+    );
+  assert.deepEqual(await stored("candidate", "price_point"), [], `${label}: every reading placed`);
+  return rows;
+}
+
 async function dump(side) {
   const db = databases[side];
   const rows = {};
   for (const table of TABLES)
-    rows[table] = (await db.prepare(`SELECT * FROM ${table}`).all()).results
+    rows[table] = (await db.prepare(rowsOf(table)).all()).results
       .map((row) => JSON.stringify(row))
       .sort();
   // The outbox id is random.
@@ -405,15 +471,9 @@ async function equivalence() {
   await changes(one("same end repeated", psn(1, { saleEndsAt: END })), 0);
   await changes(one("end extended", psn(1, { saleEndsAt: END + DAY })), 1);
   await changes(
-    step("late read with an older end", {
-      at: at - HOUR / 2,
-      offers: [psn(1, { saleEndsAt: END + 2 * DAY })],
-    }),
-    0,
-  );
-  await changes(
     step("redelivered read at the same instant", {
       at,
+      checkKey: "bench:end extended",
       offers: [psn(1, { saleEndsAt: END + 3 * DAY })],
     }),
     0,
@@ -512,26 +572,6 @@ async function equivalence() {
     1,
   );
 
-  await changes(one("private sale", psn(4), { apiSellable: false }), 1);
-  await changes(
-    one("private sale learns an end", psn(4, { saleEndsAt: END }), { apiSellable: false }),
-    1,
-  );
-  await changes(
-    one("becomes sellable with a new end", psn(4, { saleEndsAt: END + DAY }), {
-      apiSellable: true,
-    }),
-    1,
-  );
-  await changes(
-    one("becomes private with a new end", psn(4, { saleEndsAt: END }), { apiSellable: false }),
-    1,
-  );
-  await changes(
-    one("sellable again, same state", psn(4, { saleEndsAt: END }), { apiSellable: true }),
-    0,
-  );
-
   await changes(
     one(
       "sale too small to round, no end",
@@ -594,13 +634,65 @@ async function equivalence() {
   return at;
 }
 
-/** Seeded random reads of one store: every kind of change, repeat, gap and late page mixed in the same batches. */
-async function randomReads(start, store, make, rounds) {
+/**
+ * A reading we may not resell. The base stores it as the product's price and hides it when read. This checkout keeps
+ * it as a point, so it never starts or ends a public price.
+ */
+async function privateReads(at) {
+  const product = psn(4).productId;
+  const counts = { base: [], candidate: [] };
+  const reads = [
+    [false, {}],
+    [false, { saleEndsAt: END }],
+    [true, { saleEndsAt: END + DAY }],
+    [false, { saleEndsAt: END }],
+    [true, { saleEndsAt: END }],
+  ];
+  for (const [index, [apiSellable, fields]] of reads.entries())
+    for (const side of SIDES) {
+      const { result } = await applyRead(side, `private ${index}`, {
+        region: "private",
+        at: at + index * HOUR,
+        checkKey: apiSellable ? "public" : "private",
+        offers: [psn(4, fields)],
+        apiSellable,
+      });
+      counts[side].push(result.changes);
+    }
+  assert.deepEqual(counts, { base: [1, 1, 1, 1, 0], candidate: [1, 1, 1, 0, 1] });
+  const stored = async (table) =>
+    (
+      await databases.candidate
+        .prepare(
+          `SELECT observed_at AS at, api_sellable AS sellable FROM ${table} WHERE product_id = ?1 AND region = 'private' ORDER BY 1`,
+        )
+        .bind(product)
+        .all()
+    ).results.map((row) => [(row.at - at) / HOUR, row.sellable]);
+  assert.deepEqual(await stored("game_price_snapshot"), [
+    [2, 1],
+    [4, 1],
+  ]);
+  assert.deepEqual(await stored("price_point"), [
+    [0, 0],
+    [1, 0],
+  ]);
+}
+
+/**
+ * Seeded random reads of one store: every kind of change, repeat and gap mixed in the same batches. With `late`, a
+ * third of the pages were read before the page committed ahead of them. Those pages report every field and list a
+ * product once: what a page leaves out is filled in from what is stored when it commits.
+ */
+function randomReads(start, store, make, rounds, late = false) {
   let seed = 396;
   const random = (n) => (seed = (seed * 48_271) % 2_147_483_647) % n;
-  const products = Array.from({ length: 400 }, (_, n) => ({ n, fields: {} }));
+  const products = Array.from({ length: 400 }, (_, n) => ({
+    n,
+    fields: late ? { saleEndsAt: null, member: null } : {},
+  }));
   let at = start;
-  let changes = 0;
+  const reads = [];
   for (let round = 0; round < rounds; round += 1) {
     at += HOUR;
     const offers = [];
@@ -610,7 +702,7 @@ async function randomReads(start, store, make, rounds) {
       const kind = random(12);
       if (kind < 4) next.saleEndsAt = END + random(4) * 7 * DAY;
       else if (kind === 4) next.saleEndsAt = null;
-      else if (kind === 5) next.saleEndsAt = undefined;
+      else if (kind === 5) next.saleEndsAt = late ? END : undefined;
       else if (kind === 6)
         Object.assign(
           next,
@@ -624,28 +716,37 @@ async function randomReads(start, store, make, rounds) {
       else if (kind === 7) next.initialMinor = 6000 + random(3);
       else if (kind === 8) next.currency = random(8) === 0 ? "CAD" : "USD";
       else if (kind === 9)
-        next.member = [null, undefined, { program: "PS_PLUS", priceMinor: 1000, endsAt: END }][
-          random(3)
-        ];
-      const late = random(20) === 0;
-      if (!late) product.fields = next;
+        next.member = [
+          null,
+          late ? null : undefined,
+          { program: "PS_PLUS", priceMinor: 1000, endsAt: END },
+        ][random(3)];
+      const passing = random(20) === 0;
+      if (!passing) product.fields = next;
       const { productId } = make(product.n);
       offers.push(random(40) === 0 ? { productId, status: "unavailable" } : make(product.n, next));
-      if (random(100) === 0) offers.push(make(product.n, { ...next, saleEndsAt: END + 90 * DAY }));
+      if (!late && random(100) === 0)
+        offers.push(make(product.n, { ...next, saleEndsAt: END + 90 * DAY }));
     }
-    const row = await step(`random ${store} ${round}`, {
+    reads.push({
       store,
-      at: random(5) === 0 ? at - 1.5 * HOUR : at,
+      at: late && random(3) === 0 ? at - 1.5 * HOUR : at,
       checkKey: `random:${random(3)}`,
-      apiSellable: random(8) !== 0,
       offers,
-      // History is append-only, so a later comparison still sees what every round stored.
-      compare: round % 10 === 9,
     });
-    changes += row.changes;
   }
+  return reads;
+}
+
+async function randomSteps(start, store, make, rounds) {
+  const reads = randomReads(start, store, make, rounds);
+  let changes = 0;
+  // History is append-only, so a later comparison still sees what every round stored.
+  for (const [round, read] of reads.entries())
+    changes += (await step(`random ${store} ${round}`, { ...read, compare: round % 10 === 9 }))
+      .changes;
   assert.ok(changes > 0, `${store}: random reads change something`);
-  return at;
+  return reads.at(-1).at;
 }
 
 const WEEK = 7 * DAY;
@@ -677,12 +778,6 @@ const CASES = [
   ],
   ["date learned", (n) => fanatical(n, { saleEndsAt: SALE_END }), (n) => fanatical(n)],
   ["date withdrawn", (n) => fanatical(n, { saleEndsAt: null })],
-  [
-    "late reading, one week later",
-    (n) => fanatical(n, { saleEndsAt: SALE_END + WEEK }),
-    undefined,
-    -1,
-  ],
   ["new price, same date", (n) => fanatical(n, { ...deeper, saleEndsAt: SALE_END })],
   ["new price, one week later", (n) => fanatical(n, { ...deeper, saleEndsAt: SALE_END + WEEK })],
   ["sale over", (n) => fanatical(n, { finalMinor: 6000, discountPercent: 0, saleEndsAt: null })],
@@ -694,18 +789,13 @@ async function costs(start) {
   let from = 10_000;
   const rows = [];
   for (const size of [1, 250, 2000])
-    for (const [
-      label,
-      make,
-      seed = (n) => fanatical(n, { saleEndsAt: SALE_END }),
-      shift = 1,
-    ] of CASES) {
+    for (const [label, make, seed = (n) => fanatical(n, { saleEndsAt: SALE_END })] of CASES) {
       const read = { store: "fanatical", at: (at += 2 * HOUR) };
       if (seed !== null) await step(`seed ${from}`, { ...read, offers: many(size, from, seed) });
       rows.push(
         await step(`${size}: ${label}`, {
           ...read,
-          at: at + shift * HOUR,
+          at: at + HOUR,
           offers: many(size, from, make),
           compare: false,
         }),
@@ -716,10 +806,44 @@ async function costs(start) {
   return rows;
 }
 
+/** A page read at 1h that commits after the page of 2h. The base drops it, whatever it holds. */
+async function lateCosts(start) {
+  let at = start;
+  let from = 0;
+  const rows = [];
+  const onSale = (n) => fanatical(n, { saleEndsAt: SALE_END, member: null });
+  const repriced = (n) => ({ ...onSale(n), ...deeper });
+  const one = (make) => (n) => (n % 250 === 0 ? make(n) : onSale(n));
+  for (const size of [1, 250, 2000])
+    for (const [label, second, late] of [
+      ["late, unchanged", onSale, onSale],
+      ["late, 1 in 250 had another price", onSale, one(repriced)],
+      ["late, every price had changed since", repriced, onSale],
+      ["late, saw every new price first", repriced, repriced],
+      ["late, every price differed for an hour", onSale, repriced],
+    ]) {
+      at += 4 * HOUR;
+      const read = (hour, make) => ({
+        store: "fanatical",
+        at: at + hour * HOUR,
+        checkKey: `late:${hour}`,
+        offers: many(size, from, make),
+      });
+      const [, , row] = await commitLate(`${size}: ${label}`, [
+        read(0, onSale),
+        read(2, second),
+        read(1, late),
+      ]);
+      rows.push({ ...row, label: `${size}: ${label}` });
+      from += 2000;
+    }
+  return rows;
+}
+
 async function compareWriters() {
   mf = await worker();
   const migrations = await readD1Migrations("migrations");
-  for (const side of SIDES) {
+  for (const side of [...SIDES, IN_ORDER]) {
     databases[side] = await mf.getD1Database(`DB_${side}`);
     for (const { queries } of migrations)
       await databases[side].batch(queries.map((sql) => databases[side].prepare(sql)));
@@ -727,9 +851,9 @@ async function compareWriters() {
   }
 
   let end = await equivalence();
-  end = await randomReads(end, "psn", (n, fields) => psn(100 + n, fields), 40);
-  end = await randomReads(end, "fanatical", fanatical, 40);
-  end = await randomReads(end, "steam", (n, fields) => steam(100 + n, fields), 40);
+  end = await randomSteps(end, "psn", (n, fields) => psn(100 + n, fields), 40);
+  end = await randomSteps(end, "fanatical", fanatical, 40);
+  end = await randomSteps(end, "steam", (n, fields) => steam(100 + n, fields), 40);
   const scenarioSteps = measured.length;
   const stored = await compareTables("scenarios");
   assert.ok(stored.price_alert_drops.length > 0, "alerts fired");
@@ -738,7 +862,7 @@ async function compareWriters() {
     "the regular-price export table is exercised",
   );
   const products = [
-    ...[1, 2, 3, 4, 5, 6].map((n) => ({ store: "psn", productId: psn(n).productId, region: "us" })),
+    ...[1, 2, 3, 5, 6].map((n) => ({ store: "psn", productId: psn(n).productId, region: "us" })),
     ...[1, 2, 3, 101, 102].map((n) => ({
       store: "steam",
       productId: steam(n).productId,
@@ -772,6 +896,27 @@ async function compareWriters() {
     operations[side] = await indexOperations(side);
   }
 
+  // What this checkout stores on purpose where the base does not.
+  let lateReads = 0;
+  for (const [store, make] of [
+    ["psn", (n, fields) => psn(100 + n, fields)],
+    ["fanatical", (n, fields) => fanatical(100_000 + n, fields)],
+    ["steam", (n, fields) => steam(100 + n, fields)],
+  ]) {
+    const reads = randomReads(end, store, make, 40, true);
+    const placed = await commitLate(`random late ${store}`, reads);
+    lateReads += reads.filter(({ at }, index) => at < reads[index - 1]?.at).length;
+    assert.ok(
+      sum(
+        placed.map(({ changes: [dropped, kept] }) => ({ more: kept - dropped })),
+        "more",
+      ) > 0,
+      `${store}: late reads change something`,
+    );
+  }
+  const late = await lateCosts(end);
+  await privateReads(end);
+
   console.log(`base ${base}`);
   console.log(
     `${scenarioSteps} scenario steps: same results, rows in ${TABLES.length + 1} tables, ${Object.keys(served.base).length} reads, ${served.base.export.length} export rows, ${served.base.objects.length} stored objects, ${stored.price_alert_drops.length} alert drops`,
@@ -788,12 +933,19 @@ async function compareWriters() {
         "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
       })),
   );
+  console.log(
+    `120 random reads out of order, ${lateReads} of them late: the history, current price and low the base stores in order`,
+  );
   console.table(
-    rows.map(({ label, changes, base: b, candidate: c }) => ({
+    [
+      ...rows,
+      ...late.map((row) => ({ ...row, changes: `${row.changes[0]} -> ${row.changes[1]}` })),
+    ].map(({ label, changes, base: b, candidate: c }) => ({
       label,
       changes,
       statements: `${b.statements} -> ${c.statements}`,
-      "rows read": `${b.rowsRead} -> ${c.rowsRead}`,
+      "of them rejected": `${b.rejectedStatements} -> ${c.rejectedStatements}`,
+      "rows read, committed batches": `${b.rowsRead} -> ${c.rowsRead}`,
       "rows written": `${b.rowsWritten} -> ${c.rowsWritten}`,
       "price_current written": `${b.currentWritten} -> ${c.currentWritten}`,
     })),
@@ -810,7 +962,7 @@ async function compareWriters() {
   if (flags.json !== undefined)
     await writeFile(
       flags.json,
-      `${JSON.stringify({ base, scenarios: measured.slice(0, scenarioSteps), costs: rows, indexes, operations }, null, 2)}\n`,
+      `${JSON.stringify({ base, scenarios: measured.slice(0, scenarioSteps), costs: rows, late, indexes, operations }, null, 2)}\n`,
     );
 }
 
@@ -942,7 +1094,7 @@ async function writerTimes(rounds) {
       });
     }
   const stored = (side) =>
-    TABLES.map((table) => JSON.stringify(sides[side].db.prepare(`SELECT * FROM ${table}`).all()));
+    TABLES.map((table) => JSON.stringify(sides[side].db.prepare(rowsOf(table)).all()));
   assert.deepEqual(stored("candidate"), stored("base"), "timed rows");
   return rows;
 }

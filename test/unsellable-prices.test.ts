@@ -78,7 +78,11 @@ describe.each(["internal", "free", "starter", "business"])("prices for a %s key"
         months12: { finalMinor: 1_000 },
         months3: { finalMinor: 1_000 },
       }
-    : { allTime: null, months12: { finalMinor: 5_000 }, months3: { finalMinor: 5_000 } };
+    : {
+        allTime: { finalMinor: 5_000 },
+        months12: { finalMinor: 5_000 },
+        months3: { finalMinor: 5_000 },
+      };
 
   it(`${display ? "serves" : "withholds"} an unsellable price on the product route`, async () => {
     const { prices } = await get<{ prices: Price[] }>(

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ALERT_DRAIN } from "../src/alerts/outbox";
 import type { WorkerEnv } from "../src/env";
 import { adapterFor, bucketCheckKey, bucketOf, HOUR_MS } from "../src/prices/engine";
@@ -345,6 +345,48 @@ it("keeps the price a newer read of another bucket confirmed when an older read 
   await refresh("steam", bucket, ids, older, { [last]: 20 });
 
   expect(await product("steam", last)).toEqual({ price: 4000, checkedAt: newer + CALL_MS });
+});
+
+it("records a late reading at the time of the store call that returned it", async () => {
+  const bucket = 15;
+  const ids = bucketIds("steam", bucket, 101);
+  const last = ids[100];
+  const popularBucket = Number(steamCheckKeys(last)[1].slice("bucket:".length));
+  const start = Date.now() - 6 * HOUR_MS;
+  await refresh("steam", bucket, ids, start);
+  // The popular bucket's newer read commits before the daily bucket's older one.
+  await refresh("steam", popularBucket, ids, start + 2 * HOUR_MS, { [last]: 30 });
+  const batch = vi.spyOn(env.DB, "batch");
+  await refresh("steam", bucket, ids, start + HOUR_MS, { [last]: 20 });
+  const batches = await Promise.allSettled(batch.mock.results.map(({ value }) => value));
+  batch.mockRestore();
+  const statements = batches.flatMap((done) =>
+    done.status === "fulfilled" ? (done.value as D1Result[]) : [],
+  );
+  // The popular bucket confirmed all 101 products later, but only one of them needs a decision.
+  expect(statements.length).toBeLessThan(20);
+  expect(statements.reduce((rows, { meta }) => rows + meta.rows_read, 0)).toBeLessThan(2_000);
+
+  const { results } = await env.DB.prepare(
+    "SELECT observed_at - ?1 AS after, final_minor AS price FROM game_price_snapshot WHERE store = 'steam' AND product_id = ?2 ORDER BY observed_at",
+  )
+    .bind(start + CALL_MS, last)
+    .all();
+  expect(results).toEqual([
+    { after: 0, price: 4000 },
+    { after: HOUR_MS, price: 2000 },
+    { after: 2 * HOUR_MS, price: 3000 },
+  ]);
+  expect(await product("steam", last)).toEqual({
+    price: 3000,
+    checkedAt: start + 2 * HOUR_MS + CALL_MS,
+  });
+  const low = await env.DB.prepare(
+    "SELECT low_minor, low_since FROM price_current WHERE store = 'steam' AND product_id = ?",
+  )
+    .bind(last)
+    .first();
+  expect(low).toEqual({ low_minor: 2000, low_since: start + HOUR_MS + CALL_MS });
 });
 
 it("wakes the price alerts for a drop in any store call of a bucket", async () => {

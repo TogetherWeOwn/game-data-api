@@ -300,7 +300,8 @@ describe("refreshBucket", () => {
       fetcherFor(yen(100000)),
       () => t0 + HOUR_MS,
     );
-    expect(late.changes).toBe(0);
+    // It is recorded in its place: the drop at 1h, and the return to the full price at 2h.
+    expect(late.changes).toBe(2);
     expect(
       await env.DB.prepare(
         "SELECT final_minor FROM price_current WHERE product_id = '8000001'",
