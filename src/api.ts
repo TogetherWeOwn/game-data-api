@@ -356,6 +356,9 @@ const checkoutProcessing = () =>
     "A payment for this account is being processed. Your plan updates in a moment.",
   );
 
+/** Stripe refuses an expiry less than 30 minutes ahead, so an attempt this close to its own can't open a session. */
+const CHECKOUT_ATTEMPT_MIN_SECONDS = 31 * 60;
+
 async function reserveCheckout(db: D1Database, accountId: string, request: string) {
   const hash = await sha256Hex(request);
   const id = crypto.randomUUID();
@@ -367,7 +370,7 @@ async function reserveCheckout(db: D1Database, accountId: string, request: strin
      WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT})
        AND EXISTS (SELECT 1 FROM accounts WHERE ${CAN_START_CHECKOUT})
      ON CONFLICT(account_id) DO UPDATE SET id = excluded.id, request_hash = excluded.request_hash, expires_at = excluded.expires_at
-       WHERE checkout_attempts.expires_at <= unixepoch()
+       WHERE checkout_attempts.expires_at <= unixepoch() + ${CHECKOUT_ATTEMPT_MIN_SECONDS}
      RETURNING id, expires_at`,
     )
     .bind(accountId, id, hash, expiresAt, accountId, accountId)
