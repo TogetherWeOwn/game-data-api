@@ -202,9 +202,9 @@ describe("gamesplanet plan and adapter", () => {
     expect(feed).toContain("<country_whitelist/>");
     expect(priced(parseGamesplanetFeed(feed, region("us")), "4312-25").finalMinor).toBe(2849);
     const missing = feed.replace("<country_whitelist/>", "");
-    expect(parseGamesplanetFeed(missing, region("us")).rejected).toEqual([
-      { productId: "4312-25", reason: "missing_regions" },
-    ]);
+    const parsed = parseGamesplanetFeed(missing, region("us"));
+    expect(parsed.rejected).toEqual([{ productId: "4312-25", reason: "missing_regions" }]);
+    expect(parsed.offers.find((offer) => offer.productId === "4312-25")).toBeUndefined();
   });
 
   it("rejects a feed with an unclosed product even when the root closes", () => {
