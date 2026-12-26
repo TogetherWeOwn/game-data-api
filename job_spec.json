@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-evidence-protect-game-data-a-a1-a46d5a34ddc3",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "saved-checks-protect-game-data-api-285",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "a62f0ef0931c8619ca4a1e673410382295566d59",
+  "setup": "verify",
+  "start_by": 1798276702,
+  "task": "job-evidence-protect-game-data-api-285-r2",
+  "timeout_seconds": 3600
+}
