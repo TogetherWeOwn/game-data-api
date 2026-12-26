@@ -84,10 +84,15 @@ function parseCard(
   }
   const final = amount(attribute(segment, "data-price"), region.currency);
   if (final === null) return { productId, reason: "unreadable_price" };
-  if (final.minor === 0) return { productId, status: "no_price", meta };
   const hasBase = segment.includes("data-base-price=");
-  if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
   const base = hasBase ? amount(attribute(segment, "data-base-price"), region.currency) : final;
+  if (
+    final.minor === 0 &&
+    (final.endsAt === null || product.price !== 0 || base === null || base.minor === 0)
+  ) {
+    return { productId, status: "no_price", meta };
+  }
+  if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
   if (base === null) return { productId, reason: "unreadable_price" };
   if (final.minor > base.minor) return { productId, reason: "final_above_base" };
   const discounted = final.minor < base.minor;
