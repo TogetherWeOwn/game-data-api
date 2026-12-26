@@ -71,14 +71,22 @@ describe("D1 serve observer", () => {
   });
 
   it("keeps the first serving location and counts replica round trips from all, first, run and batch", async () => {
-    const { reader, batches } = fakeReader([false, true, false, false, true]);
+    const { reader, batches } = fakeReader([false, true, false, false, undefined, true]);
     const { db, summary } = observeD1Serves(reader);
     await db.prepare("SELECT 1").bind(1).all();
     await db.prepare("SELECT 1").bind(1).first();
     await db.prepare("UPDATE t SET x = 1").run();
-    const statements = [db.prepare("SELECT 1").bind(1), db.prepare("SELECT 2")];
+    const statements = [
+      db.prepare("SELECT 1").bind(1),
+      db.prepare("SELECT 2"),
+      db.prepare("SELECT 3"),
+    ];
     const results = await db.batch(statements);
-    expect(results).toHaveLength(2);
+    expect(results.map(({ meta }) => meta.served_by_primary)).toStrictEqual([
+      false,
+      undefined,
+      true,
+    ]);
     expect(summary()).toEqual({
       reads: 4,
       replicaReads: 3,

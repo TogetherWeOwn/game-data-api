@@ -58,7 +58,11 @@ describe("muve listing", () => {
     const parsed = parseMuveListing(JSON.stringify(odd), de, muveListingEntry(de), 1);
     expect(parsed.rejected).toEqual([]);
     const known = parsed.next!.at(-1)!.known!;
-    expect(known["2274328"]).toBeDefined();
+    expect(known["2274328"]).toEqual({
+      id: "2274328",
+      title: "Deep Rock Galactic",
+      slug: page1.data[2].url_key,
+    });
     expect(known["2202076"]).toEqual({
       id: "2202076",
       title: undefined,

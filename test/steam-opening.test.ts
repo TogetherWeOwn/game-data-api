@@ -155,13 +155,20 @@ it("starts over when the event moves, so reads before the new start do not count
 
 it("queues buckets again after back-off or failed reads, without duplicate history", async () => {
   const first = await plan(0);
-  const blocked = first.messages.find((message) => message.region === "gb")!;
-  const results = await run(first.messages, tick(0), (message) =>
-    message === blocked ? new Response("", { status: 429 }) : null,
+  const blockedIndex = first.messages.findIndex(
+    (message) => message.region === "gb" && message.bucket === OPENING_FIRST_BUCKET + 1,
   );
-  expect(results.filter((result) => result === "blocked")).toHaveLength(1);
+  expect(blockedIndex).toBeGreaterThanOrEqual(0);
+  const results = await run(first.messages, tick(0), (message) =>
+    message === first.messages[blockedIndex] ? new Response("", { status: 429 }) : null,
+  );
   expect(results).toContain("skipped_backoff");
-  const skipped = first.messages.filter((_, index) => results[index] !== "written");
+  expect(results).toEqual([
+    ...first.messages.slice(0, blockedIndex).map(() => "written"),
+    "blocked",
+    ...first.messages.slice(blockedIndex + 1).map(() => "skipped_backoff"),
+  ]);
+  const skipped = first.messages.slice(blockedIndex);
 
   const retry = await plan(1);
   expect(retry.messages.map((message) => `${message.region}|${message.bucket}`)).toEqual(

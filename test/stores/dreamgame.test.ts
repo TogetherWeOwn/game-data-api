@@ -31,7 +31,10 @@ describe("dreamgame plan", () => {
       },
     ]);
     expect(entryKind("dreamgame:us:hot:p16")).toEqual({ region: "us", sweep: "hot", page: 16 });
-    expect(() => entryKind("dreamgame:us:hot:p0")).toThrow();
+    expect(entryKind("dreamgame:us:hot:p1")).toEqual({ region: "us", sweep: "hot", page: 1 });
+    expect(() => entryKind("dreamgame:us:hot:p0")).toThrow(
+      /^not a dreamgame listing key: dreamgame:us:hot:p0$/,
+    );
   });
 });
 

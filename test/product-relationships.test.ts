@@ -145,6 +145,26 @@ it("withholds competing parents while retaining independently attested bundle me
   });
 });
 
+it("withholds a Steam DLC relationship when an unmapped app becomes a competing parent", async () => {
+  const base = steam("app", "900000005", "base_game");
+  const dlc = steam("app", "900000006", "dlc");
+  await importStoreGames(env.DB, "steam", [{ external_id: base.id, name: "DLC parent" }]);
+  const id = (await resolveExternalGameId(env.DB, "steam", base.id))!;
+  const insert = env.DB.prepare(`
+    INSERT INTO product_relationships VALUES
+      ('steam', 'app', ?1, 'dlc', 'dlc_for', ?2, 'base_game', '2026-12-04')
+  `);
+  await insert.bind(dlc.id, base.id).run();
+  expect(await (await call(path(id), { key: starter })).json()).toEqual({
+    data: { game_id: id, relationships: [steamEdge("dlc_for", dlc, base)] },
+  });
+
+  await insert.bind(dlc.id, "900000007").run();
+  expect(await (await call(path(id), { key: starter })).json()).toEqual({
+    data: { game_id: id, relationships: [] },
+  });
+});
+
 it("requires a paid entitlement and treats a mapped edition as distinct from the base product", async () => {
   await importIgdbGames(env.DB, [
     {

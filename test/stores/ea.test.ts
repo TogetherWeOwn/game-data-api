@@ -39,18 +39,23 @@ const find = (offers: { productId: string }[], id: string) =>
 
 describe("EA plans", () => {
   it("starts at the first page of the game list with the region as override-country-code", () => {
-    const [first] = eaListingPlan(JP);
-    const url = new URL(first.url);
+    for (const { region, key, country } of [
+      { region: JP, key: "ea:list:jp:0", country: "JP" },
+      { region: DE, key: "ea:list:de:0", country: "DE" },
+    ]) {
+      const plan = eaListingPlan(region);
+      expect(plan).toHaveLength(1);
+      expect(plan[0].key).toBe(key);
 
-    expect(eaListingPlan(JP)).toHaveLength(1);
-    expect(first.key).toBe("ea:list:jp:0");
-    expect(url.origin + url.pathname).toBe("https://drop-api.ea.com/game/list");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      locale: "en",
-      "override-country-code": "JP",
-      offset: "0",
-      limit: "20",
-    });
+      const url = new URL(plan[0].url);
+      expect(url.origin + url.pathname).toBe("https://drop-api.ea.com/game/list");
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        locale: "en",
+        "override-country-code": country,
+        offset: "0",
+        limit: "20",
+      });
+    }
     expect(eaRecheckPlan(JP)[0].key).toBe("ea:recheck:jp:0");
   });
 
