@@ -170,15 +170,28 @@ describe("Cyberpunk 2077 Ultimate Edition macOS profiles", () => {
   });
 
   it("withdraws only the macOS document when its source is disabled", async () => {
-    const before = (await macProfiles()).length;
+    const readProfiles = async () => {
+      const { data } = await (
+        await call(path, { key: starter })
+      ).json<{ data: { profiles: Published } }>();
+      return data.profiles;
+    };
+    const before = await readProfiles();
+    const windows = before.filter((profile) => profile.os?.[0].value.family === "Windows");
+    expect(windows.length).toBeGreaterThan(0);
+    expect(before.filter((profile) => profile.os?.[0].value.family === "macOS")).toHaveLength(4);
+
     const source: PublisherSource = publisherSources.cyberpunkMac;
     source.enabled = false;
     try {
-      expect(await macProfiles()).toHaveLength(0);
+      const remaining = await readProfiles();
+      expect(remaining).toHaveLength(windows.length);
+      expect(remaining).toEqual(expect.arrayContaining(windows));
     } finally {
       source.enabled = true;
     }
-    expect(before).toBe(4);
-    expect(await macProfiles()).toHaveLength(4);
+    const restored = await readProfiles();
+    expect(restored).toHaveLength(before.length);
+    expect(restored).toEqual(expect.arrayContaining(before));
   });
 });
