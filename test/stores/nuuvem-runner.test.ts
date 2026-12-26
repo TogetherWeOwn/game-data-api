@@ -52,12 +52,23 @@ describe("nuuvem prices", () => {
   it("serves a discount past its published end without an amount (sale ends are firm)", async () => {
     const now = Date.now();
     const cards = promo.match(/<article[\s\S]*<\/article>/)?.[0] ?? "";
-    const active = cards.replaceAll("2026-12-04T23:59:59.000-03:00", new Date(now + HOUR_MS).toISOString());
+    const active = cards.replaceAll(
+      "2026-12-04T23:59:59.000-03:00",
+      new Date(now + HOUR_MS).toISOString(),
+    );
     const outcome = await refresh(active, now - HOUR_MS);
     expect(outcome).toMatchObject({ result: "written", storeCalls: 1 });
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2").bind(now + HOUR_MS, DARKSIDERS).run();
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2",
+    )
+      .bind(now + HOUR_MS, DARKSIDERS)
+      .run();
     expect(await product()).toMatchObject({ status: "priced", price: { finalMinor: 839 } });
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2").bind(now - 1000, DARKSIDERS).run();
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2",
+    )
+      .bind(now - 1000, DARKSIDERS)
+      .run();
     expect(await product()).toMatchObject({ status: "stale", price: null });
   });
 
@@ -77,7 +88,13 @@ describe("nuuvem prices", () => {
     await refresh(free);
     expect.soft(await product()).toMatchObject({
       status: "priced",
-      price: { currency: "BRL", exponent: 2, initialMinor: 5599, finalMinor: 0, discountPercent: 100 },
+      price: {
+        currency: "BRL",
+        exponent: 2,
+        initialMinor: 5599,
+        finalMinor: 0,
+        discountPercent: 100,
+      },
     });
     vi.setSystemTime(end);
     expect.soft(await product()).toMatchObject({ status: "stale", price: null });
