@@ -1,5 +1,6 @@
 import type { D1Reader } from "../env";
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
+import { LATEST_BLEND_AT_SQL } from "./blend";
 import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
 import { RANK_FRESH_MS } from "./sampler";
 import type { Chart } from "./steam";
@@ -340,7 +341,8 @@ export async function globalStatus(db: D1Database) {
     `),
     db.prepare("SELECT cursor, cycles FROM global_sweep WHERE id = 1"),
     db.prepare(`
-      SELECT at, count(*) AS entries FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) GROUP BY at
+      SELECT latest.at, (SELECT count(*) FROM global_blend WHERE at = latest.at) AS entries
+      FROM (${LATEST_BLEND_AT_SQL}) AS latest
     `),
     db.prepare("SELECT max(updated_at) AS updated_at FROM global_twitch"),
   ]);
