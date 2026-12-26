@@ -68,9 +68,9 @@ describe("store links", () => {
     ];
 
     for (const { title, expected } of cases) {
-      expect(
-        matchProduct({ productId: "game/hades-deluxe", title, slug: "hades" }, bySlug),
-      ).toBe(expected);
+      expect(matchProduct({ productId: "game/hades-deluxe", title, slug: "hades" }, bySlug)).toBe(
+        expected,
+      );
     }
   });
 
