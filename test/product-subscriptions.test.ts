@@ -11,6 +11,7 @@ import { psnAdapter } from "../src/stores/psn/adapter";
 import { xboxAdapter } from "../src/stores/xbox/adapter";
 import { emeraldBrowseEntry, XBOX_MARKETS, XBOX_PASSES } from "../src/stores/xbox/plan";
 import plusCatalog from "./fixtures/psn/product-en-us-plus-catalog.json";
+import plusGrid from "./fixtures/psn/grid-en-us-ps5-page1.json";
 import plusDiscount from "./fixtures/psn/product-en-us-plus-discount.json";
 import plusTrial from "./fixtures/psn/product-en-us-plus-trial.json";
 import { admin, migrate } from "./helpers";
@@ -309,6 +310,308 @@ it("records PlayStation Plus catalog inclusion but not a member discount or a tr
     },
     { product_id: plusDiscount.data.productRetrieve.id, final_minor: 2999, subscription: null },
   ]);
+});
+
+describe("a PlayStation product page with a tier offer", () => {
+  const { id } = plusCatalog.data.productRetrieve;
+  const EXTRA = "PS_PLUS_EXTRA";
+  const SALE = { discountedPrice: "$7.49", discountedValue: 749, discountText: "-50%" };
+
+  const later = next + 3 * HOUR_MS;
+
+  const productBody = (purchase: object, tier: object) => {
+    const body = structuredClone(plusCatalog);
+    for (const { type, price } of body.data.productRetrieve.webctas)
+      Object.assign(price, type === "ADD_TO_CART" ? purchase : tier);
+    return body;
+  };
+  const message = (sweepAt: number, code = "us") => ({
+    kind: "price.detail" as const,
+    store: "psn" as const,
+    region: code,
+    entry: psnAdapter.detailRequest(
+      id,
+      psnAdapter.regions.find((candidate) => candidate.code === code)!,
+    ),
+    sweepAt,
+  });
+  const readProduct = (at: number, purchase: object, tier: object, code = "us") =>
+    refreshListingEntry(
+      env,
+      psnAdapter,
+      message(at, code),
+      async () => Response.json(productBody(purchase, tier)),
+      () => at,
+    );
+  const tiers = (code = "us") => readLastObservedSubscriptions(env.DB, "psn", code, id);
+  const seen = (first: number, last = first) => [
+    { subscription: EXTRA, first_observed_at: first, last_observed_at: last },
+  ];
+  const storedPrices = async () => [
+    ...(await rows("price_current")),
+    ...(await rows("game_price_snapshot")),
+  ];
+  const clear = () =>
+    env.DB.batch(
+      ["price_current", "game_price_snapshot", "price_check", OBSERVATIONS].map((table) =>
+        env.DB.prepare(`DELETE FROM ${table}`),
+      ),
+    );
+
+  describe.each([
+    ["shows its full price in another currency", { basePrice: "R$14.99" }],
+    ["shows zero in another currency", { discountedPrice: "R$0.00" }],
+    ["names another currency", { currencyCode: "CAD" }],
+  ])("that %s", (_, otherCurrency) => {
+    it.each([
+      ["a flat price", {}, 1499],
+      ["a changed price", SALE, 749],
+    ])("stores %s and no tier observation", async (_name, purchase, minor) => {
+      await readProduct(t0, {}, {});
+      await readProduct(next, purchase, {});
+      const expected = (await storedPrices()).map((row) => ({ ...row, source_ref: null }));
+      await clear();
+
+      await readProduct(t0, {}, {});
+      expect(await readProduct(next, purchase, otherCurrency)).toMatchObject({ rejected: 0 });
+      expect(await tiers()).toEqual(seen(t0));
+      expect((await storedPrices()).map((row) => ({ ...row, source_ref: null }))).toEqual(expected);
+      expect(await rows("price_current")).toEqual([
+        expect.objectContaining({ final_minor: minor }),
+      ]);
+      await clear();
+
+      await readProduct(t0, purchase, otherCurrency);
+      expect(await tiers()).toEqual([]);
+      expect(await rows("price_current")).toEqual([
+        expect.objectContaining({ final_minor: minor }),
+      ]);
+    });
+  });
+
+  it.each([
+    ["Included", {}],
+    ["another word", { discountedPrice: "Incluido" }],
+    ["$0.00", { discountedPrice: "$0.00" }],
+    ["$0.00 without a value", { discountedPrice: "$0.00", discountedValue: null }],
+    ["a null currency code", { currencyCode: null }],
+    ["no currency code", { currencyCode: undefined }],
+    ["a lower-case currency code", { currencyCode: "usd" }],
+  ])("keeps a tier shown with %s", async (_, tier) => {
+    await readProduct(t0, {}, tier);
+    await readProduct(next, {}, tier);
+    expect(await tiers()).toEqual(seen(t0, next));
+    await readProduct(later, SALE, tier);
+    expect(await tiers()).toEqual(seen(t0, later));
+  });
+
+  describe.each<[object]>([
+    [{ currencyCode: 840 }],
+    [{ currencyCode: ["USD"] }],
+    [{ currencyCode: {} }],
+    [{ currencyCode: true }],
+    [{ currencyCode: "" }],
+    [{ basePrice: 1499 }],
+    [{ basePrice: "R$１４.９９" }],
+    [{ basePrice: "R$١٤.٩٩" }],
+    [{ discountedPrice: 0 }],
+    [{ upsellText: 5 }],
+    [{ serviceBranding: "PS_PLUS" }],
+    [{ serviceBranding: ["PS_PLUS", 5] }],
+    [{ isTiedToSubscription: "true" }],
+  ])("with %j", (malformed) => {
+    const saved = async () => ({
+      current: await rows("price_current"),
+      history: (await rows("game_price_snapshot")).map((row) => row.final_minor).sort(),
+    });
+
+    it("stores the sale and keeps the tier at its last valid read", async () => {
+      await readProduct(t0, {}, {});
+      await readProduct(next, {}, {});
+      expect(await readProduct(later, SALE, malformed)).toMatchObject({ rejected: 0 });
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: 749, low_minor: 749 })],
+        history: [1499, 749],
+      });
+      expect(await tiers()).toEqual(seen(t0, next));
+    });
+
+    it.each([
+      ["flat", {}, 1499],
+      ["sale", SALE, 749],
+    ])("stores a first %s price and no tier", async (_, purchase, minor) => {
+      await readProduct(t0, purchase, malformed);
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: minor, low_minor: minor })],
+        history: [minor],
+      });
+      expect(await tiers()).toEqual([]);
+    });
+
+    it("still stores another tier on the page", async () => {
+      const body = productBody(SALE, malformed);
+      const { webctas } = body.data.productRetrieve;
+      const [other] = structuredClone(plusCatalog).data.productRetrieve.webctas.filter(
+        ({ type }) => type !== "ADD_TO_CART",
+      );
+      Object.assign(other.price, { serviceBranding: ["EA_ACCESS"], upsellText: "EA Play" });
+      webctas.push(other);
+      await refreshListingEntry(
+        env,
+        psnAdapter,
+        message(t0),
+        async () => Response.json(body),
+        () => t0,
+      );
+      expect(await tiers()).toEqual([
+        { subscription: "EA_PLAY", first_observed_at: t0, last_observed_at: t0 },
+      ]);
+    });
+
+    it("acknowledges four deliveries of the sale without a retry", async () => {
+      await env.DB.prepare(
+        `INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at)
+         VALUES ('psn', ?1, ?1, 6, 6, ?1)`,
+      )
+        .bind(t0)
+        .run();
+      await readProduct(t0, {}, {});
+      const settled: string[] = [];
+      for (const attempts of [1, 2, 3, 4])
+        await handleQueue(
+          {
+            queue: "test",
+            messages: [
+              {
+                id: `delivery-${attempts}`,
+                body: message(next),
+                attempts,
+                timestamp: new Date(next),
+                ack: () => settled.push("ack"),
+                retry: () => settled.push("retry"),
+              },
+            ],
+          } as unknown as MessageBatch<unknown>,
+          env,
+          {
+            fetcher: () => Promise.reject(new Error("offline")),
+            now: () => next,
+            fetchEntry: async () => Response.json(productBody(SALE, malformed)),
+          },
+        );
+      expect(settled).toEqual(["ack", "ack", "ack", "ack"]);
+      expect(await saved()).toEqual({
+        current: [expect.objectContaining({ final_minor: 749, low_minor: 749 })],
+        history: [1499, 749],
+      });
+      expect(await tiers()).toEqual(seen(t0));
+    });
+  });
+
+  it.each([
+    { currencyCode: 840 },
+    { discountedPrice: 1079 },
+    { serviceBranding: "PS_PLUS" },
+    { serviceBranding: {} },
+  ])("stores the price beside a member offer with %j", async (malformed) => {
+    const body = structuredClone(plusDiscount);
+    const { id: discounted, webctas } = body.data.productRetrieve;
+    const read = (at: number) =>
+      refreshListingEntry(
+        env,
+        psnAdapter,
+        { ...message(at), entry: psnAdapter.detailRequest(discounted, psnAdapter.regions[0]) },
+        async () => Response.json(body),
+        () => at,
+      );
+    await read(t0);
+    const price = async () =>
+      (await rows("price_current")).map(({ final_minor, initial_minor }) => ({
+        final_minor,
+        initial_minor,
+      }));
+    const [sound] = await price();
+    await clear();
+    Object.assign(webctas.find(({ type }) => type === "UPSELL_PS_PLUS_DISCOUNT")!.price, malformed);
+    expect(await read(t0)).toMatchObject({ rejected: 0 });
+    expect(await price()).toEqual([sound]);
+    expect(await rows(OBSERVATIONS)).toEqual([]);
+  });
+
+  it.each([
+    ["gb", "GBP", "£14.99", 1499, "£0.00"],
+    ["de", "EUR", "14,99 €", 1499, "0,00 €"],
+    ["jp", "JPY", "¥1,499", 1499, "¥0"],
+    ["kr", "KRW", "14,990원", 14990, "0원"],
+  ])("keeps a tier in %s", async (code, currencyCode, full, value, zero) => {
+    const amounts = { currencyCode, basePrice: full, basePriceValue: value };
+    await readProduct(
+      t0,
+      { ...amounts, discountedPrice: full, discountedValue: value },
+      { ...amounts, discountedPrice: zero },
+      code,
+    );
+    expect(await tiers(code)).toEqual(seen(t0));
+  });
+});
+
+describe("a PlayStation listing page", () => {
+  const { products } = plusGrid.data.categoryGridRetrieve;
+  const { id } = products.find(({ price }) => price.upsellText === "Extra")!;
+  const region = psnAdapter.regions[0];
+
+  const readPage = (at: number, upsell: object) => {
+    const body = structuredClone(plusGrid);
+    const grid = body.data.categoryGridRetrieve;
+    Object.assign(grid.pageInfo, { isLast: true, totalCount: products.length });
+    Object.assign(grid.products.find((product) => product.id === id)!.price, upsell);
+    return refreshListingEntry(
+      { ...env, REFRESH_QUEUE: { send: async () => {} } as unknown as Queue },
+      psnAdapter,
+      {
+        kind: "price.listing",
+        store: "psn",
+        region: "us",
+        entry: psnAdapter.listingPlan(region)[1],
+        sweep: "full",
+        sweepAt: at,
+        first: true,
+      },
+      async () => Response.json(body),
+      () => at,
+    );
+  };
+  const prices = async () =>
+    (await rows("price_current")).map(({ product_id, status, final_minor }) => ({
+      product_id,
+      status,
+      final_minor,
+    }));
+
+  it.each([
+    { upsellText: 5 },
+    { upsellServiceBranding: "PS_PLUS" },
+    { upsellServiceBranding: {} },
+    { upsellServiceBranding: ["PS_PLUS", 5] },
+  ])("stores every price and no tier beside %j", async (malformed) => {
+    await readPage(t0, {});
+    const sound = await prices();
+    expect(sound).toHaveLength(products.length);
+    expect(await readPage(next, malformed)).toMatchObject({ rejected: 0 });
+    expect(await prices()).toEqual(sound);
+    expect(await readLastObservedSubscriptions(env.DB, "psn", "us", id)).toEqual([
+      { subscription: "PS_PLUS_EXTRA", first_observed_at: t0, last_observed_at: t0 },
+    ]);
+
+    await env.DB.batch(
+      ["price_current", "game_price_snapshot", "price_check", OBSERVATIONS].map((table) =>
+        env.DB.prepare(`DELETE FROM ${table}`),
+      ),
+    );
+    await readPage(t0, malformed);
+    expect(await prices()).toEqual(sound);
+    expect(await rows(OBSERVATIONS)).toEqual([]);
+  });
 });
 
 describe("admin D1 estimate", () => {

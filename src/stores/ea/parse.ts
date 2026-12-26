@@ -7,6 +7,7 @@ import {
   type ParseResult,
   type PlanEntry,
   type Region,
+  type Rejected,
 } from "../../prices/types";
 import {
   EA_LISTING_MAX,
@@ -30,8 +31,6 @@ interface EaPrice {
   discountPercentage?: unknown;
   currency?: unknown;
 }
-
-type Rejection = { productId: string; reason: string };
 
 const DISCOUNT_TOLERANCE = 1;
 
@@ -60,7 +59,7 @@ function priceOffer(
   region: Region,
   meta: OfferMeta,
   free: boolean,
-): Offer | Rejection {
+): Offer | Rejected {
   // EA says "no EA app price" with `price: null` (mobile and console games) or `price: {}`;
   // a missing or mistyped field is a broken entry and must not overwrite a stored price.
   if (price !== null && !isRecord(price)) {
@@ -95,11 +94,18 @@ function priceOffer(
   if (typeof p.discountPercentage !== "number") {
     return { productId, reason: "missing_discount" };
   }
+  const unconfirmedZero: Pick<Rejected, "priceOnly"> =
+    finalMinor === 0 &&
+    Number.isInteger(p.discountPercentage) &&
+    p.discountPercentage >= 0 &&
+    p.discountPercentage <= 100
+      ? { priceOnly: true }
+      : {};
   if (initialMinor === 0 && finalMinor === 0) {
     // Free (Apex Legends' $0.00 edition, stated 0%): listed without a price.
     return p.discountPercentage === 0
       ? { productId, status: "no_price", meta }
-      : { productId, reason: `discount_mismatch:${p.discountPercentage}/0` };
+      : { productId, reason: `discount_mismatch:${p.discountPercentage}/0`, ...unconfirmedZero };
   }
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
@@ -107,7 +113,11 @@ function priceOffer(
   const computed = Math.round((1 - finalMinor / initialMinor) * 100);
   const tolerance = finalMinor === 0 ? 0 : DISCOUNT_TOLERANCE;
   if (Math.abs(p.discountPercentage - (finalMinor === 0 ? 100 : computed)) > tolerance) {
-    return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };
+    return {
+      productId,
+      reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}`,
+      ...unconfirmedZero,
+    };
   }
   return {
     productId,
@@ -122,7 +132,7 @@ function priceOffer(
   };
 }
 
-function push(result: ParseResult, offer: Offer | Rejection): void {
+function push(result: ParseResult, offer: Offer | Rejected): void {
   if ("reason" in offer) {
     result.rejected.push(offer);
   } else {
@@ -173,6 +183,10 @@ export function parseEaListing(body: string, region: Region, entry: PlanEntry): 
       meta.title = item.title;
     }
     push(result, priceOffer(productId, item.price, region, meta, item.isFreeToPlay === true));
+  }
+  // One unconfirmed zero is that game's own fault. Several on one listing page point to the store.
+  if (result.rejected.filter(({ priceOnly }) => priceOnly).length > 1) {
+    for (const rejected of result.rejected) delete rejected.priceOnly;
   }
   return result;
 }

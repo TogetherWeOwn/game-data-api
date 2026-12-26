@@ -2,7 +2,14 @@ import { isResellerLinkedProvider } from "../catalog/model";
 import { linkResellerProducts } from "../catalog/resellerlinks";
 import type { WorkerEnv } from "../env";
 import { forgetSlug, slugUpsert } from "./slugstore";
-import type { CatalogHint, Offer, OfferMeta, PriceSlugsMessage, StoreAdapter } from "./types";
+import type {
+  CatalogHint,
+  Offer,
+  OfferMeta,
+  OfferStatus,
+  PriceSlugsMessage,
+  StoreAdapter,
+} from "./types";
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -58,7 +65,7 @@ async function activeLeases(
 
 function hintsFor(
   adapter: StoreAdapter,
-  products: readonly { productId: string; meta?: OfferMeta }[],
+  products: readonly { productId: string; meta?: OfferMeta; status?: OfferStatus }[],
   slugs: Map<string, StoredSlug>,
 ): CatalogHint[] {
   const hint = adapter.catalogHint;
@@ -70,6 +77,7 @@ function hintsFor(
         product.productId,
         product.meta,
         slugs.get(product.productId)?.slug ?? null,
+        product.status,
       ) ?? [],
   );
 }

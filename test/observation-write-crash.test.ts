@@ -1,8 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
 import { DAY_MS, utcDay } from "../src/prices/engine";
-import type { PriceListingMessage } from "../src/prices/types";
+import { refreshListingEntry } from "../src/prices/listing";
+import type { ListingAdapter, PriceListingMessage } from "../src/prices/types";
 import { handleQueue } from "../src/queue";
+import { eaAdapter, eaDetailRequest } from "../src/stores/ea";
 import { emeraldBrowseEntry, XBOX_MARKETS, XBOX_PASSES } from "../src/stores/xbox/plan";
 import { admin, migrate } from "./helpers";
 
@@ -124,10 +126,10 @@ async function deliver(
   );
 }
 
-async function estimate(day = utcDay(today)) {
+async function estimate(day = utcDay(today), store = "xbox") {
   const response = await admin("/v1/prices/status?days=2");
   const { days } = await response.json<{ days: Record<string, number | string>[] }>();
-  const row = days.find((entry) => entry.store === "xbox" && entry.day === day);
+  const row = days.find((entry) => entry.store === store && entry.day === day);
   const value = (name: string) => Number(row?.[name] ?? 0);
   const price = value("priceRowsWritten");
   const check = value("checkRowsWritten");
@@ -251,3 +253,81 @@ it("writes no observation or count when the store gate closes during the read", 
   ).all();
   expect(results).toEqual([]);
 });
+
+// Only EA pages take a late read, and EA reports no subscriptions today, so this adapter adds one.
+const eaWithSubscription: ListingAdapter = {
+  ...eaAdapter,
+  parseDetail: (...args) => {
+    const parsed = eaAdapter.parseDetail!(...args);
+    return {
+      ...parsed,
+      offers: parsed.offers.map((offer) => ({
+        ...offer,
+        meta: { ...offer.meta, subscriptions: ["EA_PLAY"] },
+      })),
+    };
+  },
+};
+
+function readEaGame(prices: Record<string, [string, number]>, at: number, db: D1Database) {
+  const region = { code: "us", currency: "USD" };
+  return refreshListingEntry(
+    { ...env, DB: db },
+    eaWithSubscription,
+    {
+      kind: "price.detail",
+      store: "ea",
+      region: "us",
+      entry: eaDetailRequest("series/game", region),
+      sweepAt: today,
+    },
+    async () =>
+      Response.json({
+        slug: "game",
+        name: "Synthetic game",
+        platformDetails: [
+          {
+            slug: "EA-APP",
+            editions: Object.entries(prices).map(([slug, [final, discountPercentage]]) => ({
+              slug,
+              price: {
+                displayTotal: "$19.99",
+                displayTotalWithDiscount: final,
+                discountPercentage,
+                currency: "USD",
+              },
+            })),
+          },
+        ],
+      }),
+    () => at,
+  );
+}
+
+it.each([
+  { end: "finishes", stopAfter: undefined, lostCheckRows: 0, attemptRows: 1 },
+  { end: "stops before its counters", stopAfter: 1, lostCheckRows: 1, attemptRows: 0 },
+])(
+  "counts the check row and the observations of a late read that $end",
+  async ({ stopAfter, lostCheckRows, attemptRows }) => {
+    // The newer read refuses the zero price of `bad`, so only the late read supplies that edition.
+    await readEaGame({ good: ["$4.99", 75], bad: ["$0.00", 0] }, today + 120_000, env.DB);
+    const before = await estimate(undefined, "ea");
+    const rows: Record<string, number> = {};
+    const late = readEaGame(
+      { good: ["$19.99", 0], bad: ["$4.99", 75] },
+      today + 60_000,
+      meteredDb(rows, stopAfter),
+    );
+    if (stopAfter === undefined) expect(await late).toMatchObject({ changes: 1 });
+    else await expect(late).rejects.toThrow("synthetic stop");
+    const after = await estimate(undefined, "ea");
+
+    // This read moves the first observation of `good` back and is the first to observe `bad`.
+    expect(rows).toMatchObject({ price_check: 1, product_subscription_observation: 2 });
+    expect(after.check - before.check).toBe(1 - lostCheckRows);
+    expect(after.observation - before.observation).toBe(2);
+    expect(after.counter - before.counter).toBe(attemptRows + 1);
+    expect(rows.price_refresh_day).toBe(attemptRows + 1);
+  },
+);
