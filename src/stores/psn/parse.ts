@@ -17,8 +17,8 @@ interface GridPrice {
   isFree?: boolean | null;
   isTiedToSubscription?: boolean | null;
   serviceBranding?: string[] | null;
-  upsellServiceBranding?: string[] | null;
-  upsellText?: string | null;
+  upsellServiceBranding?: unknown;
+  upsellText?: unknown;
 }
 
 interface GridProduct {
@@ -169,6 +169,21 @@ function displayIn(display: string | null | undefined, currency: string): number
   return displayPriceToMinor(display, currency);
 }
 
+/** Text without an amount, such as "Included", is in every currency. */
+const shownIn = (display: unknown, currency: string) =>
+  display == null ||
+  (typeof display === "string" &&
+    (!/\p{N}/u.test(display) || displayIn(display, currency) !== null));
+
+/** The store's JSON is not checked, so a code can be any type. */
+const codeIs = (code: unknown, currency: string) =>
+  code == null || (typeof code === "string" && code.toUpperCase() === currency);
+
+const pricedIn = (price: CtaPrice, currency: string) =>
+  codeIs(price.currencyCode, currency) &&
+  shownIn(price.basePrice, currency) &&
+  shownIn(price.discountedPrice, currency);
+
 function subscriptionLabel(
   service: string | undefined,
   upsellText: string | null | undefined,
@@ -191,6 +206,19 @@ function subscriptionLabel(
   }
 }
 
+const isText = (value: unknown): value is string | null | undefined =>
+  value == null || typeof value === "string";
+
+const isServices = (value: unknown): value is string[] | null | undefined =>
+  value == null || (Array.isArray(value) && value.every((service) => typeof service === "string"));
+
+/** What a grid price says about memberships. Malformed data says nothing. */
+function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridPrice) {
+  return isServices(services) && isText(text)
+    ? { services: services ?? [], text: (text ?? "").trim() }
+    : { services: [], text: "" };
+}
+
 /**
  * Grid prices are display strings only (no currency code, no sale end, no
  * member price), so the currency comes from the region. Catalog inclusion is
@@ -198,8 +226,8 @@ function subscriptionLabel(
  * and "Premium" also marks 1-hour trials, so product reads are authoritative.
  */
 function gridSubscriptions(p: GridPrice): string[] | undefined {
-  const service = p.upsellServiceBranding?.find((s) => s !== "NONE");
-  const text = (p.upsellText ?? "").trim();
+  const { services, text } = gridUpsell(p);
+  const service = services.find((s) => s !== "NONE");
   if (!service) return undefined;
   if (service === "PS_PLUS" && text === "Extra") return ["PS_PLUS_EXTRA"];
   if (text === "Included") {
@@ -216,12 +244,9 @@ function gridSubscriptions(p: GridPrice): string[] | undefined {
  * read has. Anything else says nothing.
  */
 function memberUpsell(p: GridPrice): "none" | "discount" | undefined {
-  const b = p.upsellServiceBranding;
-  if (Array.isArray(b) && b.length === 1 && b[0] === "NONE") return "none";
-  if (
-    b?.includes("PS_PLUS") &&
-    !/^(Extra|Premium|Essential|Included)$/i.test((p.upsellText ?? "").trim())
-  )
+  const { services, text } = gridUpsell(p);
+  if (services.length === 1 && services[0] === "NONE") return "none";
+  if (services.includes("PS_PLUS") && !/^(Extra|Premium|Essential|Included)$/i.test(text))
     return "discount";
   return undefined;
 }
@@ -402,6 +427,12 @@ const MEMBER_CTA = "UPSELL_PS_PLUS_DISCOUNT";
 
 const MAX_CTAS = 20;
 
+/** Whether what makes an offer a tier has the types that `CtaPrice` states. */
+const isSoundTier = ({ serviceBranding, upsellText, isTiedToSubscription }: CtaPrice) =>
+  isServices(serviceBranding) &&
+  isText(upsellText) &&
+  typeof (isTiedToSubscription ?? false) === "boolean";
+
 export function parseProduct(
   key: string,
   body: unknown,
@@ -521,12 +552,15 @@ export function parseProduct(
   for (const c of ctas) {
     if (c.type !== MEMBER_CTA) continue;
     const cp = c.price;
-    const cur = cp?.currencyCode ? cp.currencyCode.toUpperCase() : currency;
-    const member = cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null;
+    const member =
+      cp && isText(cp.discountedPrice)
+        ? amount(cp.discountedValue, cp.discountedPrice, currency)
+        : null;
     if (
       !cp ||
-      cur !== currency ||
+      !codeIs(cp.currencyCode, currency) ||
       member === null ||
+      !isServices(cp.serviceBranding) ||
       !cp.serviceBranding?.includes("PS_PLUS") ||
       cp.isTiedToSubscription
     ) {
@@ -547,6 +581,7 @@ export function parseProduct(
   for (const c of ctas) {
     if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
       continue;
+    if (!isSoundTier(c.price) || !pricedIn(c.price, currency)) continue;
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
     if (!service) continue;
     const cp = c.price;
