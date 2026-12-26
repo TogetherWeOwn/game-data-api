@@ -929,6 +929,26 @@ it("bounds the legacy digest update and queues no feed work while rows remain", 
   ).toBe(0);
 });
 
+it("keeps hourly publisher polls after a 200 or conditional 304 with Retry-After", async () => {
+  const source = "arenanet";
+  const hour = 60 * 60_000;
+  await seedGame(source, "g-arena-news");
+  await env.DB.prepare("DELETE FROM publisher_news_sources WHERE source = ?").bind(source).run();
+  const poll = (time: number, response: Response) =>
+    pollPublisherNews(env.DB, source, { now: () => time, fetch: async () => response });
+
+  const feed = new Response(rss(source, ""), {
+    headers: { "Content-Type": "application/rss+xml", etag, "Retry-After": "7200" },
+  });
+  const unchanged = new Response(null, {
+    status: 304,
+    headers: { "Retry-After": new Date(date + 3 * hour).toUTCString() },
+  });
+  expect(await poll(now, feed)).toBe("ok");
+  expect(await poll(date + hour, unchanged)).toBe("ok");
+  expect(await poll(date + 2 * hour, new Response(null, { status: 304 }))).toBe("ok");
+});
+
 it("caps publisher feed backoff at one day", async () => {
   const source = "arenanet";
   await seedGame(source, "g-arena-news");

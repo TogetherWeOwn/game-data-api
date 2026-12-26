@@ -187,7 +187,7 @@ export async function pollPublisherNews(
   const due = success
     ? Math.floor(started / INTERVAL) * INTERVAL + INTERVAL
     : finished + Math.min(DAY, MINUTE * 5 * 2 ** Math.min(previous.failures, 8));
-  const retry = Math.max(Math.min(result.retryAfter, finished + DAY), due);
+  const retry = success ? due : Math.max(Math.min(result.retryAfter, finished + DAY), due);
   states.push(
     db
       .prepare(`UPDATE publisher_news_sources SET lease = NULL, lease_until = 0, last_checked_at = ?3,
