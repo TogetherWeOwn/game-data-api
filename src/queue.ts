@@ -368,6 +368,71 @@ async function handleWebhookMessage(
   );
 }
 
+interface WebhookLaneRow {
+  id: string;
+  account_id: string;
+  endpoint: string;
+}
+
+function webhookLane(accountId: string, endpoint: string): string {
+  return `${accountId}\0${URL.parse(endpoint)?.hostname ?? endpoint}`;
+}
+
+async function webhookDeliveryLanes(
+  db: D1Database,
+  messages: readonly Message<unknown>[],
+): Promise<Map<string, string> | null> {
+  const alertIds = new Set<string>();
+  const newsIds = new Set<string>();
+  let deliveries = 0;
+  for (const message of messages) {
+    const body = message.body as { kind?: unknown; id?: unknown } | null;
+    if (body?.kind !== ALERT_DELIVER && body?.kind !== NEWS_DELIVER) continue;
+    deliveries += 1;
+    if (typeof body.id !== "string") continue;
+    if (body.kind === ALERT_DELIVER) alertIds.add(body.id);
+    else newsIds.add(body.id);
+  }
+  if (deliveries < 2) return null;
+  const queries: [string, D1PreparedStatement][] = [];
+  if (alertIds.size > 0) {
+    queries.push([
+      ALERT_DELIVER,
+      db
+        .prepare(`SELECT d.id, k.account_id, a.endpoint
+        FROM price_alert_deliveries d JOIN price_alerts a ON a.id = d.alert_id
+        JOIN api_keys k ON k.id = a.key_id
+        WHERE d.id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify([...alertIds])),
+    ]);
+  }
+  if (newsIds.size > 0) {
+    queries.push([
+      NEWS_DELIVER,
+      db
+        .prepare(`SELECT d.id, k.account_id, s.endpoint
+        FROM news_webhook_deliveries d JOIN news_webhook_subscriptions s ON s.id = d.subscription_id
+        JOIN api_keys k ON k.id = s.key_id
+        WHERE d.id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify([...newsIds])),
+    ]);
+  }
+  if (queries.length === 0) return new Map();
+  try {
+    const batches = await db.batch<WebhookLaneRow>(queries.map(([, statement]) => statement));
+    const lanes = new Map<string, string>();
+    for (let i = 0; i < queries.length; i += 1) {
+      const kind = queries[i][0];
+      for (const row of batches[i].results) {
+        lanes.set(`${kind}\0${row.id}`, webhookLane(row.account_id, row.endpoint));
+      }
+    }
+    return lanes;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleQueue(
   batch: MessageBatch<unknown>,
   env: WorkerEnv,
@@ -379,20 +444,39 @@ export async function handleQueue(
     recordDay: refreshDays.record,
     authorizeFanaticalEntry: fanaticalEntryAuthorizer(deps.now),
   };
+  const dlq = batch.queue?.endsWith("-altdlq") === true;
+  const deliveryLanes = dlq ? null : await webhookDeliveryLanes(env.DB, batch.messages);
+  const laneChains = new Map<string, Promise<void>>();
   const pending = new Set<Promise<void>>();
   let previous: Promise<boolean> | undefined;
   for (const message of batch.messages) {
-    const body = message.body as { kind?: unknown; store?: unknown } | null;
-    // A receiver can hang until its timeout, so one customer's delivery never waits for another's.
-    if (body?.kind === ALERT_DELIVER || body?.kind === NEWS_DELIVER) {
-      const delivery = handleWebhookMessage(message, env, batch.queue, deps.now).then(() => {
-        pending.delete(delivery);
+    const body = message.body as { kind?: unknown; id?: unknown; store?: unknown } | null;
+    // Distinct customers run concurrently so a hanging receiver never delays another,
+    // while deliveries to the same customer host stay serialized within the batch.
+    if (deliveryLanes !== null && (body?.kind === ALERT_DELIVER || body?.kind === NEWS_DELIVER)) {
+      const lane =
+        typeof body.id === "string" ? deliveryLanes.get(`${body.kind}\0${body.id}`) : undefined;
+      const prior = lane === undefined ? undefined : laneChains.get(lane);
+      const run = (
+        prior
+          ? prior.then(
+              () => undefined,
+              () => undefined,
+            )
+          : Promise.resolve()
+      )
+        .then(() => handleWebhookMessage(message, env, batch.queue, deps.now))
+        .then(() => undefined);
+      if (lane !== undefined) laneChains.set(lane, run);
+      const tracked = run.finally(() => {
+        pending.delete(tracked);
       });
-      pending.add(delivery);
+      pending.add(tracked);
       continue;
     }
     if (body?.kind !== "price.detail" || body.store !== "psn") {
       await Promise.all(pending);
+      laneChains.clear();
       previous = undefined;
       if (!(await handleWebhookMessage(message, env, batch.queue, deps.now)))
         await handleMessage(message, env, batchDeps);
