@@ -129,6 +129,7 @@ it("matches the public OpenAPI and runs both requests against isolated Free and 
     expect(operation.security).toEqual([{ apiKey: [] }]);
     expect(collection.auth.type).toBe(document.components.securitySchemes.apiKey.scheme);
     const media = operation.responses?.[sample.code]?.content?.["application/json"];
+    expect(sample).toMatchObject({ originalRequest: { url: { raw: request.url.raw } } });
     expect(JSON.parse(sample.body)).toEqual(media?.examples?.default.value);
     expect(media?.schema).toBeDefined();
     const validate = ajv.compile({ ...media?.schema, components: document.components });
