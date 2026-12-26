@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-fix-game-data-api-60e6f16557-a1-01b1eaad2134",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-fix-game-data-api-60e6f165579e51-b-r1",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "0f0faaeccd1beaffe50ce365688f044c815195ad",
+  "setup": "full",
+  "start_by": 1798322605,
+  "task": "job-fix-game-data-api-60e6f165579e51-b-r1",
+  "timeout_seconds": 3600
+}
