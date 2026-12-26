@@ -183,22 +183,82 @@ test("a hook that calls back through a script named like a Git command does not 
 });
 
 test("a push started as git-push gets its own check", (t) => {
-  const f = fixture(t);
-  f.hook(
-    f.hooks,
-    "pre-push",
-    `echo "pre-push $1" >>"$HOOK_LOG"
+  for (const ps of ["a working", "no", "a failing"]) {
+    const f = fixture(t);
+    limitPs(f, ps);
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `echo "pre-push $1" >>"$HOOK_LOG"
 [ "$1" != mirror ] || exit 7
 exec "$(git --exec-path)/git-push" -q mirror main`,
-  );
-  f.git("config", "--global", "core.hooksPath", f.hooks);
-  const mirror = join(f.base, "mirror.git");
-  f.git("init", "-q", "--bare", mirror);
-  f.git("remote", "add", "mirror", mirror);
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    const mirror = join(f.base, "mirror.git");
+    f.git("init", "-q", "--bare", mirror);
+    f.git("remote", "add", "mirror", mirror);
+    f.ok(MAKE);
+    f.assertPushRejected();
+    assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+    assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+  }
+});
+
+test("a push started with the real git binary behind a PATH shim gets its own check", (t) => {
+  for (const ps of ["a working", "a failing"]) {
+    const f = fixture(t);
+    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    f.hook(join(f.base, "bin"), "git", `exec "${realGit}" "$@"`);
+    limitPs(f, ps);
+    f.hook(
+      f.hooks,
+      "pre-push",
+      `echo "pre-push $1" >>"$HOOK_LOG"
+[ "$1" != mirror ] || exit 7
+exec "${realGit}" push -q mirror main`,
+    );
+    f.git("config", "--global", "core.hooksPath", f.hooks);
+    const mirror = join(f.base, "mirror.git");
+    f.git("init", "-q", "--bare", mirror);
+    f.git("remote", "add", "mirror", mirror);
+    f.ok(MAKE);
+    f.assertPushRejected();
+    assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"], ps);
+    assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+  }
+});
+
+test("an installed pre-commit invoked from a subdirectory runs relative hooks and the staged check", (t) => {
+  const f = fixture(t);
+  const relHooks = join(f.clone, "myhooks");
+  f.hook(relHooks, "pre-commit", f.record("pre-commit"));
+  f.git("config", "--local", "core.hooksPath", "myhooks");
   f.ok(MAKE);
-  f.assertPushRejected();
-  assert.deepEqual(f.calls("pre-push"), ["pre-push origin", "pre-push mirror"]);
-  assert.equal(f.run(["git", "rev-parse", "-q", "--verify", "main"], { cwd: mirror }).output, "");
+  const installed = f.git("rev-parse", "--git-path", "hooks");
+  const subdir = join(f.clone, "sub");
+  mkdirSync(subdir, { recursive: true });
+
+  writeFileSync(join(f.clone, "check.ts"), BAD);
+  f.git("add", "check.ts");
+  writeFileSync(join(f.clone, "check.ts"), GOOD);
+  assert.equal(
+    f.run([join(installed, "pre-commit")], { cwd: subdir, REJECT: "pre-commit" }).status,
+    7,
+  );
+  rmSync(f.log, { force: true });
+
+  const bad = f.run([join(installed, "pre-commit")], { cwd: subdir });
+  assert.notEqual(bad.status, 0, "Dispatcher skipped the staged check from a subdirectory");
+  assert.match(bad.output, /check\.ts/);
+  assert.equal(f.calls("pre-commit").length, 1);
+
+  writeFileSync(join(f.clone, "check.ts"), GOOD);
+  f.git("add", "check.ts");
+  writeFileSync(join(f.clone, "check.ts"), BAD);
+  rmSync(f.log, { force: true });
+  const good = f.run([join(installed, "pre-commit")], { cwd: subdir });
+  assert.equal(good.status, 0, good.output);
+  assert.equal(f.calls("pre-commit").length, 1);
 });
 
 test("a new version of the dispatcher replaces the installed one", (t) => {

@@ -293,3 +293,229 @@ test("hooks added after setup still run", (t) => {
   f.ok(MAKE);
   assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
 });
+
+for (const scope of ["--local", "--worktree"]) {
+  test(`setup restores the staged check after ${scope} --add core.hooksPath`, (t) => {
+    const f = fixture(t);
+    let cwd = f.clone;
+    let branch = "main";
+    if (scope === "--worktree") {
+      f.git("config", "extensions.worktreeConfig", "true");
+      cwd = join(f.base, "linked");
+      branch = "linked";
+      f.git("worktree", "add", "-q", "-b", branch, cwd);
+      symlinkSync(join(source, "node_modules"), join(cwd, "node_modules"));
+      const initial = join(f.base, "initial-wt-hooks");
+      f.hook(initial, "commit-msg", f.record("commit-msg"));
+      f.ok(["git", "config", "--worktree", "core.hooksPath", initial], { cwd });
+    } else {
+      f.hook(f.hooks, "commit-msg", f.record("commit-msg"));
+      f.git("config", "--global", "core.hooksPath", f.hooks);
+    }
+
+    f.ok(MAKE, { cwd });
+    const added = join(f.base, "added-hooks");
+    f.hook(added, "pre-push", f.record("pre-push"));
+    f.ok(["git", "config", scope, "--add", "core.hooksPath", added], { cwd });
+
+    const outputs = [MAKE, T3].map((setup) => f.ok(setup, { cwd }));
+
+    f.assertStagedCheck(cwd);
+    f.assertPushCheck(cwd, branch);
+    for (const output of outputs) assert.doesNotMatch(output, /not installed/);
+    const active = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd });
+    const entries = f
+      .ok(["git", "config", scope, "--get-all", "core.hooksPath"], { cwd })
+      .split("\n");
+    assert.equal(entries.at(-1), active);
+    assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+    f.ok(MAKE, { cwd });
+    assert.deepEqual(
+      f.ok(["git", "config", scope, "--get-all", "core.hooksPath"], { cwd }).split("\n"),
+      entries,
+    );
+  });
+}
+
+test("reverting an edited installed hook and rerunning setup leaves no duplicate config path", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const original = readFileSync(file, "utf8");
+  edit(file, 'echo edited >>"$HOOK_LOG"');
+  f.ok(MAKE);
+  writeFileSync(file, original);
+  for (const setup of [MAKE, T3]) f.ok(setup);
+
+  const entries = f.git("config", "--local", "--get-all", "core.hooksPath").split("\n");
+  assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup preserves a non-default global hook hidden behind local .githooks", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "post-index-change", `${f.record("post-index-change")}\nexit 7`);
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "--local", "core.hooksPath", ".githooks");
+  for (const setup of [MAKE, T3]) f.ok(setup);
+
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"]).status, 7);
+  assert.equal(f.calls("post-index-change").length, 1);
+  f.assertStagedCheck();
+});
+
+test("main checkout recognizes a dispatcher installed by a worktree with its own hook path", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+  const own = join(f.base, "own");
+  f.hook(own, "pre-push", f.record("pre-push"));
+  f.ok(["git", "config", "--worktree", "core.hooksPath", own], { cwd: linked });
+
+  const wtDispatch = join(linked, "scripts/git-hooks/dispatch");
+  writeFileSync(wtDispatch, `${readFileSync(wtDispatch, "utf8")}# worktree version\n`);
+  f.ok(MAKE, { cwd: linked });
+  const wtInstalled = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd: linked });
+
+  f.ok(MAKE);
+  assert.equal(f.git("rev-parse", "--git-path", "hooks"), wtInstalled);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    ["gda-setup-hooks"],
+  );
+  f.assertStagedCheck();
+  f.assertPushCheck();
+  f.assertStagedCheck(linked);
+  f.assertPushCheck(linked, "linked");
+});
+
+test("gda.setupHooksBlob stays single-valued for older installers while preserving history", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  const dispatch = join(f.clone, "scripts/git-hooks/dispatch");
+  const v1 = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  f.ok(T3);
+
+  writeFileSync(dispatch, `${readFileSync(dispatch, "utf8")}# version 2\n`);
+  const v2 = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  f.ok(T3);
+
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [v2]);
+  const known = f.git("config", "--local", "--get-all", "gda.setupHooksKnownBlob").split("\n");
+  assert.ok(known.includes(v1), `missing ${v1} in ${known}`);
+  assert.ok(known.includes(v2), `missing ${v2} in ${known}`);
+
+  assert.equal(f.run(["git", "config", "--local", "gda.setupHooksBlob", v1]).status, 0);
+  f.ok(T3);
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [v2]);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    ["gda-setup-hooks"],
+  );
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup recovers multivalued gda.setupHooksBlob without losing user edits", (t) => {
+  const f = edited(t);
+  const file = join(f.installed(), "pre-push");
+  const editedContent = edit(file, "echo rejecting >&2; exit 7");
+  const current = f.git("hash-object", "--no-filters", "scripts/git-hooks/dispatch");
+  const prior = "1111111111111111111111111111111111111111";
+  f.git("config", "--local", "--add", "gda.setupHooksBlob", prior);
+  assert.equal(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n").length, 2);
+
+  for (const setup of [T3, MAKE]) f.ok(setup);
+
+  assert.equal(readFileSync(file, "utf8"), editedContent);
+  assert.deepEqual(f.git("config", "--local", "--get-all", "gda.setupHooksBlob").split("\n"), [
+    current,
+  ]);
+  const known = f.git("config", "--local", "--get-all", "gda.setupHooksKnownBlob").split("\n");
+  assert.ok(known.includes(prior), `missing ${prior} in ${known}`);
+  assert.ok(known.includes(current), `missing ${current} in ${known}`);
+  assert.equal(f.run(["git", "config", "--local", "gda.setupHooksBlob", prior]).status, 0);
+  f.assertPushRejected();
+  f.assertStagedCheck();
+});
+
+test("setup keeps hooks and staged check when worktree config sets core.hooksPath only via include.path", (t) => {
+  const f = fixture(t);
+  f.hook(f.hooks, "pre-push", f.record("pre-push"));
+  f.git("config", "--global", "core.hooksPath", f.hooks);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+
+  const wtHooks = join(f.base, "wt-included-hooks");
+  f.hook(wtHooks, "pre-push", f.record("pre-push"));
+  f.hook(wtHooks, "post-index-change", `${f.record("post-index-change")}\nexit 7`);
+  const wtInclude = join(f.base, "wt-include.gitconfig");
+  writeFileSync(wtInclude, `[core]\n\thooksPath = ${wtHooks}\n`);
+  f.ok(["git", "config", "--worktree", "include.path", wtInclude], { cwd: linked });
+
+  const outputs = [MAKE, T3, MAKE].map((setup) => f.ok(setup, { cwd: linked }));
+  for (const output of outputs) assert.doesNotMatch(output, /not installed/);
+
+  f.assertStagedCheck(linked);
+  f.assertPushCheck(linked, "linked");
+  assert.equal(f.run(["git", "hook", "run", "post-index-change"], { cwd: linked }).status, 7);
+  assert.equal(f.calls("post-index-change").length, 1);
+
+  const entries = f
+    .ok(["git", "config", "--includes", "--worktree", "--get-all", "core.hooksPath"], {
+      cwd: linked,
+    })
+    .split("\n");
+  const active = f.ok(["git", "rev-parse", "--git-path", "hooks"], { cwd: linked });
+  assert.equal(entries.at(-1), active);
+  assert.equal(new Set(entries).size, entries.length, entries.join("\n"));
+
+  f.ok(MAKE);
+  f.assertStagedCheck();
+  f.assertPushCheck();
+});
+
+test("setup fails cleanly when a worktree include shadows core.hooksPath after [core], while keeping env override warning", (t) => {
+  const f = fixture(t);
+  f.git("config", "extensions.worktreeConfig", "true");
+  const linked = join(f.base, "linked");
+  f.git("worktree", "add", "-q", "-b", "linked", linked);
+  symlinkSync(join(source, "node_modules"), join(linked, "node_modules"));
+
+  const wtHooks = join(f.base, "wt-shadow-hooks");
+  f.hook(wtHooks, "pre-push", f.record("pre-push"));
+  const wtInclude = join(f.base, "wt-shadow-include.gitconfig");
+  writeFileSync(wtInclude, `[core]\n\thooksPath = ${wtHooks}\n`);
+  f.ok(["git", "config", "--worktree", "core.bare", "false"], { cwd: linked });
+  f.ok(["git", "config", "--worktree", "include.path", wtInclude], { cwd: linked });
+
+  const first = f.run(["bash", "scripts/install-git-hooks.sh"], { cwd: linked });
+  assert.notEqual(first.status, 0, `expected shadowed worktree include to fail\n${first.output}`);
+  assert.match(first.output, /shadow/i);
+  const dirsAfterFirst = readdirSync(join(f.clone, ".git")).filter((name) =>
+    name.startsWith("gda-setup-hooks"),
+  );
+  const second = f.run(["bash", "scripts/install-git-hooks.sh"], { cwd: linked });
+  assert.notEqual(second.status, 0, `expected repeat shadowed include to fail\n${second.output}`);
+  assert.deepEqual(
+    readdirSync(join(f.clone, ".git")).filter((name) => name.startsWith("gda-setup-hooks")),
+    dirsAfterFirst,
+  );
+
+  const envHookDir = join(f.base, "env-hooks");
+  f.hook(envHookDir, "pre-push", f.record("pre-push"));
+  const envRun = f.run(["bash", "scripts/install-git-hooks.sh"], {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: envHookDir,
+  });
+  assert.equal(envRun.status, 0, envRun.output);
+  assert.match(envRun.output, /environment sets core\.hooksPath/);
+});
