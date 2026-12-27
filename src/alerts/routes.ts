@@ -1,7 +1,7 @@
 import { isGameId } from "../catalog/routes";
 import { HttpError, json, readJsonObject } from "../http";
 import { ALL_REGIONS } from "../offers/stores";
-import { adapterFor } from "../prices/engine";
+import { ADAPTERS, adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
 import type { Route, RouteContext } from "../routes";
 import { alertEndpoint, newAlertSecret, verifyWebhookEndpoint } from "./endpoint";
@@ -84,17 +84,17 @@ async function createAlert(c: RouteContext): Promise<Response> {
   const currency = field(body, "currency", /^[A-Z]{3}$/);
   if (currencyExponent(currency) === null)
     invalid("currency must be a supported ISO 4217 currency code");
-  if (store) {
-    const adapter = adapterFor(store);
-    if (
-      !adapter?.apiSellable ||
-      !adapter.regions.some(
+  const sold = (store ? [adapterFor(store)] : Object.values(ADAPTERS)).some(
+    (adapter) =>
+      adapter?.apiSellable &&
+      adapter.regions.some(
         (candidate) => candidate.code === region && candidate.currency === currency,
-      )
-    ) {
-      invalid("This store does not publish API prices for that region and currency");
-    }
-  }
+      ),
+  );
+  if (!sold)
+    invalid(
+      `${store ? "This store does not publish" : "No store publishes"} API prices for that region and currency`,
+    );
   const dropPercent = integer(body.dropPercent, 1, 100, "dropPercent");
   const targetMinor = integer(body.targetMinor, 0, Number.MAX_SAFE_INTEGER, "targetMinor");
   if ((dropPercent === null) === (targetMinor === null))

@@ -265,6 +265,27 @@ describe("Admission (per-isolate leases)", () => {
     expect(returns.length).toBe(2);
   });
 
+  it.each([
+    { served: 2, afterForget: { used: 1, reserved: 1, quotaRemaining: 98 } },
+    { served: 3, afterForget: { used: 0, reserved: 3, quotaRemaining: 97 } },
+  ])(
+    "forget keeps exhausted leases reserved after $served requests",
+    async ({ served, afterForget }) => {
+      const { isolate, input, snapshot } = await setup({
+        requestsPerMinute: 60,
+        monthlyQuota: 100,
+      });
+      const admission = isolate();
+      for (let i = 0; i < served; i++) expect((await admission.admit(input)).allowed).toBe(true);
+      expect(await snapshot()).toMatchObject({ used: 0, reserved: 3, quotaRemaining: 97 });
+
+      const settled: Promise<unknown>[] = [];
+      admission.forget(input.keyId, (work) => settled.push(work));
+      await Promise.all(settled);
+      expect(await snapshot()).toMatchObject(afterForget);
+    },
+  );
+
   it("two isolates: reported spend never decreases across expiry, forget, late return and month rollover", async () => {
     const { isolate, input, snapshot, advance } = await setup({
       requestsPerMinute: 6_000,

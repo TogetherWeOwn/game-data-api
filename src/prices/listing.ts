@@ -127,8 +127,11 @@ async function readEntryResponse(
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
-    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
-    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
+    // Over the size cap, a broken redirect keeps the verdict of its headers, and so does an empty one unless its adapter needs the body.
+    const headersDecide =
+      redirectVerdict === "broken" ||
+      (redirectVerdict === "empty" && !adapter.emptyRedirectNeedsBody);
+    if (!headersDecide) throw error;
   }
   const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
@@ -224,7 +227,7 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry));
+      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry), health);
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -346,7 +349,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -537,7 +542,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage,
+    recordCheck: !productPage && !nothingJudged,
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -692,7 +698,7 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 
@@ -794,13 +800,14 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
+  // A refused product that this page never confirmed is stored as zero or less.
   return (
     (await db
       .prepare(
         `SELECT 1 FROM price_check c, json_each(c.confirmed) p
      JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
      WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
-       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+       AND p.value > 0 AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
       )
       .bind(store, region, checkKey, at)
       .first()) !== null
@@ -1013,7 +1020,7 @@ function pageReadStatement(
            WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) < ?4 AND signal_since <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`,
     )
     .bind(store, region, productId, readAt, entry.productUuid ?? null);
@@ -1281,7 +1288,7 @@ async function probeAndRecord(
     }
   }
   if (blockSignal !== null)
-    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
+    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step, health);
   if (passed) await recordRecovery(env.DB, health, at);
   if (!passed) {
     console.error({
