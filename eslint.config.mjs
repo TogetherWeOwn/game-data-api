@@ -1,4 +1,5 @@
 import tseslint from "typescript-eslint";
+import { storeSelection } from "./scripts/store-selection.mjs";
 
 const arrayViaUnknown =
   'TSAsExpression[typeAnnotation.type="TSArrayType"] > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"]';
@@ -33,6 +34,11 @@ export default tseslint.config(
     files: ["**/*.cjs"],
     languageOptions: { sourceType: "commonjs" },
     rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  {
+    files: ["src/stores/**/*.{ts,tsx,js,mjs,cjs}"],
+    plugins: { stores: { rules: { "select-by-identity": storeSelection } } },
+    rules: { "stores/select-by-identity": "error" },
   },
   {
     files: ["src/**/*.ts"],

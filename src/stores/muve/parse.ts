@@ -1,4 +1,4 @@
-import { currencyExponent, decimalTextToMinor } from "../../prices/money";
+import { currencyExponent, decimalTextToMinor, majorToMinor } from "../../prices/money";
 import type {
   KnownProduct,
   ListingParse,
@@ -31,7 +31,7 @@ export function parseMuveListing(
   region: Region,
   entry: PlanEntry,
   page: number,
-): ListingParse & { listed?: number } {
+): ListingParse & { listed?: number; shown?: { sku: string; minor: number }[] } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.data)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
@@ -43,6 +43,7 @@ export function parseMuveListing(
       rejected: [{ productId: entry.key, reason: "answered for another region" }],
     };
   const known: Record<string, KnownProduct> = {};
+  const shown: { sku: string; minor: number }[] = [];
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const pagination = isRecord(json.pagination) ? json.pagination : {};
@@ -67,7 +68,17 @@ export function parseMuveListing(
     // else, readable or not, is left to the price read.
     if (item.final_price === "None" || item.final_price === null)
       offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
-    else known[sku] = product;
+    else {
+      known[sku] = product;
+      const price = item.final_price;
+      const minor =
+        typeof price === "string"
+          ? decimalTextToMinor(price, region.currency)
+          : typeof price === "number"
+            ? majorToMinor(price, region.currency)
+            : null;
+      if (minor !== null) shown.push({ sku, minor });
+    }
   }
   const next: PlanEntry[] = [];
   if (page === 1 && typeof pagination.pages === "number") {
@@ -79,6 +90,7 @@ export function parseMuveListing(
     offers,
     rejected,
     next,
+    shown,
     listed: typeof pagination.count === "number" ? pagination.count : undefined,
   };
 }

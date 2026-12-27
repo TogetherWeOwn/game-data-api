@@ -1,0 +1,326 @@
+{
+  "src/stores/allyouplay/adapter.ts": [
+    "allyouplayCanary: ALLYOUPLAY_REGIONS[0]",
+    "allyouplayCanary: [hot] = queryEntries(us, \"hot\", key, [all], () => \"canary\")",
+    "allyouplayCanary: [full] = queryEntries(us, \"full\", key, [all], () => \"canary\")",
+    "allyouplayCanary: parsed.rejected[0]"
+  ],
+  "src/stores/allyouplay/parse.ts": [
+    "parseHits: offers.set(parsed.productId, parsed)",
+    "parseQueries: further.set( slice.lo, Array.from({ length: pages - 1 }, (_, index) => ({ ...slice, page: index + 1 })), )",
+    "parseQueries: offers.set(offer.productId, offer)"
+  ],
+  "src/stores/allyouplay/plan.ts": ["sliceOf: numeric[0]"],
+  "src/stores/battlenet/adapter.ts": ["bnetCanary: family.rejected[0]"],
+  "src/stores/battlenet/parse.ts": ["parseBattlenet: ids[0]"],
+  "src/stores/battlenet/plan.ts": ["bnetRegion: BNET_REGIONS.find((x) => x.code === code)"],
+  "src/stores/catalog-map.ts": [
+    "matches: known.set(game_id, { name, source, platforms: gamePlatforms(platforms), year })",
+    "matches: games.set(row.key, (games.get(row.key) ?? new Set()).add(game))",
+    "only: [...games][0]",
+    "resolveCatalogMatches: products.set(hint.productId, product)",
+    "takesParent: parents[0].gameIds[0]",
+    "takesParent: parents[0]",
+    "resolveCatalogMatches: resolution.mapped.set(productId, { gameId: game, method: \"id\" })",
+    "resolveCatalogMatches: partIds.set(productId, game)",
+    "resolveCatalogMatches: leads.set(productId, own)",
+    "resolveCatalogMatches: list.map(({ names }) => names.flatMap(gamesOf)).find((games) => games.length > 0)",
+    "resolveCatalogMatches: leads.set( productId, lists.flatMap((list, n) => { const title = [...titles][n]; const own = titleGames(title, exact); if (own.length > 0) return { title, games: new Set(own), edition: false }; const tier = list.find(({ names }) => names.some((name) => gamesOf(name).length > 0)); if (tier === undefined) { const games = slugGames(title, exact); return games.size > 0 ? { title, games, edition: false } : []; } const dated = tier.year === undefined ? [] : ofYear(byTitle[n], tier.year, known); const games = new Set(dated.length > 0 ? dated : byTitle[n]); return { title, games, edition: tier.method === \"edition_base\" }; }), )",
+    "resolveCatalogMatches: list.find(({ names }) => names.some((name) => gamesOf(name).length > 0))",
+    "resolveCatalogMatches: hits[0]",
+    "resolveCatalogMatches: resolution.mapped.set(productId, { gameId: game, method: \"platform\" })",
+    "resolveCatalogMatches: (inOrder ? naming.sort() : naming)[0]",
+    "resolveCatalogMatches: [...titles][0]",
+    "resolveCatalogMatches: resolution.ambiguous.set(productId, { title, candidates: offered.sort(), keep })"
+  ],
+  "src/stores/discover/adapter.ts": [
+    "discoverCanary: DISCOVER_REGIONS[0]",
+    "discoverCanary: page.rejected[0]",
+    "discoverCanary: own.offers[0]",
+    "discoverCanary: own.rejected[0]"
+  ],
+  "src/stores/discover/parse.ts": [
+    "resolveDiscoverDetail: matches[0]",
+    "resolveDiscoverDetail: pages = discoverPageCount(json)",
+    "discoverSkuOffer: detail.skus.find( (candidate) => isRecord(candidate) && Array.isArray(candidate.availableCountries) && candidate.availableCountries.includes(country), )"
+  ],
+  "src/stores/dreamgame/adapter.ts": [
+    "dreamgameCanary: DREAMGAME_REGIONS[0]",
+    "dreamgameCanary: rejected[0]"
+  ],
+  "src/stores/dreamgame/parse.ts": ["parseListingPage: offers.set(parsed.productId, parsed)"],
+  "src/stores/ea/index.ts": [
+    "eaCanary: listing.rejected[0]",
+    "eaCanary: game = listing.offers.find((offer): offer is PricedOffer => offer.status === \"priced\")",
+    "eaCanary: listing.offers.find((offer): offer is PricedOffer => offer.status === \"priced\")",
+    "eaCanary: detail.rejected[0]"
+  ],
+  "src/stores/ea/parse.ts": [
+    "parseEaGameDetail: platforms.find((platform) => platform.slug === EA_APP_PLATFORM)"
+  ],
+  "src/stores/ea/plan.ts": [
+    "eaGameId: productId.split(\":\", 1)[0]",
+    "eaSubscriptionPlan: EA_REGIONS[0]"
+  ],
+  "src/stores/epic/adapter.ts": [
+    "epicCanary: feed.rejected[0]",
+    "epicCanary: [again] = parseEpicOffer(await read(entry), US, now).offers",
+    "epicCanary: listing.rejected[0]"
+  ],
+  "src/stores/epic/parse.ts": [
+    "metaOf: e.catalogNs?.mappings?.find((m) => m.pageType === \"productHome\")"
+  ],
+  "src/stores/eshop/adapter.ts": [
+    "eshopRegion: ESHOP_REGIONS.find((candidate) => candidate.code === region.code)",
+    "parseListing: [exact] = priceApiPlan(eshop, deferred.sort().slice(0, PRICE_API_MAX_BATCH))",
+    "canary: found = page.offers.some( (offer): offer is PricedOffer => offer.status === \"priced\" && offer.finalMinor < offer.initialMinor && offer.meta?.kind === \"game\", )",
+    "parseListing: result.rejected.find(({ productId }) => productId === \"*\")"
+  ],
+  "src/stores/eshop/parse.ts": [
+    "parseSolrPage: nsuids[0]",
+    "parseSolrPage: first.set(nsuid, outcome)",
+    "parsePriceApi: pre[0]",
+    "parsePriceApi: byId.set(productId, byId.has(productId) ? null : entry)"
+  ],
+  "src/stores/eshop/plan.ts": [
+    "sliceFromFilters: rest = rest.slice(none.length)",
+    "sliceFromFilters: values.find((v) => rest.startsWith(` AND ${attribute}:${quote(v)}`))",
+    "sliceFromFilters: rest = rest.slice(` AND ${attribute}:${quote(value)}`.length)",
+    "priceApiPlan: ids.find((id) => !NSUID.test(id))",
+    "priceApiPlan: batch[0]"
+  ],
+  "src/stores/fanatical/adapter.ts": [
+    "regionOf: FANATICAL_REGIONS.find((candidate) => candidate.code === code)",
+    "fanaticalCanary: [entry] = queryEntries(us, \"hot\", [{ lo: 0, hi: 4_102_444_800, page: 0 }])",
+    "fanaticalCanary: results?.[0]",
+    "fanaticalCanary: parsed.rejected[0]"
+  ],
+  "src/stores/fanatical/parse.ts": [
+    "parseHits: offers.set(parsed.productId, parsed)",
+    "parseQueries: offers.set(offer.productId, offer)"
+  ],
+  "src/stores/fanatical/plan.ts": ["sliceOf: numeric[0]"],
+  "src/stores/fireflower/adapter.ts": [
+    "canary: priced.find((offer) => offer.initialMinor !== offer.finalMinor)",
+    "canary: priced.at(0)"
+  ],
+  "src/stores/fortuna/adapter.ts": [
+    "fortunaCanary: FORTUNA_REGIONS[0]",
+    "fortunaCanary: index.next?.find((entry) => fortunaEntryKind(entry.key).kind === \"prices\")",
+    "fortunaCanary: index.rejected[0]",
+    "fortunaCanary: prices.rejected[0]",
+    "fortunaCanary: priced.find((offer) => offer.finalMinor < offer.initialMinor)",
+    "fortunaCanary: priced[0]"
+  ],
+  "src/stores/fortuna/parse.ts": [
+    "parseFortunaIndex: byTitle.set(title, [...(byTitle.get(title) ?? []), product])",
+    "parseFortunaIndex: products[0]"
+  ],
+  "src/stores/gamebillet/adapter.ts": [
+    "gamebilletCanary: GAMEBILLET_REGIONS[0]",
+    "gamebilletCanary: rejected[0]",
+    "gamebilletCanary: [offer] = page.offers",
+    "gamebilletCanary: page.rejected[0]"
+  ],
+  "src/stores/gamebillet/parse.ts": [
+    "productMarkup: cursor = tags.lastIndex",
+    "productMarkup: cursor = tags.lastIndex = end + 3",
+    "productMarkup: tags.lastIndex = end + 3",
+    "productMarkup: timer?.[0]",
+    "productMarkup: cursor = tags.lastIndex = close.lastIndex",
+    "productMarkup: tags.lastIndex = close.lastIndex",
+    "productMarkup: templateDepth = Math.max(0, templateDepth + (closing ? -1 : 1))",
+    "productMarkup: skipped = name",
+    "readAttributes: values.set(name, decodeXmlText(match[2] ?? match[3] ?? match[4] ?? \"\"))",
+    "parseGamebilletProduct: offers.find(({ button }) => button)",
+    "parseGamebilletProduct: [activation] = regions"
+  ],
+  "src/stores/gamersgate/adapter.ts": [
+    "gamersgateCanary: GAMERSGATE_REGIONS[0]",
+    "gamersgateCanary: rejected[0]"
+  ],
+  "src/stores/gamesplanet/adapter.ts": ["gamesplanetCanary: usIds = [...ids]"],
+  "src/stores/gamesplanet/plan.ts": [
+    "gamesplanetRegion: GAMESPLANET_REGIONS.find((candidate) => candidate.code === region.code)",
+    "gamesplanetShardOf: hash = Math.imul(hash, 0x01000193) >>> 0",
+    "gamesplanetProductUrl: GAMESPLANET_REGIONS.find((candidate) => candidate.code === regionCode)"
+  ],
+  "src/stores/gamesporium/adapter.ts": [
+    "gamesporiumCanary: GAMESPORIUM_REGIONS[0]",
+    "gamesporiumCanary: page.rejected[0]"
+  ],
+  "src/stores/gmg/adapter.ts": [
+    "<module>: GMG_REGIONS[0]",
+    "gmgCanary: GMG_REGIONS[0]",
+    "gmgCanary: slice.rejected[0]",
+    "gmgCanary: [offer] = page.offers",
+    "gmgCanary: page.rejected[0]"
+  ],
+  "src/stores/gmg/parse.ts": [
+    "codeMask: index = stop",
+    "codeMask: index = stop",
+    "codeMask: index = stop",
+    "gmgProductPageData: marker[0]",
+    "parseGmgProductPage: editionsOf(data).find((candidate) => gmgSlugOfPath(candidate.Url) === productId)"
+  ],
+  "src/stores/gmg/plan.ts": [
+    "gmgRegion: GMG_REGIONS.find((candidate) => candidate.code === region.code)"
+  ],
+  "src/stores/gog/adapter.ts": ["gogCanary: listing.rejected[0]"],
+  "src/stores/gog/parse.ts": [
+    "parseGogPrices: matches[0]",
+    "parseGogPrices: matches[0]",
+    "parseGogPrices: out.set(key, { initialMinor, finalMinor })"
+  ],
+  "src/stores/gog/pilot.ts": [
+    "<module>: GOG_REGIONS[0]",
+    "planGogPilot: normal.find( (message): message is PriceListingMessage => message.kind === \"price.listing\" && message.sweep === \"full\" && message.entry.key === GAME_PAGE, )"
+  ],
+  "src/stores/humble/adapter.ts": [
+    "humbleCanary: HUMBLE_REGIONS[0]",
+    "humbleCanary: front.rejected[0]",
+    "humbleCanary: priced.find( (offer) => typeof offer.saleEndsAt === \"number\" && offer.saleEndsAt <= now, )",
+    "humbleCanary: parseEmbeddedPrices(page, us).offers.find( (offer) => offer.productId === sample.productId, )"
+  ],
+  "src/stores/humble/flight.ts": [
+    "flightRows: at = next + 1",
+    "flightRows: at = comma + 1 + Number.parseInt(decoder.decode(bytes.subarray(colon + 2, comma)), 16)",
+    "flightRows: rows.set(id, JSON.parse(payload))",
+    "flightRows: at = end + 1",
+    "resolve: current = resolve(rows, current, depth + 1, followed)",
+    "resolve: current[0]",
+    "resolve: current = current[3]",
+    "resolve: current = (current as Record<string, unknown>)[key]"
+  ],
+  "src/stores/humble/parse.ts": [
+    "parseEmbeddedPrices: offers.set(slug, { productId: slug, status: \"unavailable\", meta })",
+    "parseEmbeddedPrices: offers.set(slug, offer)",
+    "parseSearchPage: PAGE_SIZES.find((candidate) => cards <= candidate)"
+  ],
+  "src/stores/indiegala/adapter.ts": ["indieGalaCanary: INDIEGALA_REGIONS[0]"],
+  "src/stores/indiegala/plan.ts": [
+    "indieGalaRegion: INDIEGALA_REGIONS.find((candidate) => candidate.code === region.code)"
+  ],
+  "src/stores/joybuggy/adapter.ts": [
+    "joyBuggyCanary: [us] = JOYBUGGY_REGIONS",
+    "joyBuggyCanary: page.rejected[0]",
+    "joyBuggyCanary: priced.find((offer) => offer.finalMinor < offer.initialMinor)",
+    "joyBuggyCanary: priced[0]"
+  ],
+  "src/stores/joybuggy/parse.ts": ["classifyJoyBuggy: response.body.trimStart()[0]"],
+  "src/stores/macgamestore/adapter.ts": [
+    "macGameStoreCanary: [us] = MACGAMESTORE_REGIONS",
+    "macGameStoreCanary: page.rejected[0]",
+    "macGameStoreCanary: detail.rejected[0]",
+    "macGameStoreCanary: detail.offers[0]",
+    "macGameStoreCanary: detail.rejected[0]"
+  ],
+  "src/stores/macgamestore/parse.ts": [
+    "parseMacGameStoreProduct: spans.find((span) => hasClass(span[1], \"was\"))"
+  ],
+  "src/stores/macgamestore/plan.ts": [
+    "macGameStorePageEntry: MACGAMESTORE_CATEGORIES.find((candidate) => candidate.id === categoryId)"
+  ],
+  "src/stores/muve/adapter.ts": [
+    "muveCanary: MUVE_REGIONS[0]",
+    "muveCanary: page.rejected[0]",
+    "muveCanary: page.next?.find((entry) => muveEntryKind(entry.key).kind === \"prices\")",
+    "muveCanary: prices.rejected[0]",
+    "muveCanary: disagree[0]",
+    "muveCanary: priced.find( (offer) => typeof offer.saleEndsAt === \"number\" && offer.saleEndsAt <= now, )"
+  ],
+  "src/stores/muve/parse.ts": ["parseMuveListing: known[sku] = product"],
+  "src/stores/newegg/adapter.ts": [
+    "neweggCanary: [us] = NEWEGG_REGIONS",
+    "neweggCanary: games.rejected[0]"
+  ],
+  "src/stores/nuuvem/adapter.ts": ["nuuvemCanary: listing.next?.[0]", "nuuvemCanary: rejected[0]"],
+  "src/stores/nuuvem/parse.ts": ["parseNuuvemListing: current.set(offer.productId, offer)"],
+  "src/stores/nuuvem/plan.ts": [
+    "campaignEntries: entries.set(id, { key: `nuuvem:${region.code}:campaign:${id}`, url: url.replaceAll(\"&amp;\", \"&\"), init: HTTP, })"
+  ],
+  "src/stores/planetplay/adapter.ts": [
+    "planetPlayCanary: PLANETPLAY_REGIONS[0]",
+    "planetPlayCanary: page.rejected[0]",
+    "planetPlayCanary: pages[0]",
+    "planetPlayCanary: pages[0]",
+    "planetPlayCanary: pages[0]",
+    "planetPlayCanary: pages[0]",
+    "planetPlayCanary: pages[0]"
+  ],
+  "src/stores/playsum/adapter.ts": [
+    "scalar: value[0]",
+    "parsePlaysumPage: products.set(path[1], { slug: path[2], publicPrice: offer?.priceCurrency === region.currency ? offer.price : undefined, })",
+    "parsePlaysumPage: nextLinks[0]",
+    "canary: priced.find((offer) => offer.discountPercent > 0)",
+    "canary: priced.at(0)"
+  ],
+  "src/stores/psn/adapter.ts": [
+    "psnCanary: listing.rejected[0]",
+    "psnCanary: priced.find((o) => o.status === \"priced\" && o.discountPercent > 0)",
+    "psnCanary: [detail] = psnAdapter.parseDetail(await read(entry), US, entry).offers",
+    "detailRequest: productRequests(region.code, [productId])[0]"
+  ],
+  "src/stores/psn/parse.ts": [
+    "gridSubscriptions: services.find((s) => s !== \"NONE\")",
+    "memberUpsell: services[0]",
+    "parseProduct: purchases[0]",
+    "parseProduct: offer.subscriptionPriceMinor = member",
+    "parseProduct: offer.subscriptionPriceEndsAt = new Date(memberEnd).toISOString()",
+    "parseProduct: cp.serviceBranding?.find((s) => s !== \"NONE\")"
+  ],
+  "src/stores/psn/plan.ts": ["parseKey: parts[0]"],
+  "src/stores/rockstar/adapter.ts": [
+    "skuOffer: sku.itemTitle.split(/\\s+PC(?:\\s|$)/)[0]",
+    "canary: priced.find((offer) => offer.productId === \"204185\")",
+    "canary: detail.offers.find((offer) => offer.productId === \"204185\")"
+  ],
+  "src/stores/shared.ts": ["decodeXmlText: name[0]", "xmlElements: at = next"],
+  "src/stores/title-variants.ts": [
+    "withoutTags: out = out.replace(tag, \"\")",
+    "withoutTags: out = out.trim()",
+    "withoutEdition: out = out.replace(end, \"\")",
+    "shareOf: [...(named.get(searchName(original)) ?? [])][0]",
+    "shareOf: namesBeforeLabel(part, edition).find((all) => all.some((n) => named.has(n)))"
+  ],
+  "src/stores/twogame/adapter.ts": [
+    "<module>: TWOGAME_REGIONS[0]",
+    "twoGameCanary: sale[0]",
+    "twoGameCanary: shard.rejected[0]",
+    "twoGameCanary: shard.offers.find((candidate) => candidate.productId === probe.productId)"
+  ],
+  "src/stores/twogame/parse.ts": ["parseParent: best = current"],
+  "src/stores/twogame/plan.ts": [
+    "twoGameRegion: TWOGAME_REGIONS.find((candidate) => candidate.code === region.code)",
+    "twoGameShardOf: hash = Math.imul(hash, 0x01000193) >>> 0",
+    "twoGameProductUrl: TWOGAME_REGIONS.find((candidate) => candidate.code === regionCode)"
+  ],
+  "src/stores/ubisoft/index.ts": ["ubisoftCanary: index.rejected[0]"],
+  "src/stores/wingamestore/adapter.ts": [
+    "wingamestoreCanary: WINGAMESTORE_REGIONS[0]",
+    "wingamestoreCanary: rejected[0]",
+    "wingamestoreCanary: [offer] = page.offers",
+    "wingamestoreCanary: page.rejected[0]"
+  ],
+  "src/stores/wingamestore/parse.ts": ["parseWingamestorePage: [...shown][0]"],
+  "src/stores/xbox/adapter.ts": [
+    "<module>: XBOX_MARKETS[0]",
+    "canary: listing.offers.find( (offer): offer is PricedOffer => offer.status === \"priced\" && offer.finalMinor < offer.initialMinor, )",
+    "canary: parseDisplayCatalog(body, [hot.productId], US).offers.find( (offer) => offer.productId === hot.productId, )"
+  ],
+  "src/stores/xbox/parse.ts": [
+    "parseCatalogProduct: product.LocalizedProperties[0]",
+    "parseCatalogProduct: price = management.Price",
+    "parseEmeraldSummary: prices.find( (entry) => isRecord(entry) && isRecord(entry.eligibilityInfo) && entry.eligibilityInfo.eligibility === \"None\", )"
+  ],
+  "src/stores/xbox/plan.ts": [
+    "xboxMarket: XBOX_MARKETS.find((candidate) => candidate.code === region.code)",
+    "displayCatalogUrl: productIds.find((id) => !PRODUCT_ID.test(id))"
+  ],
+  "src/stores/xbox/seed.ts": [
+    "push: consumed = (match.index ?? 0) + match[0].length",
+    "push: match[0]"
+  ],
+  "src/stores/zapagames/adapter.ts": ["canary: saleOffers = listing.offers"],
+  "src/stores/zoom/adapter.ts": ["zoomCanary: ZOOM_REGIONS[0]", "zoomCanary: list.rejected[0]"]
+}

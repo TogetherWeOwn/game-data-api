@@ -7,6 +7,7 @@ import type {
   PricedOffer,
   Region,
 } from "../../prices/types";
+import { selectByIdentity } from "../select";
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import {
   GAMESPORIUM_MAX_PAGES,
@@ -38,18 +39,6 @@ function major(value: unknown, currency: string): number | null {
   return minor === null || exponent === null ? null : minor / 10 ** exponent;
 }
 
-function countryVariant(
-  product: Record<string, unknown>,
-  region: Region,
-): Record<string, unknown> | undefined {
-  if (!Array.isArray(product.variants)) return undefined;
-  const country = region.code.toUpperCase();
-  return product.variants.find(
-    (variant): variant is Record<string, unknown> =>
-      isRecord(variant) && variant.option1 === country,
-  );
-}
-
 /** A compare-at price above the price is the sale's regular price; Shopify names no sale end. */
 export function gamesporiumOffer(
   product: Record<string, unknown>,
@@ -59,11 +48,16 @@ export function gamesporiumOffer(
 ): Offer | string {
   // Shopify always sends variants: a product without them is a cut record, not a product gone.
   if (!Array.isArray(product.variants)) return "missing variants";
-  if (product.variants.some((variant) => !isRecord(variant) || typeof variant.option1 !== "string"))
-    return "unreadable variant";
-  const variant = countryVariant(product, region);
-  if (variant === undefined || variant.available === false)
+  const variants = product.variants.filter(
+    (v): v is Record<string, unknown> & { option1: string } =>
+      isRecord(v) && typeof v.option1 === "string",
+  );
+  if (variants.length !== product.variants.length) return "unreadable variant";
+  const selected = selectByIdentity(variants, region.code.toUpperCase(), (v) => v.option1);
+  if (selected.kind === "ambiguous") return "ambiguous country variants";
+  if (selected.kind === "none" || selected.value.available === false)
     return { productId, status: "unavailable", meta };
+  const variant = selected.value;
   // Shopify always says whether a variant is available: without it the record is cut short.
   if (variant.available !== true) return "unreadable availability";
   const price = major(variant.price, region.currency);

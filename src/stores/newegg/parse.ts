@@ -1,6 +1,7 @@
 import { FetchFailure } from "../../prices/types";
 import type { ListingParse, Offer, OfferMeta, Region, ResponseClass } from "../../prices/types";
 import type { PlanEntry } from "../../prices/types";
+import { selectByIdentity } from "../select";
 import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import {
   NEWEGG_DEPARTMENT_NVALUE,
@@ -140,7 +141,7 @@ export function parseNeweggPage(
     throw new FetchFailure(`broken_newegg_empty_page_of_${total}`, false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
-  const seen = new Set<string>();
+  const candidates: Offer[] = [];
   for (const product of state.Products) {
     // Newegg's own combos (several items sold together) carry a ComboCell and no item price.
     if (
@@ -154,10 +155,33 @@ export function parseNeweggPage(
       cell === null
         ? { productId: "(no item cell)", reason: "bad_entry" }
         : parseItem(cell, region, kind);
-    if (parsed === null || seen.has(parsed.productId)) continue;
-    seen.add(parsed.productId);
+    if (parsed === null) continue;
     if ("reason" in parsed) rejected.push(parsed);
-    else offers.push(parsed);
+    else candidates.push(parsed);
+  }
+  for (const [productId, rows] of Map.groupBy(candidates, (row) => row.productId)) {
+    const price = selectByIdentity(
+      rows,
+      productId,
+      (row) => row.productId,
+      (a, b) =>
+        a.status === b.status &&
+        (a.status !== "priced" ||
+          (b.status === "priced" &&
+            a.initialMinor === b.initialMinor &&
+            a.finalMinor === b.finalMinor)),
+    );
+    if (price.kind !== "match") {
+      rejected.push({ productId, reason: "conflicting_prices" });
+      continue;
+    }
+    const titles = new Set(rows.flatMap(({ meta }) => (meta?.title ? [meta.title] : [])));
+    if (titles.size > 1) {
+      const catalogTitles = [...titles]
+        .sort()
+        .map((title) => ({ title, edition: editionFromTitle(title) }));
+      offers.push({ ...price.value, meta: { kind, catalogTitles } });
+    } else offers.push(price.value);
   }
   return { offers, rejected, total };
 }

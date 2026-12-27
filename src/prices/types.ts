@@ -5,6 +5,7 @@ export type FetchStep = "direct" | "home_proxy";
 export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
+  catalogTitles?: { title: string; edition?: string }[];
   title?: string;
   slug?: string;
   kind?: "game" | "dlc" | "bundle" | "edition" | "software" | "currency";
