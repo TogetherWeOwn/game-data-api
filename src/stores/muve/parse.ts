@@ -1,4 +1,9 @@
-import { currencyExponent, decimalTextToMinor, majorToMinor } from "../../prices/money";
+import {
+  currencyExponent,
+  decimalTextToMinor,
+  majorToMinor,
+  readDecimalPrice,
+} from "../../prices/money";
 import type {
   KnownProduct,
   ListingParse,
@@ -10,12 +15,6 @@ import type {
 } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
-
-function major(text: unknown, currency: string): number | null {
-  const minor = typeof text === "string" ? decimalTextToMinor(text, currency) : null;
-  const exponent = currencyExponent(currency);
-  return minor === null || exponent === null ? null : minor / 10 ** exponent;
-}
 
 function meta(product: KnownProduct): OfferMeta {
   return { title: product.title, slug: product.slug };
@@ -101,12 +100,16 @@ export function muveOffer(
   region: Region,
 ): PricedOffer | string {
   if (record.is_range === true) return "price range";
-  const regular = major(record.price, region.currency);
-  if (regular === null || regular <= 0) return "unreadable price";
+  const regular = readDecimalPrice(record.price, region.currency);
+  const exponent = currencyExponent(region.currency);
+  if (regular.kind === "missing" || regular.kind === "unreadable" || exponent === null)
+    return "unreadable price";
+  const scale = 10 ** exponent;
   if (record.has_special_price !== true)
-    return pricedOffer(product.id, region.currency, regular, null, meta(product));
-  const special = major(record.special_price, region.currency);
-  if (special === null) return "unreadable special price";
+    return pricedOffer(product.id, region.currency, regular.value / scale, null, meta(product));
+  const special = readDecimalPrice(record.special_price, region.currency);
+  if (special.kind === "missing" || special.kind === "unreadable")
+    return "unreadable special price";
   const ends =
     typeof record.special_to_date === "string"
       ? Date.parse(record.special_to_date.replace(" ", "T"))
@@ -114,8 +117,8 @@ export function muveOffer(
   return pricedOffer(
     product.id,
     region.currency,
-    regular,
-    { major: special, endsAt: Number.isNaN(ends) ? null : ends },
+    regular.value / scale,
+    { major: special.value / scale, endsAt: Number.isNaN(ends) ? null : ends },
     meta(product),
   );
 }

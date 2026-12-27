@@ -326,9 +326,8 @@ export interface SampleState {
 }
 
 export function foldSample(
-  previous: SampleState | null,
-  players: number,
-  at: number,
+  previous: SampleState | undefined,
+  { players, at }: Extract<Observed, { kind: "players" }>,
 ): SampleState & { flush: { day: string; peak: number } | null } {
   const minute = Math.floor(at / 60_000);
   const since = Math.floor((at - RING_MS) / 60_000);
@@ -378,6 +377,8 @@ function validMessage(body: SampleMessage): boolean {
 }
 
 const DUE_BY_TIER = `CASE global_app.tier WHEN 1 THEN ${TIER_INTERVAL_MS[1]} WHEN 2 THEN ${TIER_INTERVAL_MS[2]} ELSE ${TIER_INTERVAL_MS[3]} END`;
+// Every stored answer moves due_at past its own time, so an older answer saved late finds the game no longer due.
+const STILL_DUE = "global_app.due_at <= v.value->>'at'";
 
 export async function sampleChunk(
   env: GlobalEnv,
@@ -442,57 +443,41 @@ export async function sampleChunk(
     prev?: number;
   };
   const added: Update[] = [];
+  const noStats: { appid: number; at: number }[] = [];
   const failed: { appid: number; at: number }[] = [];
   const flushed: { appid: number; day: string; peak: number }[] = [];
   const updated: Update[] = [];
   const peaked: Update[] = [];
 
   for (const [appid, read] of reads) {
-    if (read.kind === "blocked") {
-      outcome.blocked = true;
-      continue;
-    }
-    if (read.kind === "none") outcome.noStats++;
-    if (read.kind === "failed") outcome.failures++;
     const row = tracked.get(appid);
-    if (!row) {
-      if (read.kind === "players" && read.players > 0) {
-        const {
-          recent,
-          peak_24h,
-          day: sampleDay,
-          day_peak,
-        } = foldSample(null, read.players, read.at);
-        added.push({
-          appid,
-          players: read.players,
-          recent,
-          peak_24h,
-          day: sampleDay,
-          day_peak,
-          at: read.at,
-        });
-        outcome.discovered++;
-        outcome.sampled++;
-      }
-      continue;
+    switch (read.kind) {
+      case "blocked":
+        outcome.blocked = true;
+        continue;
+      case "none":
+        outcome.noStats++;
+        if (row) noStats.push({ appid, at: read.at });
+        continue;
+      case "failed":
+        outcome.failures++;
+        if (row) failed.push({ appid, at: read.at });
+        continue;
     }
-    if (read.kind === "failed") {
-      failed.push({ appid, at: read.at });
-      continue;
-    }
-    const players = read.kind === "players" ? read.players : 0;
-    if (read.at <= row.sampled_at) continue;
-    const { flush, ...state } = foldSample(row, players, read.at);
+    if (row ? read.at <= row.sampled_at : read.players === 0) continue;
+    const { flush, ...state } = foldSample(row, read);
     if (flush) flushed.push({ appid, ...flush });
-    (state.peak_24h === row.peak_24h ? updated : peaked).push({
-      appid,
-      players,
-      ...state,
-      at: read.at,
-      prev: row.sampled_at,
-    });
-    if (read.kind === "players") outcome.sampled++;
+    const sample = { appid, players: read.players, ...state, at: read.at };
+    if (row) {
+      (state.peak_24h === row.peak_24h ? updated : peaked).push({
+        ...sample,
+        prev: row.sampled_at,
+      });
+    } else {
+      added.push(sample);
+      outcome.discovered++;
+    }
+    outcome.sampled++;
   }
 
   const statements: D1PreparedStatement[] = [];
@@ -519,13 +504,24 @@ export async function sampleChunk(
   }
   if (updated.length > 0) statements.push(update(updated, false));
   if (peaked.length > 0) statements.push(update(peaked, true));
+  if (noStats.length > 0) {
+    statements.push(
+      db
+        .prepare(`
+      UPDATE global_app SET failures = 0,
+        due_at = (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + ${DUE_BY_TIER}
+      FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND ${STILL_DUE}
+    `)
+        .bind(JSON.stringify(noStats)),
+    );
+  }
   if (failed.length > 0) {
     statements.push(
       db
         .prepare(`
       UPDATE global_app SET failures = failures + 1, due_at = max(due_at,
         (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + min(${DUE_BY_TIER}, ${HOUR_MS} * (failures + 1)))
-      FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at < v.value->>'at'
+      FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND ${STILL_DUE}
     `)
         .bind(JSON.stringify(failed)),
     );

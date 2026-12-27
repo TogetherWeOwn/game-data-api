@@ -126,9 +126,19 @@ describe("Analytics Engine readback", () => {
     await expect(
       readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), failing),
     ).rejects.toMatchObject({ code: "analytics_upstream_error" });
-    const empty = (async () => Response.json({})) as unknown as typeof fetch;
-    expect(
-      await readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), empty),
-    ).toEqual([]);
+    const config = { accountId: "a", token: "t", dataset: "x" };
+    for (const body of [
+      {},
+      { data: null },
+      { data: {} },
+      { data: [null] },
+      { success: false, data: [] },
+    ]) {
+      await expect(
+        readUsage(config, accountId, new Date(), (async () => Response.json(body)) as typeof fetch),
+      ).rejects.toMatchObject({ status: 502, code: "analytics_upstream_error" });
+    }
+    const empty = (async () => Response.json({ data: [] })) as typeof fetch;
+    expect(await readUsage(config, accountId, new Date(), empty)).toEqual([]);
   });
 });
