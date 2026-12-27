@@ -76,12 +76,31 @@ function chargeStatement(
     );
 }
 
+/** The ledger also shows that a cap was active, so what it left waiting is still held after its removal. */
+function openLedger(db: D1Database, now: number) {
+  return db
+    .prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at)
+       VALUES (?1, json_object('total', 0, 'regions', json_object()), ?2) ON CONFLICT (name) DO NOTHING`,
+    )
+    .bind(ledgerName(utcDay(now)), now);
+}
+
+export async function hasPsnLedger(db: D1Database): Promise<boolean> {
+  const ledger = await db
+    .prepare("SELECT 1 FROM listing_dispatch WHERE name GLOB 'psn-budget:*' LIMIT 1")
+    .first();
+  return ledger !== null;
+}
+
+/** Deferring a batch again changes its payload, so a send still under way cannot mark it as sent. */
 function deferStatement(db: D1Database, batch: DetailBatch, stagedAt: number) {
   const keys = batch.details.map(({ key }) => key).join(",");
   return db
     .prepare(
       `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
-       ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL`,
+       ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL,
+         payload = json_set(excluded.payload, '$.deferrals', coalesce(payload ->> '$.deferrals', 0) + 1)`,
     )
     .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt);
 }
@@ -114,12 +133,14 @@ async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number) {
     .first<{ name: string; payload: string; stagedAt: number; unread: string }>();
 }
 
+/** Without a cap this sends what an earlier cap left waiting. */
 export async function dispatchWithinCap(
   db: D1Database,
   now: number,
-  cap: number,
+  cap: number | null,
   send: (messages: PriceDetailMessage[]) => Promise<void>,
 ): Promise<{ sent: number; waitedMs?: number; more: boolean }> {
+  if (cap !== null) await openLedger(db, now).run();
   if (isBackingOff(await getStoreHealth(db, "psn"), now)) return { sent: 0, more: false };
   const day = utcDay(now);
   for (let tries = 0; tries < MAX_COVERED_BATCHES_PER_TICK; tries += 1) {
@@ -128,7 +149,7 @@ export async function dispatchWithinCap(
       .bind(ledgerName(day))
       .first<string>("payload");
     const ledger: Ledger = stored === null ? { total: 0, regions: {} } : JSON.parse(stored);
-    const room = cap - ledger.total;
+    const room = cap === null ? Infinity : cap - ledger.total;
     if (room <= 0) {
       console.log({ event: "psn_detail_cap_reached", day, cap, regions: ledger.regions });
       return { sent: 0, more: false };
@@ -140,8 +161,8 @@ export async function dispatchWithinCap(
     const details = unread.slice(0, room);
     const rest = unread.slice(room);
     const markSent = db
-      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1")
-      .bind(batch.name, now);
+      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND payload = ?3")
+      .bind(batch.name, now, batch.payload);
     if (details.length === 0) {
       await markSent.run();
       continue;
@@ -197,6 +218,9 @@ async function releaseAndRefund(
   ]);
 }
 
+/** Messages queued before any cap carry no `stagedAt`. Every recorded read is newer than those, so their sweep will do. */
+const askedAt = ({ stagedAt, sweepAt }: PriceDetailMessage) => stagedAt ?? sweepAt;
+
 /**
  * Pays for one store read on the UTC day it happens under the current cap. Concurrent duplicates and
  * reads that cross midnight during the claim are deferred without issuing a store read.
@@ -207,7 +231,8 @@ export async function claimPsnRead(
   now: () => number,
   cap: number,
 ): Promise<PsnReadClaim> {
-  const { region, entry, stagedAt = null } = message;
+  const { region, entry } = message;
+  const stagedAt = askedAt(message);
   const startedAt = now();
   const day = utcDay(startedAt);
   const claimId = crypto.randomUUID();
@@ -248,10 +273,14 @@ export async function claimPsnRead(
 
 export async function deferPsnRead(
   db: D1Database,
-  { region, sweepAt, entry, stagedAt }: PriceDetailMessage,
+  message: PriceDetailMessage,
   now: number,
 ): Promise<void> {
-  await deferStatement(db, { region, sweepAt, details: [entry] }, stagedAt ?? now).run();
+  const { region, sweepAt, entry } = message;
+  await db.batch([
+    openLedger(db, now),
+    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
+  ]);
 }
 
 export async function finishPsnRead(
@@ -275,14 +304,17 @@ export async function releasePsnRead(db: D1Database, key: string, claimId: strin
   await releaseStatement(db, key, claimId).run();
 }
 
-/** A finished read is kept while any older batch waits, because it tells that batch what it can skip. */
+/**
+ * A finished read is kept while any older batch waits, because it tells that batch what it can skip.
+ * A ledger is kept while any batch from its day or before waits.
+ */
 export async function prunePsnReads(db: D1Database, now: number): Promise<void> {
   await db
     .prepare(
       `DELETE FROM listing_dispatch
        WHERE (name GLOB 'psn-budget:*' OR name GLOB 'psn-read:*')
-         AND created_at < min(?1, coalesce((SELECT min(created_at) FROM listing_dispatch WHERE ${PENDING}), ?1))`,
+         AND created_at < min(?1, coalesce((SELECT min(created_at) - ?2 FROM listing_dispatch WHERE ${PENDING}), ?1))`,
     )
-    .bind(now - 2 * DAY_MS)
+    .bind(now - 2 * DAY_MS, DAY_MS)
     .run();
 }

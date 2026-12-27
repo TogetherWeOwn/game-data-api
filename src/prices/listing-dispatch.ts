@@ -1,4 +1,9 @@
-import { dispatchWithinCap, prunePsnReads, psnDetailDailyCap } from "../stores/psn/detail-budget";
+import {
+  dispatchWithinCap,
+  hasPsnLedger,
+  prunePsnReads,
+  psnDetailDailyCap,
+} from "../stores/psn/detail-budget";
 import type { WorkerEnv } from "../env";
 import { DAY_MS } from "./engine";
 import { acquireLease } from "./lease";
@@ -95,13 +100,15 @@ export async function dispatchListings(
     `SELECT name, payload, created_at FROM listing_dispatch WHERE name = (${FIRST_PENDING})`,
   ).first<StagedBatch>();
   if (first === null) return { sent: 0 };
-  const cap = psnDetailDailyCap(env);
-  if (cap !== null && first.name.startsWith("psn-detail:")) {
-    const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, (messages) =>
-      sendListingMessages(env.REFRESH_QUEUE, messages),
-    );
-    if (more) await queueListingDispatch(env.REFRESH_QUEUE);
-    return outcome;
+  if (first.name.startsWith("psn-detail:")) {
+    const cap = psnDetailDailyCap(env);
+    if (cap !== null || (await hasPsnLedger(env.DB))) {
+      const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, (messages) =>
+        sendListingMessages(env.REFRESH_QUEUE, messages),
+      );
+      if (more) await queueListingDispatch(env.REFRESH_QUEUE);
+      return outcome;
+    }
   }
   const payload = JSON.parse(first.payload) as { region: string; sweepAt: number } & (
     | { pages: PlanEntry[]; store: string; sweep: SweepKind }

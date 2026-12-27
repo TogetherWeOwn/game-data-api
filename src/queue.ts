@@ -155,14 +155,16 @@ async function sweepEntry(
   if (!gateOpen) return { result: "skipped_canary_gate" };
   const cap = psnDetailDailyCap(env);
   let claim: PsnReadClaim | undefined;
-  if (cap !== null && body.kind === "price.detail") {
+  if (body.kind === "price.detail" && (cap !== null || body.stagedAt !== undefined)) {
     const now = deps.now();
     if (isBackingOff(health, now)) {
       await deferPsnRead(env.DB, body, now);
       return { result: "skipped_deferred" };
     }
-    claim = await claimPsnRead(env.DB, body, deps.now, cap);
-    if (claim.status !== "read") return { result: `skipped_${claim.status}` };
+    if (cap !== null) {
+      claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      if (claim.status !== "read") return { result: `skipped_${claim.status}` };
+    }
   }
   let finished = false;
   try {

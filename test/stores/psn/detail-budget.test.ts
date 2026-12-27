@@ -2,6 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS, HOUR_MS } from "../../../src/prices/engine";
+import { recordBlock } from "../../../src/prices/health";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import type { PriceDetailMessage } from "../../../src/prices/types";
 import { SimulatedPsn } from "./simulated-queue";
@@ -262,5 +263,107 @@ describe("PSN daily cap on product reads", () => {
       duplicateReads: 0,
       waiting: 0,
     });
+  });
+
+  it("keeps a read that is deferred again before its sender hears that the send worked", async () => {
+    const arrival = midnight + 35_000;
+    const psn = new SimulatedPsn(midnight - 90_000, { us: 2 }, 1);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      for (const { body } of batch) psn.deliver(body, Math.max(arrival, psn.now));
+      if (psn.now >= midnight && psn.now < arrival) await psn.runUntil(arrival);
+      return undefined as never;
+    };
+    psn.startSweep();
+    await psn.runUntil(midnight + 2 * DAY_MS);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 2,
+      distinctRead: 2,
+      waiting: 0,
+      missed: 0,
+      maxReadsInADay: 1,
+    });
+  });
+
+  it("holds the waiting reads through a block when the cap is removed during it", async () => {
+    for (const cap of ["1", "0", "4k"]) {
+      await SimulatedPsn.reset();
+      const psn = new SimulatedPsn(noon, { us: 60 }, cap);
+      psn.startSweep();
+      await psn.runUntil(noon + 5 * 60_000);
+      const before = await psn.report();
+      await recordBlock(env.DB, "psn", "http_403", psn.now);
+      psn.env.PSN_DETAIL_DAILY_CAP = "";
+      await psn.runUntil(noon + 10 * 60_000);
+      expect(await psn.report()).toMatchObject({ storeReads: before.storeReads, missed: 0 });
+      await psn.runUntil(noon + 3 * HOUR_MS);
+      expect(await psn.report()).toMatchObject({
+        storeReads: 60,
+        distinctRead: 60,
+        waiting: 0,
+        missed: 0,
+      });
+    }
+  });
+
+  it("still holds them when the block outlasts the cleanup of old records", async () => {
+    const psn = new SimulatedPsn(noon, { us: 2 }, 2);
+    psn.startSweep();
+    await psn.runUntil(noon + HOUR_MS);
+    psn.startSweep();
+    await psn.runUntil(noon + HOUR_MS + 30_000);
+    const reopens = midnight + 3 * DAY_MS;
+    await recordBlock(env.DB, "psn", "http_403", psn.now);
+    await env.DB.prepare("UPDATE store_health SET blocked_until = ?1").bind(reopens).run();
+    psn.env.PSN_DETAIL_DAILY_CAP = undefined;
+    await psn.runUntil(reopens - 1);
+    expect(await psn.report()).toMatchObject({ storeReads: 2, waiting: 2, missed: 0 });
+    await psn.runUntil(reopens + 2 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 4, waiting: 0, missed: 0 });
+  });
+
+  it("holds a read already on its way when the cap is removed and the store blocks", async () => {
+    const psn = new SimulatedPsn(noon, { us: 3 }, 3);
+    const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      psn.env.REFRESH_QUEUE.sendBatch = accept;
+      await accept(batch);
+      psn.env.PSN_DETAIL_DAILY_CAP = undefined;
+      await recordBlock(env.DB, "psn", "http_403", psn.now);
+      return undefined as never;
+    };
+    psn.startSweep();
+    await psn.runUntil(noon + 3 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 3, waiting: 0, missed: 0 });
+  });
+
+  it("reads a product once when its message was queued twice before the cap was set", async () => {
+    const psn = new SimulatedPsn(noon, { us: 2 }, undefined);
+    const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+      psn.env.REFRESH_QUEUE.sendBatch = accept;
+      const [first, second] = [...batch].map(({ body }) => body);
+      psn.deliver(first);
+      psn.deliver(first, psn.now + 9_000);
+      psn.deliver(second, psn.now + 18_000);
+      psn.env.PSN_DETAIL_DAILY_CAP = "2";
+      return undefined as never;
+    };
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 2,
+      distinctRead: 2,
+      duplicateReads: 0,
+      waiting: 0,
+    });
+  });
+
+  it("does not hold reads through a block when no cap was ever set", async () => {
+    const psn = new SimulatedPsn(noon, { us: 60 }, undefined);
+    psn.startSweep();
+    await psn.runUntil(noon + 1_000);
+    await recordBlock(env.DB, "psn", "http_403", psn.now);
+    await psn.runUntil(noon + 5 * 60_000);
+    expect(await psn.report()).toMatchObject({ storeReads: 0, waiting: 0, missed: 60 });
   });
 });
