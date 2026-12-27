@@ -344,13 +344,22 @@ describe("Admission (per-isolate leases)", () => {
   });
 
   it("does not return a lease early if woken before it expires", async () => {
-    const { isolate, input, returns } = await setup();
+    const { isolate, input, returns, advance } = await setup();
     const deferred: Promise<unknown>[] = [];
-    const admission = isolate({ sleep: async () => {} });
+    const wakes: (() => void)[] = [];
+    const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
     await admission.admit(input, (work) => deferred.push(work));
     await admission.admit(input, (work) => deferred.push(work));
+    for (const elapsed of [9_998, 1]) {
+      advance(elapsed);
+      wakes.splice(0).forEach((wake) => wake());
+      await Promise.resolve();
+      expect(returns).toHaveLength(0);
+    }
+    advance(1);
+    wakes.forEach((wake) => wake());
     await Promise.all(deferred);
-    expect(returns).toHaveLength(0);
+    expect(returns).toHaveLength(1);
   });
 
   it("skips the expiry return when a refill already returned the units", async () => {
