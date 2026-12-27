@@ -404,6 +404,10 @@ describe("a PlayStation product page with a tier offer", () => {
     [{ currencyCode: true }],
     [{ currencyCode: "" }],
     [{ basePrice: 1499 }],
+    [{ basePriceValue: "1499" }],
+    [{ isFree: "false" }],
+    [{ discountText: 42 }],
+    [{ endTime: 123 }],
     [{ basePrice: "R$１４.９９" }],
     [{ basePrice: "R$١٤.٩٩" }],
     [{ discountedPrice: 0 }],
@@ -581,6 +585,10 @@ describe("a PlayStation listing page", () => {
     }));
 
   it.each([
+    { isFree: "false" },
+    { isTiedToSubscription: "true" },
+    { serviceBranding: 123 },
+    { discountText: 0 },
     { upsellText: 5 },
     { upsellServiceBranding: "PS_PLUS" },
     { upsellServiceBranding: {} },
@@ -603,6 +611,16 @@ describe("a PlayStation listing page", () => {
     await readPage(t0, malformed);
     expect(await prices()).toEqual(sound);
     expect(await rows(OBSERVATIONS)).toEqual([]);
+  });
+
+  it("only renews a free game's tier for displays in the region's currency", async () => {
+    const free = { isFree: true, basePrice: "$0.00", discountedPrice: "$0.00" };
+    await readPage(t0, free);
+    await readPage(next, { ...free, basePrice: "R$０.００" });
+    await readPage(next + HOUR_MS, { ...free, discountedPrice: "R$٠.٠٠" });
+    expect(await readLastObservedSubscriptions(env.DB, "psn", "us", id)).toEqual([
+      { subscription: "PS_PLUS_EXTRA", first_observed_at: t0, last_observed_at: t0 },
+    ]);
   });
 });
 

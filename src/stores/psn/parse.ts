@@ -48,7 +48,7 @@ interface CtaPrice {
   isFree?: boolean | null;
   isTiedToSubscription?: boolean | null;
   serviceBranding?: string[] | null;
-  upsellText?: string | null;
+  upsellText?: unknown;
 }
 
 interface Cta {
@@ -179,11 +179,6 @@ const shownIn = (display: unknown, currency: string) =>
 const codeIs = (code: unknown, currency: string) =>
   code == null || (typeof code === "string" && code.toUpperCase() === currency);
 
-const pricedIn = (price: CtaPrice, currency: string) =>
-  codeIs(price.currencyCode, currency) &&
-  shownIn(price.basePrice, currency) &&
-  shownIn(price.discountedPrice, currency);
-
 function subscriptionLabel(
   service: string | undefined,
   upsellText: string | null | undefined,
@@ -212,6 +207,17 @@ const isText = (value: unknown): value is string | null | undefined =>
 const isServices = (value: unknown): value is string[] | null | undefined =>
   value == null || (Array.isArray(value) && value.every((service) => typeof service === "string"));
 
+const isSoundTierPrice = (price: CtaPrice, currency: string) =>
+  codeIs(price.currencyCode, currency) &&
+  shownIn(price.basePrice, currency) &&
+  shownIn(price.discountedPrice, currency) &&
+  typeof (price.basePriceValue ?? 0) === "number" &&
+  typeof (price.isFree ?? false) === "boolean" &&
+  typeof (price.isTiedToSubscription ?? false) === "boolean" &&
+  isText(price.discountText) &&
+  isText(price.endTime) &&
+  isServices(price.serviceBranding);
+
 /** What a grid price says about memberships. Malformed data says nothing. */
 function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridPrice) {
   return isServices(services) && isText(text)
@@ -225,10 +231,10 @@ function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridP
  * read only from unambiguous English tier words; `upsellText` is localised
  * and "Premium" also marks 1-hour trials, so product reads are authoritative.
  */
-function gridSubscriptions(p: GridPrice): string[] | undefined {
+function gridSubscriptions(p: GridPrice, currency: string): string[] | undefined {
   const { services, text } = gridUpsell(p);
   const service = services.find((s) => s !== "NONE");
-  if (!service) return undefined;
+  if (!service || !isSoundTierPrice(p, currency)) return undefined;
   if (service === "PS_PLUS" && text === "Extra") return ["PS_PLUS_EXTRA"];
   if (text === "Included") {
     const label = subscriptionLabel(service, "");
@@ -279,7 +285,7 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
     isFree: isFree || (base === 0 && now === 0),
     url: productUrl(r, p.id),
   };
-  const subs = gridSubscriptions(price);
+  const subs = gridSubscriptions(price, r.currency);
   if (subs) offer.subscriptions = subs;
   const upsell = memberUpsell(price);
   if (upsell) offer.memberUpsell = upsell;
@@ -427,12 +433,6 @@ const MEMBER_CTA = "UPSELL_PS_PLUS_DISCOUNT";
 
 const MAX_CTAS = 20;
 
-/** Whether what makes an offer a tier has the types that `CtaPrice` states. */
-const isSoundTier = ({ serviceBranding, upsellText, isTiedToSubscription }: CtaPrice) =>
-  isServices(serviceBranding) &&
-  isText(upsellText) &&
-  typeof (isTiedToSubscription ?? false) === "boolean";
-
 export function parseProduct(
   key: string,
   body: unknown,
@@ -579,12 +579,12 @@ export function parseProduct(
 
   const subs = new Set<string>();
   for (const c of ctas) {
-    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
-      continue;
-    if (!isSoundTier(c.price) || !pricedIn(c.price, currency)) continue;
-    const service = c.price.serviceBranding?.find((s) => s !== "NONE");
-    if (!service) continue;
     const cp = c.price;
+    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !cp || TRIAL_RE.test(c.type))
+      continue;
+    if (!isSoundTierPrice(cp, currency) || !isText(cp.upsellText)) continue;
+    const service = cp.serviceBranding?.find((s) => s !== "NONE");
+    if (!service) continue;
     if (cp.isTiedToSubscription && amount(cp.discountedValue, cp.discountedPrice, currency) === 0) {
       const label = subscriptionLabel(service, cp.upsellText);
       if (label) subs.add(label);
