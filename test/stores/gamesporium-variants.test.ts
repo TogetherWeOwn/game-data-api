@@ -21,3 +21,15 @@ it("rejects fractional cents even when multiple German variants match", () => {
   ]);
   expect(page.offers).toMatchObject([{ productId: "ambiguous", status: "no_price" }]);
 });
+
+it.each([
+  { available: [false, false], status: "unavailable" },
+  { available: [false, true], status: "no_price" },
+  { available: [true, false], status: "no_price" },
+])("shows $status when two German variants have available: $available", ({ available, status }) => {
+  const de = GAMESPORIUM_REGIONS[0];
+  const variants = available.map((value) => ({ option1: "DE", available: value, price: "10.00" }));
+  const body = JSON.stringify({ products: [{ handle: "two", title: "two", variants }] });
+  const page = parseGamesporiumPage(body, de, gamesporiumPageEntry(de));
+  expect(page).toMatchObject({ offers: [{ productId: "two", status }], rejected: [] });
+});

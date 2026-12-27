@@ -55,7 +55,8 @@ export function gamesporiumOffer(
     if (typeof offer === "string") return offer;
     matches.push(offer);
   }
-  if (matches.length > 1) return { productId, status: "no_price", meta };
+  if (matches.length > 1 && matches.some((offer) => offer.status !== "unavailable"))
+    return { productId, status: "no_price", meta };
   return matches[0] ?? { productId, status: "unavailable", meta };
 }
 
