@@ -364,15 +364,16 @@ interface ChangeRow {
   score_7d: number | null;
 }
 
-const delta = (now: number, then: number | null) =>
-  then === null ? null : Math.round(100 * (now - then)) / 100;
+const roundScore = (score: number) => Math.round(Math.round(1000 * score) / 10) / 100;
+
+const delta = (now: number, then: number | null) => (then === null ? null : roundScore(now - then));
 
 function view(row: ChangeRow): BlendView {
   return {
     rank: row.rank,
     game_id: row.game_id,
     steam_appid: row.steam_appid,
-    score: Math.round(100 * row.score) / 100,
+    score: roundScore(row.score),
     rank_change_24h: row.rank_24h === null ? null : row.rank_24h - row.rank,
     rank_change_7d: row.rank_7d === null ? null : row.rank_7d - row.rank,
     score_change_24h: delta(row.score, row.score_24h),
