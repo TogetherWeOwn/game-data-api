@@ -26,7 +26,6 @@ export const IGDB_POPULARITY_TYPES: Readonly<Record<number, string>> = {
 };
 const IGDB_TOP = 500;
 export const RANK_SNAPSHOT = 2 * TIER_SIZE;
-const SOURCE_LEASE_MS = 20 * HOUR_MS;
 const SOURCE_RETRY_MS = 6 * HOUR_MS;
 /** Charts may top up the sampler's cap to this, still under Valve's 100,000 a day. */
 const CHART_CALL_CAP = 95_000;
@@ -45,6 +44,10 @@ export interface HourlyDeps extends GlobalDeps {
 
 function daysBefore(day: string, days: number): string {
   return utcDay(Date.parse(`${day}T00:00:00Z`) - days * DAY_MS);
+}
+
+function untilUtcMidnight(now: number): number {
+  return DAY_MS - (now % DAY_MS);
 }
 
 async function retryLater(db: D1Database, name: string, now: number): Promise<void> {
@@ -104,7 +107,7 @@ async function refreshChart(
   const lease = `global.chart:${chart}`;
   const now = deps.now();
   const day = utcDay(now);
-  if (!(await acquireLease(env.DB, lease, now, SOURCE_LEASE_MS))) return;
+  if (!(await acquireLease(env.DB, lease, now, untilUtcMidnight(now)))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   const attempts = await env.DB.prepare(`
     INSERT INTO job_lease (name, leased_until) SELECT ?1 || n, ?2 FROM (SELECT 1 AS n UNION ALL SELECT 2)
@@ -177,7 +180,7 @@ async function readIgdb(
   counters: Counters,
 ): Promise<void> {
   const now = deps.now();
-  if (!(await acquireLease(env.DB, "global.igdb", now, SOURCE_LEASE_MS))) return;
+  if (!(await acquireLease(env.DB, "global.igdb", now, untilUtcMidnight(now)))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
     for (const type of Object.keys(IGDB_POPULARITY_TYPES).map(Number)) {
@@ -215,16 +218,19 @@ async function refreshTwitch(
   const client = IgdbClient.fromEnv(env, counted);
   if (!client) return;
   const now = deps.now();
-  if (!(await acquireLease(env.DB, `global.twitch:${hour}`, now, 2 * HOUR_MS))) return;
+  const lease = `global.twitch:${hour}`;
+  if (!(await acquireLease(env.DB, lease, now, 2 * HOUR_MS))) {
+    const finished = await env.DB.prepare(
+      "SELECT 1 FROM job_lease WHERE name = ? AND leased_until >= ?",
+    )
+      .bind(TWITCH_LAST_READ, hour)
+      .first();
+    if (finished) return;
+    throw new Error("twitch_in_progress");
+  }
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
-    let result;
-    try {
-      result = await readTwitch(client);
-    } catch (error) {
-      if (hourPassed) return;
-      throw error;
-    }
+    const result = await readTwitch(client);
     const rows = JSON.stringify(result);
     const newer = `EXISTS (SELECT 1 FROM job_lease WHERE name = '${TWITCH_LAST_READ}' AND leased_until > ?2)`;
     const results = await env.DB.batch([
@@ -245,6 +251,9 @@ async function refreshTwitch(
       `).bind(TWITCH_LAST_READ, now),
     ]);
     counters.rows_written += written(results);
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
+    if (!hourPassed) throw error;
   } finally {
     counters.twitch_calls = (counters.twitch_calls ?? 0) + calls;
   }

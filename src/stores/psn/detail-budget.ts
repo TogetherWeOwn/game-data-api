@@ -1,0 +1,288 @@
+import type { WorkerEnv } from "../../env";
+import { DAY_MS, utcDay } from "../../prices/engine";
+import { getStoreHealth, isBackingOff } from "../../prices/health";
+import type { PlanEntry, PriceDetailMessage } from "../../prices/types";
+
+const MAX_COVERED_BATCHES_PER_TICK = 25;
+const IN_FLIGHT_LEASE_MS = 60_000;
+const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
+const CHARGED =
+  "EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1 AND payload ->> '$.last' = ?2)";
+
+const ledgerName = (day: string) => `psn-budget:${day}`;
+const readName = (key: string) => `psn-read:${key}`;
+
+export type PsnReadClaim =
+  | { status: "read"; claimId: string; startedAt: number }
+  | { status: "covered" | "deferred" };
+
+interface Ledger {
+  total: number;
+  regions: Record<string, number>;
+}
+
+interface DetailBatch {
+  region: string;
+  sweepAt: number;
+  details: PlanEntry[];
+}
+
+interface Charge {
+  day: string;
+  id: string;
+  region: string;
+  reads: number;
+  cap: number;
+  now: number;
+}
+
+/** PSN product pages the Worker may read in one UTC day, or null for no cap. An unreadable setting defers every read. */
+export function psnDetailDailyCap(env: WorkerEnv): number | null {
+  const setting = env.PSN_DETAIL_DAILY_CAP?.trim();
+  if (!setting) return null;
+  const cap = /^\d+$/.test(setting) ? Number(setting) : NaN;
+  if (Number.isSafeInteger(cap)) return cap;
+  console.error({ event: "psn_detail_cap_invalid" });
+  return 0;
+}
+
+function chargeStatement(
+  db: D1Database,
+  charge: Charge,
+  condition = "true",
+  values: unknown[] = [],
+) {
+  return db
+    .prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at)
+       SELECT ?1, json_object('total', ?4, 'regions', json_object(?3, ?4), 'last', ?2), ?6
+       WHERE ?4 <= ?5 AND ${condition}
+       ON CONFLICT (name) DO UPDATE SET payload = json_set(
+         payload,
+         '$.total', payload ->> '$.total' + ?4,
+         '$.regions.' || ?3, coalesce(payload ->> ('$.regions.' || ?3), 0) + ?4,
+         '$.last', ?2
+       )
+       WHERE payload ->> '$.total' + ?4 <= ?5`,
+    )
+    .bind(
+      ledgerName(charge.day),
+      charge.id,
+      charge.region,
+      charge.reads,
+      charge.cap,
+      charge.now,
+      ...values,
+    );
+}
+
+function deferStatement(db: D1Database, batch: DetailBatch, stagedAt: number) {
+  const keys = batch.details.map(({ key }) => key).join(",");
+  return db
+    .prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL`,
+    )
+    .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt);
+}
+
+async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number) {
+  const { results } = await db
+    .prepare(
+      `SELECT payload ->> '$.region' AS region, min(name) AS name
+       FROM listing_dispatch WHERE ${PENDING} GROUP BY region ORDER BY region`,
+    )
+    .all<{ region: string; name: string }>();
+  if (results.length === 0) return null;
+  const offset = Math.floor(now / DAY_MS) % results.length;
+  const rotated = [...results.slice(offset), ...results.slice(0, offset)];
+  const used = ({ region }: { region: string }) => ledger.regions[region] ?? 0;
+  const [next] = rotated.sort((a, b) => used(a) - used(b));
+  return db
+    .prepare(
+      `SELECT name, payload, created_at AS stagedAt, (
+         SELECT json_group_array(json(detail.value) ORDER BY detail.key)
+         FROM json_each(batch.payload, '$.details') AS detail
+         WHERE NOT EXISTS (
+           SELECT 1 FROM listing_dispatch AS done
+           WHERE done.name = 'psn-read:' || (detail.value ->> '$.key') AND done.sent_at > batch.created_at
+         )
+       ) AS unread
+       FROM listing_dispatch AS batch WHERE name = ?1`,
+    )
+    .bind(next.name)
+    .first<{ name: string; payload: string; stagedAt: number; unread: string }>();
+}
+
+export async function dispatchWithinCap(
+  db: D1Database,
+  now: number,
+  cap: number,
+  send: (messages: PriceDetailMessage[]) => Promise<void>,
+): Promise<{ sent: number; waitedMs?: number; more: boolean }> {
+  if (isBackingOff(await getStoreHealth(db, "psn"), now)) return { sent: 0, more: false };
+  const day = utcDay(now);
+  for (let tries = 0; tries < MAX_COVERED_BATCHES_PER_TICK; tries += 1) {
+    const stored = await db
+      .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1")
+      .bind(ledgerName(day))
+      .first<string>("payload");
+    const ledger: Ledger = stored === null ? { total: 0, regions: {} } : JSON.parse(stored);
+    const room = cap - ledger.total;
+    if (room <= 0) {
+      console.log({ event: "psn_detail_cap_reached", day, cap, regions: ledger.regions });
+      return { sent: 0, more: false };
+    }
+    const batch = await nextRegionBatch(db, ledger, now);
+    if (batch === null) return { sent: 0, more: false };
+    const { region, sweepAt } = JSON.parse(batch.payload) as DetailBatch;
+    const unread = JSON.parse(batch.unread) as PlanEntry[];
+    const details = unread.slice(0, room);
+    const rest = unread.slice(room);
+    const markSent = db
+      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1")
+      .bind(batch.name, now);
+    if (details.length === 0) {
+      await markSent.run();
+      continue;
+    }
+    await send(
+      details.map((entry) => ({
+        kind: "price.detail",
+        store: "psn",
+        region,
+        sweepAt,
+        entry,
+        stagedAt: batch.stagedAt,
+      })),
+    );
+    await db.batch([
+      markSent,
+      ...(rest.length > 0
+        ? [deferStatement(db, { region, sweepAt, details: rest }, batch.stagedAt)]
+        : []),
+    ]);
+    return { sent: details.length, waitedMs: Math.max(0, now - batch.stagedAt), more: true };
+  }
+  return { sent: 0, more: true };
+}
+
+function releaseStatement(db: D1Database, key: string, claimId: string) {
+  return db
+    .prepare(
+      `UPDATE listing_dispatch SET payload = '{}'
+       WHERE name = ?1 AND payload ->> '$.claimId' = ?2`,
+    )
+    .bind(readName(key), claimId);
+}
+
+async function releaseAndRefund(
+  db: D1Database,
+  day: string,
+  region: string,
+  key: string,
+  claimId: string,
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE listing_dispatch SET payload = json_set(
+           payload,
+           '$.total', max(0, payload ->> '$.total' - 1),
+           '$.regions.' || ?2, max(0, coalesce(payload ->> ('$.regions.' || ?2), 0) - 1)
+         ) WHERE name = ?1`,
+      )
+      .bind(ledgerName(day), region),
+    releaseStatement(db, key, claimId),
+  ]);
+}
+
+/**
+ * Pays for one store read on the UTC day it happens under the current cap. Concurrent duplicates and
+ * reads that cross midnight during the claim are deferred without issuing a store read.
+ */
+export async function claimPsnRead(
+  db: D1Database,
+  message: PriceDetailMessage,
+  now: () => number,
+  cap: number,
+): Promise<PsnReadClaim> {
+  const { region, entry, stagedAt = null } = message;
+  const startedAt = now();
+  const day = utcDay(startedAt);
+  const claimId = crypto.randomUUID();
+  const read = readName(entry.key);
+  const covered = (name: string, at: string) =>
+    `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND sent_at > ${at})`;
+  const inFlight = (name: string, at: string) =>
+    `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND coalesce(payload ->> '$.claimUntil', 0) > ${at})`;
+  const [, claimed, done] = await db.batch([
+    chargeStatement(
+      db,
+      { day, id: claimId, region, reads: 1, cap, now: startedAt },
+      `NOT ${covered("?7", "?8")} AND NOT ${inFlight("?7", "?6")}`,
+      [read, stagedAt],
+    ),
+    db
+      .prepare(
+        `INSERT INTO listing_dispatch (name, payload, created_at)
+         SELECT ?3, json_object('claimUntil', ?5, 'claimId', ?2), ?4 WHERE ${CHARGED}
+         ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload`,
+      )
+      .bind(ledgerName(day), claimId, read, startedAt, startedAt + IN_FLIGHT_LEASE_MS),
+    db.prepare(`SELECT ${covered("?1", "?2")} AS covered`).bind(read, stagedAt),
+  ]);
+  if (claimed.meta.changes > 0) {
+    const afterClaim = now();
+    if (utcDay(afterClaim) !== day) {
+      await releaseAndRefund(db, day, region, entry.key, claimId);
+      await deferPsnRead(db, message, afterClaim);
+      return { status: "deferred" };
+    }
+    return { status: "read", claimId, startedAt };
+  }
+  if ((done.results[0] as { covered: number }).covered) return { status: "covered" };
+  await deferPsnRead(db, message, now());
+  return { status: "deferred" };
+}
+
+export async function deferPsnRead(
+  db: D1Database,
+  { region, sweepAt, entry, stagedAt }: PriceDetailMessage,
+  now: number,
+): Promise<void> {
+  await deferStatement(db, { region, sweepAt, details: [entry] }, stagedAt ?? now).run();
+}
+
+export async function finishPsnRead(
+  db: D1Database,
+  key: string,
+  startedAt: number,
+  claimId: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE listing_dispatch
+       SET sent_at = max(coalesce(sent_at, 0), ?2),
+           payload = iif(payload ->> '$.claimId' = ?3, '{}', payload)
+       WHERE name = ?1`,
+    )
+    .bind(readName(key), startedAt, claimId)
+    .run();
+}
+
+export async function releasePsnRead(db: D1Database, key: string, claimId: string): Promise<void> {
+  await releaseStatement(db, key, claimId).run();
+}
+
+/** A finished read is kept while any older batch waits, because it tells that batch what it can skip. */
+export async function prunePsnReads(db: D1Database, now: number): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM listing_dispatch
+       WHERE (name GLOB 'psn-budget:*' OR name GLOB 'psn-read:*')
+         AND created_at < min(?1, coalesce((SELECT min(created_at) FROM listing_dispatch WHERE ${PENDING}), ?1))`,
+    )
+    .bind(now - 2 * DAY_MS)
+    .run();
+}

@@ -1,6 +1,7 @@
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { homeLineReadsToday } from "../src/prices/home-line-usage";
@@ -370,6 +371,90 @@ describe("ingest due work (Epic)", () => {
     expect(later.pages.map((page) => page.entry.key).sort()).toEqual(
       due.pages.map((page) => page.entry.key).sort(),
     );
+  });
+
+  it("retries the whole sweep after a lost lease reply without taking another collector's pages", async () => {
+    await openGate();
+    const lost = new Error("lost lease reply");
+    const DB = {
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!sql.includes("INSERT INTO job_lease")) return statement;
+        return {
+          bind(...args: unknown[]) {
+            const bound = statement.bind(...args);
+            if (!String(args[0]).startsWith("full:epic:gb:")) return bound;
+            return {
+              async run() {
+                await bound.run();
+                throw lost;
+              },
+            };
+          },
+        };
+      },
+    };
+    const interrupted = () => ingest({ type: "due" }, { target: { ...ingestEnv, DB } });
+    await expect(interrupted()).rejects.toBe(lost);
+    const retry = (await ingest({ type: "due" })).body as Work;
+    expect(retry.pages.filter((page) => page.entry.key.includes(":full:"))).toHaveLength(18);
+
+    // At the same instant, losing the reply to a denied claim must leave the winner alone.
+    await expect(interrupted()).rejects.toBe(lost);
+    expect((await ingest({ type: "due" })).body).toEqual(retry);
+  });
+
+  it("preserves a 503 overload response when lease cleanup fails after a claim error", async () => {
+    await openGate();
+    const DB = {
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!/^(INSERT INTO|DELETE FROM) job_lease/.test(sql)) return statement;
+        return {
+          bind(...args: unknown[]) {
+            const bound = statement.bind(...args);
+            if (String(args[0]).startsWith("full:epic:gb:")) {
+              return {
+                async run() {
+                  throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+                },
+              };
+            }
+            if (sql.startsWith("DELETE")) {
+              return {
+                async run() {
+                  await bound.run();
+                  throw new Error("Network connection lost.");
+                },
+              };
+            }
+            return bound;
+          },
+        };
+      },
+    };
+    const body = JSON.stringify({ type: "due" });
+    const signedAt = Date.now();
+    const request = new Request("https://game-data-api.test/v1/ingest/epic", {
+      method: "POST",
+      body,
+      headers: {
+        "X-GDA-Timestamp": String(signedAt),
+        "X-GDA-Signature": await signIngest(collectorKey, signedAt, "epic", body),
+      },
+    });
+    const response = await worker.fetch(
+      request,
+      { ...ingestEnv, DB } as typeof ingestEnv,
+      createExecutionContext(),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("5");
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+      "temporarily_unavailable",
+    );
+    const retry = (await ingest({ type: "due" })).body as Work;
+    expect(retry.pages.filter((page) => page.entry.key.includes(":full:"))).toHaveLength(18);
   });
 
   it("keeps the slot's leases and saved tickets when follow-up reissue fails", async () => {
