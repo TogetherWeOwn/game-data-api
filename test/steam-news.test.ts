@@ -572,6 +572,37 @@ describe("Steam news poll replay", () => {
     expect(h.classify).toHaveBeenCalledWith("Allowed post", expect.any(String));
   });
 
+  it.each(["AI training is prohibited.", "<meta name=tdm-reservation content=1>"])(
+    "keeps the RSS reservation %s when an edit removes it before API confirmation",
+    async (notice) => {
+      await setup();
+      const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+      let edited = false;
+      const h = harness(
+        () => response(rss(item(`${edited ? "" : notice} Damage: 10 to 8.`, official))),
+        () => json(edited ? api() : api([])),
+      );
+
+      expect(await h.run()).toBe("ok");
+      const original = (await getItems()).results[0];
+      edited = true;
+      h.at(NOW + DAY_MS);
+      expect(await h.run()).toBe("ok");
+      const updated = (await getItems()).results[0];
+
+      for (const row of [original, updated]) {
+        expect(row).toMatchObject({
+          rights: "reserved",
+          summary: null,
+          body_hash: null,
+          changed_value: null,
+        });
+      }
+      expect(h.digest).not.toHaveBeenCalled();
+      expect(h.classify).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
     await setup();
     const title = "Publisher announcement";

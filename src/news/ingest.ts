@@ -1,5 +1,13 @@
 import type { WorkerEnv } from "../env";
-import { inspectBody, normalizeItem, textRights, titleKey, type Classify } from "./content";
+import {
+  inspectBody,
+  normalizeItem,
+  normalizePreparedItem,
+  prepareItemBody,
+  textRights,
+  titleKey,
+  type Classify,
+} from "./content";
 import { readFeed, type FeedRead } from "./fetch";
 import {
   apiUrl,
@@ -230,26 +238,21 @@ export async function pollSteam(
       verifyAgain ||= recent(item);
       continue;
     }
-    const apiConfirmed = apiItem !== undefined;
-    if (!apiConfirmed && (!prior || (prior.rights === "unresolved" && prior.has_alias === 0))) {
-      verifyAgain ||= recent(item);
-    }
-    const previousRights =
-      prior?.rights === "unresolved" && apiConfirmed ? "clear" : (prior?.rights ?? "clear");
-    const uncheckedApiRights: Rights = !prior && !apiConfirmed ? "unresolved" : "clear";
-    const itemRights = combineRights(
-      rights,
-      previousRights,
-      apiRights.get(item.id) ?? uncheckedApiRights,
-    );
+    const awaitingApi =
+      !apiItem && (!prior || (prior.rights === "unresolved" && prior.has_alias === 0));
+    if (awaitingApi) verifyAgain ||= recent(item);
+    const itemRights =
+      apiRights.get(item.id) ??
+      (awaitingApi ? rights : combineRights(rights, prior?.rights ?? "clear"));
+    const body = await prepareItemBody(item, itemRights);
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
     const classify =
       prior || (source.first_success !== null && item.publishedAt > source.first_success)
         ? deps.classify
         : undefined;
-    const content = await normalizeItem(
+    const content = await normalizePreparedItem(
       item,
-      itemRights,
+      awaitingApi && body.rights === "clear" ? { rights: "unresolved", text: "", raw: "" } : body,
       apiPatch ? ["patchnotes"] : [],
       deps.digest,
       classify,
