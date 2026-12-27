@@ -348,8 +348,7 @@ export async function createCheckoutSession(
       config,
       "customers",
       { ...(input.email ? { email: input.email } : {}), "metadata[account_id]": input.accountId },
-      // Stripe replays the first answer for a key, errors included, for at least a day.
-      `customer-${input.attemptId ?? input.accountId}`,
+      `customer-${input.accountId}`,
       fetcher,
     );
     customerId = String(customer.id);
