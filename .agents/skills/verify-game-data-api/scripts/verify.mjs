@@ -203,7 +203,12 @@ try {
     const { pages } = await collect("gamersgate", { type: "due" });
     const page = (sweep) => pages.find(({ entry }) => entry.key === `gamersgate:us:${sweep}:p1`);
     await relay("gamersgate", page("full"), JSON.stringify(saved));
-    await relay("gamersgate", page("hot"), JSON.stringify({ ...saved, catalog: edited }));
+    const hot = await relay(
+      "gamersgate",
+      page("hot"),
+      JSON.stringify({ ...saved, catalog: edited }),
+    );
+    const replies = { edited: [hot.result, hot.changes, hot.rejected] };
 
     const origin = "https://zapagames.com";
     const card = (id) =>
@@ -223,7 +228,9 @@ try {
     );
     for (const detail of next) {
       const id = detail.entry.key.split(":").at(-1);
-      await relay("zapagames", detail, product(id, { 1: "$1,234.50", 2: "$1234,567.00" }[id]));
+      const price = { 1: "$1,234.50", 2: "$1234,567.00" }[id];
+      const reply = await relay("zapagames", detail, product(id, price));
+      replies[id] = [reply.result, reply.changes, reply.rejected];
     }
 
     const { DB } = await server.getWorker().getEnv();
@@ -240,11 +247,13 @@ try {
     ]);
     assert.deepEqual(
       {
+        replies,
         gamersgate: await finals("gamersgate"),
         zapagames: await finals("zapagames"),
         alerts: alerts.sort(),
       },
       {
+        replies: { 1: ["written", 1, 0], 2: ["unchanged", 0, 1], edited: ["written", 2, 2] },
         gamersgate: { ...regular, 17089236: 0, 15188810: 499 },
         zapagames: { 1: 123450 },
         alerts: [

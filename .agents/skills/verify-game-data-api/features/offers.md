@@ -27,7 +27,15 @@ Run `env -i PATH="$PATH" "$verify" offers`. The helper signs store pages and pos
 | ZapaGames  | `1`        | `$1,234.50`                                | 123450                | None           |
 | ZapaGames  | `2`        | `$1234,567.00`                             | No row                | None           |
 
-The other seven GamersGate offers keep their saved prices. The reply to the edited page shows two `changes` and two `rejected`.
+The other seven GamersGate offers keep their saved prices.
+
+The helper also compares each reply from ingest. A missing reply means that the API never asked for that page.
+
+| Page sent              | `result`    | `changes` | `rejected` |
+| ---------------------- | ----------- | --------- | ---------- |
+| Edited GamersGate page | `written`   | 2         | 2          |
+| ZapaGames product `1`  | `written`   | 1         | 0          |
+| ZapaGames product `2`  | `unchanged` | 0         | 1          |
 
 If a value differs, the drive exits 1 and prints every difference. Lines that start with `+` show what the API returned.
 
@@ -63,6 +71,14 @@ Revision `3d58982b` accepts all three malformed prices. After a change to this c
 +     '24852700': 0,
 -     '23872536': 6999,
 -     '24852700': 1999,
++       'written',
++       1,
+-       'unchanged',
+-       1
++       4,
++       0
+-       2,
+-       2
 +     '2': 123456700
 EOF
   git worktree remove --force "$control"
@@ -72,7 +88,7 @@ EOF
 )
 ```
 
-Expect `Exit: 1`, then `Confirmed the expected failure`. A setup failure also exits 1, so the block compares the differences. They show an alert and a stored zero for `23872536` and `24852700`, and 123456700 for ZapaGames product `2`.
+Expect `Exit: 1`, then `Confirmed the expected failure`. A setup failure also exits 1, so the block compares the differences. They show an alert and a stored zero for `23872536` and `24852700`, 123456700 for ZapaGames product `2`, and replies that reject nothing.
 
 Cleanup removes only the temporary checkout. The printed proof folder stays in `.logs`. It holds the raw responses in `verify-game-data-api-*/requests.jsonl`, the output and exit code in `offers.txt`, and the install log in `install.txt`.
 
