@@ -108,7 +108,7 @@ function object(value: unknown): Record<string, unknown> | null {
 function objectRights(value: Record<string, unknown>): Rights {
   return combineRights(
     ...Object.keys(value)
-      .filter((key) => /tdm|ai.training|reservation|robots|^ai$/i.test(key))
+      .filter((key) => /tdm|ai[-_]?training|reservation|robots|^ai$/i.test(key))
       .flatMap((key) => {
         const field = value[key];
         return typeof field === "string" || typeof field === "boolean" || typeof field === "number"
