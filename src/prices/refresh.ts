@@ -395,6 +395,7 @@ export interface DayCounters {
   checkRowsWritten: number;
   bookkeepingBatches: number;
   notModifiedReads?: number;
+  observationRowsWritten?: number;
 }
 
 function refreshDayStatement(
@@ -408,15 +409,16 @@ function refreshDayStatement(
     .prepare(
       `INSERT INTO price_refresh_day (day, store, region, store_calls, products_checked, unchanged_bodies,
          changes, rejected, failures, price_rows_written, bookkeeping_batches, check_rows_written, counter_rows_saved,
-         not_modified_reads)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11 - 1, ?13)
+         not_modified_reads, observation_rows_written)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11 - 1, ?13, ?14)
        ON CONFLICT (day, store, region) DO UPDATE SET
          store_calls = store_calls + ?4, products_checked = products_checked + ?5,
          unchanged_bodies = unchanged_bodies + ?6, changes = changes + ?7, rejected = rejected + ?8,
          failures = failures + ?9, price_rows_written = price_rows_written + ?10,
          bookkeeping_batches = bookkeeping_batches + ?11, check_rows_written = check_rows_written + ?12,
          counter_rows_saved = counter_rows_saved + excluded.counter_rows_saved,
-         not_modified_reads = not_modified_reads + ?13`,
+         not_modified_reads = not_modified_reads + ?13,
+         observation_rows_written = observation_rows_written + ?14`,
     )
     .bind(
       day,
@@ -432,6 +434,7 @@ function refreshDayStatement(
       counters.bookkeepingBatches,
       counters.checkRowsWritten,
       counters.notModifiedReads ?? 0,
+      counters.observationRowsWritten ?? 0,
     );
 }
 
@@ -556,6 +559,7 @@ export interface ApplyInput {
   confirmedSignalKeys?: Record<string, string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
+  observations?: D1PreparedStatement | null;
   requireOpenGate?: boolean;
   crossCheckKeys?: (productId: string) => string[];
   rawResponses: readonly { url: string; body: string }[];
@@ -578,6 +582,7 @@ export interface ApplyResult {
   changes: number;
   priceRowsWritten: number;
   checkRowsWritten: number;
+  observationRowsWritten: number;
   changedProductIds: string[];
 }
 
@@ -736,6 +741,8 @@ export async function applyOffers(
         ),
     );
   statements.push(...after);
+  const observationIndex = input.observations ? statements.length : -1;
+  if (input.observations) statements.push(input.observations);
   const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
   if (alertIndex !== -1)
     statements.push(
@@ -744,7 +751,13 @@ export async function applyOffers(
       ]),
     );
   if (statements.length === 0)
-    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+    return {
+      changes: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      observationRowsWritten: 0,
+      changedProductIds: [],
+    };
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
   let results: D1Result<{ product_id: string; confirmed: string }>[];
@@ -769,9 +782,12 @@ export async function applyOffers(
     changes: 0,
     priceRowsWritten: 0,
     checkRowsWritten: (check?.meta.rows_written ?? 0) + (late?.meta.rows_written ?? 0),
+    observationRowsWritten: 0,
     changedProductIds: [],
   };
   const offset = gated ? 1 : 0;
+  if (observationIndex !== -1)
+    result.observationRowsWritten = results[observationIndex + offset].meta.rows_written ?? 0;
   for (let index = 0; index < groups.length; index += 1) {
     const written = results.slice(groupStarts[index] + offset, groupStarts[index + 1] + offset);
     for (const { meta } of written) result.priceRowsWritten += meta.rows_written ?? 0;
