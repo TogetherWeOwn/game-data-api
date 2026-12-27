@@ -139,14 +139,32 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Test
-        run: make test
+        run: make test TEST_SCRIPT=test:ci
+
+  hook-tests:
+    name: Hook tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Hook tests
+        run: npm run test:hooks
 
   # `always()` rather than `!cancelled()`: a skipped job reports success to
   # branch protection, so a cancelled run must still produce a failing check.
   check:
     name: Check
     if: ${{ always() }}
-    needs: [changes, lint, migration-safety, build, test]
+    needs: [changes, lint, migration-safety, build, test, hook-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -156,7 +174,7 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {build: ["build", "typecheck"]} as $renamed
+            | {build: ["build", "typecheck"], "hook-tests": ["test"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"
