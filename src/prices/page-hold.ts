@@ -1,10 +1,11 @@
+import type { WorkerEnv } from "../env";
 import { HOUR_MS } from "./engine";
 import { getStoreHealth, isBackingOff } from "./health";
 import { acquireLease } from "./lease";
 import type { PriceListingMessage, StoreAdapter } from "./types";
 
 /** The copy queued for a page that arrived during a back-off. Any other delivery is ordinary work. */
-export type HeldListingMessage = PriceListingMessage & { held: true };
+type HeldListingMessage = PriceListingMessage & { held: true };
 
 export const isHeldPage = (message: { kind: string }): message is HeldListingMessage =>
   message.kind === "price.listing" && (message as Partial<HeldListingMessage>).held === true;
@@ -16,15 +17,11 @@ const REFUSED_MS = HOUR_MS;
 const refusedLease = (store: string) => `held-page-refused:${store}`;
 
 /**
- * How long to hold a listing page that arrived while its store backs off, or null to leave it to the next sweep.
- *
- * One held page is due when the back-off ends. The others are due the length of the back-off after their own arrival, so
- * a burst is not released at once. Queues can still deliver late, together or out of order. That can send the store more
- * than one held page during an outage, but it cannot change the store's back-off. No page is due after its own sweep's
- * slot ends.
+ * Queue a marked copy before the original is acked. Return its delay in seconds, or null to leave it to the next sweep.
+ * Only one copy is due at back-off expiry. The others keep their arrival spacing.
  */
-export async function heldPageDelay(
-  db: D1Database,
+export async function holdPage(
+  env: WorkerEnv,
   adapter: StoreAdapter,
   message: PriceListingMessage,
   now: number,
@@ -32,14 +29,29 @@ export async function heldPageDelay(
   if (adapter.mode !== "listing") return null;
   const everyMs = message.sweep === "full" ? adapter.sweepEveryMs : adapter.hotSweepEveryMs;
   if (everyMs === undefined) return null;
-  const health = await getStoreHealth(db, adapter.store);
-  if (health?.blocked_until == null || !isBackingOff(health, now)) return 0;
+  const send = async (delayMs: number) => {
+    const delaySeconds = Math.ceil(delayMs / 1000);
+    const copy: HeldListingMessage = { ...message, held: true };
+    await env.REFRESH_QUEUE.send(copy, { contentType: "json", delaySeconds });
+    return delaySeconds;
+  };
+  const health = await getStoreHealth(env.DB, adapter.store);
+  if (health?.blocked_until == null || !isBackingOff(health, now)) return send(0);
   const release = now + (health.blocked_until - health.updated_at) + PROBE_LEAD_MS;
   if (release >= (Math.floor(message.sweepAt / everyMs) + 1) * everyMs) return null;
 
   const wait = health.blocked_until - now;
-  const first = await acquireLease(db, `held-page:${adapter.store}`, now, wait);
-  return Math.ceil((first ? wait : release - now) / 1000);
+  const lease = `held-page:${adapter.store}`;
+  if (!(await acquireLease(env.DB, lease, now, wait))) return send(release - now);
+  try {
+    return await send(wait);
+  } catch (error) {
+    // A slow failure must not release a later back-off's reservation.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
+      .bind(lease, health.blocked_until)
+      .run();
+    throw error;
+  }
 }
 
 /**
@@ -52,7 +64,13 @@ export async function recordHeldRefusal(
   signal: string,
   now: number,
 ): Promise<void> {
-  await acquireLease(db, refusedLease(store), now, REFUSED_MS);
+  await db
+    .prepare(
+      `INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
+       ON CONFLICT (name) DO UPDATE SET leased_until = ?2 WHERE job_lease.leased_until < ?2`,
+    )
+    .bind(refusedLease(store), now + REFUSED_MS)
+    .run();
   console.warn({ event: "held_page_refused", store, signal, at: new Date(now).toISOString() });
 }
 
