@@ -8,11 +8,14 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "npm run test:client && npm run test:ops && node --test test/price-alert-receiver.node.mjs && npm run test:mapping-import && vitest run --coverage",
+    "test:ci": "npm run test:client && npm run test:ops:core && node --test test/price-alert-receiver.node.mjs && npm run test:mapping-import && vitest run --coverage",
+    "test:hooks": "node --test \"scripts/{install-git-hooks*,git-hooks-*}.node.mjs\"",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "build:client": "node scripts/build-client.mjs && tsc -p packages/client/tsconfig.json",
     "build:share-assets": "node scripts/build-share-assets.mjs",
     "test:client": "npm run build:client && node --test packages/client/client.node.mjs",
     "test:ops": "node --test \"scripts/!(mapping-import).node.mjs\"",
+    "test:ops:core": "node --test \"scripts/!(mapping-import|install-git-hooks*|git-hooks-*).node.mjs\"",
     "test:mapping-import": "node --test scripts/mapping-import.node.mjs"
   },
   "dependencies": {

@@ -926,13 +926,15 @@ export async function handleIngest(
     }
     const observed = steamSaleFacts(input);
     if (!observed) return fail(400, "bad_body", "Invalid Steamworks seasonal sale dates");
-    const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now);
+    const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now, timestamp);
     if (!changes.length) return json({ changed: 0, review });
     if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
       return fail(409, "replayed", "This signed request was already received");
     }
-    const results = await env.DB.batch(changes.map(({ statement }) => statement));
-    const skipped = changes.filter((_, index) => results[index].meta.changes === 0);
+    const results = await env.DB.batch(
+      changes.flatMap(({ statement, recordObservation }) => [statement, recordObservation]),
+    );
+    const skipped = changes.filter((_, index) => results[2 * index].meta.changes === 0);
     return json({
       changed: changes.length - skipped.length,
       review: [...review, ...skipped.map(({ id }) => id)],

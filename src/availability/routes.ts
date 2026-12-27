@@ -1,6 +1,7 @@
 import { isGameId } from "../catalog/model";
 import { HttpError, json, readJsonObject } from "../http";
 import {
+  checkBatchOfferLimit,
   offersFor,
   readBatchGameIds,
   readOffers,
@@ -253,7 +254,7 @@ async function batchAvailability(c: RouteContext): Promise<Response> {
   if (typeof market !== "string" || !ALL_REGIONS.has(market)) {
     throw new HttpError(400, "invalid_region", "market must be one supported store region");
   }
-  const { games, unique } = await resolveGameBatch(c.db, requested, market);
+  const { games, unique } = await resolveGameBatch(c.db, requested);
   const offers = await readOffers(
     { DB: c.db },
     unique.flatMap((game) => game.listings),
@@ -272,6 +273,7 @@ async function batchAvailability(c: RouteContext): Promise<Response> {
       ),
     ]),
   );
+  checkBatchOfferLimit(games, market, (id) => views.get(id)!.length);
   return json({
     market,
     items: requested.map((id) => {

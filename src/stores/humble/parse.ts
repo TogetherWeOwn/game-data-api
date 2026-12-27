@@ -1,5 +1,6 @@
 import { currencyExponent } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
+import { htmlAttribute } from "../home-page";
 import { groupedNumber } from "../shared";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import {
@@ -162,6 +163,24 @@ function isPlaceholderCard(block: string): boolean {
   return link === -1 || pulse < link;
 }
 
+function cardSlug(block: string): string | undefined {
+  // The split starts inside the card's opening div and can include links after its closing div.
+  let depth = 1;
+  let fallback: string | undefined;
+  for (const [tag] of block.matchAll(/<div\b|<\/div>|<a\s[^>]*>/g)) {
+    if (tag === "<div") depth += 1;
+    else if (tag === "</div>") {
+      depth -= 1;
+      if (depth === 0) break;
+    } else {
+      const slug = /\shref="\/store\/([^"?#]+)"/.exec(tag)?.[1];
+      if (htmlAttribute(tag, "data-testid") === "product-link") return slug;
+      fallback ??= slug;
+    }
+  }
+  return fallback;
+}
+
 export function parseSearchCards(html: string): {
   slugs: string[];
   cards: number;
@@ -176,7 +195,7 @@ export function parseSearchCards(html: string): {
       placeholders += 1;
       continue;
     }
-    const slug = /href="\/store\/([^"?#]+)"/.exec(block)?.[1];
+    const slug = cardSlug(block);
     if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug))
       slugs.push(slug);
   }

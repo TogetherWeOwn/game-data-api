@@ -15,10 +15,12 @@ export const MIN_TREND_DAYS = 3;
 const TREND_THRESHOLD_PCT = 10;
 
 export function trendOf(peak24h: number, priorDayPeaks: number[]): Trend | null {
-  if (priorDayPeaks.length < MIN_TREND_DAYS) return null;
-  const average = priorDayPeaks.reduce((sum, peak) => sum + peak, 0) / priorDayPeaks.length;
-  const ratio = (peak24h + 1) / (average + 1);
-  const change = Math.round((ratio - 1) * 1000) / 10;
+  const days = priorDayPeaks.length;
+  if (days < MIN_TREND_DAYS) return null;
+  const total = priorDayPeaks.reduce((sum, peak) => sum + peak, 0);
+  const ratio = (peak24h + 1) / (total / days + 1);
+  // Scale by days to keep exact ±10% changes inclusive even with a fractional average.
+  const change = (100 * (peak24h * days - total)) / (total + days);
   const score = Math.round((100 * (ratio * ratio - 1)) / (ratio * ratio + 1));
   const label =
     change >= TREND_THRESHOLD_PCT
@@ -26,7 +28,7 @@ export function trendOf(peak24h: number, priorDayPeaks: number[]): Trend | null 
       : change <= -TREND_THRESHOLD_PCT
         ? "falling"
         : "steady";
-  return { score, label, change_7d_pct: change };
+  return { score, label, change_7d_pct: Math.round((ratio - 1) * 1000) / 10 };
 }
 
 export interface AppRow {

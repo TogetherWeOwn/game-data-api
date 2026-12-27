@@ -1,3 +1,4 @@
+import { decodeHTMLAttribute } from "entities";
 import { CURRENCY_EXPONENT } from "../../prices/money";
 import {
   FetchFailure,
@@ -20,19 +21,9 @@ const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Pack|Upgrade|Add-?On)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Trilogy|Anthology|Double Pack|Triple Pack)\b|^Complete\b/i;
 
-const ENTITIES: Readonly<Record<string, string>> = {
-  "&quot;": '"',
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&#39;": "'",
-};
-const unescape = (text: string) =>
-  text.replace(/&(?:quot|amp|lt|gt|#39);/g, (entity) => ENTITIES[entity]);
-
 function attribute(segment: string, name: string): Record<string, unknown> | null {
   const match = new RegExp(`${name}="([^"]{1,4000})"`).exec(segment);
-  const value = match === null ? undefined : parseJson(unescape(match[1]));
+  const value = match === null ? undefined : parseJson(decodeHTMLAttribute(match[1]));
   return isRecord(value) ? value : null;
 }
 
