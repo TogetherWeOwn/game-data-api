@@ -378,11 +378,6 @@ function validMessage(body: SampleMessage): boolean {
 }
 
 const DUE_BY_TIER = `CASE global_app.tier WHEN 1 THEN ${TIER_INTERVAL_MS[1]} WHEN 2 THEN ${TIER_INTERVAL_MS[2]} ELSE ${TIER_INTERVAL_MS[3]} END`;
-const NEXT_DUE = `max(due_at, (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + ${DUE_BY_TIER})`;
-// Before the first observation, sampled_at can hold a no-stats check time.
-// Ignore that timestamp both when reading and when committing a pending sample.
-const LAST_SAMPLE_AT =
-  "CASE WHEN day = '' AND players = 0 AND peak_24h = 0 THEN 0 ELSE sampled_at END";
 
 export async function sampleChunk(
   env: GlobalEnv,
@@ -429,7 +424,7 @@ export async function sampleChunk(
 
   const { results: rows } = await db
     .prepare(`
-    SELECT appid, ${LAST_SAMPLE_AT} AS sampled_at, recent, peak_24h, day, day_peak FROM global_app
+    SELECT appid, sampled_at, recent, peak_24h, day, day_peak FROM global_app
     WHERE appid IN (SELECT value FROM json_each(?))
   `)
     .bind(JSON.stringify(body.appids))
@@ -448,7 +443,6 @@ export async function sampleChunk(
   };
   const added: Update[] = [];
   const failed: { appid: number; at: number }[] = [];
-  const noStats: { appid: number; at: number }[] = [];
   const flushed: { appid: number; day: string; peak: number }[] = [];
   const updated: Update[] = [];
   const peaked: Update[] = [];
@@ -483,12 +477,12 @@ export async function sampleChunk(
       }
       continue;
     }
-    if (read.kind !== "players") {
-      (read.kind === "failed" ? failed : noStats).push({ appid, at: read.at });
+    if (read.kind === "failed") {
+      failed.push({ appid, at: read.at });
       continue;
     }
+    const players = read.kind === "players" ? read.players : 0;
     if (read.at <= row.sampled_at) continue;
-    const { players } = read;
     const { flush, ...state } = foldSample(row, players, read.at);
     if (flush) flushed.push({ appid, ...flush });
     (state.peak_24h === row.peak_24h ? updated : peaked).push({
@@ -498,7 +492,7 @@ export async function sampleChunk(
       at: read.at,
       prev: row.sampled_at,
     });
-    outcome.sampled++;
+    if (read.kind === "players") outcome.sampled++;
   }
 
   const statements: D1PreparedStatement[] = [];
@@ -506,10 +500,10 @@ export async function sampleChunk(
     db
       .prepare(`
     UPDATE global_app SET players = v.value->>'players', sampled_at = v.value->>'at',
-      due_at = ${NEXT_DUE},
+      due_at = (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + ${DUE_BY_TIER},
       recent = v.value->>'recent', day = v.value->>'day', day_peak = v.value->>'day_peak', failures = 0
       ${peak ? ", peak_24h = v.value->>'peak_24h'" : ""}
-    FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND ${LAST_SAMPLE_AT} = v.value->>'prev'
+    FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at = v.value->>'prev'
   `)
       .bind(JSON.stringify(list));
   if (flushed.length > 0) {
@@ -525,17 +519,6 @@ export async function sampleChunk(
   }
   if (updated.length > 0) statements.push(update(updated, false));
   if (peaked.length > 0) statements.push(update(peaked, true));
-  if (noStats.length > 0) {
-    statements.push(
-      db
-        .prepare(`
-      UPDATE global_app SET failures = 0, due_at = ${NEXT_DUE},
-        sampled_at = CASE WHEN sampled_at = 0 THEN v.value->>'at' ELSE sampled_at END
-      FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at < v.value->>'at'
-    `)
-        .bind(JSON.stringify(noStats)),
-    );
-  }
   if (failed.length > 0) {
     statements.push(
       db
