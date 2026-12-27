@@ -34,9 +34,18 @@ describe("nuuvem prices", () => {
       first: true,
     };
     const cards = promo.match(/<article[\s\S]*<\/article>/)?.[0] ?? "";
-    const active = cards.replaceAll("2026-12-04T23:59:59.000-03:00", new Date(now + HOUR_MS).toISOString());
+    const active = cards.replaceAll(
+      "2026-12-04T23:59:59.000-03:00",
+      new Date(now + HOUR_MS).toISOString(),
+    );
     const widget = `<section id="home-products-best-sellers">${active}</section>`;
-    const outcome = await refreshListingEntry(env, nuuvemAdapter, message, serve(widget), () => now - HOUR_MS);
+    const outcome = await refreshListingEntry(
+      env,
+      nuuvemAdapter,
+      message,
+      serve(widget),
+      () => now - HOUR_MS,
+    );
     expect(outcome).toMatchObject({ result: "written", storeCalls: 1 });
     const product = async () => {
       const path = `/v1/prices/nuuvem/${DARKSIDERS}?region=br`;
@@ -50,9 +59,17 @@ describe("nuuvem prices", () => {
       });
       return (await response.json<{ prices: { status: string; price: unknown }[] }>()).prices[0];
     };
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2").bind(now + HOUR_MS, DARKSIDERS).run();
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2",
+    )
+      .bind(now + HOUR_MS, DARKSIDERS)
+      .run();
     expect(await product()).toMatchObject({ status: "priced", price: { finalMinor: 839 } });
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2").bind(now - 1000, DARKSIDERS).run();
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'nuuvem' AND product_id = ?2",
+    )
+      .bind(now - 1000, DARKSIDERS)
+      .run();
     expect(await product()).toMatchObject({ status: "stale", price: null });
   });
 });
