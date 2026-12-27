@@ -3182,6 +3182,104 @@ describe("Stripe live switch and display prices", () => {
     ).toEqual({ mode: "off" });
   });
 
+  describe("concurrent deliveries of a deploy's webhook probe", () => {
+    const answer = (sessionId: string) =>
+      Response.json({
+        id: sessionId,
+        status: "expired",
+        url: null,
+        livemode: false,
+        metadata: { purpose: "deploy_webhook_proof", deploy: "local" },
+      });
+    const setup = (stripe: (sessionId: string, read: number) => Promise<Response>) => {
+      const secret = `whsec_${crypto.randomUUID().replaceAll("-", "")}`;
+      const reads: string[] = [];
+      stripeHttp.fetch = async (input: RequestInfo | URL) => {
+        const sessionId = String(input).split("/").pop()!;
+        reads.push(sessionId);
+        return stripe(sessionId, reads.length);
+      };
+      const deliver = async (sessionId: string) => {
+        const payload = JSON.stringify({
+          id: `evt_${sessionId}`,
+          type: "checkout.session.expired",
+          livemode: false,
+          created: 1,
+          data: { object: { id: sessionId, metadata: { purpose: "deploy_webhook_proof" } } },
+        });
+        const response = await call(
+          "/v1/billing/webhook",
+          {
+            method: "POST",
+            body: payload,
+            headers: { "Stripe-Signature": await signWith(payload, secret) },
+          },
+          { STRIPE_WEBHOOK_SECRET: secret },
+        );
+        return response.status;
+      };
+      const webhook = async () =>
+        (
+          (await (
+            await call("/v1/health", undefined, { STRIPE_WEBHOOK_SECRET: secret })
+          ).json()) as { billing: { webhook: string } }
+        ).billing.webhook;
+      return { reads, deliver, webhook };
+    };
+    const slowly = () => new Promise((resolve) => setTimeout(resolve, 250));
+
+    it("reads Stripe once for the same probe, and not at all once proof is stored", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return answer(sessionId);
+      });
+      expect(await Promise.all(Array.from({ length: 5 }, () => deliver("cs_same")))).toEqual(
+        Array(5).fill(200),
+      );
+      expect(reads).toEqual(["cs_same"]);
+      expect(await webhook()).toBe("verified");
+      expect(await deliver("cs_same")).toBe(200);
+      expect(reads).toEqual(["cs_same"]);
+    });
+
+    it("reads each distinct probe, so one that proves nothing cannot answer for another", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return sessionId === "cs_good"
+          ? answer(sessionId)
+          : Response.json({ error: {} }, { status: 404 });
+      });
+      expect(await Promise.all([deliver("cs_missing"), deliver("cs_good")])).toEqual([200, 200]);
+      expect(reads.toSorted()).toEqual(["cs_good", "cs_missing"]);
+      expect(await webhook()).toBe("verified");
+    });
+
+    it("asks Stripe to redeliver after a failed read, and the redelivery reads again", async () => {
+      let down = true;
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return down ? Response.json({ error: {} }, { status: 500 }) : answer(sessionId);
+      });
+      expect(await Promise.all([deliver("cs_retry"), deliver("cs_retry")])).toEqual([503, 503]);
+      expect(await webhook()).toBe("unverified");
+      const failed = reads.length;
+      down = false;
+      expect(await deliver("cs_retry")).toBe(200);
+      expect(reads).toHaveLength(failed + 1);
+      expect(await webhook()).toBe("verified");
+    });
+
+    it("reads for itself when the delivery it waits on never finishes", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId, read) =>
+        read === 1 ? new Promise<Response>(() => {}) : answer(sessionId),
+      );
+      void deliver("cs_lost");
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      expect(await deliver("cs_lost")).toBe(200);
+      expect(await webhook()).toBe("verified");
+    });
+  });
+
   it("acknowledges events of the other mode without applying them", async () => {
     const payload = JSON.stringify({
       id: "evt_mode",

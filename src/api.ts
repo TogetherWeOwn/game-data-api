@@ -420,7 +420,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     });
   }
   const db = c.env.DB;
-  await recordWebhookProof(c.env, config, event);
+  await recordWebhookProof(c, config, event);
   let change: BillingChange = billingChangeFor(config, event);
   let checkoutInvoicePaid = false;
   if (change.kind === "ignore") return json({ received: true, applied: false });
@@ -774,11 +774,14 @@ const checkoutOnHold = () =>
   );
 
 const provenWebhooks = new Set<string>();
+const pendingProofs = new Map<string, Promise<void>>();
+/** Longer than one Stripe read may take. */
+const PENDING_PROOF_WAIT_MS = 6_000;
 
 const deployIdOf = (env: WorkerEnv) => env.DEPLOY_ID ?? env.BUILD_COMMIT;
 
 async function recordWebhookProof(
-  env: WorkerEnv,
+  { env, ctx }: BaseContext,
   config: BillingConfig,
   event: StripeEvent,
 ): Promise<void> {
@@ -791,11 +794,39 @@ async function recordWebhookProof(
   )
     return;
   if (await webhookProven(env, config)) return;
-  if (!(await proofSessionExpired(config, object.id, deployIdOf(env)))) {
+  const id = await webhookProofId(config, deployIdOf(env));
+  const key = `${id}:${object.id}`;
+  const pending = pendingProofs.get(key);
+  // The runtime can end the request that owns a pending proof without settling it, so the wait
+  // is bounded and this delivery then reads for itself.
+  if (
+    pending &&
+    (await Promise.race([
+      pending.then(() => true),
+      scheduler.wait(PENDING_PROOF_WAIT_MS).then(() => false),
+    ]))
+  )
+    return;
+  if (provenWebhooks.has(id)) return;
+  const proof = proveWebhook(env, config, object.id, id).finally(() => {
+    if (pendingProofs.get(key) === proof) pendingProofs.delete(key);
+  });
+  pendingProofs.set(key, proof);
+  // Deliveries waiting on this proof outlive a disconnect of this one.
+  ctx.waitUntil(proof.catch(() => undefined));
+  await proof;
+}
+
+async function proveWebhook(
+  env: WorkerEnv,
+  config: BillingConfig,
+  sessionId: string,
+  id: string,
+): Promise<void> {
+  if (!(await proofSessionExpired(config, sessionId, deployIdOf(env)))) {
     console.error({ code: "webhook_proof_rejected" });
     return;
   }
-  const id = await webhookProofId(config, deployIdOf(env));
   await env.DB.prepare(
     "INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)",
   )
