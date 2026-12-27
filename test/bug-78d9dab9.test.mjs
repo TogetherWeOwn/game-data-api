@@ -108,3 +108,77 @@ describe("one millisecond before lease expiry", () => {
     expect(status).toBe(200);
   });
 });
+
+it("bug 78d9dab9: the old key can use quota returned while another denial is on its way", async () => {
+  const { accountId, keyId, key } = await createAccount({ monthlyQuota: 1 });
+  const stub = env.LIMITER.get(env.LIMITER.idFromName(accountId));
+  const gates = () => [Promise.withResolvers(), Promise.withResolvers()];
+  const [granted, sendGrant] = gates();
+  const [denied, sendDenial] = gates();
+  const [returning, sendReturn] = gates();
+  vi.useFakeTimers({ now: start, toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    await runInDurableObject(stub, (limiter) => {
+      limiter.clock = () => Date.now();
+    });
+    const hold = (reached, release) => async (request) => {
+      const grant = await stub.acquire(request);
+      reached.resolve();
+      await release.promise;
+      return grant;
+    };
+    const acquire = vi
+      .fn((request) => stub.acquire(request))
+      .mockImplementationOnce(hold(granted, sendGrant))
+      .mockImplementationOnce(hold(denied, sendDenial));
+    const returnUnits = async (...args) => {
+      returning.resolve();
+      await sendReturn.promise;
+      return stub.returnUnits(...args);
+    };
+    const bindings = {
+      ...env,
+      LIMITER: {
+        idFromName: (name) => env.LIMITER.idFromName(name),
+        get: () => ({
+          acquire,
+          endKeyAt: (...args) => stub.endKeyAt(...args),
+          returnUnits,
+          usage: (...args) => stub.usage(...args),
+        }),
+      },
+    };
+    const send = (path, init = {}, ctx = createExecutionContext()) =>
+      worker.fetch(
+        new Request(BASE + path, { ...init, headers: { Authorization: `Bearer ${key}` } }),
+        bindings,
+        ctx,
+      );
+
+    const ctx = createExecutionContext();
+    const first = send(prices, {}, ctx);
+    await granted.promise;
+    const rotation = await send(`/v1/keys/${keyId}/rotate`, {
+      method: "POST",
+      body: JSON.stringify({ graceSeconds: 60 }),
+    });
+    expect(rotation.status).toBe(201);
+    const concurrent = send(prices);
+    await denied.promise;
+    sendGrant.resolve();
+    await returning.promise;
+    sendDenial.resolve();
+    expect([(await first).status, (await concurrent).status]).toEqual([429, 429]);
+    sendReturn.resolve();
+    await waitOnExecutionContext(ctx);
+
+    expect(await (await send("/v1/usage")).json()).toMatchObject({
+      quota: { used: 0, reserved: 0, remaining: 1 },
+    });
+    expect((await send(prices)).status).toBe(200);
+    expect((await send(prices)).status).toBe(429);
+  } finally {
+    for (const gate of [sendGrant, sendDenial, sendReturn]) gate.resolve();
+    vi.useRealTimers();
+  }
+});
