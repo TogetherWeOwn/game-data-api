@@ -17,7 +17,12 @@ interface CheckSummary {
 }
 
 export const PRICE_HEALTH_TTL_MS = 60_000;
-let cached: { at: number; value: Awaited<ReturnType<typeof priceHealth>> } | null = null;
+let nextSequence = 0;
+let cached: {
+  sequence: number;
+  at: number;
+  value: Awaited<ReturnType<typeof priceHealth>>;
+} | null = null;
 
 /** Only a resolved summary is kept: a Worker must not await another request's I/O, so concurrent misses each read. */
 export async function cachedPriceHealth(
@@ -27,13 +32,16 @@ export async function cachedPriceHealth(
   if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
     return cached.value;
   }
+  const sequence = nextSequence++;
   const value = await loadPriceHealth(
     env.DB,
     now,
     readPriceSnapshot(env.DATA, now),
     env.GOG_US_HOT_PILOT_DAY,
   );
-  cached = { at: now, value };
+  if (cached === null || sequence > cached.sequence) {
+    cached = { sequence, at: now, value };
+  }
   return value;
 }
 
