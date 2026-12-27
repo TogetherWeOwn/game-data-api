@@ -145,59 +145,13 @@ async function drain(env: WorkerEnv, now: number): Promise<void> {
   if (moreDrops || results.length === BATCH_SIZE) await queue.send({ kind: ALERT_DRAIN });
 }
 
-interface ClaimedDelivery {
-  alert_id: string;
-  payload: string;
-  observed_at: number;
-  attempts: number;
-}
-
-type ClaimOutcome =
-  | { kind: "claimed"; delivery: ClaimedDelivery; lease: number }
-  | { kind: "held"; leaseUntil: number }
-  | { kind: "done" };
-
-type DeliverOutcome =
-  | { kind: "ack" }
-  | { kind: "wait_lease"; delaySeconds: number }
-  | { kind: "failed" };
-
-async function deadLetter(
-  db: D1Database,
-  message: DeliveryMessage,
-  now: number,
-  leaseDeadline = now,
-): Promise<void> {
+async function deadLetter(db: D1Database, message: DeliveryMessage, now: number): Promise<void> {
   await db
     .prepare(`UPDATE price_alert_deliveries SET state = 'dead_letter', finished_at = ?1, lease_until = 0,
     last_error = COALESCE(last_error, 'queue_retries_exhausted')
-    WHERE id = ?2 AND dispatch_at = ?3 AND state = 'pending' AND lease_until <= ?4 AND attempts >= ?5`)
-    .bind(now, message.id, message.dispatchAt, leaseDeadline, MAX_ATTEMPTS)
+    WHERE id = ?2 AND dispatch_at = ?3 AND state = 'pending'`)
+    .bind(now, message.id, message.dispatchAt)
     .run();
-}
-
-async function claimDelivery(
-  db: D1Database,
-  message: DeliveryMessage,
-  now: number,
-): Promise<ClaimOutcome> {
-  const lease = now + ATTEMPT_LEASE_MS;
-  const [claimed, held] = await db.batch([
-    db
-      .prepare(`UPDATE price_alert_deliveries SET lease_until = ?1
-      WHERE id = ?2 AND dispatch_at = ?3 AND state = 'pending' AND lease_until <= ?4
-      RETURNING alert_id, payload, observed_at, attempts`)
-      .bind(lease, message.id, message.dispatchAt, now),
-    db
-      .prepare(`SELECT lease_until FROM price_alert_deliveries
-      WHERE id = ?1 AND dispatch_at = ?2 AND state = 'pending' AND lease_until > ?3`)
-      .bind(message.id, message.dispatchAt, now),
-  ]);
-  const delivery = (claimed.results as ClaimedDelivery[])[0];
-  if (delivery) return { kind: "claimed", delivery, lease };
-  const active = (held.results as { lease_until: number }[])[0];
-  if (active) return { kind: "held", leaseUntil: active.lease_until };
-  return { kind: "done" };
 }
 
 async function deliver(
@@ -205,23 +159,23 @@ async function deliver(
   message: DeliveryMessage,
   now: number,
   fetcher: typeof fetch,
-): Promise<DeliverOutcome> {
-  const claim = await claimDelivery(db, message, now);
-  switch (claim.kind) {
-    case "done":
-      return { kind: "ack" };
-    case "held":
-      return {
-        kind: "wait_lease",
-        delaySeconds: Math.max(1, Math.ceil((claim.leaseUntil - now) / 1_000)),
-      };
-    case "claimed":
-      break;
-  }
-  const { delivery, lease } = claim;
+): Promise<void> {
+  const lease = now + ATTEMPT_LEASE_MS;
+  const delivery = await db
+    .prepare(`UPDATE price_alert_deliveries SET lease_until = ?1
+    WHERE id = ?2 AND dispatch_at = ?3 AND state = 'pending' AND lease_until <= ?4
+    RETURNING alert_id, payload, observed_at, attempts`)
+    .bind(lease, message.id, message.dispatchAt, now)
+    .first<{
+      alert_id: string;
+      payload: string;
+      observed_at: number;
+      attempts: number;
+    }>();
+  if (!delivery) return;
   if (delivery.attempts >= MAX_ATTEMPTS) {
-    await deadLetter(db, message, now, lease);
-    return { kind: "ack" };
+    await deadLetter(db, message, now);
+    return;
   }
   const receiver = await db
     .prepare(`SELECT alert.endpoint, alert.signing_secret FROM price_alerts alert
@@ -237,7 +191,7 @@ async function deliver(
       last_error = ?2 WHERE id = ?3 AND lease_until = ?4`)
       .bind(now, receiver ? "delivery_expired" : "subscription_inactive", message.id, lease)
       .run();
-    return { kind: "ack" };
+    return;
   }
 
   const attempts = delivery.attempts + 1;
@@ -268,7 +222,7 @@ async function deliver(
       lease,
     )
     .run();
-  return outcome.error === null ? { kind: "ack" } : { kind: "failed" };
+  if (outcome.error !== null) throw new Error("alert_delivery_failed");
 }
 
 export async function handleAlertMessage(
@@ -283,39 +237,15 @@ export async function handleAlertMessage(
   try {
     if (body.kind === ALERT_DRAIN) {
       if (!queue.endsWith("-altdlq")) await drain(env, now);
-      message.ack();
-      return true;
+    } else if (typeof body.id === "string" && typeof body.dispatchAt === "number") {
+      const delivery = { kind: ALERT_DELIVER, id: body.id, dispatchAt: body.dispatchAt } as const;
+      if (queue.endsWith("-altdlq")) await deadLetter(env.DB, delivery, now);
+      else await deliver(env.DB, delivery, now, fetcher);
     }
-    if (typeof body.id !== "string" || typeof body.dispatchAt !== "number") {
-      message.ack();
-      return true;
-    }
-    const delivery = { kind: ALERT_DELIVER, id: body.id, dispatchAt: body.dispatchAt } as const;
-    if (queue.endsWith("-altdlq")) {
-      await deadLetter(env.DB, delivery, now);
-      message.ack();
-      return true;
-    }
-    const outcome = await deliver(env.DB, delivery, now, fetcher);
-    switch (outcome.kind) {
-      case "ack":
-        message.ack();
-        return true;
-      case "wait_lease":
-        message.retry({ delaySeconds: outcome.delaySeconds });
-        return true;
-      case "failed":
-        console.warn({
-          event: "price_alert_queue_retry",
-          kind: body.kind,
-          attempt: message.attempts,
-        });
-        message.retry({ delaySeconds: 30 * message.attempts });
-        return true;
-    }
+    message.ack();
   } catch {
     console.warn({ event: "price_alert_queue_retry", kind: body.kind, attempt: message.attempts });
     message.retry({ delaySeconds: 30 * message.attempts });
-    return true;
   }
+  return true;
 }

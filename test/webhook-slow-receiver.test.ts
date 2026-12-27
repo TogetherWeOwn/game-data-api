@@ -324,10 +324,6 @@ it("dead-letters -altdlq batches without contacting receivers and falls back cle
       "evt_dlq_2",
     ),
   ]);
-  // A delivery only becomes a dead letter once it has used all four attempts.
-  await env.DB.prepare(
-    "UPDATE price_alert_deliveries SET attempts = 4 WHERE id IN ('evt_dlq_1', 'evt_dlq_2')",
-  ).run();
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const dns = dnsOk(input);
     if (dns) return dns;
