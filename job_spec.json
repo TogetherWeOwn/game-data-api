@@ -1,0 +1,18 @@
+{
+  "attempt": 3,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-check-game-data-api-e3b61d75-a3-3f2c9dba8a97",
+  "mode": "diagnose",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-check-game-data-api-e3b61d75-r1",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "c8176cc9501a79b7d60796cb00a37f9bf23e8efb",
+  "setup": "full",
+  "start_by": 1798373743,
+  "task": "job-check-game-data-api-e3b61d75-r1",
+  "timeout_seconds": 3600
+}
