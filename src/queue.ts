@@ -40,6 +40,7 @@ import {
   type RecordRefreshDay,
 } from "./prices/refresh";
 import { dispatchListings, LISTING_DISPATCH } from "./prices/listing-dispatch";
+import { heldPagesRefused, holdPage, isHeldPage } from "./prices/page-hold";
 import { seedSteamTopList } from "./prices/seed";
 import { allowsStagingJob } from "./prices/staging";
 import type {
@@ -241,7 +242,11 @@ const HANDLERS: Record<string, Handler> = {
     }
     throw new Error(`No seed for store ${body.store}`);
   },
-  "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
+  "price.listing": async (body: PriceListingMessage, env, deps) => {
+    if (isHeldPage(body) && (await heldPagesRefused(env.DB, body.store, deps.now())))
+      return { result: "skipped_held_refusal" };
+    return sweepEntry(body, env, deps);
+  },
   "price.gog-hot": async (body: PriceGogHotMessage, env, deps) => ({
     scheduledAt: body.scheduledAt,
     replacesSweep: body.replacesSweep,
@@ -302,6 +307,16 @@ function isRoutineCompletion(kind: unknown, attempts: number, outcome: unknown):
   );
 }
 
+function isSkippedPage(body: unknown, outcome: unknown): body is PriceListingMessage {
+  const page = body as PriceListingMessage;
+  return (
+    page.kind === "price.listing" &&
+    !page.first &&
+    !isHeldPage(page) &&
+    (outcome as { result?: unknown }).result === "skipped_backoff"
+  );
+}
+
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
   const handler =
@@ -330,12 +345,22 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
       : undefined;
   try {
     const outcome = await handler(message.body as never, env, deps);
+    const heldSeconds = isSkippedPage(message.body, outcome)
+      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now())
+      : null;
     if (
       opening ||
       !isRoutineCompletion(kind, message.attempts, outcome) ||
       Math.random() < UNCHANGED_PRICE_LOG_RATE
     ) {
-      console.log({ event: "queue_done", kind, attempts: message.attempts, outcome, ...opening });
+      console.log({
+        event: "queue_done",
+        kind,
+        attempts: message.attempts,
+        outcome,
+        ...opening,
+        ...(heldSeconds !== null && { heldSeconds }),
+      });
     }
     message.ack();
   } catch (error) {
