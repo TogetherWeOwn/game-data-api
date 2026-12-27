@@ -46,9 +46,8 @@ function parseAsset(
     return { productId: productId || "(missing id)", reason: "bad_id" };
   const kind = typeof asset.assetType === "string" ? KINDS[asset.assetType] : undefined;
   if (kind === undefined) return null;
-  if (typeof asset.title !== "string" || asset.title.trim() === "")
-    return { productId, reason: "missing_title" };
-  const title = planetPlayTitle(asset.title);
+  const title = typeof asset.title === "string" ? planetPlayTitle(asset.title) : "";
+  if (title === "") return { productId, reason: "missing_title" };
   const edition = kind === "game" ? editionFromTitle(title) : undefined;
   const meta: OfferMeta = {
     title,

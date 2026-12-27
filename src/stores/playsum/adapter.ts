@@ -33,12 +33,18 @@ function productUrl(id: string, slug?: string | null): string {
   return `${ORIGIN}/product/${id}${slug && SLUG.test(slug) ? `/${slug}` : ""}`;
 }
 
-function ldJson(html: string, type: string): Record<string, unknown> | undefined {
+function ldJson(
+  html: string,
+  type: string,
+  offerUrl?: string,
+): Record<string, unknown> | undefined {
   for (const [, body] of html.matchAll(
     /<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
   )) {
     const data = parseJson(body);
-    if (isRecord(data) && data["@type"] === type) return data;
+    if (!isRecord(data) || data["@type"] !== type) continue;
+    if (offerUrl === undefined || (isRecord(data.offers) && data.offers.url === offerUrl))
+      return data;
   }
 }
 
@@ -191,10 +197,12 @@ export const playsumAdapter: ListingAdapter = {
       return { failures, storeCalls: 1, productsChecked: listing.offers.length };
     const url = productUrl(sample.productId, sample.meta?.slug);
     const body = await read({ key: `playsum:us:product:${sample.productId}`, url });
-    const details = ldJson(body, "Product")?.offers;
-    const model = readModels(body, "ProductMediaGallery")[0];
+    const details = ldJson(body, "Product", url)?.offers;
+    const model = readModels(body, "ProductMediaGallery").find(
+      (gallery) => scalar(gallery.productId) === sample.productId,
+    );
     const own =
-      model !== undefined && scalar(model.productId) === sample.productId && sample.meta?.slug
+      model !== undefined && sample.meta?.slug
         ? parseOffer(
             model,
             sample.productId,
@@ -206,7 +214,6 @@ export const playsumAdapter: ListingAdapter = {
         : null;
     if (
       !isRecord(details) ||
-      details.url !== url ||
       details.priceCurrency !== US.currency ||
       details.price !== sample.finalMinor / 100 ||
       own === null ||

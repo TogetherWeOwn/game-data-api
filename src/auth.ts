@@ -204,6 +204,8 @@ export class KeyResolver {
     if (cached && now - cached.fetchedAt < KEY_CACHE_TTL_MS) return cached.record;
     await beforeLoad?.();
     const record = await this.load(keyId);
+    const current = this.cache.get(keyId)?.record;
+    if (current && record && current.revision > record.revision) return current;
     this.store(keyId, record, now);
     return record;
   }
