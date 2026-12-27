@@ -38,19 +38,6 @@ function major(value: unknown, currency: string): number | null {
   return minor === null || exponent === null ? null : minor / 10 ** exponent;
 }
 
-function countryVariant(
-  product: Record<string, unknown>,
-  region: Region,
-): Record<string, unknown> | undefined {
-  if (!Array.isArray(product.variants)) return undefined;
-  const country = region.code.toUpperCase();
-  return product.variants.find(
-    (variant): variant is Record<string, unknown> =>
-      isRecord(variant) && variant.option1 === country,
-  );
-}
-
-/** A compare-at price above the price is the sale's regular price; Shopify names no sale end. */
 export function gamesporiumOffer(
   product: Record<string, unknown>,
   productId: string,
@@ -59,11 +46,27 @@ export function gamesporiumOffer(
 ): Offer | string {
   // Shopify always sends variants: a product without them is a cut record, not a product gone.
   if (!Array.isArray(product.variants)) return "missing variants";
-  if (product.variants.some((variant) => !isRecord(variant) || typeof variant.option1 !== "string"))
-    return "unreadable variant";
-  const variant = countryVariant(product, region);
-  if (variant === undefined || variant.available === false)
-    return { productId, status: "unavailable", meta };
+  const country = region.code.toUpperCase();
+  const matches: Offer[] = [];
+  for (const variant of product.variants) {
+    if (!isRecord(variant) || typeof variant.option1 !== "string") return "unreadable variant";
+    if (variant.option1 !== country) continue;
+    const offer = variantOffer(variant, productId, region, meta);
+    if (typeof offer === "string") return offer;
+    matches.push(offer);
+  }
+  if (matches.length > 1) return { productId, status: "no_price", meta };
+  return matches[0] ?? { productId, status: "unavailable", meta };
+}
+
+/** A compare-at price above the price is the sale's regular price; Shopify names no sale end. */
+function variantOffer(
+  variant: Record<string, unknown>,
+  productId: string,
+  region: Region,
+  meta: OfferMeta,
+): Offer | string {
+  if (variant.available === false) return { productId, status: "unavailable", meta };
   // Shopify always says whether a variant is available: without it the record is cut short.
   if (variant.available !== true) return "unreadable availability";
   const price = major(variant.price, region.currency);
