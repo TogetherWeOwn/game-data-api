@@ -8,6 +8,7 @@ import {
   steamSaleFacts,
 } from "../src/prices/steam-sale-source.ts";
 import { pageReadMoved, storeAnswer } from "./collector-lib.mjs";
+import { hostProblem } from "./public-host.mjs";
 import { readSteamSalePage } from "./steam-sale-calendar-page.ts";
 
 const exec = promisify(execFile);
@@ -19,6 +20,8 @@ async function collect() {
   const ingest = new URL(`/v1/ingest/${STEAM_SALE_COLLECTOR}`, origin);
   if (ingest.protocol !== "https:" || ingest.username || ingest.password)
     throw new Error("calendar_ingest_invalid_origin");
+  const refusal = await hostProblem(new URL(STEAM_SALE_SOURCE).hostname);
+  if (refusal !== null) throw new Error(refusal);
   const pageRead = process.env.PAGE_READ ?? "page-read";
   const { stdout, stderr } = await exec(
     pageRead,

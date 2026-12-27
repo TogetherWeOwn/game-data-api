@@ -6,6 +6,7 @@ import { adapterFor, bucketCheckKey, bucketOf, HOUR_MS } from "../src/prices/eng
 import { steamCheckKeys } from "../src/prices/heat";
 import { refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { BatchAdapter } from "../src/prices/types";
+import { archivedText } from "./archived-text";
 import { call, createAccount, migrate } from "./helpers";
 
 const CALL_MS = 1_000;
@@ -187,7 +188,7 @@ describe.each(["steam", "xbox"] as const)("a %s bucket read in three store calls
     expect(await lastSuccess()).toBe(changed);
     const { objects } = await env.DATA.list({ prefix: `history/${store}/` });
     expect(objects).toHaveLength(1);
-    expect(await (await env.DATA.get(objects[0].key))!.json()).toMatchObject({
+    expect(JSON.parse(await archivedText(objects[0].key))).toMatchObject({
       fetchedAt: changed,
       readAt: {
         [ids[0]]: changed,

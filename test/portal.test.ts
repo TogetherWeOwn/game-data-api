@@ -498,6 +498,43 @@ describe("Stripe customer portal", () => {
     });
   });
 
+  it("opens the portal once from the same link after Stripe failures", async () => {
+    const { email, customer, subscription } = await subscriber();
+    const { token, browser } = await billingLink(email);
+    let failing = true;
+    stripeHttp.fetch = async (input) => {
+      if (failing) return Response.json({ error: {} }, { status: 503 });
+      if (String(input).endsWith(`/subscriptions/${subscription}`))
+        return Response.json({ customer, status: "active", livemode: false });
+      if (String(input).endsWith(`/configurations/${configuration}`))
+        return Response.json({ ...stripeConfiguration, features });
+      return Response.json({
+        customer,
+        configuration,
+        livemode: false,
+        url: "https://billing.stripe.com/p/session?secret=testretry",
+      });
+    };
+    const openLink = async () => {
+      const session = await formSession(verify, portalEnv);
+      return call(
+        verify,
+        post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }),
+        portalEnv,
+      );
+    };
+    for (let i = 0; i < LINKS_PER_EMAIL_PER_HOUR; i++) {
+      const failed = await openLink();
+      expect(failed.status).toBe(502);
+      expect(await failed.text()).toContain("Open the link in your email again");
+    }
+    failing = false;
+    const opened = await openLink();
+    expect(opened.status).toBe(200);
+    expect(await opened.text()).toContain("https://billing.stripe.com/p/session?secret=testretry");
+    expect((await openLink()).status).toBe(400);
+  });
+
   it("refuses a stale account binding and a portal configuration that allows immediate cancellation", async () => {
     const { email, accountId, customer, subscription } = await subscriber();
     let portalRequests = 0;
@@ -1573,6 +1610,39 @@ describe("dashboard first price", () => {
     expect(tab.storage.get("gda.key")).toBe("rotated-key");
   });
 
+  it("revokes a rotated key from the dashboard before its grace period ends", async () => {
+    const old = (await redeem(await requestLink(uniqueEmail()))).key!;
+    // The Workers runtime refuses the browser-only fetch options the page also sets.
+    const fetcher = (path: string, { method, headers, body }: RequestInit = {}) =>
+      call(path, { method, headers, body });
+    const tab = dashboardTab(await readScript(), fetcher, { key: old });
+    const rows = () =>
+      tab.get("keys").children.map((row) => {
+        if (typeof row === "string") throw new Error("Expected a key row");
+        const cells = row.children.filter((cell) => typeof cell !== "string");
+        const buttons = cells.at(-1)!.children.filter((child) => typeof child !== "string");
+        return {
+          status: cells[2].textContent,
+          labels: buttons.map((item) => item.textContent),
+          press: (label: string) =>
+            buttons.find((item) => item.textContent === label)!.events.get("click")!(),
+        };
+      });
+    await expect.poll(() => rows().length).toBe(1);
+    await rows()[0].press("Rotate");
+    const inGrace = () => rows().find(({ status }) => status.startsWith("active until "));
+    expect(inGrace()?.labels).toEqual(["Revoke"]);
+    expect((await call("/v1/account", bearer(old))).status).toBe(200);
+
+    await inGrace()!.press("Revoke");
+    expect((await call("/v1/account", bearer(old))).status).toBe(401);
+    expect((await call("/v1/account", bearer(tab.storage.get("gda.key")!))).status).toBe(200);
+    expect(rows().map(({ status, labels }) => [status, labels])).toEqual([
+      ["active", ["Rotate", "Revoke"]],
+      ["revoked", []],
+    ]);
+  });
+
   it("shows stale data and rate or quota denials with no retries", async () => {
     const limited = (code: string, message: string) =>
       Response.json(
@@ -1771,6 +1841,12 @@ describe("signup and sign-in", () => {
     );
     const untouched = otherKeys[0].key.plaintext;
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
+    const registered = await call("/v1/price-alerts", {
+      ...bearer(chosen.secret),
+      method: "POST",
+      body: '{"endpoint":"https://hooks.example.com/price","store":"steam","region":"us","currency":"USD","dropPercent":20}',
+    });
+    const { data: alert } = await registered.json<{ data: { id: string } }>();
 
     const token = await emailLink(email);
     const secondToken = await emailLink(email);
@@ -1835,6 +1911,10 @@ describe("signup and sign-in", () => {
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(401);
     expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(200);
     expect((await call("/v1/account", bearer(untouched))).status).toBe(200);
+    for (const key of [predecessor.plaintext, replacement]) {
+      const alerts = await call("/v1/price-alerts", bearer(key));
+      expect(await alerts.json()).toMatchObject({ data: [{ id: alert.id }] });
+    }
     const restored = await call("/v1/account", bearer(replacement));
     expect(restored.status).toBe(200);
     expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
@@ -3182,6 +3262,104 @@ describe("Stripe live switch and display prices", () => {
     ).toEqual({ mode: "off" });
   });
 
+  describe("concurrent deliveries of a deploy's webhook probe", () => {
+    const answer = (sessionId: string) =>
+      Response.json({
+        id: sessionId,
+        status: "expired",
+        url: null,
+        livemode: false,
+        metadata: { purpose: "deploy_webhook_proof", deploy: "local" },
+      });
+    const setup = (stripe: (sessionId: string, read: number) => Promise<Response>) => {
+      const secret = `whsec_${crypto.randomUUID().replaceAll("-", "")}`;
+      const reads: string[] = [];
+      stripeHttp.fetch = async (input: RequestInfo | URL) => {
+        const sessionId = String(input).split("/").pop()!;
+        reads.push(sessionId);
+        return stripe(sessionId, reads.length);
+      };
+      const deliver = async (sessionId: string) => {
+        const payload = JSON.stringify({
+          id: `evt_${sessionId}`,
+          type: "checkout.session.expired",
+          livemode: false,
+          created: 1,
+          data: { object: { id: sessionId, metadata: { purpose: "deploy_webhook_proof" } } },
+        });
+        const response = await call(
+          "/v1/billing/webhook",
+          {
+            method: "POST",
+            body: payload,
+            headers: { "Stripe-Signature": await signWith(payload, secret) },
+          },
+          { STRIPE_WEBHOOK_SECRET: secret },
+        );
+        return response.status;
+      };
+      const webhook = async () =>
+        (
+          (await (
+            await call("/v1/health", undefined, { STRIPE_WEBHOOK_SECRET: secret })
+          ).json()) as { billing: { webhook: string } }
+        ).billing.webhook;
+      return { reads, deliver, webhook };
+    };
+    const slowly = () => new Promise((resolve) => setTimeout(resolve, 250));
+
+    it("reads Stripe once for the same probe, and not at all once proof is stored", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return answer(sessionId);
+      });
+      expect(await Promise.all(Array.from({ length: 5 }, () => deliver("cs_same")))).toEqual(
+        Array(5).fill(200),
+      );
+      expect(reads).toEqual(["cs_same"]);
+      expect(await webhook()).toBe("verified");
+      expect(await deliver("cs_same")).toBe(200);
+      expect(reads).toEqual(["cs_same"]);
+    });
+
+    it("reads each distinct probe, so one that proves nothing cannot answer for another", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return sessionId === "cs_good"
+          ? answer(sessionId)
+          : Response.json({ error: {} }, { status: 404 });
+      });
+      expect(await Promise.all([deliver("cs_missing"), deliver("cs_good")])).toEqual([200, 200]);
+      expect(reads.toSorted()).toEqual(["cs_good", "cs_missing"]);
+      expect(await webhook()).toBe("verified");
+    });
+
+    it("asks Stripe to redeliver after a failed read, and the redelivery reads again", async () => {
+      let down = true;
+      const { reads, deliver, webhook } = setup(async (sessionId) => {
+        await slowly();
+        return down ? Response.json({ error: {} }, { status: 500 }) : answer(sessionId);
+      });
+      expect(await Promise.all([deliver("cs_retry"), deliver("cs_retry")])).toEqual([503, 503]);
+      expect(await webhook()).toBe("unverified");
+      const failed = reads.length;
+      down = false;
+      expect(await deliver("cs_retry")).toBe(200);
+      expect(reads).toHaveLength(failed + 1);
+      expect(await webhook()).toBe("verified");
+    });
+
+    it("reads for itself when the delivery it waits on never finishes", async () => {
+      const { reads, deliver, webhook } = setup(async (sessionId, read) =>
+        read === 1 ? new Promise<Response>(() => {}) : answer(sessionId),
+      );
+      void deliver("cs_lost");
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      expect(await deliver("cs_lost")).toBe(200);
+      expect(await webhook()).toBe("verified");
+    });
+  });
+
   it("acknowledges events of the other mode without applying them", async () => {
     const payload = JSON.stringify({
       id: "evt_mode",
@@ -3312,6 +3490,8 @@ describe("one open Checkout per account", () => {
         if (prior) return Response.json(prior);
         const id = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
         const expiresAt = Number(new URLSearchParams(String(init?.body)).get("expires_at"));
+        if (expiresAt < Date.now() / 1000 + 30 * 60)
+          return Response.json({ error: { param: "expires_at" } }, { status: 400 });
         log.created.push(id);
         log.expiresAt.push(expiresAt);
         states.set(id, "open");
@@ -3470,6 +3650,47 @@ describe("one open Checkout per account", () => {
     const retried = await startCheckout(key);
     expect(retried.status).toBe(201);
     expect(await retried.json()).toMatchObject({ sessionId: log.created[0] });
+    expect(log.created).toHaveLength(1);
+  });
+
+  const ageAttempt = async (key: string, seconds: number) =>
+    env.DB.prepare("UPDATE checkout_attempts SET expires_at = expires_at - ? WHERE account_id = ?")
+      .bind(seconds, await accountOf(key))
+      .run();
+
+  it.each(["starter", "pro"])(
+    "opens a %s Checkout minutes after a Starter attempt never reached Stripe",
+    async (plan) => {
+      const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+      const log = fakeStripe(new Map());
+      const fake = stripeHttp.fetch;
+      stripeHttp.fetch = async () => {
+        throw new TypeError("connection lost");
+      };
+      expect((await startCheckout(key)).status).toBe(502);
+      stripeHttp.fetch = fake;
+      await ageAttempt(key, 6 * 60);
+      expect((await startCheckout(key, plan)).status).toBe(201);
+      expect(log.created).toHaveLength(1);
+    },
+  );
+
+  it("opens a Checkout minutes after Stripe failed to create the customer", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const fake = stripeHttp.fetch;
+    let failing = true;
+    const failed = new Set<string | null>();
+    // Stripe saves the first answer for an idempotency key and replays it, a 500 included.
+    stripeHttp.fetch = async (input, init) => {
+      const attempt = new Headers(init?.headers).get("Idempotency-Key");
+      if (failing) failed.add(attempt);
+      return failed.has(attempt) ? Response.json({}, { status: 500 }) : fake(input, init);
+    };
+    expect((await startCheckout(key)).status).toBe(502);
+    failing = false;
+    await ageAttempt(key, 6 * 60);
+    expect((await startCheckout(key)).status).toBe(201);
     expect(log.created).toHaveLength(1);
   });
 

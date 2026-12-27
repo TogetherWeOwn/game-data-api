@@ -479,12 +479,14 @@ it("recovers real Xbox games skipped by continuation tokens and retains the snap
       feed(true, remaining),
       () => finalSlot + 30,
     ),
-  ).toMatchObject({ result: "published", observed: 78 });
+  ).toMatchObject({ result: "published_partial", observed: 78 });
   expect(
-    await env.DB.prepare("SELECT COUNT(*) AS n FROM subscription_memberships WHERE store_id = ?")
-      .bind(ids[25])
+    await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM subscription_memberships WHERE store_id = ? AND last_verified = ?",
+    )
+      .bind(ids[25], START + 10)
       .first("n"),
-  ).toBe(0);
+  ).toBe(3);
 });
 
 it("keeps every unconfirmed Game Pass row when Xbox counts a product it never returns", async () => {
@@ -608,12 +610,309 @@ it("keeps every unconfirmed Game Pass row when Xbox counts a product it never re
   ].entries()) {
     const slot = later + (index + 1) * 6 * HOUR;
     const source = feed(first, { "MostPopular desc": second, "Title Asc": full });
-    expect(await refresh(slot, source)).toMatchObject({ result: "published", observed: 81 });
-    expect(await times()).toEqual([verified(slot, slot)[0]]);
+    expect(await refresh(slot, source)).toMatchObject({
+      result: "published_partial",
+      observed: 81,
+    });
+    expect(await times()).toEqual(verified(slot, later));
     expect(await healthAt(slot + 10)).toMatchObject({
-      subscriptions: { "game-pass": { status: "ready" } },
+      subscriptions: { "game-pass": { status: "incomplete" } },
     });
   }
+});
+
+type XboxPages = { pages: string[][]; total: number };
+
+async function seedGamePass(ids: string[]) {
+  const stable = { pages: [ids], total: ids.length };
+  expect(await refreshGamePass(START, stable)).toMatchObject({ result: "published" });
+}
+
+async function refreshGamePass(slot: number, { pages, total }: XboxPages, now = slot + 10) {
+  const facts = { productKind: "Game", availableOn: ["PC", "XboxOne", "XboxSeriesX"] };
+  const fetcher: typeof fetch = async (input, init) => {
+    expect(new URL(String(input)).pathname).toBe("/xboxcomfd/browse");
+    const { EncodedCT } = JSON.parse(String(init?.body));
+    const skip = EncodedCT ? JSON.parse(atob(EncodedCT)).SkipCount : 0;
+    const starts = pages.map((_, index) => pages.slice(0, index).flat().length);
+    const page = pages[starts.indexOf(skip)];
+    const next = skip + page.length;
+    const more = pages.flat().length > next;
+    return Response.json({
+      channels: {
+        BROWSE: {
+          totalItems: total,
+          products: page.map((id) => ({ productId: id })),
+          encodedCT: more
+            ? btoa(JSON.stringify({ HasMore: true, SkipCount: next, TotalCount: total }))
+            : undefined,
+        },
+      },
+      productSummaries: page.map((id) => ({
+        ...facts,
+        productId: id,
+        includedWithPassesProductIds: ["CFQ7TTC0KGQ8", "CFQ7TTC0KHS0"],
+      })),
+    });
+  };
+  const source = vi.fn(fetcher);
+  const message = { kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot } as const;
+  const outcome = await refreshSubscriptions(env, message, source, () => now);
+  return { ...outcome, requests: source.mock.calls.length };
+}
+
+async function gamePassRows() {
+  const { results } = await env.DB.prepare(
+    `SELECT store_id, platform, first_seen, last_verified FROM subscription_memberships
+     ORDER BY store_id, platform`,
+  ).all();
+  return results;
+}
+
+const gamePassRow = (storeId: string, firstSeen: number, verified: number) =>
+  ["pc", "xbox-one", "xbox-series"].map((platform) => ({
+    store_id: storeId,
+    platform,
+    first_seen: firstSeen,
+    last_verified: verified,
+  }));
+
+const [A, B, D, H, X] = [..."ABDHX"].map((letter) => letter.padStart(12, "0"));
+
+it.each([
+  ["matches", 4, 6],
+  ["counts one more product", 5, 12],
+])(
+  "keeps a hidden Game Pass game when the listing changes between pages and the total %s",
+  async (_name, total, requests) => {
+    await seedGamePass([A, B, D, H]);
+    const next = START + 6 * HOUR;
+    const drifted = {
+      pages: [
+        [A, D],
+        [B, X],
+      ],
+      total,
+    };
+    const outcome = await refreshGamePass(next, drifted);
+    expect(await gamePassRows()).toEqual([
+      ...[A, B, D].flatMap((id) => gamePassRow(id, START + 10, next + 10)),
+      ...gamePassRow(H, START + 10, START + 10),
+      ...gamePassRow(X, next + 10, next + 10),
+    ]);
+    expect(outcome).toMatchObject({ result: "published_partial", observed: 12, requests });
+    const last_verified = new Date(next + 10).toISOString();
+    expect(await healthAt(next + 10)).toMatchObject({
+      subscriptions: { "game-pass": { status: "incomplete", last_verified } },
+    });
+
+    const later = next + 6 * HOUR;
+    const everything = {
+      pages: [
+        [A, B, D],
+        [H, X],
+      ],
+      total: 5,
+    };
+    expect(await refreshGamePass(later, everything)).toMatchObject({ result: "published" });
+    expect(await gamePassRows()).toEqual([
+      ...[A, B, D, H].flatMap((id) => gamePassRow(id, START + 10, later + 10)),
+      ...gamePassRow(X, next + 10, later + 10),
+    ]);
+    expect(await healthAt(later + 10)).toMatchObject({
+      subscriptions: { "game-pass": { status: "ready" } },
+    });
+  },
+);
+
+it("confirms a large Game Pass drop before it advances any game, and still removes nothing", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const next = START + 6 * HOUR;
+  const dropped = { pages: [[A, B]], total: 2 };
+  const before = await gamePassRows();
+  expect(await refreshGamePass(next, dropped)).toMatchObject({ result: "pending_confirmation" });
+  expect(await gamePassRows()).toEqual(before);
+  expect(await healthAt(next + 10)).toMatchObject({
+    subscriptions: { "game-pass": { status: "pending_confirmation" } },
+  });
+
+  const confirmed = next + HOUR;
+  expect(await refreshGamePass(next, dropped, confirmed)).toMatchObject({
+    result: "published_partial",
+  });
+  const later = next + 6 * HOUR;
+  expect(await refreshGamePass(later, dropped)).toMatchObject({ result: "published_partial" });
+  expect(await gamePassRows()).toEqual([
+    ...[A, B].flatMap((id) => gamePassRow(id, START + 10, later + 10)),
+    ...[D, H, X].flatMap((id) => gamePassRow(id, START + 10, START + 10)),
+  ]);
+  expect(await healthAt(later + 10)).toMatchObject({
+    subscriptions: { "game-pass": { status: "incomplete" } },
+  });
+});
+
+const gamePassBaseline = async () => {
+  const state = await env.DB.prepare(
+    "SELECT slot, last_verified, counts FROM subscription_refreshes WHERE service = 'game-pass'",
+  ).first<{ slot: number; last_verified: number; counts: string }>();
+  const { "pc/pc": pc, ...consoles } = JSON.parse(state!.counts);
+  expect(consoles).toEqual({ "ultimate/xbox-one": pc, "ultimate/xbox-series": pc });
+  return { slot: state!.slot, verified: state!.last_verified, games: pc };
+};
+
+async function queuedGamePassSlot(now: number) {
+  const sendBatch = vi.fn().mockResolvedValue(undefined);
+  const queue = { sendBatch } as unknown as Queue;
+  await scheduleSubscriptions({ DB: env.DB, REFRESH_QUEUE: queue }, now);
+  const messages: { body: { service: string; slot: number } }[] = sendBatch.mock.calls[0][0];
+  return messages.find(({ body }) => body.service === "game-pass")?.body.slot;
+}
+
+const allGames = { pages: [[A, B, D, H, X]], total: 5 };
+const partial = (...ids: string[]) => ({ pages: [ids], total: ids.length + 1 });
+const full = (...ids: string[]) => ({ pages: [ids], total: ids.length });
+
+it("holds a large partial Game Pass drop until a full refresh returns the same games", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const rows = await gamePassRows();
+  const next = START + 6 * HOUR;
+  for (const at of [next + 10, next + HOUR, next + 2 * HOUR]) {
+    expect(await refreshGamePass(next, partial(A, B), at)).toMatchObject({
+      result: "pending_confirmation",
+      requests: 6,
+    });
+    expect(await gamePassRows()).toEqual(rows);
+    expect(await gamePassBaseline()).toEqual({ slot: START, verified: START + 10, games: 5 });
+  }
+  const confirmed = next + 3 * HOUR;
+  expect(await refreshGamePass(next, full(A, B), confirmed)).toMatchObject({
+    result: "published_partial",
+    requests: 3,
+  });
+  expect(await gamePassRows()).toEqual([
+    ...[A, B].flatMap((id) => gamePassRow(id, START + 10, confirmed)),
+    ...[D, H, X].flatMap((id) => gamePassRow(id, START + 10, START + 10)),
+  ]);
+
+  for (const slot of [next + 6 * HOUR, next + 12 * HOUR]) {
+    expect(await refreshGamePass(slot, partial(A, B))).toMatchObject({
+      result: "published_partial",
+    });
+    expect(await gamePassBaseline()).toEqual({ slot, verified: slot + 10, games: 2 });
+  }
+});
+
+it("keeps first_seen on both keyed routes when a Game Pass game returns after eight full reads", async () => {
+  await importIgdbGames(env.DB, [
+    {
+      ...readIgdbGame({ id: 409, name: "Returning Game Pass fixture" }),
+      external_ids: [{ provider: "xbox", external_id: H }],
+    },
+  ]);
+  const id = await resolveExternalGameId(env.DB, "igdb", 409);
+  const read = async (path: string) => {
+    type Page = { data: { platform: string; first_seen: string; last_verified: string }[] };
+    const { data } = await (await call(path, { key })).json<Page>();
+    return data.map(({ platform, first_seen, last_verified }) => ({
+      platform,
+      first_seen,
+      last_verified,
+    }));
+  };
+  const expectTimes = async (verified: number) => {
+    const times = ["pc", "xbox-one", "xbox-series"].map((platform) => ({
+      platform,
+      first_seen: new Date(START + 10).toISOString(),
+      last_verified: new Date(verified).toISOString(),
+    }));
+    expect(await read("/v1/subscriptions/game-pass/games")).toEqual(times);
+    expect(await read(`/v1/games/${id}/subscriptions`)).toEqual(times);
+  };
+  const others = [A, B, D, X, "00000000000Z"];
+  await seedGamePass([...others, H]);
+  let slot = START;
+  for (let reads = 0; reads < 8; reads++) {
+    slot += 6 * HOUR;
+    expect(await refreshGamePass(slot, full(...others))).toMatchObject({
+      result: "published_partial",
+    });
+    expect(await gamePassBaseline()).toEqual({ slot, verified: slot + 10, games: 5 });
+  }
+  await expectTimes(START + 10);
+  slot += 6 * HOUR;
+  expect(await refreshGamePass(slot, full(...others, H))).toMatchObject({ result: "published" });
+  await expectTimes(slot + 10);
+});
+
+it("restarts a Game Pass drop confirmation whenever the games change", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const rows = await gamePassRows();
+  const next = START + 6 * HOUR;
+  const sets = [partial(A, B), partial(A, D), full(A, B), full(A, D)];
+  for (const [hour, set] of sets.entries()) {
+    const at = next + hour * HOUR + 10;
+    expect(await refreshGamePass(next, set, at)).toMatchObject({ result: "pending_confirmation" });
+    expect(await refreshGamePass(next, set, at + HOUR / 2 - 1)).toMatchObject({
+      result: "pending_confirmation",
+      requests: 0,
+    });
+    expect(await gamePassRows()).toEqual(rows);
+  }
+  const at = next + 3 * HOUR + 10 + HOUR / 2;
+  expect(await refreshGamePass(next, full(A, D), at)).toMatchObject({
+    result: "published_partial",
+  });
+  expect(await gamePassBaseline()).toEqual({ slot: next, verified: at, games: 2 });
+});
+
+it("does not let two overlapping full reads confirm a Game Pass drop", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const rows = await gamePassRows();
+  const next = START + 6 * HOUR;
+  const reads = [refreshGamePass(next, full(A, B)), refreshGamePass(next, full(A, B))];
+  for (const outcome of await Promise.all(reads)) {
+    expect(outcome).toMatchObject({ result: "pending_confirmation", requests: 3 });
+  }
+  expect(await gamePassRows()).toEqual(rows);
+});
+
+it("publishes small partial Game Pass drops without lowering the large drop baseline", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const next = START + 6 * HOUR;
+  expect(await refreshGamePass(next, partial(A, B, D))).toMatchObject({
+    result: "published_partial",
+  });
+  const rows = [
+    ...[A, B, D].flatMap((id) => gamePassRow(id, START + 10, next + 10)),
+    ...[H, X].flatMap((id) => gamePassRow(id, START + 10, START + 10)),
+  ];
+  expect(await gamePassRows()).toEqual(rows);
+  expect(await gamePassBaseline()).toEqual({ slot: next, verified: next + 10, games: 5 });
+  expect(await refreshGamePass(next + 6 * HOUR, partial(A, B))).toMatchObject({
+    result: "pending_confirmation",
+  });
+  expect(await gamePassRows()).toEqual(rows);
+});
+
+it("retries a held partial Game Pass drop each hour and publishes when normal coverage resumes", async () => {
+  await seedGamePass([A, B, D, H, X]);
+  const next = START + 6 * HOUR;
+  await refreshGamePass(next, partial(A, B));
+  expect(await queuedGamePassSlot(next + 20 * 60_000)).toBeUndefined();
+  expect(await queuedGamePassSlot(next + HOUR)).toBe(next);
+  await refreshGamePass(next, partial(A, B), next + HOUR);
+  const later = next + 6 * HOUR;
+  expect(await queuedGamePassSlot(later)).toBe(later);
+  await refreshGamePass(later, partial(A, B));
+  const resumed = later + HOUR;
+  expect(await queuedGamePassSlot(resumed)).toBe(later);
+  expect(await refreshGamePass(later, allGames, resumed)).toMatchObject({ result: "published" });
+  expect(await gamePassBaseline()).toEqual({ slot: later, verified: resumed, games: 5 });
+  expect(await healthAt(resumed)).toMatchObject({
+    subscriptions: { "game-pass": { status: "ready" } },
+  });
+  expect(await queuedGamePassSlot(resumed + HOUR)).toBeUndefined();
+  expect(await queuedGamePassSlot(later + 6 * HOUR)).toBe(later + 6 * HOUR);
 });
 
 it("reports a snapshot as stale once it is two refresh intervals old and keeps its verification time", async () => {

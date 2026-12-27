@@ -127,8 +127,11 @@ async function readEntryResponse(
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
-    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
-    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
+    // Over the size cap, a broken redirect keeps the verdict of its headers, and so does an empty one unless its adapter needs the body.
+    const headersDecide =
+      redirectVerdict === "broken" ||
+      (redirectVerdict === "empty" && !adapter.emptyRedirectNeedsBody);
+    if (!headersDecide) throw error;
   }
   const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
@@ -224,7 +227,7 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry));
+      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry), health);
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -1017,7 +1020,7 @@ function pageReadStatement(
            WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) < ?4 AND signal_since <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`,
     )
     .bind(store, region, productId, readAt, entry.productUuid ?? null);
@@ -1285,7 +1288,7 @@ async function probeAndRecord(
     }
   }
   if (blockSignal !== null)
-    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
+    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step, health);
   if (passed) await recordRecovery(env.DB, health, at);
   if (!passed) {
     console.error({
