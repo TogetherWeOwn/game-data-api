@@ -129,7 +129,21 @@ describe("nuuvem storefront", () => {
 
 describe("nuuvem cards", () => {
   it("skips products such as gift cards", () => {
-    expect(parseCards(catalog, br).offers).toHaveLength(3);
+    const minecraft = "62f3c54f65d8fa7046eea12d";
+    const darksiders = "563ba53769702d0c6b004c3d";
+    const deathStranding = "62449220b193230016108780";
+    const appStore = "6488b67b0c01280b1216f5a4";
+    const offerIds = (html: string) =>
+      parseCards(html, br)
+        .offers.map((offer) => offer.productId)
+        .sort();
+    const genre = (value: string) => `&quot;genre&quot;:&quot;${value}&quot;`;
+    const reclassified = catalog
+      .replace(genre("Digital Gift Card"), genre("Action"))
+      .replace(genre("Adventure"), genre("Digital Gift Card"));
+
+    expect(offerIds(catalog)).toEqual([minecraft, darksiders, deathStranding].sort());
+    expect(offerIds(reclassified)).toEqual([minecraft, darksiders, appStore].sort());
   });
 
   it("marks an unavailable card and rejects one in another currency or with a broken price", () => {

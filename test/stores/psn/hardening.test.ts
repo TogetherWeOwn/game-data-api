@@ -87,6 +87,41 @@ describe("PSN product reads", () => {
     expect(res.offers).toEqual([]);
   });
 
+  it.each([
+    { value: 99, display: "$0.99", percent: 1 },
+    { value: 100, display: "$1.00", percent: 0 },
+    { value: 101, display: "$1.01", percent: null },
+  ])(
+    "validates $display against a 100-cent base without clamping",
+    ({ value, display, percent }) => {
+      const res = product((c) =>
+        Object.assign(buy(c), {
+          basePriceValue: 100,
+          basePrice: "$1.00",
+          discountedValue: value,
+          discountedPrice: display,
+          discountText: null,
+        }),
+      );
+      if (percent === null) {
+        expect(res.offers).toEqual([]);
+        expect(res.rejected).toEqual([{ productId: ID, reason: "invalid_amount" }]);
+      } else {
+        expect(res.rejected).toEqual([]);
+        expect(res.offers).toMatchObject([
+          {
+            productId: ID,
+            status: "priced",
+            currency: "USD",
+            initialMinor: 100,
+            finalMinor: value,
+            discountPercent: percent,
+          },
+        ]);
+      }
+    },
+  );
+
   it("rejects a free flag that contradicts a shown price", () => {
     const res = product((c) => Object.assign(buy(c), { isFree: true }));
     expect(res.offers).toEqual([]);

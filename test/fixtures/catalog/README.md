@@ -2,6 +2,8 @@ The games fixture is the second response in IGDB's [Expander example](https://ap
 
 The external-games recording contains identifier fields from IGDB's live response for game 1942, captured on 2026-12-02. The additional representative fixture covers source names and fallback categories outside that recording, including Epic and eShop.
 
+[identities.jsonl](identities.jsonl) is invented: a small catalog, and store listings labelled with the release they sell. Each `control` is close to a `case`, so that a fix for one does not break the other.
+
 ## Steam release dates
 
 [steam-date-evidence.json](steam-date-evidence.json) contains six observations from eight fresh Steam `appdetails` requests on 2026-12-05. Elden Ring (`1245620`), Armored Core VI (`1888160`) and DOOM Eternal (`782330`) each returned a Windows-only game with the same calendar date in the US and Japan. The staging catalog returned each exact Steam ID on a distinct game. Both observations for Civilization VI (`289070`) were excluded because its storefront reports multiple platforms.

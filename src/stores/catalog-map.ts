@@ -1,6 +1,20 @@
-import type { CatalogHint, OfferMeta } from "../prices/types";
+import type { CatalogHint, OfferMeta, PageHint } from "../prices/types";
 import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
-import { titleVariants, type VariantMethod } from "./title-variants";
+import {
+  type Contents,
+  contents,
+  isPackWith,
+  isVersionOf,
+  ownSlugKeys,
+  partNames,
+  plainNames,
+  shareOf,
+  slugKey,
+  slugKeys,
+  tidy,
+  titleTiers,
+  type VariantMethod,
+} from "./title-variants";
 
 export type { CatalogHint };
 
@@ -47,7 +61,15 @@ const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
       FROM chain JOIN games ON games.id = chain.id
       WHERE games.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}
   )
-  SELECT chain.start AS key, chain.id AS game_id FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL`;
+  SELECT chain.start AS key, chain.id AS game_id, games.display_name AS name, games.display_source AS source,
+    games.display_metadata->>'$.platforms' AS platforms, games.display_metadata->>'$.first_release_date' AS released
+  FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL`;
+/** For games whose id is known already. */
+const GAME_SQL = "SELECT value AS key, value AS game_id FROM json_each(?)";
+const PC_STORE_SQL = `SELECT keys.value AS key, ids.game_id AS game_id
+  FROM json_each(?) AS keys
+  JOIN game_external_ids AS ids INDEXED BY game_external_ids_game ON ids.game_id = keys.value
+  WHERE ids.provider IN ('steam', 'gog', 'epic')`;
 
 export async function terminals(
   db: D1Database,
@@ -57,35 +79,61 @@ export async function terminals(
   return new Map(found.map((row) => [row.key, row.game_id]));
 }
 
+interface CatalogGame {
+  name: string;
+  source: string;
+  platforms: string[];
+  year: number | null;
+}
+
 interface Matches {
   games: Map<string, Set<string>>;
-  found: Set<string>;
+  found: Map<string, Row>;
 }
 
 async function matches(
   db: D1Database,
   sql: string,
   keys: string[],
+  known: Map<string, CatalogGame>,
   keep: (row: Row) => boolean = () => true,
 ): Promise<Matches> {
   const found = (await rows(db, sql, [...new Set(keys)])).filter(keep);
-  const canonical = await terminals(
-    db,
-    found.map((row) => row.game_id),
-  );
+  const ends = (await rows(db, TERMINAL_SQL, [
+    ...new Set(found.map((row) => row.game_id)),
+  ])) as (Row & {
+    name: string;
+    source: string;
+    platforms: string | null;
+    released: number | null;
+  })[];
+  const canonical = new Map(ends.map((row) => [row.key, row.game_id]));
+  for (const { game_id, name, source, platforms, released } of ends) {
+    const year = released === null ? null : new Date(released * 1000).getUTCFullYear();
+    known.set(game_id, { name, source, platforms: gamePlatforms(platforms), year });
+  }
   const games = new Map<string, Set<string>>();
   for (const row of found) {
     const game = canonical.get(row.game_id);
     if (game === undefined) continue;
     games.set(row.key, (games.get(row.key) ?? new Set()).add(game));
   }
-  return { games, found: new Set(found.map((row) => row.key)) };
+  return { games, found: new Map(found.map((row) => [row.key, row])) };
 }
 
 function catalogSlug(title: string): string | null {
   const slug = titleSlug(title);
   if (titleSlug(title, Infinity) !== slug) return null;
   return slug.startsWith("game-") ? `title-${slug}` : slug;
+}
+
+// A slug drops "+" and every letter outside a-z, so "Cave Story+" and "Cave Story" share one.
+export function unslugged(name: string): string {
+  const letters = name
+    .normalize("NFKD")
+    .replace(/\p{Mark}/gu, "")
+    .toLowerCase();
+  return (letters.match(/(?![a-z0-9])[+\p{L}\p{N}]/gu) ?? []).join("");
 }
 
 function only(games: Set<string>): string | undefined {
@@ -95,7 +143,7 @@ function only(games: Set<string>): string | undefined {
 function prefixed(prefix: string, found: Matches): Matches {
   return {
     games: new Map([...found.games].map(([key, games]) => [`${prefix}${key}`, games])),
-    found: new Set([...found.found].map((key) => `${prefix}${key}`)),
+    found: new Map([...found.found].map(([key, row]) => [`${prefix}${key}`, row])),
   };
 }
 
@@ -118,12 +166,9 @@ export type MatchMethod = "id" | "title" | VariantMethod | "platform";
 
 export interface Resolution {
   mapped: Map<string, { gameId: string; method: MatchMethod }>;
-  ambiguous: Map<string, { title: string; candidates: string[] }>;
+  /** `keep` is the game that an existing link may stay on. A new link still needs a review. */
+  ambiguous: Map<string, { title: string; candidates: string[]; keep?: string }>;
 }
-
-const GAME_PLATFORMS_SQL = `SELECT games.id AS key, games.id AS game_id, games.display_source AS source,
-    games.display_metadata->>'$.platforms' AS platforms
-  FROM json_each(?) AS keys JOIN games ON games.id = keys.value`;
 
 export function gamePlatforms(raw: string | null): string[] {
   try {
@@ -145,21 +190,49 @@ export function runsOnPlatform(
   return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
 }
 
-async function onPlatform(
-  db: D1Database,
-  platform: Platform,
-  gameIds: Iterable<string>,
-): Promise<Map<string, boolean | null>> {
-  const found = (await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)])) as (Row & {
-    source: string;
-    platforms: string | null;
-  })[];
-  return new Map(
-    found.map((row) => [
-      row.game_id,
-      runsOnPlatform(platform, row.source, gamePlatforms(row.platforms)),
-    ]),
-  );
+// A game only on these cannot be what a computer store sells today, unless it was released again.
+// A game on current consoles can: the catalog often lists the PC version late.
+const RETIRED = new Set([
+  "Dreamcast",
+  "Family Computer",
+  "Game Boy",
+  "Game Boy Advance",
+  "Game Boy Color",
+  "New Nintendo 3DS",
+  "Nintendo 3DS",
+  "Nintendo 64",
+  "Nintendo DS",
+  "Nintendo DSi",
+  "Nintendo Entertainment System",
+  "Nintendo GameCube",
+  "PlayStation",
+  "PlayStation 2",
+  "PlayStation 3",
+  "PlayStation Portable",
+  "PlayStation Vita",
+  "Sega CD",
+  "Sega Game Gear",
+  "Sega Master System/Mark III",
+  "Sega Mega Drive/Genesis",
+  "Sega Saturn",
+  "Super Famicom",
+  "Super Nintendo Entertainment System",
+  "Wii",
+  "Wii U",
+  "Xbox",
+  "Xbox 360",
+]);
+
+function onlyRetired({ platforms }: CatalogGame): boolean {
+  return platforms.length > 0 && platforms.every((name) => RETIRED.has(name));
+}
+
+/** The games of that year, with the undated ones that may be of it too. */
+function ofYear(games: string[], year: number, known: Map<string, CatalogGame>): string[] {
+  const released = (id: string) => known.get(id)!.year;
+  return games.some((id) => released(id) === year)
+    ? games.filter((id) => released(id) === year || released(id) === null)
+    : [];
 }
 
 export async function resolveCatalogGames(
@@ -171,26 +244,52 @@ export async function resolveCatalogGames(
   return new Map([...mapped].map(([productId, match]) => [productId, match.gameId]));
 }
 
+interface Product {
+  ids: Set<string>;
+  titles: Set<string>;
+  /** The titles that may sell more than one game. */
+  packs: Contents[];
+  /** The page and the parent of each row. */
+  sources: Pick<CatalogHint, "page" | "parent">[];
+  exact: boolean;
+  noPcOffer: boolean;
+  edition?: string;
+}
+
+/** The games with the name of a title, or else with the closest similar name, or else with its slug. */
+interface Lead {
+  title: string;
+  games: Set<string>;
+  /** The title names an edition that has no entry of its own. */
+  edition: boolean;
+}
+
 export async function resolveCatalogMatches(
   db: D1Database,
   hints: readonly CatalogHint[],
   platform: Platform = "pc",
 ): Promise<Resolution> {
-  const products = new Map<
-    string,
-    { ids: Set<string>; titles: Set<string>; exact: boolean; edition?: string }
-  >();
+  const products = new Map<string, Product>();
   for (const hint of hints) {
-    const product = products.get(hint.productId) ?? {
+    const product: Product = products.get(hint.productId) ?? {
       ids: new Set(),
       titles: new Set(),
+      packs: [],
+      sources: [],
       exact: false,
+      noPcOffer: true,
     };
     if (hint.exactTitle) product.exact = true;
+    if (!hint.noPcOffer) product.noPcOffer = false;
     if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
-    if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
+    if (hint.title && searchName(hint.title)) {
+      product.titles.add(hint.title);
+      const sold = contents(hint.title, hint.edition);
+      if (sold.bundle || sold.parts.length > 1) product.packs.push(sold);
+    }
     if (hint.edition) product.edition = hint.edition;
+    if (hint.page || hint.parent) product.sources.push({ page: hint.page, parent: hint.parent });
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
@@ -198,19 +297,38 @@ export async function resolveCatalogMatches(
     all.flatMap((product) =>
       [...product.ids].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)),
     );
-  const steam = prefixed("steam:", await matches(db, STEAM_SQL, wanted("steam:")));
-  const igdb = prefixed("igdb:", await matches(db, IGDB_SQL, wanted("igdb:")));
+  const known = new Map<string, CatalogGame>();
+  const steam = prefixed("steam:", await matches(db, STEAM_SQL, wanted("steam:"), known));
+  const igdb = prefixed("igdb:", await matches(db, IGDB_SQL, wanted("igdb:"), known));
   const ids: Matches = {
     games: new Map([...steam.games, ...igdb.games]),
-    found: new Set([...steam.found, ...igdb.found]),
+    found: new Map([...steam.found, ...igdb.found]),
   };
-  const needTitles = all.filter((product) => ![...product.ids].some((id) => ids.found.has(id)));
+  const foundIds = (product: Product) => [...product.ids].filter((id) => ids.found.has(id));
+  const needTitles = all.filter(
+    (product) => foundIds(product).length === 0 || product.packs.length > 0,
+  );
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(
     db,
     NAME_SQL,
-    titles.map((title) => searchName(title)),
+    [
+      ...titles.map((title) => searchName(title)),
+      ...all.flatMap((product) => product.packs.flatMap(partNames)),
+    ],
+    known,
   );
+  const sourceIds = all.flatMap(({ sources }) =>
+    sources.flatMap(({ page, parent }) => [...(page?.gameIds ?? []), ...(parent?.gameIds ?? [])]),
+  );
+  const sourceGames = (await matches(db, GAME_SQL, sourceIds, known)).games;
+  const gamesOfSource = (gameIds: string[] = []) =>
+    gameIds.flatMap((id) => [...(sourceGames.get(id) ?? [])]);
+  const nameOf = (id: string) => known.get(id)!.name;
+  const share = (pack: Contents, id: string) =>
+    shareOf(pack, { id, name: nameOf(id) }, byName.games);
+  const inPack = (productId: string, game: string) =>
+    products.get(productId)!.packs.some((pack) => share(pack, game) === "part");
   // Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
   const slugTitles = [
     ...new Set(
@@ -221,85 +339,270 @@ export async function resolveCatalogMatches(
     db,
     SLUG_SQL,
     slugTitles.flatMap((title) => catalogSlug(title) || []),
+    known,
     (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
+  /** Exact titles are not read as slugs, even if another product of the batch has the same one. */
+  const slugGames = (title: string, exact: boolean) =>
+    (exact ? undefined : bySlug.games.get(catalogSlug(title) ?? "")) ?? new Set();
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
-    const slug = catalogSlug(title);
+    const slug = catalogSlug(title) ?? "";
+    const name = bySlug.found.get(slug)?.name ?? "";
+    // A store can write the pack "Quillon + Cinder Vale" with any other separator.
+    const sameName =
+      title === slug ||
+      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
     return [
       ...(byName.games.get(searchName(title)) ?? []),
-      ...(slug ? (bySlug.games.get(slug) ?? []) : []),
+      ...(sameName ? slugGames(title, exact) : []),
     ];
   };
 
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
   const unmatched: string[] = [];
-  const several = new Map<string, { candidates: Set<string>; method: MatchMethod }>();
+  const several = new Map<string, Set<string>>();
+  // The game of an id that is one part of a pack. Only the entry of that pack agrees with it.
+  const partIds = new Map<string, string>();
+  const leads = new Map<string, Lead[]>();
+  const isIn = (id: string, games: Iterable<string>) =>
+    [...games].some((game) => game === id || isPackWith(nameOf(id), nameOf(game)));
+  const isVersionIn = (id: string, games: Iterable<string>) =>
+    [...games].some((game) => isVersionOf(nameOf(id), nameOf(game)));
+  /** Whether each title that leads to a game can mean this one. */
+  const fitsTitles = (productId: string, id: string) =>
+    leads.get(productId)!.every(({ games }) => isIn(id, games));
+  /** Whether a title that joins several names can mean this game. */
+  const fitsPack = (pack: Contents, id: string) => {
+    const own = share(pack, id);
+    if (own !== undefined) return own === "whole";
+    const games = new Set(partNames(pack).flatMap((name) => [...(byName.games.get(name) ?? [])]));
+    const named = [...games].filter((game) => share(pack, game) !== undefined);
+    const parts = named.filter((game) => share(pack, game) === "part");
+    if (parts.length > 0) return parts.every((part) => isIn(id, [part]));
+    return named.length === 0 || isIn(id, named) || isVersionIn(id, named);
+  };
+  /** Whether a page or a parent can mean this game. One that names no game says nothing. */
+  const isFor = (id: string, gameIds: string[] | undefined) => {
+    const games = gamesOfSource(gameIds);
+    return (
+      games.length === 0 ||
+      games.some((game) => [isVersionOf, isPackWith].some((fits) => fits(nameOf(id), nameOf(game))))
+    );
+  };
+  /** Whether a title is exactly the name of this game alone, and the parent is no other game. The page does not outweigh that. */
+  const isNamed = (productId: string, id: string, parentIds: string[] | undefined) => {
+    const { titles, exact } = products.get(productId)!;
+    return (
+      gamesOfSource(parentIds).every((game) => game === id) &&
+      [...titles].some((title) => only(new Set(titleGames(title, exact))) === id)
+    );
+  };
+  /** Whether the page can be one of this game. "Moss" and "Moss+" share a slug. */
+  const fitsPage = (id: string, page: PageHint | undefined) =>
+    page === undefined || slugKeys(nameOf(id)).has(slugKey(page.slug)) || isFor(id, page.gameIds);
+  /** Whether the page has this game's own slug, also by a former name. Only that outweighs an unrelated parent. A slug with a tag, an edition or another number just repeats the title. */
+  const isOwnPage = (id: string, page: PageHint | undefined) =>
+    page?.ownIds !== undefined &&
+    (ownSlugKeys(nameOf(id)).has(slugKey(page.slug)) || gamesOfSource(page.ownIds).includes(id));
+  const fitsParents = (productId: string, id: string) =>
+    products.get(productId)!.sources.every(({ parent }) => isFor(id, parent?.gameIds));
+  /** Whether everything that is known of a product besides the games of its titles can mean this game. */
+  const fitsRest = (productId: string, id: string) => {
+    const part = partIds.get(productId);
+    return (
+      (part === undefined || isIn(id, [part])) &&
+      products.get(productId)!.packs.every((pack) => fitsPack(pack, id)) &&
+      products
+        .get(productId)!
+        .sources.every(
+          ({ page, parent }) =>
+            (isFor(id, parent?.gameIds) || isOwnPage(id, page)) &&
+            (fitsPage(id, page) || isNamed(productId, id, parent?.gameIds)),
+        )
+    );
+  };
+  const fits = (productId: string, id: string) =>
+    fitsTitles(productId, id) && fitsRest(productId, id);
+  /** Links the parent if every title can mean it. An edition can be one of the remaster that is its parent. */
+  const takesParent = (productId: string) => {
+    const parents = products.get(productId)!.sources.flatMap(({ parent }) => parent ?? []);
+    const parent = only(new Set(parents.flatMap(({ gameIds }) => gamesOfSource(gameIds))));
+    if (parent === undefined || !parents.every(({ linkable }) => linkable)) return false;
+    if (!fitsRest(productId, parent)) return false;
+    const fitting = leads
+      .get(productId)!
+      .every(({ games, edition }) => games.has(parent) || (edition && isVersionIn(parent, games)));
+    if (fitting)
+      resolution.mapped.set(productId, { gameId: parents[0].gameIds[0], method: "title" });
+    return fitting;
+  };
+  /** Without a method, the title does not prove the game and the platform has to. */
+  const settle = (productId: string, found: Set<string>, method?: MatchMethod) => {
+    const game = only(found);
+    if (method && game && fits(productId, game) && !onlyRetired(known.get(game)!))
+      resolution.mapped.set(productId, { gameId: game, method });
+    else several.set(productId, found);
+  };
   for (const [productId, product] of products) {
-    const knownIds = [...product.ids].filter((id) => ids.found.has(id));
+    const knownIds = foundIds(product);
     if (knownIds.some((id) => !ids.games.has(id))) continue;
     if (knownIds.length > 0) {
       const game = only(new Set(knownIds.flatMap((id) => [...(ids.games.get(id) ?? [])])));
-      if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "id" });
-      continue;
+      if (game === undefined) continue;
+      if (!inPack(productId, game)) {
+        resolution.mapped.set(productId, { gameId: game, method: "id" });
+        continue;
+      }
+      partIds.set(productId, game);
     }
-    const candidates = new Set(
-      [...product.titles].flatMap((title) => titleGames(title, product.exact)),
-    );
-    const game = only(candidates);
-    if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "title" });
-    else if (candidates.size > 1) several.set(productId, { candidates, method: "title" });
-    else if (product.titles.size > 0) unmatched.push(productId);
+    const own = [...product.titles].map((title) => ({
+      title,
+      games: new Set(titleGames(title, product.exact)),
+      edition: false,
+    }));
+    if (own.length > 0 && own.every(({ games }) => games.size > 0)) {
+      leads.set(productId, own);
+      settle(productId, new Set(own.flatMap(({ games }) => [...games])), "title");
+    } else unmatched.push(productId);
   }
 
-  const variants = new Map(
+  const tiers = new Map(
     unmatched.map((productId) => {
-      const product = products.get(productId)!;
+      const { titles, edition } = products.get(productId)!;
       return [
         productId,
-        [...product.titles].flatMap((title) => titleVariants(title, product.edition)),
+        [...titles].map((title) => titleTiers(title, edition).map((tier) => ({ ...tier, title }))),
       ];
     }),
   );
-  const byVariant = await matches(
+  const byTier = await matches(
     db,
     NAME_SQL,
-    [...variants.values()].flatMap((list) => list.map((variant) => variant.name)),
+    [...tiers.values()].flat(2).flatMap((tier) => tier.names),
+    known,
   );
-  for (const [productId, list] of variants) {
-    for (const method of ["cleaned", "edition_base"] as const) {
+  for (const [productId, lists] of tiers) {
+    const { edition, exact, titles } = products.get(productId)!;
+    const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
+    // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
+    const byTitle = lists.map(
+      (list) =>
+        list.map(({ names }) => names.flatMap(gamesOf)).find((games) => games.length > 0) ?? [],
+    );
+    leads.set(
+      productId,
+      lists.flatMap((list, n) => {
+        const title = [...titles][n];
+        const own = titleGames(title, exact);
+        if (own.length > 0) return { title, games: new Set(own), edition: false };
+        const tier = list.find(({ names }) => names.some((name) => gamesOf(name).length > 0));
+        if (tier === undefined) {
+          const games = slugGames(title, exact);
+          return games.size > 0 ? { title, games, edition: false } : [];
+        }
+        const dated = tier.year === undefined ? [] : ofYear(byTitle[n], tier.year, known);
+        const games = new Set(dated.length > 0 ? dated : byTitle[n]);
+        return { title, games, edition: tier.method === "edition_base" };
+      }),
+    );
+    if (takesParent(productId)) continue;
+    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, exact)));
+    // The slug of "Cinder Vale Remastered 豪華版" does not prove the remaster. It still speaks
+    // against "Quillon" next to it, unless every title leads to Quillon.
+    const spoken = new Set([
+      ...exactGames,
+      ...[...titles].flatMap((title) => [...slugGames(title, exact)]),
+    ]);
+    const disputed = (games: Set<string>) =>
+      [...spoken].some((id) => !games.has(id)) &&
+      !byTitle.every((own) => own.some((id) => games.has(id)));
+    if (exactGames.size > 0) {
+      settle(productId, disputed(exactGames) ? spoken : exactGames, "title");
+      continue;
+    }
+    // "Cinder Vale (Remastered)" only resembles the remaster. Next to a title that names anything
+    // else, such as "Cinder Vale + Moss Grove Bundle", it does not say what the product is.
+    const counts = (id: string, name: string, title: string) =>
+      byTitle.every((games) => games.includes(id)) ||
+      plainNames(title, edition).has(name) ||
+      slugGames(title, exact).has(id);
+    const depth = Math.max(0, ...lists.map((list) => list.length));
+    for (let step = 0; step < depth; step++) {
+      const hits = lists
+        .flatMap((list) => list[step] ?? [])
+        .map(({ title, method, names, year }) => ({
+          method,
+          year,
+          games: names.flatMap((name) => gamesOf(name).filter((id) => counts(id, name, title))),
+        }))
+        .filter(({ games }) => games.length > 0);
+      if (hits.length === 0) continue;
       const candidates = new Set(
-        list
-          .filter((variant) => variant.method === method)
-          .flatMap((variant) => [...(byVariant.games.get(variant.name) ?? [])]),
+        hits.flatMap(({ games, year }) =>
+          year === undefined ? games : ofYear(games, year, known),
+        ),
       );
-      if (candidates.size === 0) continue;
-      const game = only(candidates);
-      if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method });
-      else several.set(productId, { candidates, method });
+      if (disputed(candidates)) {
+        if (spoken.size > 1) settle(productId, spoken);
+      } else if (candidates.size > 0) {
+        // A year in the title is the store's word, so the platform has to agree with it.
+        const dated = hits.some(({ year }) => year !== undefined);
+        settle(productId, candidates, dated ? undefined : hits[0].method);
+      }
       break;
     }
   }
 
-  const open = [...several].filter(([, entry]) => entry.candidates.size <= MAX_CANDIDATES);
-  const runs = await onPlatform(
-    db,
-    platform,
-    open.flatMap(([, entry]) => [...entry.candidates]),
+  const open = [...several].filter(([, candidates]) => candidates.size <= MAX_CANDIDATES);
+  const alone = open.flatMap(([, candidates]) => only(candidates) ?? []);
+  const inPcStore = new Set(
+    platform === "pc"
+      ? (await rows(db, PC_STORE_SQL, [...new Set(alone)])).map((row) => row.game_id)
+      : [],
   );
-  for (const [productId, entry] of open) {
-    const known = [...entry.candidates].every(
-      (candidate) => typeof runs.get(candidate) === "boolean",
-    );
-    const game = known
-      ? only(new Set([...entry.candidates].filter((candidate) => runs.get(candidate) === true)))
+  for (const [productId, candidates] of open) {
+    const { titles, packs, noPcOffer } = products.get(productId)!;
+    const runsHere = (id: string) =>
+      runsOnPlatform(platform, known.get(id)!.source, known.get(id)!.platforms);
+    const runs = [...candidates].map((id) => {
+      const sold = candidates.size === 1 && inPcStore.has(id);
+      return { id, runs: sold || runsHere(id) };
+    });
+    const game = runs.every((candidate) => typeof candidate.runs === "boolean")
+      ? only(new Set(runs.filter((candidate) => candidate.runs).map((candidate) => candidate.id)))
       : undefined;
-    if (game !== undefined) {
+    // A title of another game only gives way if the store cannot sell that game.
+    const settled =
+      game !== undefined &&
+      fitsRest(productId, game) &&
+      leads
+        .get(productId)!
+        .every(
+          ({ games }) => isIn(game, games) || [...games].every((id) => runsHere(id) === false),
+        );
+    if (settled) {
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;
     }
-    const title = [...products.get(productId)!.titles][0];
-    resolution.ambiguous.set(productId, { title, candidates: [...entry.candidates].sort() });
+    // The question shows only one title. It offers no game that another title or the parent rules out.
+    const offered = [...candidates].filter(
+      (id) => fits(productId, id) && fitsParents(productId, id),
+    );
+    if (offered.length === 0) continue;
+    const naming = leads
+      .get(productId)!
+      .filter(({ games }) => offered.every((id) => games.has(id)))
+      .map((lead) => lead.title);
+    // The pages of a pack can change places. Its review stays only if the title does too.
+    const inOrder = packs.some((pack) => [...candidates].some((id) => share(pack, id) === "part"));
+    const title = (inOrder ? naming.sort() : naming)[0] ?? [...titles][0];
+    const plain = (name: string) => searchName(tidy(name));
+    const sole = noPcOffer ? only(candidates) : undefined;
+    const named =
+      sole !== undefined && [...titles].every((own) => plain(own) === plain(nameOf(sole)));
+    const keep = named ? sole : undefined;
+    resolution.ambiguous.set(productId, { title, candidates: offered.sort(), keep });
   }
   return resolution;
 }

@@ -4,6 +4,7 @@ import { archiveDay, archiveMarkerKey, archivePrefix } from "../src/prices/archi
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { runScheduler } from "../src/prices/scheduler";
 import type { PriceArchiveMessage } from "../src/prices/types";
+import { archivedText } from "./archived-text";
 import { migrate } from "./helpers";
 
 beforeAll(migrate);
@@ -115,6 +116,16 @@ it("publishes markers after the parts and resumes publication after an interrupt
   expect(await env.DATA.head(lastPart)).not.toBeNull();
   expect(await env.DATA.head(legacy)).not.toBeNull();
   expect(await env.DATA.head(marker)).toBeNull();
+  const { results: rows } = await env.DB.prepare(
+    "SELECT * FROM game_price_snapshot WHERE store = 'steam' AND observed_at = ?1 ORDER BY product_id",
+  )
+    .bind(start)
+    .all();
+  const text = (await archivedText(part)) + (await archivedText(lastPart));
+  expect(text).toBe(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  const stored = await env.DATA.head(part);
+  expect(stored!.httpMetadata?.contentEncoding).toBe("gzip");
+  expect(stored!.size).toBeLessThan(text.length / 10);
 
   const db = {
     prepare: () => {

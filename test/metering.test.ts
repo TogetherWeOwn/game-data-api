@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { analyticsConfigured, readUsage, routeLatencyQuery, usageQuery } from "../src/metering";
+import {
+  analyticsConfigured,
+  meter,
+  readUsage,
+  routeLatencyQuery,
+  usageQuery,
+} from "../src/metering";
 
 const accountId = "acct_aaaaaaaaaaaaaaaa";
 
@@ -31,6 +37,31 @@ describe("Analytics Engine readback", () => {
     ).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04'", "2026-12-05 20:02:00")).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04 20:02:00", "x")).toThrow();
+  });
+
+  it("records the full request duration in double5 when gateway overhead stays fixed", () => {
+    const durations: (number | undefined)[] = [];
+    const dataset: AnalyticsEngineDataset = {
+      writeDataPoint: (point) => durations.push(point?.doubles?.[4]),
+    };
+
+    for (const durationMs of [2.5, 37.25]) {
+      meter(dataset, {
+        accountId,
+        keyId: "aaaaaaaaaaaaaaaa",
+        method: "GET",
+        route: "/v1/games/:id",
+        outcome: "ok",
+        requestId: "req-1",
+        colo: "LHR",
+        status: 200,
+        overheadMs: 2.5,
+        durationMs,
+        billable: true,
+      });
+    }
+
+    expect(durations).toEqual([2.5, 37.25]);
   });
 
   it("posts the query with the token and parses rows", async () => {
