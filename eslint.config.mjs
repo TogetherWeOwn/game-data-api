@@ -1,4 +1,5 @@
 import tseslint from "typescript-eslint";
+import { providerReads } from "./scripts/provider-reads.mjs";
 
 const arrayViaUnknown =
   'TSAsExpression[typeAnnotation.type="TSArrayType"] > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"]';
@@ -29,6 +30,17 @@ const upsertGuard = {
 export default tseslint.config(
   { ignores: ["**/.wrangler/**", "**/dist/**", "packages/client/src/generated/**"] },
   tseslint.configs.recommended,
+  {
+    files: [
+      "src/**/{parse*,*provider*,sources}.ts",
+      "src/stores/*/{adapter,index}.ts",
+      "src/global/{steam,twitch,popularity,sampler}.ts",
+      "src/{metering,d1-serve,subscriptions/routes,status/metrics,stores/shared,prices/money}.ts",
+      "scripts/board-rating-pages.mjs",
+    ],
+    plugins: { provider: { rules: { "explicit-read": providerReads } } },
+    rules: { "provider/explicit-read": "error" },
+  },
   {
     files: ["**/*.cjs"],
     languageOptions: { sourceType: "commonjs" },

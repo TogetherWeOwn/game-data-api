@@ -1,5 +1,7 @@
 import { HttpError } from "./http";
 import { isAccountId } from "./keys";
+import { readProvider, type ProviderRead } from "./provider";
+import { isRecord } from "./stores/shared";
 
 export type Outcome =
   | "ok"
@@ -102,9 +104,22 @@ export function analyticsConfigured(config: AnalyticsConfig): boolean {
 }
 
 /** Analytics Engine sends some numbers as strings. `Number` alone would read null and "" as a measured 0. */
-export function analyticsNumber(value: unknown): number | null {
-  const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
-  return typeof number === "number" && Number.isFinite(number) && number >= 0 ? number : null;
+export function analyticsNumber(raw: unknown): ProviderRead<number> {
+  return readProvider(raw, (value) => {
+    const number = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+    if (typeof number === "number" && Number.isFinite(number) && number >= 0) return number;
+  });
+}
+
+export async function analyticsRows(
+  response: Response,
+): Promise<ProviderRead<Record<string, unknown>[]>> {
+  const body = await response.json<unknown>().catch(() => undefined);
+  if (!isRecord(body) || (body.success !== undefined && body.success !== true))
+    return { kind: "unreadable" };
+  return readProvider(body.data, (rows) => {
+    if (Array.isArray(rows) && rows.every(isRecord)) return rows;
+  });
 }
 
 const upstreamError = () =>
@@ -135,19 +150,24 @@ export async function readUsage(
   if (!response.ok) {
     throw upstreamError();
   }
-  const body = await response.json<{ success?: boolean; data?: Record<string, unknown>[] }>();
-  if (body.success === false) throw upstreamError();
-  return (body.data ?? []).map((row) => {
+  const rows = await analyticsRows(response);
+  if (rows.kind === "missing" || rows.kind === "unreadable") throw upstreamError();
+  return rows.value.map((row) => {
     const requests = analyticsNumber(row.requests);
     const billable = analyticsNumber(row.billable);
     const overheadP95Ms = analyticsNumber(row.overheadP95Ms);
-    if (requests === null || billable === null || overheadP95Ms === null) throw upstreamError();
+    if (
+      requests.kind !== "reported" ||
+      billable.kind !== "reported" ||
+      overheadP95Ms.kind !== "reported"
+    )
+      throw upstreamError();
     return {
       route: String(row.route),
       outcome: String(row.outcome),
-      requests,
-      billable,
-      overheadP95Ms,
+      requests: requests.value,
+      billable: billable.value,
+      overheadP95Ms: overheadP95Ms.value,
     };
   });
 }

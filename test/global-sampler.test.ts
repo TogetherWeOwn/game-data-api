@@ -156,13 +156,14 @@ beforeEach(async () => {
 
 describe("pure parts", () => {
   it("folds samples into a 24 h ring, a 24 h peak and a UTC day peak flushed on rollover", () => {
-    const first = foldSample(null, 50, t0);
+    const sample = (players: number, at: number) => ({ kind: "players" as const, players, at });
+    const first = foldSample(undefined, sample(50, t0));
     expect(first).toMatchObject({ peak_24h: 50, day: "2026-12-03", day_peak: 50, flush: null });
-    const second = foldSample(first, 80, t0 + SLOT_MS);
+    const second = foldSample(first, sample(80, t0 + SLOT_MS));
     expect(second).toMatchObject({ peak_24h: 80, day_peak: 80 });
-    const lower = foldSample(second, 10, t0 + 2 * SLOT_MS);
+    const lower = foldSample(second, sample(10, t0 + 2 * SLOT_MS));
     expect(lower).toMatchObject({ peak_24h: 80, day_peak: 80 });
-    const next = foldSample(lower, 20, t0 + DAY_MS + 2 * SLOT_MS);
+    const next = foldSample(lower, sample(20, t0 + DAY_MS + 2 * SLOT_MS));
     expect(next).toMatchObject({
       peak_24h: 20,
       day: "2026-12-04",
@@ -170,11 +171,15 @@ describe("pure parts", () => {
       flush: { day: "2026-12-03", peak: 80 },
     });
     expect(JSON.parse(next.recent)).toHaveLength(1);
-    expect(JSON.parse(foldSample(next, 25, t0 + DAY_MS + 2 * SLOT_MS).recent)).toHaveLength(1);
-    expect(foldSample({ ...next, recent: "not json" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(
-      5,
+    expect(JSON.parse(foldSample(next, sample(25, t0 + DAY_MS + 2 * SLOT_MS)).recent)).toHaveLength(
+      1,
     );
-    expect(foldSample({ ...next, recent: "{}" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(5);
+    expect(
+      foldSample({ ...next, recent: "not json" }, sample(5, t0 + DAY_MS + 3 * SLOT_MS)).peak_24h,
+    ).toBe(5);
+    expect(
+      foldSample({ ...next, recent: "{}" }, sample(5, t0 + DAY_MS + 3 * SLOT_MS)).peak_24h,
+    ).toBe(5);
   });
 
   it("scores trends only with three days of history", () => {
@@ -428,7 +433,14 @@ describe("sampling", () => {
         "SELECT peak FROM global_app_day WHERE appid = 1 AND day = '2026-12-02'",
       ).first("peak"),
     ).toBe(40);
-    expect(await app(2)).toMatchObject({ players: 0, sampled_at: t0, due_at: t0 + DAY_MS });
+    expect(await app(2)).toMatchObject({
+      players: 0,
+      sampled_at: 0,
+      recent: "[]",
+      day: "",
+      failures: 0,
+      due_at: t0 + DAY_MS,
+    });
     expect(await app(3)).toMatchObject({ failures: 1, sampled_at: 0, due_at: t0 + HOUR_MS });
     expect(await app(4)).toMatchObject({ players: 12, peak_24h: 12 });
 

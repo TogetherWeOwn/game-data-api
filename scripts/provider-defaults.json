@@ -1,0 +1,430 @@
+{
+  "scripts/board-rating-pages.mjs": [
+    "esrb: labels === \"No Descriptors\" || labels === \"No Content Descriptors\" ? [] : labels.split(\",\").map(text)",
+    "exactMatch: if (!matches.length) return null;"
+  ],
+  "src/d1-serve.ts": [
+    "cap: typeof value === \"string\" ? value.slice(0, 16) : null",
+    "observeD1Serves: if (row === undefined) return null;"
+  ],
+  "src/global/sampler.ts": [
+    "written: result.meta.rows_written ?? 0",
+    "addCounters: column === \"rows_written\" ? 1 : 0",
+    "addCounters: counters[column] ?? 0",
+    "plan: (await env.DB.prepare(\"SELECT max(planned, steam_calls) AS used FROM global_day WHERE day = ?\") .bind(day) .first<number>(\"used\")) ?? 0",
+    "parseRing: if (!Array.isArray(value)) return [];",
+    "parseRing: catch return [];",
+    "foldSample: previous && previous.day !== \"\" && !sameDay ? { day: previous.day, peak: previous.day_peak } : null"
+  ],
+  "src/global/steam.ts": [
+    "parseChart: if (!positive(at) || !Array.isArray(response?.ranks)) return null;",
+    "parseChart: positive(row.last_week_rank) ? row.last_week_rank : null",
+    "parseChart: if (entries.length === 0) return null;"
+  ],
+  "src/global/twitch.ts": [
+    "page: typeof cursor === \"string\" && cursor !== \"\" ? cursor : null",
+    "readTwitch: typeof row.igdb_id === \"string\" && /^[1-9]\\d{0,9}$/.test(row.igdb_id) ? Number(row.igdb_id) : null"
+  ],
+  "src/metering.ts": ["meter: event.billable ? 1 : 0"],
+  "src/prices/money.ts": [
+    "currencyExponent: Object.hasOwn(CURRENCY_EXPONENT, currency) ? CURRENCY_EXPONENT[currency] : null",
+    "hundredthsToMinor: if (exponent === null || !Number.isSafeInteger(hundredths) || hundredths < 0) return null;",
+    "majorToMinor: if (exponent === null || !Number.isFinite(amount) || amount < 0) return null;",
+    "majorToMinor: Math.abs(scaled - minor) < 1e-6 * Math.max(1, minor) && Number.isSafeInteger(minor) ? minor : null",
+    "displayToMinor: formatted.match(/\\d[\\d.,\\s\\u00a0\\u202f']*(?:--)?/g) ?? []",
+    "displayToMinor: if (exponent === null || amounts.length !== 1 || /[-+\\u2212]/.test(formatted.replace(\"--\", \"\"))) return null;",
+    "displayToMinor: /^\\d{1,3}([.,\\s\\u00a0\\u202f']\\d{3})*$|^\\d+$/.test(number) ? Number(number.replace(/\\D/g, \"\")) : null",
+    "displayToMinor: if (decimals === null) return null;",
+    "displayToMinor: decimals[2] === \"--\" ? 0 : Number(decimals[2])",
+    "decimalTextToMinor: if (exponent === null || parts === null) return null;",
+    "decimalTextToMinor: if (/[^0]/.test(fraction.slice(exponent))) return null;",
+    "decimalTextToMinor: Number.isSafeInteger(minor) ? minor : null"
+  ],
+  "src/status/metrics.ts": [
+    "query: latency ? [{ operator: \"p95\", alias: \"latency\", key: \"$workers.wallTimeMs\", keyType: \"number\" }] : []",
+    "refreshEndpointStatus: previous?.customMetadata?.end ?? 0",
+    "refreshEndpointStatus: route.auth === \"key\" ? [routeKey(route.method, braces(route.pattern))] : []",
+    "refreshEndpointStatus: fixedRoutes.get(operation.method) ?? []",
+    "refreshEndpointStatus: failures[index] ??= 0",
+    "refreshEndpointStatus: routeLatencies.get(routeKey(operation.method, operation.path)) ?? null",
+    "refreshEndpointStatus: latency && latency.count > 0 ? latency.value : null",
+    "refreshEndpointStatus: current?.customMetadata?.end ?? 0",
+    "readEndpointStatus: object ? await object.json<Snapshot>() : null",
+    "readEndpointStatus: snapshot && snapshot.end <= now && now - snapshot.end < 3 * HOUR ? snapshot : null"
+  ],
+  "src/stores/allyouplay/adapter.ts": [
+    "allyouplayCanary: isRecord(response) && Array.isArray(response.results) ? response.results : []"
+  ],
+  "src/stores/allyouplay/parse.ts": [
+    "parseHit: Array.isArray(hit.categories) ? hit.categories : []",
+    "parseHit: if (price.price <= 0) return { productId, status: \"no_price\", meta };",
+    "parseHit: discounted ? { major: price.price } : null"
+  ],
+  "src/stores/battlenet/adapter.ts": [
+    "bnetCanary: home.next?.length ?? 0",
+    "<module>: result.rejected ?? []"
+  ],
+  "src/stores/battlenet/parse.ts": [
+    "priceFields: p.discountPercentage ?? 0",
+    "shown: if (typeof s !== \"string\") return null;",
+    "exactMinor: if (typeof amount !== \"number\" || !Number.isFinite(amount) || amount < 0) return null;",
+    "exactMinor: Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) && isValidMinor(minor) ? minor : null",
+    "productIdOf: typeof v === \"string\" ? v : null",
+    "productIdOf: id !== null && BNET_PRODUCT_ID.test(id) ? id : null",
+    "add: candidates.get(id) ?? []",
+    "parseBattlenet: Array.isArray(it.productIds) ? it.productIds : []",
+    "choose: if (valid.length === 0) return \"invalid_amount\";"
+  ],
+  "src/stores/discover/adapter.ts": [
+    "discoverCanary: page.next?.length ?? 0",
+    "<module>: if (meta === undefined) return null;",
+    "<module>: if (meta.igdbId === undefined && meta.title === undefined) return null;"
+  ],
+  "src/stores/discover/parse.ts": [
+    "major: typeof hundredths === \"number\" ? hundredthsToMinor(hundredths, currency) : null",
+    "major: minor === null || exponent === null ? null : minor / 10 ** exponent",
+    "epoch: if (typeof value !== \"string\") return null;",
+    "epoch: Number.isNaN(at) ? null : at",
+    "discoverOffer: final < regular && (endsAt === null || endsAt > readAt) ? { major: final, endsAt } : null",
+    "discoverSignal: pricing.discount ?? 0",
+    "discoverSignal: onSale ? Math.round(discount) : 0",
+    "discoverSignal: onSale ? endsAt : null",
+    "discoverPageCount: typeof json.totalElements === \"number\" ? Math.ceil(json.totalElements / served) : 0",
+    "discoverPageCount: typeof json.totalPages === \"number\" ? json.totalPages : 0",
+    "parseDiscoverDetail: isRecord(json) && isRecord(json.sellableProductDetail) ? json.sellableProductDetail : null"
+  ],
+  "src/stores/dreamgame/adapter.ts": [
+    "dreamgameCanary: deals.total ?? 0",
+    "dreamgameCanary: deals.total ?? 0",
+    "dreamgameCanary: games.total ?? 0",
+    "dreamgameCanary: games.total ?? 0",
+    "<module>: if (meta === undefined) return null;"
+  ],
+  "src/stores/dreamgame/parse.ts": [
+    "pageModel: if (marker === null) return null;",
+    "pageModel: isRecord(model) ? model : null",
+    "dollars: typeof text === \"string\" ? DOLLARS.exec(text.trim()) : null",
+    "dollars: match === null ? null : groupedNumber(match[1])",
+    "parseProduct: isRecord(product.ProductPrice) ? product.ProductPrice : null",
+    "parseProduct: discounted ? { major: final } : null",
+    "parseListingPage: model !== null && isRecord(model.PagingFilteringContext) ? model.PagingFilteringContext : null"
+  ],
+  "src/stores/ea/index.ts": [
+    "parseEaRecheck: parsed.next ?? []",
+    "eaCanary: listing.total ?? 0",
+    "eaCanary: listing.total ?? 0"
+  ],
+  "src/stores/ea/parse.ts": [
+    "slugOf: typeof value === \"string\" && /^[a-z0-9-]+$/.test(value) ? value : null",
+    "parseEaListing: isRecord(item) ? slugOf(item.slug) : null",
+    "parseEaListing: isRecord(item) ? slugOf(item.franchiseSlug) : null",
+    "parseEaGameDetail: eaApp === undefined ? [] : records(eaApp.editions as unknown[])",
+    "parseEaGameDetail: isRecord(game.addonsInfo) && Array.isArray(game.addonsInfo.items) ? records(game.addonsInfo.items) : []",
+    "eaSubscriptionProductIds: if (!isRecord(item)) return [];",
+    "eaSubscriptionProductIds: if (!franchise) return [];",
+    "eaSubscriptionProductIds: slug === null ? [] : [`${franchise}/${slug}`]"
+  ],
+  "src/stores/epic/parse.ts": [
+    "epicAmountToMinor: Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null",
+    "epicAmountToMinor: if (exponent === null || !Number.isSafeInteger(amount) || amount < 0 || !Number.isInteger(decimals) || decimals < 0 || decimals > 6) return null;",
+    "epicAmountToMinor: Number.isSafeInteger(scaled) ? scaled : null",
+    "parseEpicFreeGames: e.promotions?.promotionalOffers ?? []",
+    "parseEpicFreeGames: group.promotionalOffers ?? []",
+    "ruleEnd: e.price?.lineOffers ?? []",
+    "ruleEnd: line.appliedRules ?? []",
+    "parseElement: if (!total || (!Number.isNaN(effective) && effective > now)) return { productId: e.id, status: \"no_price\", meta };"
+  ],
+  "src/stores/eshop/adapter.ts": [
+    "solrEntryPage: match === null ? null : { scope: match[1] as SliceScope, page: Number(match[2]) }",
+    "<module>: position?.scope === \"all\" ? [...new Set(page.deferred)] : []",
+    "<module>: new URL(entry.url).searchParams.get(\"ids\")?.split(\",\") ?? []"
+  ],
+  "src/stores/eshop/parse.ts": [
+    "isoTime: if (typeof value !== \"string\") return null;",
+    "isoTime: Number.isNaN(time) ? null : time",
+    "parseAlgoliaResults: isRecord(result) && typeof result.params === \"string\" ? new URLSearchParams(result.params).get(\"filters\") : null",
+    "parseAlgoliaResults: typeof result.params === \"string\" ? new URLSearchParams(result.params).get(\"filters\") : null",
+    "parseAlgoliaResults: filters === null ? null : sliceFromFilters(filters)",
+    "parseAlgoliaResults: slice === null ? null : splitSlice(slice)",
+    "parseAlgoliaHit: if (regular === 0) return { productId, status: \"no_price\", meta };",
+    "parseAlgoliaHit: active ? { major: discount, endsAt: end } : null",
+    "parseSolrPage: Array.isArray(doc.nsuid_txt) ? doc.nsuid_txt : []",
+    "parseSolrDoc: if (regular === 0) return { productId, status: \"no_price\", meta };",
+    "parseSolrDoc: hasDiscount === true && typeof discounted === \"number\" ? { major: discounted } : null",
+    "parsePriceApi: body.trimStart().startsWith(\"<\") ? /<pre(?=[\\s>])/i.exec(body) : null",
+    "parsePriceApi: byId.has(productId) ? null : entry",
+    "parsePriceApi: discount === undefined ? 0 : rawPrice(discount.raw_value)",
+    "parsePriceApi: discount ? isoTime(discount.start_datetime) : null",
+    "parsePriceApi: discount ? isoTime(discount.end_datetime) : null",
+    "parsePriceApi: active ? { major: discountMajor, endsAt: end } : null"
+  ],
+  "src/stores/fanatical/parse.ts": [
+    "parseHit: if (typeof hit.type !== \"string\" || !(FANATICAL_TYPES as readonly string[]).includes(hit.type)) return null;",
+    "parseHit: if (initialMinor === 0) return { productId, status: \"no_price\", meta };",
+    "parseHit: discounted && typeof until === \"number\" && Number.isSafeInteger(until) && until > 0 && until < LATEST_SALE_END_S ? until * 1000 : null",
+    "parseHit: discounted ? Math.floor((100 * (initialMinor - finalMinor)) / initialMinor) : 0"
+  ],
+  "src/stores/fireflower/adapter.ts": [
+    "product: typeof attrs.price === \"string\" ? decimalTextToMinor(attrs.price, region.currency) : null",
+    "product: attrs.compare_at_price === null ? 0 : typeof attrs.compare_at_price === \"string\" ? decimalTextToMinor(attrs.compare_at_price, region.currency) : null",
+    "product: typeof attrs.compare_at_price === \"string\" ? decimalTextToMinor(attrs.compare_at_price, region.currency) : null",
+    "parseFireFlowerPage: next === null ? [] : [next]",
+    "<module>: listing.total ?? 0",
+    "<module>: if (meta?.title === undefined || /\\b(?:demo|prologue|soundtrack|bundle|DLC)\\b/i.test(meta.title)) return null;"
+  ],
+  "src/stores/fortuna/adapter.ts": ["<module>: if (meta === undefined) return null;"],
+  "src/stores/fortuna/parse.ts": [
+    "fortunaShownMinor: if (exponent === null || !Number.isFinite(amount) || amount < 0) return null;",
+    "fortunaShownMinor: if (decimal === null) return null;",
+    "shownMajor: minor === null || exponent === null ? null : minor / 10 ** exponent",
+    "parseFortunaIndex: typeof json.page === \"number\" ? json.page : 0",
+    "parseFortunaIndex: byTitle.get(title) ?? []",
+    "fortunaOffer: typeof record.base_srp === \"number\" ? shownMajor(record.base_srp, region.currency) : null",
+    "fortunaOffer: if (base === null || base <= 0) return \"missing base price\";",
+    "fortunaOffer: onSale ? shownMajor(discounted, region.currency) : null",
+    "fortunaOffer: sale === null ? null : { major: sale }"
+  ],
+  "src/stores/gamebillet/adapter.ts": [
+    "gamebilletCanary: all.total ?? 0",
+    "<module>: if (meta === undefined) return null;"
+  ],
+  "src/stores/gamebillet/parse.ts": [
+    "gamebilletAmount: if (symbol === undefined || !decoded.startsWith(symbol)) return null;",
+    "gamebilletAmount: if (!/^(?:[0-9]{1,6}|[1-9][0-9]{0,2},[0-9]{3})(?:\\.[0-9]{1,2})?$/.test(amount)) return null;",
+    "parseCard: summary[3] ?? 0",
+    "parseCard: sale === null ? 0 : Number(sale[1])",
+    "parseCard: now === null ? null : majorToMinor(now, region.currency)",
+    "parseGamebilletPage: total === null ? 0 : Number(total[2])",
+    "productMarkup: attrs && !attrs.has(\"src\") && (!type || /^(?:text|application)\\/javascript$/i.test(type)) ? SALE_END.exec(html.slice(cursor, end.index)) : null",
+    "readAttributes: if (!match) return null;",
+    "readAttributes: if (values.has(name)) return null;",
+    "gamebilletSaleEnd: if (match === null) return null;",
+    "parseGamebilletProduct: enabled ? BUY_BUTTON.exec(offerBlock) : null",
+    "parseGamebilletProduct: marker && buttons.length === 1 ? /^\\s*<script>([^<]*)<\\/script>/i.exec(html.slice(blockEnd)) : null"
+  ],
+  "src/stores/gamersgate/adapter.ts": [
+    "gamersgateCanary: offers.total ?? 0",
+    "gamersgateCanary: games.total ?? 0",
+    "<module>: if (meta === undefined) return null;"
+  ],
+  "src/stores/gamersgate/parse.ts": [
+    "displayAmount: if (!decoded.startsWith(symbol)) return null;",
+    "displayAmount: DISPLAY_DECIMAL.test(amount) ? groupedNumber(amount) : null",
+    "parseProduct: typeof item.raw_price === \"string\" && DECIMAL.test(item.raw_price) ? Number(item.raw_price) : null",
+    "parseProduct: typeof item.baseprice === \"string\" ? displayAmount(item.baseprice, symbol) : null"
+  ],
+  "src/stores/gamesplanet/adapter.ts": [
+    "<module>: if (meta === undefined) return null;",
+    "<module>: if (meta.steamAppId === undefined && meta.title === undefined) return null;"
+  ],
+  "src/stores/gamesporium/adapter.ts": ["<module>: if (meta === undefined) return null;"],
+  "src/stores/gamesporium/parse.ts": [
+    "major: typeof value === \"number\" ? hundredthsToMinor(value, currency) : null",
+    "major: minor === null || exponent === null ? null : minor / 10 ** exponent",
+    "gamesporiumOffer: noCompare ? null : major(variant.compare_at_price, region.currency)",
+    "parseGamesporiumPage: full ? [gamesporiumPageEntry(region, page + 1)] : []"
+  ],
+  "src/stores/gmg/adapter.ts": [
+    "<module>: if (meta === undefined) return null;",
+    "<module>: if (meta.steamAppId === undefined && meta.title === undefined) return null;"
+  ],
+  "src/stores/gmg/parse.ts": [
+    "object: value !== null && typeof value === \"object\" && !Array.isArray(value) ? (value as Json) : null",
+    "gmgSlugOfPath: typeof path === \"string\" ? /^\\/games\\/([^/]+)\\/$/.exec(path) : null",
+    "gmgSlugOfPath: match !== null && GMG_PRODUCT_ID.test(match[1]) ? match[1] : null",
+    "offerOfHit: typeof entry.Rrp === \"number\" ? majorToMinor(entry.Rrp, region.currency) : null",
+    "offerOfHit: typeof entry.Drp === \"number\" ? majorToMinor(entry.Drp, region.currency) : null",
+    "offerOfHit: if (initialMinor === 0) return { productId, status: \"no_price\", meta };",
+    "gmgProductPageData: text === null ? null : object(parseJson(text))",
+    "editionsOf: Array.isArray(data.platforms) ? data.platforms : []",
+    "editionsOf: Array.isArray(object(platform)?.Drms) ? (object(platform)!.Drms as unknown[]) : []",
+    "editionsOf: Array.isArray(object(drm)?.Editions) ? (object(drm)!.Editions as unknown[]) : []",
+    "parseGmgProductPage: typeof edition.Price === \"number\" ? majorToMinor(edition.Price, region.currency) : null",
+    "parseGmgProductPage: typeof edition.OldPrice === \"number\" ? majorToMinor(edition.OldPrice, region.currency) : null",
+    "parseGmgProductPage: discounted ? campaignEnd(edition) : null",
+    "parseGmgSearchConfig: appId && searchKey ? { appId, searchKey } : null"
+  ],
+  "src/stores/gog/parse.ts": [
+    "decimalToMinor: Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null",
+    "decimalToMinor: if (typeof amount !== \"string\" || amount.length > 20) return null;",
+    "decimalToMinor: if (exponent === null || !match) return null;",
+    "decimalToMinor: Number.isSafeInteger(minor) ? minor : null",
+    "displayToMinor: if (typeof text !== \"string\" || text.length > 32) return null;",
+    "displayToMinor: if (!match) return null;",
+    "parseGogPromoEnd: if (!match || match[1] === \"null\") return null;",
+    "parseGogPromoEnd: catch return null;",
+    "parseGogPromoEnd: value.timezone === \"UTC\" ? \"Z\" : null",
+    "parseGogPromoEnd: if (!date || !zone) return null;",
+    "parseGogPromoEnd: Number.isNaN(ms) ? null : ms",
+    "minor: if (typeof s !== \"string\" || s.length > 24) return null;",
+    "minor: m && m[2] === region.currency ? Number(m[1]) : null"
+  ],
+  "src/stores/humble/parse.ts": [
+    "priceOffer: if (base === 0) return { productId, status: \"no_price\", meta };",
+    "priceOffer: discounted ? Math.floor((100 * (base - current)) / base) : 0",
+    "priceOffer: discounted && Number.isSafeInteger(until) ? until : null",
+    "parseSearchCards: results === undefined ? null : groupedNumber(results)"
+  ],
+  "src/stores/indiegala/adapter.ts": [
+    "indieGalaCanary: header?.pages ?? 0",
+    "<module>: if (meta === undefined) return null;",
+    "<module>: meta.title === undefined ? null : { productId, title: meta.title, edition: meta.edition }"
+  ],
+  "src/stores/indiegala/parse.ts": [
+    "countries: if (list === undefined) return null;",
+    "indieGalaLink: match === null ? null : { productId: match[2], slug: match[1] }",
+    "headerNumber: Number.isSafeInteger(value) && value > 0 ? value : null",
+    "indieGalaHeader: if (page === null || pages === null || games === null || pages !== Math.ceil(games / INDIEGALA_PAGE_SIZE)) return null;",
+    "indieGalaTime: if (text === undefined || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(text)) return null;",
+    "indieGalaTime: Number.isFinite(value) && new Date(value).toISOString().slice(0, 19) === text.slice(0, 19) ? value : null"
+  ],
+  "src/stores/joybuggy/adapter.ts": ["unflaggedSales: if (!Array.isArray(rows)) return 0;"],
+  "src/stores/joybuggy/parse.ts": [
+    "parseJoyBuggyDetail: if (!isRecord(detail) || !Array.isArray(detail.platforms)) return [];",
+    "parseJoyBuggyDetail: isRecord(platform) && typeof platform.price === \"number\" ? [ { price: platform.price, salePrice: typeof platform.salePrice === \"number\" ? platform.salePrice : null, }, ] : []",
+    "parseJoyBuggyDetail: typeof platform.salePrice === \"number\" ? platform.salePrice : null"
+  ],
+  "src/stores/macgamestore/adapter.ts": ["macGameStoreCanary: page.total ?? 0"],
+  "src/stores/macgamestore/parse.ts": [
+    "parseMacGameStoreListing: dollars === null ? null : decimalTextToMinor(dollars[1], region.currency)",
+    "parseMacGameStoreListing: PERCENT_OFF.exec(item)?.[1] ?? 0",
+    "parseMacGameStoreListing: totalMatch === null ? null : groupedNumber(totalMatch[1])",
+    "parseMacGameStoreProduct: isRecord(data.offers) ? data.offers : null",
+    "parseMacGameStoreProduct: shown === null ? null : decimalTextToMinor(shown[1], region.currency)",
+    "parseMacGameStoreProduct: typeof offer.price === \"string\" ? decimalTextToMinor(offer.price, region.currency) : null"
+  ],
+  "src/stores/muve/adapter.ts": [
+    "listedFinal: typeof price === \"number\" ? majorToMinor(price, currency) : null",
+    "<module>: if (meta?.title === undefined) return null;"
+  ],
+  "src/stores/muve/parse.ts": ["muveOffer: Number.isNaN(ends) ? null : ends"],
+  "src/stores/newegg/adapter.ts": [
+    "neweggCanary: offer.status === \"priced\" ? [[offer.productId, offer] as const] : []"
+  ],
+  "src/stores/newegg/parse.ts": [
+    "neweggState: if (assignment === null) return null;",
+    "neweggState: isRecord(state) ? state : null",
+    "parseItem: if (isRecord(cell.Seller) && [cell.Seller.SellerId, cell.Seller.SellerName].some( (value) => typeof value === \"string\" && value !== \"\", )) return null;",
+    "nValues: Array.isArray(list) ? list.flatMap((entry) => isRecord(entry) && typeof entry.NValue === \"number\" ? [entry.NValue] : [], ) : []",
+    "nValues: isRecord(entry) && typeof entry.NValue === \"number\" ? [entry.NValue] : []",
+    "canonicalPage: if (link === null) return null;",
+    "parseNeweggPage: isRecord(product) && isRecord(product.ItemCell) ? product.ItemCell : null"
+  ],
+  "src/stores/nuuvem/adapter.ts": [
+    "nuuvemCanary: campaign === undefined ? [] : [parseNuuvemListing(await read(campaign), region, campaign, now)]"
+  ],
+  "src/stores/nuuvem/parse.ts": [
+    "attribute: isRecord(value) ? value : null",
+    "amount: if (value === null || exponent === undefined) return null;",
+    "amount: if (typeof v !== \"number\" || !Number.isSafeInteger(v) || v < 0 || iv !== Math.floor(v / 10 ** exponent)) return null;",
+    "amount: typeof e === \"string\" ? Date.parse(e) : null",
+    "amount: if (endsAt !== null && !Number.isFinite(endsAt)) return null;",
+    "parseCard: if (typeof product.genre === \"string\" && NOT_GAMES.test(product.genre)) return null;",
+    "parseCard: typeof product.url === \"string\" ? /^https:\\/\\/www\\.nuuvem\\.com\\/[a-z]{2}-[a-z]{2}\\/(item|bundle)\\/([^/?#]+)$/.exec( product.url, ) : null",
+    "parseCard: discounted ? Math.max(1, Math.floor((100 * (base.minor - final.minor)) / base.minor)) : 0",
+    "parseCard: discounted ? final.endsAt : null"
+  ],
+  "src/stores/planetplay/parse.ts": ["parseAsset: if (kind === undefined) return null;"],
+  "src/stores/playsum/adapter.ts": [
+    "productPath: typeof url === \"string\" && url.startsWith(`${ORIGIN}/`) ? PRODUCT_PATH.exec(url.slice(ORIGIN.length)) : null",
+    "parsePlaysumPage: nextOffset === null ? [] : [pageEntry(nextOffset)]",
+    "<module>: model !== undefined && sample.meta?.slug ? parseOffer( model, sample.productId, sample.meta.slug, US, isRecord(details) ? details.price : undefined, now, ) : null",
+    "<module>: if (meta?.title === undefined || meta.kind === \"dlc\" || /\\b(?:soundtrack|bundle|pack)\\b/i.test(meta.title)) return null;"
+  ],
+  "src/stores/psn/adapter.ts": [
+    "toMs: iso ? Date.parse(iso) : null",
+    "toCoreOffer: n.memberUpsell === \"discount\" ? undefined : null",
+    "toCoreOffer: n.memberUpsell === \"none\" ? null : undefined",
+    "toCore: result.rejected ?? []",
+    "listingParse: Array.isArray(grid?.products) ? Math.min(grid.products.length, PSN_GRID_MAX_PAGE) : 0",
+    "parseJson: catch return null;"
+  ],
+  "src/stores/psn/parse.ts": [
+    "valueToMinor: if (!isValidMinor(value)) return null;",
+    "displayIn: if (!display || display.length > 40) return null;",
+    "displayIn: if (!CURRENCY_MARKS[currency]?.includes(token)) return null;",
+    "gridOffer: if (!price || typeof p.name !== \"string\" || p.name.length > MAX_TITLE) return null;",
+    "gridOffer: if (isFree && !(freeDisplay(price.basePrice, r.currency) && freeDisplay(price.discountedPrice, r.currency))) return null;",
+    "gridOffer: isFree ? 0 : displayIn(price.basePrice, r.currency)",
+    "gridOffer: isFree ? 0 : displayIn(price.discountedPrice, r.currency)",
+    "gridOffer: if (base === null || now === null || now > base) return null;",
+    "unpricedOffer: if (typeof name !== \"string\" || name.length > MAX_TITLE) return null;",
+    "validPageInfo: if (typeof info !== \"object\" || info === null) return null;",
+    "validPageInfo: if (!int(offset, 0, PSN_GRID_MAX_OFFSET) || !int(size, PSN_GRID_MIN_PAGE, PSN_GRID_MAX_PAGE)) return null;",
+    "validPageInfo: if (!int(totalCount, 0, 1_000_000) || typeof isLast !== \"boolean\") return null;",
+    "parseGrid: Array.isArray(grid?.products) ? grid.products.slice(0, PSN_GRID_MAX_PAGE) : []",
+    "epochMs: Number.isSafeInteger(n) && n >= 946_684_800_000 && n < 4_102_444_800_000 ? n : null",
+    "parseProduct: u ? [u] : []",
+    "parseProduct: u ? 1 : 0",
+    "parseProduct: p.isFree === true ? 0 : amount(p.basePriceValue, p.basePrice, currency)",
+    "parseProduct: p.discountText ? null : base",
+    "parseProduct: p.isFree === true ? 0 : amount(p.discountedValue, p.discountedPrice, currency)",
+    "parseProduct: cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null"
+  ],
+  "src/stores/rockstar/adapter.ts": [
+    "skuOffer: if (typeof initial !== \"number\" || typeof final !== \"number\" || initial <= 0 || final <= 0) return \"missing paid price\";",
+    "<module>: meta?.title === undefined ? null : { productId, title: meta.title, edition: meta.edition, exactTitle: true }"
+  ],
+  "src/stores/shared.ts": [
+    "pricedOffer: discounted && sale !== null ? (sale.endsAt ?? null) : null",
+    "pricedOffer: sale.endsAt ?? null",
+    "groupedNumber: if (!/^(?:[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\\.[0-9]+)?$/.test(text)) return null;",
+    "xmlElements: if (!xmlBalanced(element)) return null;"
+  ],
+  "src/stores/twogame/adapter.ts": ["<module>: if (slug === null) return null;"],
+  "src/stores/twogame/parse.ts": [
+    "object: value !== null && typeof value === \"object\" && !Array.isArray(value) ? (value as Json) : null",
+    "parseTwoGameManifest: if (manifest?.status !== \"ok\" || typeof manifest.release !== \"string\" || !RELEASE.test(manifest.release)) return null;",
+    "parseTwoGameManifest: typeof manifest.revision === \"number\" ? manifest.revision : 0",
+    "shardOfUrl: if (match === null || Number(match[2]) >= TWOGAME_SHARDS) return null;",
+    "replaceTwoGameShard: if (previous === null || conflict?.status !== \"stale\" || typeof conflict.current !== \"string\" || !RELEASE.test(conflict.current) || conflict.current === previous.release) return null;",
+    "parseTwoGameSaleList: if (page?.status !== \"ok\" || !Array.isArray(page.items)) return [];",
+    "twoGameSlugFromLocation: if (location === null) return null;",
+    "twoGameSlugFromLocation: match?.[1] ?? null",
+    "twoGameTitleSlug: match?.[1] ?? null"
+  ],
+  "src/stores/ubisoft/parse.ts": [
+    "toOffer: typeof finalRaw === \"number\" ? majorToMinor(finalRaw, currency) : null",
+    "toOffer: if (finalMinor === 0) return { productId, status: \"no_price\", meta };",
+    "toOffer: typeof baseRaw === \"number\" ? majorToMinor(baseRaw, currency) : null",
+    "kindOf: default: return null;",
+    "metaOf: Array.isArray(hit.partofSubscriptionOffer) ? hit.partofSubscriptionOffer.filter( (plan): plan is string => typeof plan === \"string\" && plan !== \"\", ) : []"
+  ],
+  "src/stores/wingamestore/adapter.ts": [
+    "wingamestoreCanary: specials.total ?? 0",
+    "wingamestoreCanary: specials.total ?? 0",
+    "wingamestoreCanary: all.total ?? 0",
+    "wingamestoreCanary: all.total ?? 0",
+    "<module>: if (meta === undefined) return null;"
+  ],
+  "src/stores/wingamestore/parse.ts": [
+    "parseEntry: percent === null ? 0 : Number(percent[1])",
+    "parseWingamestorePage: totalMatch === null ? null : groupedNumber(totalMatch[1])",
+    "parseWingamestorePage: [...shown][0] ?? null",
+    "saleEnd: countdown === null ? null : Number(countdown[1]) * 1000"
+  ],
+  "src/stores/xbox/adapter.ts": [
+    "<module>: position === null || sentSkip === null ? null : nextContinuation(page.continuation, position.page, sentSkip, { returned: page.productIds.length, total: page.total, })",
+    "<module>: hot ? 1 : 0"
+  ],
+  "src/stores/xbox/parse.ts": [
+    "parseEmeraldSummary: Array.isArray(summary.includedWithPassesProductIds) ? summary.includedWithPassesProductIds : []",
+    "parseEmeraldSummary: typeof id === \"string\" && Object.hasOwn(XBOX_PASSES, id) ? [XBOX_PASSES[id]] : []"
+  ],
+  "src/stores/zapagames/adapter.ts": [
+    "dollars: match === null ? null : groupedNumber(match[1])",
+    "parseZapagamesListing: before === undefined ? null : { major: final }",
+    "parseZapagamesProduct: before === undefined ? null : { major: final }",
+    "<module>: if (meta?.title === undefined || (meta.kind !== \"game\" && meta.kind !== \"edition\")) return null;"
+  ],
+  "src/stores/zoom/adapter.ts": ["<module>: if (meta?.title === undefined) return null;"],
+  "src/stores/zoom/parse.ts": [
+    "zoomOffer: if (typeof card.price !== \"number\" || card.price <= 0) return \"missing price\";",
+    "zoomOffer: if (typeof card.sale_price !== \"number\" || card.sale_price <= 0) return \"missing sale price\";"
+  ],
+  "src/subscriptions/routes.ts": ["listService: platform ? [platform] : []"],
+  "src/subscriptions/sources.ts": [
+    "scanXboxCatalog: continuation?.page ?? 0",
+    "gamePassCatalog: membership ? [membership] : []"
+  ]
+}

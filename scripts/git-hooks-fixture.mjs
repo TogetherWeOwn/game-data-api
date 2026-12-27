@@ -40,6 +40,7 @@ const FIXTURE_FILES = [
   "scripts/git-hooks",
   "scripts/install-git-hooks.sh",
   "scripts/lint-workflows.sh",
+  "scripts/provider-reads.mjs",
   "scripts/setup-worktree.sh",
 ];
 
@@ -58,6 +59,7 @@ function getTemplate() {
     mkdirSync(dirname(join(clone, path)), { recursive: true });
     cpSync(join(source, path), join(clone, path), { recursive: true, verbatimSymlinks: true });
   }
+  writeFileSync(join(clone, "scripts/provider-defaults.json"), "{}\n");
   symlinkSync(join(source, "node_modules"), join(clone, "node_modules"));
   const tplEnv = {
     PATH: process.env.PATH,
