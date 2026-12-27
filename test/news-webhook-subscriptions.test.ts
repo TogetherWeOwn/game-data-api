@@ -107,6 +107,29 @@ it("verifies ownership on the receiver origin and scopes management to the issui
   expect((await request(key, "POST", verify)).status).toBe(404);
 });
 
+it("moves a subscription to the replacement of a rotated key, which shares it during the grace period", async () => {
+  const { key, keyId } = await createAccount({ plan: "pro" });
+  const { data, challenge } = await (
+    await request(key, "POST", root, { endpoint, gameId })
+  ).json<Created>();
+  const rotated = await request(key, "POST", `/v1/keys/${keyId}/rotate`, { graceSeconds: 3600 });
+  expect(rotated.status).toBe(201);
+  const replacement = (await rotated.json<{ key: { secret: string } }>()).key.secret;
+  for (const caller of [key, replacement]) {
+    expect(await (await request(caller, "GET")).json()).toMatchObject({ data: [{ id: data.id }] });
+    expect((await request(caller, "POST", root, { endpoint, gameId })).status).toBe(409);
+  }
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname !== "cloudflare-dns.com")
+      return new Response(null, { headers: { "X-GDA-Webhook-Challenge": challenge } });
+    const isV4 = url.searchParams.get("type") === "A";
+    return Response.json({ Status: 0, Answer: isV4 ? [{ type: 1, data: "93.184.215.14" }] : [] });
+  });
+  expect((await request(key, "POST", `${root}/${data.id}/verify`)).status).toBe(200);
+  expect((await request(replacement, "DELETE", `${root}/${data.id}`)).status).toBe(204);
+});
+
 it("keeps a subscription unverified when its account downgrades during the challenge", async () => {
   const { key, accountId } = await createAccount({ plan: "pro" });
   const { data, challenge } = await (

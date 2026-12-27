@@ -18,7 +18,13 @@ function classifyOne(error: Error): CronErrorClass {
   if (isD1BusyError(error)) return "d1_busy";
   if (/(?:D1_ERROR|D1_EXEC_ERROR)/.test(message)) return "d1_error";
   if (/(?:^R2\b|\bR2 (?:binding|operation)\b)/i.test(message)) return "r2";
-  if (error.name === "TimeoutError" || /(?:timed? out|timeout)/i.test(message)) return "timeout";
+  if (
+    error.name === "TimeoutError" ||
+    message === "Status refresh exceeded its time budget" ||
+    /(?:\btimed? out\b|timeout)/i.test(message)
+  ) {
+    return "timeout";
+  }
   return "other";
 }
 

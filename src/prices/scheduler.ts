@@ -135,15 +135,20 @@ export interface ScheduleSummary {
 
 export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
   try {
-    const listed = await env.DATA.list({
-      prefix: "ingest/",
-      limit: 1000,
-      include: ["customMetadata"],
-    });
-    const expired = listed.objects
-      .filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now)
-      .map((object) => object.key);
-    if (expired.length > 0) await env.DATA.delete(expired);
+    let cursor: string | undefined;
+    do {
+      const listed = await env.DATA.list({
+        prefix: "ingest/",
+        limit: 1000,
+        include: ["customMetadata"],
+        cursor,
+      });
+      const expired = listed.objects
+        .filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now)
+        .map((object) => object.key);
+      if (expired.length > 0) await env.DATA.delete(expired);
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor !== undefined);
   } catch (error) {
     console.error({
       event: "ingest_prune_failed",

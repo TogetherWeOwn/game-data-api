@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { countCanaryFailures } from "../src/prices/log-reasons.ts";
@@ -12,6 +12,8 @@ import {
   readSpaced,
   storeAnswer,
 } from "./collector-lib.mjs";
+import { signedHeaders } from "./ingest-signature.mjs";
+import { hostProblem } from "./public-host.mjs";
 
 const BNET_SHOP_HOSTS = [
   "us.shop.battle.net",
@@ -163,14 +165,9 @@ async function post(body) {
 async function postOnce(body) {
   const text = JSON.stringify(body);
   const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
-  const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-gda-timestamp": String(timestamp),
-      "x-gda-signature": signature,
-    },
+    headers: signedHeaders(key, ingestUrl, store, timestamp, text),
     body: text,
     redirect: "error",
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
@@ -195,9 +192,29 @@ async function postOnce(body) {
 
 const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
 
-function read(entry) {
+function logReadFailure(entry, code) {
+  console.error(
+    JSON.stringify({
+      event: "collector_read_failed",
+      key: String(entry.key).slice(0, 120),
+      code,
+    }),
+  );
+}
+
+const relayed = (answer) =>
+  answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer;
+
+async function read(entry) {
   const host = allowedHost(entry?.url);
-  if (host === null || entry.init) return Promise.resolve(null);
+  if (host === null || entry.init) return null;
+  const refusal = await hostProblem(host);
+  if (refusal !== null) {
+    logReadFailure(entry, refusal);
+    // Like a redirect off the store's hosts, a private address stops the store. A name that does
+    // not resolve is not the store's answer, so the read is tried again.
+    return relayed(refusal === "private_address" ? { status: 403, body: "" } : null);
+  }
   const tier = HOME_LINE_HOSTS[store].includes(host) ? "home" : "plain";
   if (tier === "home") {
     const day = new Date().toISOString().slice(0, 10);
@@ -239,17 +256,9 @@ function read(entry) {
             problem === "no_answer"
               ? (error?.code ?? (error ? "page_read_failed" : "no_answer"))
               : problem;
-          console.error(
-            JSON.stringify({
-              event: "collector_read_failed",
-              key: String(entry.key).slice(0, 120),
-              code,
-            }),
-          );
+          logReadFailure(entry, code);
         }
-        resolve(
-          answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer,
-        );
+        resolve(relayed(answer));
       },
     );
   });

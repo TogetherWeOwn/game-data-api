@@ -284,25 +284,30 @@ it("serves a usable file while preparing its replacement", async () => {
 
 it("keeps an issued download intact when publishing a multipart replacement", async () => {
   const linkBefore = await link("mappings");
+  const split = 8 * 1024 * 1024;
+  // 23967 rows × 350 bytes + 92 JSON prefix bytes + 65 ID bytes put ® at 8 MiB - 1.
+  const boundaryId = "23968".padEnd(65, "x") + "®" + "y".repeat(189);
   await env.DB.prepare(`
     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 28000)
     INSERT INTO game_external_ids (provider, external_id, game_id)
-    SELECT 'gamesporium', printf('%0255d', n), ? FROM seq
+    SELECT 'gamesporium', CASE WHEN n = 23968 THEN ? ELSE printf('%05d%0250d', n, 0) END, ? FROM seq
   `)
-    .bind(GAME)
+    .bind(boundaryId, GAME)
     .run();
 
   const result = await buildExport(env, "mappings", Date.now() + DAY_MS);
   expect(result).toMatchObject({ result: "published", rows: 28006 });
   const replacement = await link("mappings");
-  expect(replacement.bytes).toBeGreaterThan(8 * 1024 * 1024);
+  expect(replacement.bytes).toBeGreaterThan(split);
   const file = await get(urlPath(replacement.download_url));
-  const text = await readFile(file);
-  expect(text.length).toBe(replacement.bytes);
-  const rows = lines(text);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  expect(bytes.byteLength).toBe(replacement.bytes);
+  const rows = lines(new TextDecoder().decode(bytes));
   expect(rows).toHaveLength(28006);
-  expect(rows[0]).toHaveProperty("store_product_id", "1".padStart(255, "0"));
-  expect(rows[27999]).toHaveProperty("store_product_id", "28000".padStart(255, "0"));
+  expect(rows[0]).toHaveProperty("store_product_id", "00001".padEnd(255, "0"));
+  expect(rows[23967]).toHaveProperty("store_product_id", boundaryId);
+  expect([bytes[split - 1], bytes[split]]).toEqual([0xc2, 0xae]);
+  expect(rows[27999]).toHaveProperty("store_product_id", "28000".padEnd(255, "0"));
   expect((await get(urlPath(linkBefore.download_url))).status).toBe(200);
 });
 

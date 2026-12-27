@@ -31,9 +31,12 @@ describe("store title variants", () => {
     ]);
     expect(names("FOR HONOR Year 8 Gold Edition")).toEqual(["edition_base:for honor"]);
     expect(names("Borderlands 3 Super Deluxe Edition")).toEqual(["edition_base:borderlands 3"]);
-    expect(names("Ash Of Gods: Redemption Deluxe")).toContain(
+    expect(names("Ash Of Gods: Redemption Deluxe")).toEqual([
+      "cleaned:ash of gods - redemption deluxe",
       "edition_base:ash of gods: redemption",
-    );
+      "edition_base:ash of gods - redemption",
+    ]);
+    expect(names("Ash Of Gods: Redemption")).toEqual(["cleaned:ash of gods - redemption"]);
   });
 
   it("strips the store's own edition name, whatever its words", () => {

@@ -220,10 +220,13 @@ it("ignores a rule in another currency than its region's and survives a failed r
           }
         : Reflect.get(target, property).bind(target),
   });
-  const hour = t0 + 4 * HOUR_MS - 7 * 60_000;
+  const hour = t0 + ((bucketOf(ok) + 4) % 24) * HOUR_MS;
   const healthy = await dueSteamHeatMessages(env.DB, productIds, ["us"], hour);
   const degraded = await dueSteamHeatMessages(failing, productIds, ["us"], hour);
+  const healthyIds = healthy.messages.flatMap((m) => m.productIds);
+  const degradedIds = degraded.messages.flatMap((m) => m.productIds);
+  expect(healthyIds).toContain(ok);
   expect(degraded.hotDue).toBe(healthy.hotDue);
-  expect(degraded.messages.flatMap((m) => m.productIds)).not.toContain(ok);
-  expect(degraded.messages.flatMap((m) => m.productIds).length).toBeGreaterThan(100);
+  expect(degradedIds.sort()).toEqual(healthyIds.filter((id) => id !== ok).sort());
+  expect(degradedIds.length).toBeGreaterThan(100);
 });

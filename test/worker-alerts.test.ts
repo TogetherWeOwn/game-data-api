@@ -746,16 +746,23 @@ describe("D1 rows alert", () => {
       const notify = vi.fn();
       const d1 = { five: noise(2_500_000), days: [steady("2026-12-04", 2_500_000)] };
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
-      await runCheck("production", path, end, async () => ({ ...healthy, d1 }), notify, true);
+      await expect(
+        runCheck("production", path, end, async () => ({ ...healthy, d1 }), notify, true),
+      ).resolves.toBe(true);
       const printed = JSON.parse(log.mock.calls[0][0]);
       log.mockRestore();
       expect(printed.alerts).toHaveLength(1);
       expect(printed.alerts[0].title).toContain("D1 rows written");
       expect(notify).not.toHaveBeenCalled();
-      await expect(readFile(path, "utf8")).rejects.toThrow();
+      await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       await expect(
         runCheck("production", path, end, async () => ({ ...healthy, d1: null }), notify, true),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        name: "Error",
+        message: "Incomplete Cloudflare sale queue or D1 analytics",
+      });
+      expect(notify).not.toHaveBeenCalled();
+      await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       const { writeFile } = await import("node:fs/promises");
       for (const d1Alerts of [
         { written: { open: ["yesterday"] } },

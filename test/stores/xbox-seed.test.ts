@@ -99,7 +99,8 @@ describe("Xbox seed", () => {
       },
       { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz", pages: 1, added: half },
     ]);
-    expect(await env.DATA.head("manifests/xbox/2026-12-03.json")).not.toBeNull();
+    const archive = await env.DATA.get("manifests/xbox/2026-12-03.json");
+    expect(await archive?.json<ProductManifest>()).toEqual(manifest);
   });
 
   it("keeps the previous list when the sitemaps come back short", async () => {

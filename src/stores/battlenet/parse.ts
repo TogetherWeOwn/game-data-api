@@ -392,6 +392,9 @@ export function parseBattlenet(
       a.currency === b.currency &&
       a.priceMinor === b.priceMinor &&
       a.basePriceMinor === b.basePriceMinor;
-    return pool.every((c) => same(c.fields, pool[0].fields)) ? pool[0] : "conflicting_prices";
+    const first = pool[0];
+    if (!pool.every((c) => same(c.fields, first.fields))) return "conflicting_prices";
+    if (pool.length === 1 || first.fields.discountPercent === 0) return first;
+    return { ...first, expiresAtMs: pool.find((c) => plausibleMs(c.expiresAtMs))?.expiresAtMs };
   }
 }

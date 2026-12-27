@@ -25,7 +25,7 @@ function listedFinal(body: string, currency: string): Map<string, number> {
   const shown = new Map<string, number>();
   if (!isRecord(json) || !Array.isArray(json.data)) return shown;
   for (const item of json.data) {
-    if (!isRecord(item) || typeof item.sku !== "string") continue;
+    if (!isRecord(item) || item.on_stock !== true || typeof item.sku !== "string") continue;
     // The store writes decimal text ("12.90") and, for some products, a number (12.9).
     const price = item.final_price;
     const minor =

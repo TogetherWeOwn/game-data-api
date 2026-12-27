@@ -195,6 +195,15 @@ describe("pure parts", () => {
   it("classifies Steam player reads", async () => {
     expect(await readPlayers(steam({ 1: 7 }), 1)).toEqual({ kind: "players", players: 7 });
     expect(await readPlayers(steam({}), 2)).toEqual({ kind: "none" });
+    for (const { status, result, kind } of [
+      { status: 404, result: 42, kind: "none" },
+      { status: 200, result: 42, kind: "failed" },
+      { status: 404, result: 1, kind: "failed" },
+    ]) {
+      expect(
+        await readPlayers(async () => json({ response: { result, player_count: 7 } }, status), 2),
+      ).toEqual({ kind });
+    }
     expect(await readPlayers(steam({ 3: "fail" }), 3)).toEqual({ kind: "failed" });
     expect(await readPlayers(steam({ 4: "block" }), 4)).toEqual({ kind: "blocked" });
     expect(
