@@ -55,6 +55,8 @@ cron, queue, and Durable Object handlers. Staging uses the same sampling setting
   whether a failed write was applied, so check the day's totals before adding them back.
   An attempt that stops on an unexpected error before it adds its counters, with no price change,
   leaves no gap and no failure, so the counters are minimums on every day.
+  Subscription observations are the exception. Their rows are counted in the batch that stores them,
+  so a lost counter write does not lose them.
 - OBS-ALERTS reads Cloudflare GraphQL analytics for failed requests, latency, queue
   backlog and lag, and failed crons. Its inputs and thresholds are independent of
   Workers Logs and Traces. Customer request IDs, RUM, and query-string redaction
