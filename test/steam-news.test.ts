@@ -368,6 +368,19 @@ describe("Steam news poll replay", () => {
       apiRead: () => json(api([jsonRow({ ai_reservation: true })])),
     },
     {
+      name: "API item aiTraining opt-out",
+      rssRead: () => response(),
+      apiRead: () => json(api([jsonRow({ aiTraining: "noai" })])),
+    },
+    {
+      name: "API feed aiTraining opt-out",
+      rssRead: () => response(),
+      apiRead: () => {
+        const appnews = { ...api().appnews, aiTraining: "noai" };
+        return json({ appnews });
+      },
+    },
+    {
       name: "API meta opt-out",
       rssRead: () => response(),
       apiRead: () =>
