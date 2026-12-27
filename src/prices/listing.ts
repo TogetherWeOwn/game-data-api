@@ -1332,6 +1332,30 @@ export async function dueListingWork(
   { canaryOnly = false } = {},
 ): Promise<DueListingWork> {
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
+  const owner = crypto.randomUUID();
+  async function claim(name: string, everyMs: number): Promise<boolean> {
+    try {
+      const { meta } = await env.DB.prepare(
+        `INSERT INTO job_lease (name, leased_until, owner) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET leased_until = ?2, owner = ?3
+         WHERE job_lease.leased_until <= ?4`,
+      )
+        .bind(name, now + everyMs, owner, now)
+        .run();
+      if (meta.changes === 0) return false;
+      work.leases.push(name);
+      return true;
+    } catch (error) {
+      // The write may have committed before its reply was lost, or another collector may own it.
+      await env.DB.prepare(
+        "DELETE FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND owner = ?2",
+      )
+        .bind(JSON.stringify([...work.leases, name]), owner)
+        .run();
+      throw error;
+    }
+  }
+
   if (adapter.canary !== undefined) {
     const gateOpen = await canaryGateOpen(env.DB, adapter);
     const pilotWarmup =
@@ -1342,8 +1366,7 @@ export async function dueListingWork(
         (await isObservedSaleOpen(env.DB, adapter.store)));
     const everyMs = canaryCadenceMs(gateOpen, pilotWarmup || saleActive);
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
-    work.canary = await acquireLease(env.DB, lease, now, everyMs);
-    if (work.canary) work.leases.push(lease);
+    work.canary = await claim(lease, everyMs);
     if (!gateOpen) return work;
   }
   if (canaryOnly) return work;
@@ -1367,8 +1390,7 @@ export async function dueListingWork(
     const slot = Math.floor(now / everyMs);
     for (const region of adapter.regions) {
       const lease = `${sweep}:${adapter.store}:${region.code}:${slot}`;
-      if (!(await acquireLease(env.DB, lease, now, everyMs))) continue;
-      work.leases.push(lease);
+      if (!(await claim(lease, everyMs))) continue;
       work.pages.push(...plan(region).map((entry) => ({ sweep, region: region.code, entry })));
     }
   }
