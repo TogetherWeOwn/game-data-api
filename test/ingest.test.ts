@@ -11,6 +11,7 @@ import {
   sweepStartStatements,
 } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
+import { archivedText } from "./archived-text";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
 import usOnSale from "./fixtures/epic/search_us_onsale.json";
@@ -581,8 +582,7 @@ describe("ingest pages (Epic)", () => {
       prefix: "history/epic/2026/12/02/confirmations/us/",
     });
     expect(confirmations.objects).toHaveLength(1);
-    const confirmation = await env.DATA.get(confirmations.objects[0].key);
-    expect(await confirmation?.json()).toMatchObject({
+    expect(JSON.parse(await archivedText(confirmations.objects[0].key))).toMatchObject({
       fetchedAt: t0 + HOUR_MS,
       fetchStep: "home_proxy",
       sourceRoute: "store_api",

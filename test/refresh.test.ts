@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { archivedText } from "./archived-text";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -631,7 +632,7 @@ describe("refreshBucket", () => {
     ] as const) {
       const { objects } = await archived(day);
       expect(objects).toHaveLength(1);
-      const row = await (await env.DATA.get(objects[0].key))!.json();
+      const row = JSON.parse(await archivedText(objects[0].key));
       expect(row).toMatchObject({
         productIds: [productId],
         fetchedAt,
@@ -1538,7 +1539,7 @@ describe("archive", () => {
     expect(expected).toBeGreaterThan(0);
     const result = await archiveDay(env, "steam", "2026-12-02");
     expect(result.rows).toBe(expected);
-    const part = await (await env.DATA.get("history/steam/2026/12/02/part-00000.ndjson"))!.text();
+    const part = await archivedText("history/steam/2026/12/02/part-00000.ndjson");
     expect(part.trim().split("\n")).toHaveLength(Math.min(expected!, 5_000));
     const marker = await (await env.DATA.get("history/steam/2026/12/02/_complete.json"))!.json<{
       rows: number;
