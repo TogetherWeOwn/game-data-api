@@ -63,8 +63,10 @@ function parseProduct(
   if (typeof final !== "number" || (old !== null && typeof old !== "number"))
     return { productId, reason: "non_numeric_price" };
   if (dollars(price.Price) !== final) return { productId, reason: "currency_mismatch" };
-  if (final <= 0) return { productId, status: "no_price", meta };
   const discounted = typeof old === "number" && old > final;
+  const showsOldPrice = typeof price.OldPrice === "string" && price.OldPrice.trim() !== "";
+  if (final === 0 && (!discounted || price.Discount !== "100" || !showsOldPrice))
+    return { productId, status: "no_price", meta };
   if (discounted && dollars(price.OldPrice) !== old)
     return { productId, reason: "currency_mismatch" };
   // No sale end is published (`EndTime` is always null).

@@ -583,7 +583,8 @@ export function classifyResponse(status: number, body: string, location?: string
   }
   if (typeof json !== "object" || json === null || Array.isArray(json)) return "broken";
   const { data, errors } = json as { data?: unknown; errors?: unknown };
-  if (Array.isArray(errors) && errors.length > 0) {
+  const hasErrors = Array.isArray(errors) && errors.length > 0;
+  if (hasErrors) {
     const messages = errors
       .slice(0, 5)
       .map((e) =>
@@ -608,9 +609,10 @@ export function classifyResponse(status: number, body: string, location?: string
     const grid = d.categoryGridRetrieve as { products?: unknown; pageInfo?: unknown } | null;
     if (typeof grid !== "object" || grid === null) return "broken";
     if (Array.isArray(grid.products) && grid.products.length > 0) return "ok";
+    if (hasErrors || validPageInfo(grid.pageInfo) !== null) return "ok";
     if ((grid.pageInfo as { totalCount?: unknown } | null | undefined)?.totalCount === 0)
       return "empty";
-    return validPageInfo(grid.pageInfo) === null ? "blocked" : "ok";
+    return "blocked";
   }
   if ("productRetrieve" in d) return d.productRetrieve ? "ok" : "empty";
   return "broken";
