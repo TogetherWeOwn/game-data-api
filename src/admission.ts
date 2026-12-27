@@ -41,6 +41,8 @@ interface Lease {
   grant: Grant;
   size: number;
   inflight?: Promise<void>;
+  /** Units came back after the refill was sent, so its denial may be out of date. */
+  outdated?: boolean;
 }
 
 export interface AdmissionInput {
@@ -147,21 +149,15 @@ export class Admission {
     keyId: string,
     returned: ReturnedUnits,
   ): Promise<void> {
-    const cached = this.leases.get(keyId);
     try {
       await stub.returnUnits(keyId, returned);
     } catch {
       console.error({ code: "lease_return_failed" });
       return;
     }
-    if (
-      cached &&
-      this.leases.get(keyId) === cached &&
-      !cached.inflight &&
-      isCapacityDenial(cached.grant.deny?.code)
-    ) {
-      this.leases.delete(keyId);
-    }
+    const current = this.leases.get(keyId);
+    if (current?.inflight) current.outdated = true;
+    else if (isCapacityDenial(current?.grant.deny?.code)) this.leases.delete(keyId);
   }
 
   private refill(
@@ -234,6 +230,7 @@ export class Admission {
           return;
         }
         this.leases.delete(input.keyId);
+        if (placeholder.outdated && isCapacityDenial(grant.deny?.code)) return;
         this.leases.set(input.keyId, lease);
         this.trim(defer);
         if (defer && grant.granted > 0) defer(this.returnOnExpiry(input, lease));
