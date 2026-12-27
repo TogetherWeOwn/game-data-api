@@ -1,0 +1,162 @@
+import { createExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { PUBLISHER_SOURCES } from "../src/news/publisher-sources";
+import { NEWS_CRON } from "../src/news/queue";
+import { apiUrl, OFFICIAL_FEED, rssUrl } from "../src/news/steam";
+import { SLOT_MS } from "../src/news/storage";
+import { admin, BASE, createAccount, migrate } from "./helpers";
+
+const game = "286ab9bd-0000-4000-8000-000000000001";
+const pin = PUBLISHER_SOURCES.arenanet;
+const app = Number(pin.game.externalId);
+const start = Date.UTC(2026, 11, 4, 16);
+const published = new Date(start - 60_000).toUTCString();
+const inserted = "Guild Wars 2 winter update";
+const edited = "Guild Wars 2 balance update";
+const original = "Guild Wars 2 event preview";
+const steam = (id) => `https://store.steampowered.com/news/app/${app}/view/${id}`;
+const publisher = (id) => `${pin.channel}/news/${id}/`;
+
+function publisherItem(id, title) {
+  return `<item><title>${title}</title><link>${publisher(id)}</link><pubDate>${published}</pubDate>
+    <dc:creator>The Guild Wars 2 Team</dc:creator><category>Launcher</category></item>`;
+}
+
+function steamItem(id, title) {
+  return `<item><title>${title}</title><link>${steam(id)}</link><pubDate>${published}</pubDate>
+    <feedname>${OFFICIAL_FEED}</feedname><appid>${app}</appid></item>`;
+}
+
+async function poll(slot, items) {
+  const messages = [];
+  const bindings = {
+    ...env,
+    STEAM_NEWS: "canary",
+    PUBLISHER_NEWS: "canary",
+    STEAM_NEWS_QUEUE: {
+      async send(body) {
+        messages.push({ body, timestamp: new Date(slot), attempts: 1, ack: vi.fn() });
+      },
+    },
+  };
+  const xml = (body) => new Response(body, { headers: { "Content-Type": "application/rss+xml" } });
+  vi.spyOn(Date, "now").mockReturnValue(slot);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url === pin.feed)
+      return xml(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"
+        xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+        <link>${pin.channel}</link><language>${pin.locale}</language>
+        <atom:link rel="self" href="${pin.feed}"/>
+        ${publisherItem("winter", inserted)}${publisherItem("balance", edited)}</channel></rss>`);
+    if (url === rssUrl(app))
+      return xml(`<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${app}/</link>
+        <language>en-us</language><generator>Steam News RSS</generator>${items.join("")}</channel></rss>`);
+    if (url === apiUrl(app)) return Response.json({ appnews: { appid: app, newsitems: [] } });
+    throw new Error(`Unexpected feed ${url}`);
+  });
+  try {
+    await worker.scheduled({ cron: NEWS_CRON, scheduledTime: slot }, bindings);
+    await worker.queue({ queue: "test-news", messages }, bindings);
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+
+async function news(key) {
+  const request = new Request(`${BASE}/v1/games/${game}/news`, {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  const response = await worker.fetch(
+    request,
+    { ...env, NEWS_PAID_READ: "on" },
+    createExecutionContext(),
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()).data;
+}
+
+async function takeDown(id) {
+  const path = "/v1/admin/news/publisher-takedowns";
+  const opened = await admin(path, "POST", {
+    id,
+    assigned_to: "support",
+    received_at: Date.now(),
+    source_url: publisher(id),
+  });
+  expect(opened.status).toBe(201);
+  const completed = await admin(`${path}/${id}/complete`, "POST", {
+    completed_by: "support",
+    verification_ref: "verified",
+  });
+  expect(completed.status).toBe(200);
+  expect(await completed.json()).toMatchObject({
+    data: { removal: { source_url: publisher(id) } },
+  });
+}
+
+function liveUrls(items, title) {
+  return items
+    .filter((item) => item.title === title)
+    .map((item) => item.source_url)
+    .sort();
+}
+
+let afterWinter;
+let afterBalance;
+
+beforeAll(async () => {
+  await migrate();
+  const { key } = await createAccount({ plan: "starter" });
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source)
+      VALUES (?, 'guild-wars-2', 'Guild Wars 2', 'guild wars 2', 'steam')`).bind(game),
+    env.DB.prepare(
+      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+    ).bind(pin.game.externalId, game),
+    env.DB.prepare("INSERT INTO global_app (appid, peak_24h) VALUES (?, 100)").bind(app),
+  ]);
+
+  await poll(start, []);
+  const publishedNews = await news(key);
+  expect(liveUrls(publishedNews, inserted)).toEqual([publisher("winter")]);
+  expect(liveUrls(publishedNews, edited)).toEqual([publisher("balance")]);
+
+  const firstMatches = [steamItem(11, edited), steamItem(33, inserted)];
+  await poll(start + SLOT_MS, [...firstMatches, steamItem(22, original)]);
+  const initial = await news(key);
+  expect(liveUrls(initial, inserted)).toEqual([steam(33)]);
+  expect(liveUrls(initial, edited)).toEqual([steam(11)]);
+  expect(liveUrls(initial, original)).toEqual([steam(22)]);
+
+  await poll(start + 2 * SLOT_MS, [
+    ...firstMatches,
+    steamItem(22, edited),
+    steamItem(44, inserted),
+  ]);
+  const ambiguous = await news(key);
+  expect(liveUrls(ambiguous, inserted)).toEqual([steam(33), steam(44)]);
+  expect(liveUrls(ambiguous, edited)).toEqual([steam(11), steam(22)]);
+
+  await takeDown("winter");
+  afterWinter = await news(key);
+  expect(afterWinter).toContainEqual({ source_url: publisher("winter") });
+  expect(liveUrls(afterWinter, edited)).toEqual([steam(11), steam(22)]);
+
+  await takeDown("balance");
+  afterBalance = await news(key);
+  expect(afterBalance).toContainEqual({ source_url: publisher("balance") });
+  expect(afterBalance).toContainEqual(expect.objectContaining({ source_url: steam(11) }));
+  expect(afterBalance).toContainEqual(
+    expect.objectContaining({ source_url: steam(22), title: edited }),
+  );
+});
+
+it("keeps both Steam posts when a new post creates a second exact match before a publisher takedown", () => {
+  expect(liveUrls(afterWinter, inserted)).toEqual([steam(33), steam(44)]);
+});
+
+it("bug 286ab9bd: a publisher takedown keeps both Steam posts when a title edit creates a second exact match", () => {
+  expect(liveUrls(afterBalance, edited)).toEqual([steam(11), steam(22)]);
+});
