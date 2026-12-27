@@ -1,27 +1,3 @@
--- A title edit can introduce a second exact match just like a new Steam post.
-CREATE TRIGGER publisher_news_hold_edited_steam AFTER UPDATE OF title_key ON steam_news_items
-WHEN OLD.title_key <> NEW.title_key
-  AND NEW.source_url = 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
-  AND EXISTS (SELECT 1 FROM publisher_news_steam_matches WHERE appid IS NOT NULL)
-BEGIN
-  UPDATE publisher_news_steam_matches SET appid = NULL, event_id = NULL
-  WHERE (source, source_url) IN (
-    WITH RECURSIVE chain(id, hops) AS (
-      SELECT NEW.game_id, 0
-      UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain CROSS JOIN games g ON g.id = chain.id
-      WHERE g.merged_into IS NOT NULL AND chain.hops < 32
-    ), members(id, hops) AS (
-      SELECT chain.id, 0 FROM chain CROSS JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
-      UNION ALL SELECT g.id, members.hops + 1 FROM members CROSS JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
-    ) SELECT m.source, m.source_url
-      FROM members CROSS JOIN steam_news_items s ON s.game_id = members.id
-      CROSS JOIN publisher_news_steam_matches m ON m.appid = s.appid AND m.event_id = s.event_id
-      WHERE s.published_at = NEW.published_at AND s.title_key = NEW.title_key
-        AND (s.appid, s.event_id) <> (NEW.appid, NEW.event_id)
-        AND NOT EXISTS (SELECT 1 FROM publisher_news_tombstones t WHERE t.source = m.source AND t.source_url = m.source_url)
-  );
-END;
-
 -- Once an alias becomes a hold, removal counts exact matches by digest.
 -- A missing legacy digest must not make the other post look unique.
 CREATE TRIGGER publisher_news_hash_held_matches BEFORE UPDATE OF appid ON publisher_news_steam_matches
@@ -42,8 +18,8 @@ BEGIN
   );
 END;
 
--- A catalog merge can introduce an exact peer without writing either post.
--- Recheck the current family before a takedown follows the alias in either direction.
+-- A title edit or a catalog merge can introduce an exact peer, and a later edit can remove it.
+-- Keep the alias, and recheck the current family before a takedown follows it in either direction.
 CREATE VIEW publisher_news_ambiguous_aliases AS
 SELECT m.source, m.source_url, m.appid, m.event_id
 FROM publisher_news_steam_matches m JOIN steam_news_items s USING (appid, event_id)
