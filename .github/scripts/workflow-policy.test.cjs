@@ -184,7 +184,7 @@ function triggers(text) {
 // A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
 const reachesProduction = (text) =>
   Object.values(jobs(text)).some((block) =>
-    /production|\$\{\{/.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
+    /production|\$\{\{/i.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
   ) || /(?:workflow run|workflows\/|workflow_id:) *["']?deploy-[\w-]*production/.test(text);
 
 test("only a manual run starts a workflow that can reach production", () => {
@@ -271,7 +271,7 @@ function ungatedJobs(text) {
       const gate = all.findIndex(gateStep);
       return (
         /^ {4}continue-on-error:/m.test(header(block)) ||
-        (secret >= 0 && (gate < 0 || gate > secret))
+        (secret >= 0 && (gate < 0 || gate >= secret))
       );
     })
     .map(([name]) => name);
@@ -285,6 +285,7 @@ test("each production job checks its commit before it reads a secret", () => {
     "",
     `        if: false\n${run}`,
     `        continue-on-error: true\n${run}`,
+    `${run}        env:\n          TOKEN: \${{ secrets.TOKEN }}\n`,
   ]) {
     assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
   }
