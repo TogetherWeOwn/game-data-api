@@ -40,12 +40,7 @@ import {
   type RecordRefreshDay,
 } from "./prices/refresh";
 import { dispatchListings, LISTING_DISPATCH } from "./prices/listing-dispatch";
-import {
-  heldPageDelay,
-  heldPagesRefused,
-  isHeldPage,
-  type HeldListingMessage,
-} from "./prices/page-hold";
+import { heldPagesRefused, holdPage, isHeldPage } from "./prices/page-hold";
 import { seedSteamTopList } from "./prices/seed";
 import { allowsStagingJob } from "./prices/staging";
 import type {
@@ -322,22 +317,6 @@ function isSkippedPage(body: unknown, outcome: unknown): body is PriceListingMes
   );
 }
 
-/**
- * Queues a marked copy of the page, so its later delivery cannot be mistaken for an ordinary retry. The original is
- * acked only after this returns. If the send fails, the original is retried like any other failed message.
- */
-async function holdPage(
-  env: WorkerEnv,
-  page: PriceListingMessage,
-  now: number,
-): Promise<number | null> {
-  const delaySeconds = await heldPageDelay(env.DB, directAdapter(page.store), page, now);
-  if (delaySeconds === null) return null;
-  const copy: HeldListingMessage = { ...page, held: true };
-  await env.REFRESH_QUEUE.send(copy, { contentType: "json", delaySeconds });
-  return delaySeconds;
-}
-
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
   const handler =
@@ -367,7 +346,7 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   try {
     const outcome = await handler(message.body as never, env, deps);
     const heldSeconds = isSkippedPage(message.body, outcome)
-      ? await holdPage(env, message.body, deps.now())
+      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now())
       : null;
     if (
       opening ||
