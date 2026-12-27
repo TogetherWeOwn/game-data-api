@@ -7,6 +7,7 @@ import type { Route, RouteContext } from "../routes";
 import { alertEndpoint, newAlertSecret, verifyWebhookEndpoint } from "./endpoint";
 import { alertLimitSql, currentAlertKey, PRICE_ALERT_LIMITS } from "./limits";
 import { DAY_MS } from "./outbox";
+import { RULE_OWNER, ruleOwnerOf } from "./owner";
 
 const ROOT = "/v1/price-alerts";
 const PAGE_SIZE = 50;
@@ -106,10 +107,10 @@ async function createAlert(c: RouteContext): Promise<Response> {
   const created = await db
     .prepare(`INSERT INTO price_alerts
       (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, target_minor, created_at)
-    SELECT ?1, k.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+    SELECT ?1, ${RULE_OWNER}, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
     FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?12 AND ${currentAlertKey("?13")}
       AND (?5 = '' OR EXISTS (SELECT 1 FROM games WHERE id = ?5))
-      AND (SELECT COUNT(*) FROM price_alerts WHERE key_id = k.id) < (${limit})
+      AND (SELECT COUNT(*) FROM price_alerts WHERE key_id = ${RULE_OWNER}) < (${limit})
     RETURNING id, endpoint, game_id, store, region, currency, drop_percent, target_minor, created_at, verified_at`)
     .bind(
       id,
@@ -153,7 +154,7 @@ async function createAlert(c: RouteContext): Promise<Response> {
 
 async function listAlerts({ env, principal }: RouteContext): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, endpoint, game_id, store, region, currency,
-    drop_percent, target_minor, created_at, verified_at FROM price_alerts WHERE key_id = ? ORDER BY created_at, id`)
+    drop_percent, target_minor, created_at, verified_at FROM price_alerts WHERE key_id = ${ruleOwnerOf("?1")} ORDER BY created_at, id`)
     .bind(principal.keyId)
     .all<AlertRow>();
   return json({ data: results.map(alertView), limits: PRICE_ALERT_LIMITS[principal.plan] });
@@ -166,7 +167,7 @@ async function verifyAlert({ env, principal, params }: RouteContext): Promise<Re
   const row = await db
     .prepare(`SELECT alert.id, endpoint, game_id, store, region, currency,
     drop_percent, target_minor, alert.created_at, verified_at, challenge FROM price_alerts alert
-    JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id
+    JOIN api_keys k ON ${RULE_OWNER} = alert.key_id JOIN accounts a ON a.id = k.account_id
     WHERE alert.id = ?1 AND k.id = ?2 AND ${currentAlertKey("?3")} AND (${alertLimitSql("subscriptions")}) > 0`)
     .bind(id, keyId, new Date().toISOString())
     .first<AlertRow & { challenge: string }>();
@@ -186,8 +187,8 @@ async function verifyAlert({ env, principal, params }: RouteContext): Promise<Re
   const now = Date.now();
   const verified = await db
     .prepare(`UPDATE price_alerts SET verified_at = COALESCE(verified_at, ?1)
-    WHERE id = ?2 AND key_id = ?3 AND EXISTS (
-      SELECT 1 FROM api_keys k JOIN accounts a ON a.id = k.account_id
+    WHERE id = ?2 AND key_id = (
+      SELECT ${RULE_OWNER} FROM api_keys k JOIN accounts a ON a.id = k.account_id
       WHERE k.id = ?3 AND ${currentAlertKey("?4")} AND (${alertLimitSql("subscriptions")}) > 0
     ) RETURNING id, endpoint, game_id, store, region, currency, drop_percent, target_minor, created_at, verified_at`)
     .bind(now, id, keyId, new Date(now).toISOString())
@@ -197,7 +198,9 @@ async function verifyAlert({ env, principal, params }: RouteContext): Promise<Re
 }
 
 async function deleteAlert({ env, params, principal }: RouteContext): Promise<Response> {
-  const deleted = await env.DB.prepare("DELETE FROM price_alerts WHERE id = ? AND key_id = ?")
+  const deleted = await env.DB.prepare(
+    `DELETE FROM price_alerts WHERE id = ?1 AND key_id = ${ruleOwnerOf("?2")}`,
+  )
     .bind(alertId(params.id), principal.keyId)
     .run();
   if (deleted.meta.changes === 0) throw alertNotFound();
@@ -226,7 +229,7 @@ async function deliveries({ env, principal, url }: RouteContext): Promise<Respon
   const { results } =
     await env.DB.prepare(`SELECT sequence, id, alert_id AS alertId, payload, state, attempts,
     last_attempt_at AS lastAttemptAt, last_http_status AS lastHttpStatus, last_error AS lastError, finished_at AS finishedAt
-    FROM price_alert_deliveries WHERE key_id = ? AND sequence < ? AND observed_at >= ? ORDER BY sequence DESC LIMIT ?`)
+    FROM price_alert_deliveries WHERE key_id = ${ruleOwnerOf("?1")} AND sequence < ?2 AND observed_at >= ?3 ORDER BY sequence DESC LIMIT ?4`)
       .bind(principal.keyId, before, Date.now() - 30 * DAY_MS, PAGE_SIZE + 1)
       .all<DeliveryLogRow>();
   const page = results.slice(0, PAGE_SIZE);

@@ -146,7 +146,6 @@ async function drain(env: WorkerEnv, now: number): Promise<void> {
 }
 
 interface ClaimedDelivery {
-  key_id: string;
   alert_id: string;
   payload: string;
   observed_at: number;
@@ -187,7 +186,7 @@ async function claimDelivery(
     db
       .prepare(`UPDATE price_alert_deliveries SET lease_until = ?1
       WHERE id = ?2 AND dispatch_at = ?3 AND state = 'pending' AND lease_until <= ?4
-      RETURNING key_id, alert_id, payload, observed_at, attempts`)
+      RETURNING alert_id, payload, observed_at, attempts`)
       .bind(lease, message.id, message.dispatchAt, now),
     db
       .prepare(`SELECT lease_until FROM price_alert_deliveries
@@ -227,9 +226,9 @@ async function deliver(
   const receiver = await db
     .prepare(`SELECT alert.endpoint, alert.signing_secret FROM price_alerts alert
     JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id
-    WHERE alert.id = ?1 AND k.id = ?2 AND alert.verified_at IS NOT NULL
-      AND ${currentAlertKey("?3")} AND (${alertLimitSql("deliveriesPerDay")}) > 0`)
-    .bind(delivery.alert_id, delivery.key_id, new Date(now).toISOString())
+    WHERE alert.id = ?1 AND alert.verified_at IS NOT NULL
+      AND ${currentAlertKey("?2")} AND (${alertLimitSql("deliveriesPerDay")}) > 0`)
+    .bind(delivery.alert_id, new Date(now).toISOString())
     .first<{ endpoint: string; signing_secret: string }>();
   const stopped = !receiver || delivery.observed_at < now - DELIVERY_WINDOW_MS;
   if (stopped) {
