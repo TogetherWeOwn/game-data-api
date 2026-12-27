@@ -159,11 +159,15 @@ export async function pollSteam(
   await observeHost(db, "rss", rss, startedAt, jitter);
   const rssItems = (rss.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
   const knownRss = await readMatches(db, app, rssItems, [], []);
-  const knownEvents = new Set([...knownRss.items.map((row) => row.event_id), ...knownRss.removed]);
+  const knownByEvent = new Map(knownRss.items.map((row) => [row.event_id, row]));
+  const knownRemoved = new Set(knownRss.removed);
   const recent = (item: FeedItem) => item.publishedAt > startedAt - 30 * MINUTE;
-  const needsVerification = rssItems.some(
-    (item) => recent(item) && !item.official && !knownEvents.has(item.id),
-  );
+  const needsVerification = rssItems.some((item) => {
+    if (knownRemoved.has(item.id)) return false;
+    const prior = knownByEvent.get(item.id);
+    if (!prior) return item.official || recent(item);
+    return prior.rights === "unresolved" && prior.has_alias === 0 && recent(item);
+  });
   const api =
     (apiDue || needsVerification) &&
     rss.feed &&
@@ -226,9 +230,18 @@ export async function pollSteam(
       verifyAgain ||= recent(item);
       continue;
     }
+    const apiConfirmed = apiItem !== undefined;
+    if (!apiConfirmed && (!prior || (prior.rights === "unresolved" && prior.has_alias === 0))) {
+      verifyAgain ||= recent(item);
+    }
     const previousRights =
-      prior?.rights === "unresolved" && apiItem ? "clear" : (prior?.rights ?? "clear");
-    const itemRights = combineRights(rights, previousRights, apiRights.get(item.id) ?? "clear");
+      prior?.rights === "unresolved" && apiConfirmed ? "clear" : (prior?.rights ?? "clear");
+    const uncheckedApiRights: Rights = !prior && !apiConfirmed ? "unresolved" : "clear";
+    const itemRights = combineRights(
+      rights,
+      previousRights,
+      apiRights.get(item.id) ?? uncheckedApiRights,
+    );
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
     const classify =
       prior || (source.first_success !== null && item.publishedAt > source.first_success)

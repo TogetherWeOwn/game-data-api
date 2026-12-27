@@ -412,6 +412,142 @@ describe("Steam news poll replay", () => {
     },
   );
 
+  it("checks API rights when an official RSS post arrives after an earlier API poll", async () => {
+    await setup();
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    const entries = [
+      { id: "715666559007196101", gid: "901", title: "Together", aiTraining: "noai" },
+      { id: "715666559007196102", gid: "902", title: "Delayed", aiTraining: "noai" },
+      { id: "715666559007196103", gid: "903", title: "Allowed", aiTraining: "allowed" },
+    ];
+    const rssEntry = (entry: (typeof entries)[number]) =>
+      item(
+        BODY,
+        official,
+        `https://store.steampowered.com/news/app/${APP}/view/${entry.id}`,
+        entry.title,
+        DATE,
+      );
+    const apiRows = entries.map((entry) =>
+      jsonRow({
+        gid: entry.gid,
+        title: entry.title,
+        url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/${entry.gid}`,
+        aiTraining: entry.aiTraining,
+      }),
+    );
+    let poll = 0;
+    let apiCalls = 0;
+    const h = harness(
+      () => response(rss(entries.slice(0, poll === 0 ? 1 : 3).map(rssEntry).join(""))),
+      () => {
+        apiCalls++;
+        return json(api(apiRows));
+      },
+    );
+
+    expect(await h.run()).toBe("ok");
+    expect(apiCalls).toBe(1);
+
+    poll = 1;
+    h.at(NOW + SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    expect(apiCalls).toBe(2);
+    const rows = (await getItems()).results;
+    expect(rows.map((row) => ({ title: row.title, rights: row.rights, hasSummary: row.summary !== null }))).toEqual([
+      { title: "Together", rights: "reserved", hasSummary: false },
+      { title: "Delayed", rights: "reserved", hasSummary: false },
+      { title: "Allowed", rights: "clear", hasSummary: true },
+    ]);
+    expect(h.digest).toHaveBeenCalledTimes(1);
+    expect(h.classify).not.toHaveBeenCalled();
+  });
+
+  it("holds new official RSS posts unresolved when API verification is unavailable or delayed", async () => {
+    await setup();
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    const optedOutUrl = URL.replace("715666559007196081", "715666559007196201");
+    const allowedUrl = URL.replace("715666559007196081", "715666559007196202");
+    const optedOutBody = "Damage: 10 to 8. Opted-out publisher prose.";
+    const allowedBody = "Damage: 20 to 15. Allowed publisher prose.";
+    const postDate = NOW + 60_000;
+    let phase = 0;
+    const h = harness(
+      () =>
+        response(
+          rss(
+            phase === 0
+              ? item()
+              : item() +
+                  item(optedOutBody, official, optedOutUrl, "Opted out post", postDate) +
+                  item(allowedBody, official, allowedUrl, "Allowed post", postDate),
+          ),
+        ),
+      () => {
+        if (phase === 1) return new Response("unavailable", { status: 503 });
+        if (phase === 2) return json(api([jsonRow()]));
+        return json(
+          api([
+            jsonRow(),
+            jsonRow({
+              gid: "921",
+              title: "Opted out post",
+              date: postDate / 1_000,
+              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/921`,
+              aiTraining: "noai",
+            }),
+            jsonRow({
+              gid: "922",
+              title: "Allowed post",
+              date: postDate / 1_000,
+              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/922`,
+              aiTraining: "allowed",
+            }),
+          ]),
+        );
+      },
+    );
+
+    expect(await h.run()).toBe("ok");
+
+    phase = 1;
+    h.at(NOW + SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    const after503 = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
+    expect(after503.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary }))).toEqual([
+      { title: "Opted out post", rights: "unresolved", summary: null },
+      { title: "Allowed post", rights: "unresolved", summary: null },
+    ]);
+
+    phase = 2;
+    h.at(NOW + 2 * SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    const afterMissing = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
+    expect(afterMissing.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary }))).toEqual([
+      { title: "Opted out post", rights: "unresolved", summary: null },
+      { title: "Allowed post", rights: "unresolved", summary: null },
+    ]);
+
+    phase = 3;
+    h.at(NOW + 3 * SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    const resolved = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
+    expect(
+      resolved.map((row) => ({
+        title: row.title,
+        rights: row.rights,
+        hasSummary: row.summary !== null,
+      })),
+    ).toEqual([
+      { title: "Opted out post", rights: "reserved", hasSummary: false },
+      { title: "Allowed post", rights: "clear", hasSummary: true },
+    ]);
+    expect(h.digest.mock.calls.flat()).not.toContain(optedOutBody);
+    expect(h.digest.mock.calls.flat().filter((body) => body === allowedBody)).toHaveLength(1);
+    expect(h.classify).toHaveBeenCalledTimes(1);
+    expect(h.classify).toHaveBeenCalledWith("Allowed post", expect.any(String));
+  });
+
   it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
     await setup();
     const title = "Publisher announcement";
@@ -731,13 +867,26 @@ describe("canary dispatch", () => {
     const items = Array.from({ length: 9 }, (_, i) =>
       item("An announcement for players.", official, URL + i, `Community announcement ${i}`, slot),
     ).join("");
+    const apiRows = Array.from({ length: 9 }, (_, i) =>
+      jsonRow({
+        gid: String(500 + i),
+        url: URL + i,
+        title: `Community announcement ${i}`,
+        contents: "An announcement for players.",
+        date: slot / 1_000,
+      }),
+    );
     const calls: number[] = [];
     const run = async () => {
       calls.push(Date.now());
       return { answers: { kind: { choice: "event", probabilities: { event: 0.99 } } } };
     };
     const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
-    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(rss(items)));
+    const http = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        url === rssUrl(APP) ? response(rss(items)) : json(api(apiRows)),
+      );
     const DB = {
       batch: env.DB.batch.bind(env.DB),
       prepare(sql: string) {
@@ -747,7 +896,7 @@ describe("canary dispatch", () => {
           bind: (key: string) => ({
             async first() {
               const claim = await statement.bind(key).first();
-              clock.mockReturnValue(midnight);
+              if (key.startsWith("model:")) clock.mockReturnValue(midnight);
               return claim;
             },
           }),

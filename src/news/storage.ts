@@ -57,6 +57,7 @@ interface StoredItem {
   api_patch: number;
   body_hash: string | null;
   model_kind: Content["modelKind"];
+  has_alias: number;
 }
 
 export interface Alias {
@@ -96,7 +97,12 @@ export async function readMatches(
   const gids = JSON.stringify(api.map((item) => item.id));
   const [stored, aliases, removed] = await db.batch<StoredItem | Alias | { event_id: string }>([
     db
-      .prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind FROM steam_news_items
+      .prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind,
+        EXISTS (
+          SELECT 1 FROM steam_news_aliases a
+          WHERE a.appid = steam_news_items.appid AND a.event_id = steam_news_items.event_id
+        ) AS has_alias
+      FROM steam_news_items
       WHERE appid = ?1 AND (published_at IN (SELECT value FROM json_each(?2))
         OR event_id IN (SELECT value FROM json_each(?3)))`)
       .bind(app, dates, events),
