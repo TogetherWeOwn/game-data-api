@@ -378,6 +378,20 @@ describe("a held page that is refused", () => {
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
+  it("waits a full hour after the last of two overlapping held refusals", async () => {
+    const start = until + 70_000;
+    const last = start + 11_000;
+    await refuseOverlapping([
+      { ...held, startedAt: start, refusedAt: start + 1000 },
+      { number: 3, held: true, startedAt: start, refusedAt: last },
+    ]);
+    const reads = vi.fn<EntryFetcher>(serve);
+    await deliver(heldPage(4), last + HOUR_MS - 1, 1, reads);
+    expect(reads).not.toHaveBeenCalled();
+    await deliver(heldPage(5), last + HOUR_MS, 1, reads);
+    expect(reads).toHaveBeenCalledOnce();
+  });
+
   it("leaves the ladder for ordinary refusals at 15 minutes, 1 hour and 6 hours", async () => {
     await deliver(heldPage(2), until, 1);
     expect(await deliver(page(3), until)).toBeNull();
@@ -519,6 +533,16 @@ describe("holding one listing page", () => {
     expect(failed.retrySeconds).toBeGreaterThan(0);
     const at = blockedAt + 1000 + failed.retrySeconds! * 1000;
     expect(await deliver(page(2), at, 2)).toBeGreaterThan(0);
+  });
+
+  it("keeps one page due at back-off expiry after a failed send", async () => {
+    await recordBlock(env.DB, "gog", "http_429", blockedAt);
+    const failed = await consume(page(2), blockedAt + 1000, { sendFails: true });
+    expect(failed.retrySeconds).toBeGreaterThan(0);
+    expect(await deliver(page(3), blockedAt + 2000)).toBe(15 * 60 - 2);
+    await consume(page(4), blockedAt + 3000, { sendFails: true });
+    const retryAt = blockedAt + 1000 + failed.retrySeconds! * 1000;
+    expect(await deliver(page(2), retryAt, 2)).toBe(16 * 60);
   });
 
   it("writes prices once when the page is delivered again after its copy was queued", async () => {
