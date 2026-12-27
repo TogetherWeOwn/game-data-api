@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
 import legacy from "./store-selection.json" with { type: "json" };
 
@@ -45,4 +46,14 @@ test("removing a legacy selection requires removing its exception", async () => 
   const messages = await lint("export {};", file);
   assert.equal(messages.length, legacy[file].length);
   assert.ok(messages.every((m) => m.messageId === "stale"));
+});
+
+test("a listed place stays accepted when ESLint starts in another folder", async () => {
+  const [file] = Object.keys(legacy);
+  if (!file) return;
+  const inSource = new ESLint({ cwd: fileURLToPath(new URL("../src", import.meta.url)) });
+  const [result] = await inSource.lintFiles([
+    fileURLToPath(new URL("../" + file, import.meta.url)),
+  ]);
+  assert.deepEqual(result.messages, []);
 });

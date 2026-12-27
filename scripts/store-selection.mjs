@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
 import { relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import legacy from "./store-selection.json" with { type: "json" };
+
+// ESLint can start in any folder. The list names its files from the top of the repository.
+const root = fileURLToPath(new URL("..", import.meta.url));
 
 for (const file of Object.keys(legacy)) {
   if (!existsSync(new URL("../" + file, import.meta.url)))
@@ -56,7 +60,7 @@ export const storeSelection = {
   },
   create(context) {
     const source = context.sourceCode;
-    const file = relative(context.cwd, context.filename).split(sep).join("/");
+    const file = relative(root, context.filename).split(sep).join("/");
     const remaining = [...(legacy[file] ?? [])];
     function check(node, kind) {
       const owner =
