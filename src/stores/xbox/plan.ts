@@ -203,6 +203,11 @@ function decodeContinuation(token: unknown): Record<string, unknown> | null {
   }
 }
 
+export function skipsToTotal(token: unknown, total: number): boolean {
+  const decoded = decodeContinuation(token);
+  return decoded?.HasMore === true && decoded.SkipCount === total && decoded.TotalCount === total;
+}
+
 export function entrySkip(entry: PlanEntry): number | null {
   let sent: unknown;
   try {
