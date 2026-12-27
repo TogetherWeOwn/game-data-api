@@ -372,6 +372,37 @@ describe("ingest due work (Epic)", () => {
     );
   });
 
+  it("retries the whole sweep after a lost lease reply without taking another collector's pages", async () => {
+    await openGate();
+    const lost = new Error("lost lease reply");
+    const DB = {
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!sql.includes("INSERT INTO job_lease")) return statement;
+        return {
+          bind(...args: unknown[]) {
+            const bound = statement.bind(...args);
+            if (!String(args[0]).startsWith("full:epic:gb:")) return bound;
+            return {
+              async run() {
+                await bound.run();
+                throw lost;
+              },
+            };
+          },
+        };
+      },
+    };
+    const interrupted = () => ingest({ type: "due" }, { target: { ...ingestEnv, DB } });
+    await expect(interrupted()).rejects.toBe(lost);
+    const retry = (await ingest({ type: "due" })).body as Work;
+    expect(retry.pages.filter((page) => page.entry.key.includes(":full:"))).toHaveLength(18);
+
+    // At the same instant, losing the reply to a denied claim must leave the winner alone.
+    await expect(interrupted()).rejects.toBe(lost);
+    expect((await ingest({ type: "due" })).body).toEqual(retry);
+  });
+
   it("keeps the slot's leases and saved tickets when follow-up reissue fails", async () => {
     await openGate();
     const db = new Proxy(env.DB, {
