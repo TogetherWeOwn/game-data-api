@@ -30,3 +30,17 @@ test("the staged parser must handle missing answers and retire obsolete defaults
   f.git("add", list);
   f.ok(["bash", ".githooks/pre-commit"]);
 });
+
+test("a listed place stays accepted when ESLint starts in another folder", (t) => {
+  const f = fixture(t);
+  const parser = "src/stores/example/parse.ts";
+  mkdirSync(dirname(join(f.clone, parser)), { recursive: true });
+  writeFileSync(join(f.clone, parser), "export const rows = (body) => body.data ?? [];\n");
+  writeFileSync(
+    join(f.clone, "scripts/provider-defaults.json"),
+    `{ "${parser}": ["rows: body.data ?? []"] }\n`,
+  );
+  const eslint = join(f.clone, "node_modules/.bin/eslint");
+  f.ok([eslint, parser]);
+  f.ok([eslint, "stores/example/parse.ts"], { cwd: join(f.clone, "src") });
+});
