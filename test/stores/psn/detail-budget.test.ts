@@ -182,4 +182,85 @@ describe("PSN daily cap on product reads", () => {
     await wakeListingDispatch(psn.env, midnight + 6 * DAY_MS);
     expect(await kept()).toBe(0);
   });
+
+  it("holds a lowered or invalid cap immediately for already-dispatched same-day messages", async () => {
+    for (const [nextCap, expectedReads, expectedWaiting] of [
+      ["4k", 0, 30],
+      ["0", 0, 30],
+      ["1", 1, 29],
+    ] as const) {
+      await SimulatedPsn.reset();
+      const psn = new SimulatedPsn(noon, { us: 30 }, 30);
+      const accept = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+      psn.env.REFRESH_QUEUE.sendBatch = async (batch) => {
+        const sent = await accept(batch);
+        psn.env.PSN_DETAIL_DAILY_CAP = nextCap;
+        return sent;
+      };
+      psn.startSweep();
+      await psn.runUntil(midnight - 1);
+      expect(await psn.report()).toMatchObject({
+        storeReads: expectedReads,
+        waiting: expectedWaiting,
+        missed: 0,
+      });
+    }
+  });
+
+  it("does not exceed the new day cap when midnight passes during a read claim", async () => {
+    const psn = new SimulatedPsn(midnight - 61_001, { us: 2 }, 1);
+    const run = psn.env.DB.batch.bind(psn.env.DB);
+    vi.spyOn(psn.env.DB, "batch").mockImplementation(async (statements) => {
+      const result = await run(statements);
+      if (statements.length === 3 && psn.now === midnight - 1) psn.now += 2;
+      return result;
+    });
+    psn.startSweep();
+    await psn.runUntil(midnight + HOUR_MS);
+    expect(psn.reads.filter((read) => read.at >= midnight)).toHaveLength(1);
+    expect((await psn.report()).maxReadsInADay).toBeLessThanOrEqual(1);
+  });
+
+  it("does not leak daily cap when sending a dispatched batch fails", async () => {
+    const psn = new SimulatedPsn(noon, { us: 3 }, 3);
+    const send = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = async () => {
+      psn.env.REFRESH_QUEUE.sendBatch = send;
+      throw new Error("queue down");
+    };
+    psn.startSweep();
+    await psn.runUntil(noon + 2 * HOUR_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 3, distinctRead: 3, waiting: 0 });
+  });
+
+  it("rotates regional ties across UTC days so later regions are not starved", async () => {
+    const psn = new SimulatedPsn(noon, { de: 48, us: 48 }, 24);
+    for (let day = 1; day <= 6; day += 1) {
+      psn.startSweep();
+      await psn.runUntil(noon + day * DAY_MS - 1);
+    }
+    const deReads = psn.reads.filter((read) => read.region === "de").length;
+    const usReads = psn.reads.filter((read) => read.region === "us").length;
+    expect(deReads).toBeGreaterThan(0);
+    expect(usReads).toBeGreaterThan(0);
+    expect((await psn.report()).maxReadsInADay).toBeLessThanOrEqual(24);
+  });
+
+  it("does not let a same-batch duplicate delivery take another product's slot", async () => {
+    const psn = new SimulatedPsn(noon, { gb: 1, us: 1 }, 2);
+    const send = psn.env.REFRESH_QUEUE.sendBatch.bind(psn.env.REFRESH_QUEUE);
+    psn.env.REFRESH_QUEUE.sendBatch = (batch) => {
+      psn.env.REFRESH_QUEUE.sendBatch = send;
+      const messages = [...batch];
+      return send([...messages, ...messages]);
+    };
+    psn.startSweep();
+    await psn.runUntil(midnight - 1);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 2,
+      distinctRead: 2,
+      duplicateReads: 0,
+      waiting: 0,
+    });
+  });
 });

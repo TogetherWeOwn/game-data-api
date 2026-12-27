@@ -61,6 +61,8 @@ import {
   deferPsnRead,
   finishPsnRead,
   psnDetailDailyCap,
+  releasePsnRead,
+  type PsnReadClaim,
 } from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
@@ -152,30 +154,46 @@ async function sweepEntry(
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
   if (!gateOpen) return { result: "skipped_canary_gate" };
   const cap = psnDetailDailyCap(env);
-  const startedAt = deps.now();
+  let claim: PsnReadClaim | undefined;
   if (cap !== null && body.kind === "price.detail") {
-    if (isBackingOff(health, startedAt)) {
-      await deferPsnRead(env.DB, body, startedAt);
+    const now = deps.now();
+    if (isBackingOff(health, now)) {
+      await deferPsnRead(env.DB, body, now);
       return { result: "skipped_deferred" };
     }
-    const claim = await claimPsnRead(env.DB, body, startedAt, cap);
-    if (claim !== "read") return { result: `skipped_${claim}` };
+    claim = await claimPsnRead(env.DB, body, deps.now, cap);
+    if (claim.status !== "read") return { result: `skipped_${claim.status}` };
   }
-  const outcome = await refreshListingEntry(
-    env,
-    adapter,
-    body,
-    (entry) => {
-      psn.started();
-      return fetchEntry(entry);
-    },
-    deps.now,
-    { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
-  );
-  if (cap !== null && (outcome.result === "written" || outcome.result === "unchanged")) {
-    await finishPsnRead(env.DB, body.entry.key, startedAt);
+  let finished = false;
+  try {
+    const outcome = await refreshListingEntry(
+      env,
+      adapter,
+      body,
+      (entry) => {
+        psn.started();
+        return fetchEntry(entry);
+      },
+      deps.now,
+      { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
+    );
+    if (
+      claim?.status === "read" &&
+      (outcome.result === "written" || outcome.result === "unchanged")
+    ) {
+      await finishPsnRead(env.DB, body.entry.key, claim.startedAt, claim.claimId);
+      finished = true;
+    }
+    return counts(outcome);
+  } finally {
+    if (claim?.status === "read" && !finished) {
+      try {
+        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+      } catch {
+        // Claim lease expires automatically; preserve the original read failure.
+      }
+    }
   }
-  return counts(outcome);
 }
 
 function directAdapter(store: string): StoreAdapter {
