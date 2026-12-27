@@ -439,7 +439,15 @@ describe("Steam news poll replay", () => {
     let poll = 0;
     let apiCalls = 0;
     const h = harness(
-      () => response(rss(entries.slice(0, poll === 0 ? 1 : 3).map(rssEntry).join(""))),
+      () =>
+        response(
+          rss(
+            entries
+              .slice(0, poll === 0 ? 1 : 3)
+              .map(rssEntry)
+              .join(""),
+          ),
+        ),
       () => {
         apiCalls++;
         return json(api(apiRows));
@@ -454,7 +462,13 @@ describe("Steam news poll replay", () => {
     expect(await h.run()).toBe("ok");
     expect(apiCalls).toBe(2);
     const rows = (await getItems()).results;
-    expect(rows.map((row) => ({ title: row.title, rights: row.rights, hasSummary: row.summary !== null }))).toEqual([
+    expect(
+      rows.map((row) => ({
+        title: row.title,
+        rights: row.rights,
+        hasSummary: row.summary !== null,
+      })),
+    ).toEqual([
       { title: "Together", rights: "reserved", hasSummary: false },
       { title: "Delayed", rights: "reserved", hasSummary: false },
       { title: "Allowed", rights: "clear", hasSummary: true },
@@ -513,8 +527,12 @@ describe("Steam news poll replay", () => {
     phase = 1;
     h.at(NOW + SLOT_MS);
     expect(await h.run()).toBe("ok");
-    const after503 = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
-    expect(after503.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary }))).toEqual([
+    const after503 = (await getItems()).results.filter(
+      (row) => row.event_id !== "715666559007196081",
+    );
+    expect(
+      after503.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary })),
+    ).toEqual([
       { title: "Opted out post", rights: "unresolved", summary: null },
       { title: "Allowed post", rights: "unresolved", summary: null },
     ]);
@@ -522,8 +540,12 @@ describe("Steam news poll replay", () => {
     phase = 2;
     h.at(NOW + 2 * SLOT_MS);
     expect(await h.run()).toBe("ok");
-    const afterMissing = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
-    expect(afterMissing.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary }))).toEqual([
+    const afterMissing = (await getItems()).results.filter(
+      (row) => row.event_id !== "715666559007196081",
+    );
+    expect(
+      afterMissing.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary })),
+    ).toEqual([
       { title: "Opted out post", rights: "unresolved", summary: null },
       { title: "Allowed post", rights: "unresolved", summary: null },
     ]);
@@ -531,7 +553,9 @@ describe("Steam news poll replay", () => {
     phase = 3;
     h.at(NOW + 3 * SLOT_MS);
     expect(await h.run()).toBe("ok");
-    const resolved = (await getItems()).results.filter((row) => row.event_id !== "715666559007196081");
+    const resolved = (await getItems()).results.filter(
+      (row) => row.event_id !== "715666559007196081",
+    );
     expect(
       resolved.map((row) => ({
         title: row.title,
