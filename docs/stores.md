@@ -77,6 +77,21 @@ The protected deploy defaults `ESHOP_PRICE_INGEST` to `off`. Set it to `on` alon
 
 The December 5 first-page source probe found 45 distinct GB candidates and 47 DE candidates. One exact-price call per region returned 42 GBP offers and 44 EUR offers. Nintendo marked three NSUIDs unavailable in each region and omitted none.
 
+## Nintendo eShop catalog links
+
+Each full sweep of the US eShop links its base games (NSUIDs that start with `7001`) to catalog games. A product links when exactly one catalog game has its name and runs on a Nintendo Switch or Switch 2. It stays unlinked when a game of that name has no platform data, or when the name is only that of an edition, an add-on or a former name. The Canadian eShop shares the US NSUIDs, so it gets the same links. Great Britain and Germany have their own NSUIDs and get links only from IGDB.
+
+The eShop sells a game once per console. When more products have the name of a game than it has Switch consoles in IGDB, some of them are other games. All of those stay unlinked and are listed at `/v1/catalog/mappings/review/eshop`. No model decides about them. A product that left the store keeps its row there, and so keeps its twin unlinked, until an operator deletes the row.
+
+IGDB's own eShop links always win. A link from a title has a row in `reseller_link_judged`, and a link from IGDB has none. A catalog import keeps the first kind, and removes the second when IGDB no longer lists it. After that a title can link the product again. To remove every link from a title after a rollback, run these in order:
+
+```sql
+DELETE FROM game_external_ids WHERE provider = 'eshop'
+  AND external_id IN (SELECT external_id FROM reseller_link_judged WHERE provider = 'eshop');
+DELETE FROM catalog_map_review WHERE provider = 'eshop';
+DELETE FROM reseller_link_judged WHERE provider = 'eshop';
+```
+
 ## Price scheduling
 
 Shared staging refreshes the Steam and Xbox products in `STAGING_PRICE_SAMPLE` at 00:07 and 12:07 UTC in the US and Great Britain. The regular canary gates and hourly health snapshots still run for the sample. The staging profile pauses full store sweeps, manifest seeds, Global sampling, catalog imports and mapping decisions, and subscription refreshes. The signed ingest endpoint accepts opted-in canaries and returns empty sweep plans. Use local D1 for bulk imports and isolated test sites with small fixtures for release checks that need additional data.
@@ -86,6 +101,10 @@ Steam tracks up to 10,000 products in six regions. The hourly scheduler uses the
 The daily hash buckets drive stale-region alerts. The additional Steam batches reuse the same store endpoint, back-off and ship gate. Consumers use the latest product confirmation across the daily and faster batches. The `price_heat_schedule` event records the planned reads and due products each hour. The operator status reports completed store reads by UTC day.
 
 An hour whose prices job failed before sending is made up once (an hour skipped on purpose, while backing off or with the canary gate closed, is not). After a batch store finishes its send for an hour (refresh messages queued, or skipped on purpose), the scheduler writes the R2 marker `prices/slot/<store>/<epoch hour>` (one small PUT per batch store per hour; markers older than the previous hour are deleted). The next tick looks for the previous hour's marker. If it is missing while the store is not backing off and its canary gate is open, that hour's daily buckets and Steam HOT, WARM and watched batches are queued again with a delay spread over ten minutes and at most 2,020 messages in the tick (the six-hourly sweep burst). Only one hour is made up per tick, and a store with no marker at all (the first tick of a build that writes them) is not treated as a loss. Each lost hour writes one `price_slot_catchup` line with `result` `queued`, `dropped` (the cap left no room), `failed` or `no_markers`, the hour, the number queued and the number dropped by the cap. The hourly `cron_summary` row of a rejected job carries `error_class` (`d1_busy`, `d1_error`, `r2`, `subrequests`, `timeout` or `other`), never the exception text.
+
+A follow-up listing page that arrives while its store backs off is held: the consumer queues a delayed copy marked `held` and then acks the original. If that send fails, the original is retried like any other failed message. If the original is delivered again after the send, there can be a second copy, which costs one more read and writes no duplicate price. A copy is never held again.
+
+One held page is due when the back-off ends. The others are due the length of the back-off after their own arrival, plus a minute, which spreads them out as they were sent. Queues can still deliver them late, together or out of order. A page that would be due after its own sweep's slot ends is left to the next sweep. If the store refuses a held page, other held pages delivered in the next hour are dropped (`skipped_held_refusal`) and the store's back-off does not change, so a held page cannot pause a canary or a sweep. The `held_page_refused` event and the page's price check record the refusal. Ordinary pages and their error retries back the store off as usual, also during that hour. First pages, product reads and batch stores are not held. The original's `queue_done` line gives the wait as `heldSeconds`.
 
 When a confirmed store-wide Steamworks sale starts (a `price_sale_event` row with its Steamworks source and no cancellation), the first hourly tick at or after the start also reads every HOT app in all six regions, and the next five ticks each read one fifth of the other WARM apps. A tick queues a bucket and region again until it has a successful read since the start, so reads lost to back-off, blocked or failed upstream reads, or missed ticks are retried for 12 hours. Catch-up never queues more than a regular WARM tick (12 messages per region per tick), HOT first. A repeated delivery of the same tick queues nothing, a moved start begins again, and a cancelled event stops. The `price_opening_schedule` event records each tick's planned reads.
 

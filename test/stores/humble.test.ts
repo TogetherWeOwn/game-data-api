@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { classifyHumble, humbleAdapter, humbleCanary } from "../../src/stores/humble/adapter";
 import { flightRows, flightText, resolve } from "../../src/stores/humble/flight";
 import { parseSearchCards } from "../../src/stores/humble/parse";
@@ -36,6 +36,36 @@ describe("humble flight stream", () => {
     const rows = flightRows(text);
     expect(rows.get("2")).toEqual({ x: "$1" });
     expect(rows.get("3")).toEqual(["$2:x"]);
+  });
+
+  it("stops at a text row with a malformed length instead of moving backwards", () => {
+    // Row a's text looks like a row itself, and a length of -a would jump back to it.
+    expect([...flightRows('a:T4,b:["1:T-a,"]\n')]).toEqual([]);
+    for (const length of ["", "-1", "+4", "1x", " 4", "0x4"])
+      expect([...flightRows(`1:T${length},text2:[1]\n`).keys()], length).toEqual([]);
+  });
+
+  it("scans lines that are not rows once", () => {
+    const decode = vi.spyOn(TextDecoder.prototype, "decode");
+    const text = `${"\n".repeat(2_000)}${"x\n".repeat(2_000)}1:[7]\n`;
+    const rows = flightRows(text);
+    const decoded = decode.mock.calls.reduce((sum, [bytes]) => sum + (bytes?.byteLength ?? 0), 0);
+    decode.mockRestore();
+    expect(rows.get("1")).toEqual([7]);
+    expect(decoded).toBeLessThan(2 * text.length);
+  });
+
+  it("gives up on references that multiply", () => {
+    const path = ":a".repeat(6);
+    const rows = new Map<string, unknown>();
+    for (let row = 1; row <= 7; row += 1)
+      rows.set(String(row), {
+        a: row < 7 ? `$${row + 1}${path}:b` : "$7",
+        b: `$${Math.max(1, row - 1)}`,
+      });
+    const lookups = vi.spyOn(rows, "has");
+    expect(resolve(rows, `$1${path}`)).toBeUndefined();
+    expect(lookups.mock.calls.length).toBeLessThan(200);
   });
 });
 
