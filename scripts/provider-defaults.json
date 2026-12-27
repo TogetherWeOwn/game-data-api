@@ -343,6 +343,8 @@
     "valueToMinor: if (!isValidMinor(value)) return null;",
     "displayIn: if (!display || display.length > 40) return null;",
     "displayIn: if (!CURRENCY_MARKS[currency]?.includes(token)) return null;",
+    "isSoundTierPrice: price.basePriceValue ?? 0",
+    "gridUpsell: services ?? []",
     "gridOffer: if (!price || typeof p.name !== \"string\" || p.name.length > MAX_TITLE) return null;",
     "gridOffer: if (isFree && !(freeDisplay(price.basePrice, r.currency) && freeDisplay(price.discountedPrice, r.currency))) return null;",
     "gridOffer: isFree ? 0 : displayIn(price.basePrice, r.currency)",
@@ -359,7 +361,7 @@
     "parseProduct: p.isFree === true ? 0 : amount(p.basePriceValue, p.basePrice, currency)",
     "parseProduct: p.discountText ? null : base",
     "parseProduct: p.isFree === true ? 0 : amount(p.discountedValue, p.discountedPrice, currency)",
-    "parseProduct: cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null"
+    "parseProduct: cp && isText(cp.discountedPrice) ? amount(cp.discountedValue, cp.discountedPrice, currency) : null"
   ],
   "src/stores/rockstar/adapter.ts": [
     "skuOffer: if (typeof initial !== \"number\" || typeof final !== \"number\" || initial <= 0 || final <= 0) return \"missing paid price\";",
