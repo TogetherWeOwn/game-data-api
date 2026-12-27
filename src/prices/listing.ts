@@ -618,7 +618,6 @@ export async function refreshListingEntry(
     failures: 0,
     priceRowsWritten: outcome.priceRowsWritten,
     checkRowsWritten: applied.checkRowsWritten,
-    observationRowsWritten: applied.observationRowsWritten,
     bookkeepingBatches: 1,
     notModifiedReads,
   });

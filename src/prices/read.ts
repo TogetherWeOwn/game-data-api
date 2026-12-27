@@ -815,7 +815,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
          SUM(MAX(0, stored_changes - changes)) AS uncountedChanges, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
          SUM(check_rows_written) AS checkRowsWritten,
-         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten,
+         SUM(bookkeeping_batches - counter_rows_saved + observation_counter_rows) AS counterRowsWritten,
          SUM(observation_rows_written) AS observationRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
