@@ -97,6 +97,14 @@ export function presentedKey(request: Request): string | null {
   return request.headers.get("X-API-Key");
 }
 
+function keepsCurrent(current: KeyRecord, candidate: KeyRecord): boolean {
+  return (
+    current.revision > candidate.revision ||
+    (current.keyStatus === "revoked" && candidate.keyStatus !== "revoked") ||
+    (current.expiresAt ?? Infinity) < (candidate.expiresAt ?? Infinity)
+  );
+}
+
 export class KeyResolver {
   private readonly cache = new Map<string, CacheEntry>();
   private readonly reloading = new Map<string, Promise<boolean>>();
@@ -204,6 +212,8 @@ export class KeyResolver {
     if (cached && now - cached.fetchedAt < KEY_CACHE_TTL_MS) return cached.record;
     await beforeLoad?.();
     const record = await this.load(keyId);
+    const current = this.cache.get(keyId)?.record;
+    if (current && record && keepsCurrent(current, record)) return current;
     this.store(keyId, record, now);
     return record;
   }

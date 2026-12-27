@@ -135,7 +135,8 @@ export async function readUsage(
   if (!response.ok) {
     throw upstreamError();
   }
-  const body = (await response.json()) as { data?: Record<string, unknown>[] };
+  const body = await response.json<{ success?: boolean; data?: Record<string, unknown>[] }>();
+  if (body.success === false) throw upstreamError();
   return (body.data ?? []).map((row) => {
     const requests = analyticsNumber(row.requests);
     const billable = analyticsNumber(row.billable);
