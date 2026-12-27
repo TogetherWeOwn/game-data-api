@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-gda-b1-fix-signal-r1-a1-9610dae9e487",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-gda-b1-fix-signal-r1",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "73feb602b4a9dbae316137cb1cf004064bc88abd",
+  "setup": "full",
+  "start_by": 1798349548,
+  "task": "job-gda-b1-fix-signal-r1",
+  "timeout_seconds": 3600
+}
