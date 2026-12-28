@@ -556,14 +556,16 @@ export function countUnconfirmedZeros(rejected: readonly Rejected[]): number {
   ).length;
 }
 
-/** Zeros on most of a page can be a fault in the store's prices. They do not pause it, so this tells the operator. */
+/** Zeros on most of a page's priced entries can be a fault in the store's prices. They do not pause it, so this tells the operator. */
 export function reportMostlyZeroPage(
   store: string,
   region: string,
   checkKey: string,
   unconfirmed: number,
-  count: number,
+  offers: readonly Offer[],
+  rejected: readonly Rejected[],
 ): void {
+  const count = offers.filter((offer) => offer.status === "priced").length + rejected.length;
   if (count > 1 && unconfirmed > count / 2)
     console.error({ event: "price_page_mostly_zero", store, region, checkKey, unconfirmed, count });
 }
@@ -1020,13 +1022,7 @@ export async function refreshBucket(
     });
   }
 
-  reportMostlyZeroPage(
-    adapter.store,
-    region.code,
-    checkKey,
-    unconfirmed,
-    message.productIds.length,
-  );
+  reportMostlyZeroPage(adapter.store, region.code, checkKey, unconfirmed, offers, rejected);
 
   // This includes the bucket's own check, whose later answers can be newer than its last_success_at.
   const ownCheckKeys = [checkKey];

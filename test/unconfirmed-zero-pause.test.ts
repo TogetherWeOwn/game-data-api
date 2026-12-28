@@ -278,3 +278,126 @@ describe.each(PAGES.filter(([, , , { store }]) => store !== "zapagames"))(
     });
   },
 );
+
+describe("price_page_mostly_zero leaves games without a price out of the count", () => {
+  const xboxProduct = (n: number, listPrice: number) => ({
+    ProductId: xboxId(n),
+    ProductKind: "Game",
+    LocalizedProperties: [{ ProductTitle: `Game ${n}` }],
+    DisplaySkuAvailabilities: [
+      {
+        Availabilities: [
+          {
+            Actions: ["Browse", "Purchase"],
+            OrderManagementData: {
+              Price: { CurrencyCode: "USD", ListPrice: listPrice, MSRP: 19.99 },
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  it("logs when an Xbox bucket has 30 unconfirmed zeros, 10 paid games and 60 delisted games", async () => {
+    const logged = errors();
+    const productIds = Array.from({ length: 100 }, (_, n) => xboxId(n));
+    const returned = Array.from({ length: 40 }, (_, n) => xboxProduct(n, n < 30 ? 0 : 19.99));
+    await refreshBucket(
+      testEnv,
+      xboxAdapter,
+      {
+        kind: "price.refresh",
+        store: "xbox",
+        region: "us",
+        bucket: 1,
+        productIds,
+        scheduledAt: t0,
+      },
+      async () => Response.json({ Products: returned }),
+      () => t0,
+    );
+    expect(await health(xbox)).toBeNull();
+    expect(logged()).toEqual([
+      expect.objectContaining({
+        event: "price_page_mostly_zero",
+        store: "xbox",
+        unconfirmed: 30,
+        count: 40,
+      }),
+    ]);
+  });
+
+  it("does not log when an Xbox bucket has 1 unconfirmed zero and 60 delisted games", async () => {
+    const logged = errors();
+    const productIds = Array.from({ length: 61 }, (_, n) => xboxId(n));
+    await refreshBucket(
+      testEnv,
+      xboxAdapter,
+      {
+        kind: "price.refresh",
+        store: "xbox",
+        region: "us",
+        bucket: 1,
+        productIds,
+        scheduledAt: t0,
+      },
+      async () => Response.json({ Products: [xboxProduct(0, 0)] }),
+      () => t0,
+    );
+    expect(await health(xbox)).toBeNull();
+    expect(logged()).toEqual([]);
+  });
+
+  it("logs when a FireFlower page has 3 unconfirmed zeros, 1 paid game and 6 unavailable games", async () => {
+    const logged = errors();
+    const [region] = fireFlowerAdapter.regions;
+    const [entry] = fireFlowerAdapter.listingPlan(region);
+    const items = Array.from({ length: 10 }, (_, n) => {
+      const available = n < 4;
+      return {
+        type: "product",
+        attributes: {
+          slug: `game-${n}`,
+          name: `Game ${n}`,
+          currency: "EUR",
+          available,
+          purchasable: available,
+          in_stock: available,
+          price: n < 3 ? "0.0" : "19.99",
+          compare_at_price: "19.99",
+        },
+      };
+    });
+    await refreshListingEntry(
+      testEnv,
+      fireFlowerAdapter,
+      {
+        kind: "price.listing",
+        store: "fireflower",
+        region: region.code,
+        entry,
+        sweep: "full",
+        sweepAt: t0,
+        first: true,
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: items,
+            meta: { count: items.length, total_count: items.length, total_pages: 1 },
+            links: { self: entry.url },
+          }),
+        ),
+      () => t0,
+    );
+    expect(await health(fireflower)).toBeNull();
+    expect(logged()).toEqual([
+      expect.objectContaining({
+        event: "price_page_mostly_zero",
+        store: "fireflower",
+        unconfirmed: 3,
+        count: 4,
+      }),
+    ]);
+  });
+});

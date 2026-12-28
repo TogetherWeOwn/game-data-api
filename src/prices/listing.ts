@@ -402,7 +402,14 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
-  reportMostlyZeroPage(adapter.store, region.code, entry.key, unconfirmed, entries);
+  reportMostlyZeroPage(
+    adapter.store,
+    region.code,
+    entry.key,
+    unconfirmed,
+    parsed.offers,
+    parsed.rejected,
+  );
 
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
