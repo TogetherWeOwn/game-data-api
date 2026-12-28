@@ -1,6 +1,8 @@
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { createBenchmarkWorker } from "../scripts/benchmark-sale-end-writes-worker";
+import { archiveDay } from "../src/prices/archive";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
 import { applyOffers } from "../src/prices/refresh";
@@ -14,6 +16,59 @@ const end = t0 + 10 * DAY_MS;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+async function benchmarkWrites(write: (db: D1Database) => Promise<unknown>) {
+  const worker = createBenchmarkWorker(async ({ DB }) => {
+    await write(DB);
+    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+  }, archiveDay);
+  const response = await worker.fetch!(
+    new Request("https://local.test/", {
+      method: "POST",
+      body: JSON.stringify({ kind: "apply", side: "base", store: "psn" }),
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    {
+      ...env,
+      DB_base: env.DB,
+      DB_candidate: env.UNMIGRATED_DB,
+      DATA_base: env.DATA,
+      DATA_candidate: env.DATA,
+      PRICE_ALERT_QUEUE: env.PRICE_ALERT_QUEUE!,
+    },
+    createExecutionContext(),
+  );
+  return response.json();
+}
+
+const update = "UPDATE price_check SET last_error = NULL WHERE check_key = 'bench'";
+
+it("includes standalone D1 writes alongside the batch in the benchmark report", async () => {
+  const insert =
+    "INSERT INTO price_check (store, region, check_key, checked_at) VALUES ('psn', 'us', 'bench', ?)";
+  const returning =
+    "UPDATE price_check SET checked_at = ? WHERE check_key = 'bench' RETURNING checked_at";
+  const report = await benchmarkWrites(async (db) => {
+    await db.batch([db.prepare(insert).bind(t0)]);
+    await db.prepare(update).run();
+    const { results } = await db.prepare(returning).bind(end).all();
+    expect(results).toEqual([{ checked_at: end }]);
+  });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: insert, written: 1 },
+      { sql: update, written: 1 },
+      { sql: returning, written: 1 },
+    ],
+  });
+});
+
+it("rejects D1 calls that would bypass the benchmark's write counts", async () => {
+  await expect(benchmarkWrites((db) => db.exec(update))).rejects.toThrow(TypeError);
+  await expect(benchmarkWrites((db) => db.prepare(update).raw())).rejects.toThrow(TypeError);
+  await expect(benchmarkWrites((db) => db.withSession().prepare(update).run())).rejects.toThrow(
+    TypeError,
+  );
 });
 
 const id = (n: number) => `UP0001-PPSA${String(n).padStart(5, "0")}_00-SALEENDWRITES001`;

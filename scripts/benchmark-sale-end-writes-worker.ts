@@ -53,6 +53,14 @@ const dataOf = (env: BenchEnv, side: Side): R2Bucket =>
   side === "base" ? env.DATA_base : env.DATA_candidate;
 
 function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Database {
+  const record = (sql: string | undefined, meta: D1Meta) => {
+    statements.push({
+      sql,
+      read: meta.rows_read,
+      written: meta.rows_written,
+      sqlMs: meta.duration,
+    });
+  };
   const texts = new WeakMap<D1PreparedStatement, string>();
   const raw = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
   const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
@@ -62,8 +70,15 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
         if (property === "bind") {
           return (...binds: unknown[]) => wrap(target.bind(...binds), sql);
         }
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+        if (property === "run" || property === "all") {
+          return async () => {
+            const result = await target[property]();
+            record(sql, result.meta);
+            return result;
+          };
+        }
+        if (property === "first") return target.first.bind(target);
+        throw new TypeError(`Benchmark cannot measure D1PreparedStatement.${String(property)}`);
       },
     });
     raw.set(proxy, statement);
@@ -78,19 +93,11 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
       if (property === "batch") {
         return async <T = unknown>(list: D1PreparedStatement[]) => {
           const results = await target.batch<T>(list.map((item) => raw.get(item) ?? item));
-          results.forEach(({ meta }, index) => {
-            statements.push({
-              sql: texts.get(list[index]),
-              read: meta.rows_read,
-              written: meta.rows_written,
-              sqlMs: meta.duration,
-            });
-          });
+          results.forEach(({ meta }, index) => record(texts.get(list[index]), meta));
           return results;
         };
       }
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      throw new TypeError(`Benchmark cannot measure D1Database.${String(property)}`);
     },
   });
 }
