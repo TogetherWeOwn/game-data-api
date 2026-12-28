@@ -63,6 +63,63 @@ it("includes standalone D1 writes alongside the batch in the benchmark report", 
   });
 });
 
+it("counts each first() write once, including a committed write with a missing column", async () => {
+  const insert =
+    "INSERT INTO price_check (store, region, check_key, checked_at) VALUES ('psn', 'us', 'bench-first', ?) RETURNING checked_at";
+  const increment =
+    "UPDATE price_check SET checked_at = checked_at + 1 WHERE check_key = 'bench-first' RETURNING checked_at";
+  const report = await benchmarkWrites(async (db) => {
+    expect(await db.prepare(insert).bind(t0).first()).toEqual({ checked_at: t0 });
+    expect(await db.prepare(increment).first("checked_at")).toBe(t0 + 1);
+    await expect(db.prepare(increment).first("missing")).rejects.toMatchObject({
+      message: "D1_COLUMN_NOTFOUND: Column not found (missing)",
+      cause: new Error("Column not found"),
+    });
+  });
+  expect(
+    await env.DB.prepare(
+      "SELECT checked_at FROM price_check WHERE check_key = 'bench-first'",
+    ).first(),
+  ).toEqual({ checked_at: t0 + 2 });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: insert, written: 1 },
+      { sql: increment, written: 1 },
+      { sql: increment, written: 1 },
+    ],
+  });
+});
+
+it("preserves first() results and SQL errors without counting failed statements", async () => {
+  const rows = "SELECT NULL AS value UNION ALL SELECT 1";
+  const empty = "SELECT 1 WHERE 0";
+  const report = await benchmarkWrites(async (db) => {
+    expect(await db.prepare(rows).first("value")).toBeNull();
+    expect(await db.prepare(empty).first("missing")).toBeNull();
+    await expect(db.prepare("SELECT nonexistent_column").first()).rejects.toThrow("D1_ERROR");
+  });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: rows, written: 0 },
+      { sql: empty, written: 0 },
+    ],
+  });
+});
+
+it("measures statements prepared through Promise.all only when executed", async () => {
+  const sql = "SELECT ? AS value";
+  const report = await benchmarkWrites(async (db) => {
+    const [prepared, bound, database] = await Promise.all([
+      db.prepare(update),
+      db.prepare(sql).bind(42),
+      db,
+    ]);
+    const results = await database.batch([prepared, bound]);
+    expect(results[1].results).toEqual([{ value: 42 }]);
+  });
+  expect(report).toMatchObject({ statements: [{ sql: update }, { sql }] });
+});
+
 it("rejects D1 calls that would bypass the benchmark's write counts", async () => {
   await expect(benchmarkWrites((db) => db.exec(update))).rejects.toThrow(TypeError);
   await expect(benchmarkWrites((db) => db.prepare(update).raw())).rejects.toThrow(TypeError);
