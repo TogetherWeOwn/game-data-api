@@ -413,6 +413,68 @@ describe("Admission (per-isolate leases)", () => {
     expect((await admission.admit(input)).allowed).toBe(true);
   });
 
+  it.each(["cached", "in-flight"])(
+    "uses quota returned by another key when the quota denial is %s",
+    async (timing) => {
+      const { input, stub, snapshot } = await setup({ requestsPerMinute: 60, monthlyQuota: 10 });
+      const other = { ...input, keyId: "key-b" };
+      const acquire = vi.fn<(request: AcquireRequest) => Promise<Grant>>((request) =>
+        stub.acquire(request),
+      );
+      const returnUnits = (keyId: string, units: ReturnedUnits) => stub.returnUnits(keyId, units);
+      const admission = new Admission(() => ({ acquire, returnUnits }) as never, {
+        clock: () => T0,
+      });
+      await admission.admit(input);
+      await admission.admit(input);
+      for (let i = 0; i < 7; i++) expect((await admission.admit(other)).allowed).toBe(true);
+      expect(await snapshot()).toMatchObject({ quotaRemaining: 0 });
+
+      const release = Promise.withResolvers<void>();
+      let pending;
+      if (timing === "cached") {
+        expect((await admission.admit(other)).deny?.code).toBe("quota_exceeded");
+      } else {
+        const denied = Promise.withResolvers<Grant>();
+        acquire.mockImplementationOnce(async (request) => {
+          const grant = await stub.acquire(request);
+          denied.resolve(grant);
+          await release.promise;
+          return grant;
+        });
+        pending = admission.admit(other);
+        expect((await denied.promise).deny?.code).toBe("quota_exceeded");
+      }
+
+      const settled: Promise<unknown>[] = [];
+      admission.forget(input.keyId, (work) => settled.push(work));
+      await Promise.all(settled);
+      expect(await snapshot()).toMatchObject({ quotaRemaining: 1 });
+      release.resolve();
+      const result = await (pending ?? admission.admit(other));
+      expect(result).toMatchObject({ allowed: true, quotaRemaining: 0 });
+      expect(await snapshot()).toMatchObject({ quotaRemaining: 0 });
+    },
+  );
+
+  it("uses the net quota returned with another key's refill", async () => {
+    const { input, isolate, advance, snapshot } = await setup({
+      requestsPerMinute: 60,
+      monthlyQuota: 20,
+    });
+    const admission = isolate();
+    const other = { ...input, keyId: "key-b" };
+    for (let i = 0; i < 4; i++) await admission.admit(input);
+    advance(5_000);
+    for (let i = 0; i < 14; i++) await admission.admit(other);
+    expect((await admission.admit(other)).deny?.code).toBe("quota_exceeded");
+
+    advance(5_000);
+    expect((await admission.admit(input)).allowed).toBe(true);
+    expect(await snapshot()).toMatchObject({ quotaRemaining: 1 });
+    expect((await admission.admit(other)).allowed).toBe(true);
+  });
+
   it("re-asks the limiter about a quota deny only after the lease expires", async () => {
     const { calls, isolate, input, advance } = await setup({
       requestsPerMinute: 1_000,
