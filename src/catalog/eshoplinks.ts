@@ -1,0 +1,193 @@
+import type { Offer } from "../prices/types";
+import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
+import { isSameTitle } from "../stores/title-variants";
+import { ESHOP_TITLE_ID } from "./igdb";
+import { keptSince, listingQueries, publishObservations } from "./listing-links";
+import type { LinkOutcome } from "./storelinks";
+
+// Count claims in the batch that publishes the page. A current observation replaces that
+// product's old claim, including when a renamed product and its replacement arrive together.
+// Links without a judgement belong to IGDB. They count only for US products, and a title cannot replace them.
+const byTitle = listingQueries(`
+  page AS MATERIALIZED (
+    SELECT product.key AS id, product.value AS game_id, ?2->>'at' AS at
+    FROM json_each(?2, '$.products') AS product
+    LEFT JOIN reseller_link_judged AS judged ON judged.provider = ?1 AND judged.external_id = product.key
+    LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = product.key
+    LEFT JOIN price_current AS price ON price.store = ?1 AND price.product_id = product.key AND price.region = 'us'
+    LEFT JOIN confirmed ON confirmed.id = product.key
+    WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
+      AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
+      AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
+      AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at')
+      AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
+        AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
+  ), targets AS (
+    SELECT DISTINCT game_id FROM page WHERE game_id IS NOT NULL
+    UNION
+    SELECT value->>'gameId' FROM json_each(?2, '$.igdb')
+  ), linked AS MATERIALIZED (
+    SELECT targets.game_id, link.external_id AS id FROM targets
+    CROSS JOIN game_external_ids AS link INDEXED BY game_external_ids_game
+    WHERE link.provider = ?1 AND link.game_id IN (
+      SELECT targets.game_id UNION ALL SELECT id FROM games WHERE merged_into = targets.game_id
+    ) AND link.external_id NOT IN (SELECT id FROM page)
+      AND (
+        EXISTS (SELECT 1 FROM reseller_link_judged AS judged
+          WHERE judged.provider = ?1 AND judged.external_id = link.external_id)
+        OR EXISTS (SELECT 1 FROM price_current AS price
+          WHERE price.store = ?1 AND price.product_id = link.external_id AND price.region = 'us')
+        OR link.external_id IN (SELECT value->>'id' FROM json_each(?2, '$.igdb'))
+      )
+  ), claims AS (
+    SELECT game_id, id FROM page WHERE game_id IS NOT NULL
+    UNION SELECT game_id, id FROM linked
+    UNION SELECT candidates->>0, external_id FROM catalog_map_review
+      WHERE provider = ?1 AND external_id NOT IN (SELECT id FROM page)
+  ), excess AS (
+    SELECT claims.game_id, games.display_name AS title
+    FROM claims CROSS JOIN games ON games.id = claims.game_id
+    GROUP BY claims.game_id HAVING count(*) > (
+      SELECT count(DISTINCT value) FROM json_each(games.display_metadata, '$.platforms')
+      WHERE value IN (SELECT value FROM json_each(?2, '$.consoles'))
+    )
+  ), observed AS (
+    SELECT page.id, page.at, CASE WHEN excess.game_id IS NULL THEN page.game_id END AS game_id,
+      excess.title, CASE WHEN excess.game_id IS NOT NULL THEN json_array(page.game_id) END AS candidates
+    FROM page LEFT JOIN excess USING (game_id)
+    UNION ALL
+    SELECT linked.id, max(judged.judged_at, coalesce(lc.at, 0), ?2->>'at'), NULL, excess.title, json_array(linked.game_id)
+    FROM linked JOIN excess USING (game_id)
+    CROSS JOIN reseller_link_judged AS judged ON judged.provider = ?1 AND judged.external_id = linked.id
+    LEFT JOIN confirmed AS lc ON lc.id = linked.id
+  )`);
+
+const staleCheck = (expected: string) => `EXISTS (
+  SELECT 1 FROM json_each(${expected}) AS expect
+  LEFT JOIN reseller_link_judged AS judged
+    ON judged.provider = ?1 AND judged.external_id = expect.key
+  WHERE judged.judged_at IS NOT expect.value
+)`;
+
+export async function linkEshopProducts(
+  db: D1Database,
+  offers: readonly Offer[],
+  at: number,
+  checkKey?: string,
+): Promise<LinkOutcome> {
+  const hints = new Map(
+    offers.flatMap(({ productId, meta }) => {
+      const hint = ESHOP_TITLE_ID.test(productId) ? titleHint(productId, meta) : null;
+      return hint === null ? [] : [[productId, hint] as const];
+    }),
+  );
+  const { results: states } = await db
+    .prepare(`
+    SELECT keys.value AS id, link.game_id, coalesce(game.merged_into, link.game_id) AS canonical_id,
+      judged.judged_at, review.title
+    FROM json_each(?) AS keys
+    LEFT JOIN game_external_ids AS link ON link.provider = 'eshop' AND link.external_id = keys.value
+    LEFT JOIN games AS game ON game.id = link.game_id
+    LEFT JOIN reseller_link_judged AS judged ON judged.provider = 'eshop' AND judged.external_id = keys.value
+    LEFT JOIN catalog_map_review AS review ON review.provider = 'eshop' AND review.external_id = keys.value
+  `)
+    .bind(JSON.stringify([...hints.keys()]))
+    .all<{
+      id: string;
+      game_id: string | null;
+      canonical_id: string | null;
+      judged_at: number | null;
+      title: string | null;
+    }>();
+  const open = states.filter(({ game_id, judged_at }) => !game_id || judged_at !== null);
+  const igdb = states.flatMap(({ id, canonical_id, judged_at }) =>
+    canonical_id && judged_at === null ? [{ id, gameId: canonical_id }] : [],
+  );
+  const { mapped } = await resolveCatalogMatches(
+    db,
+    open.map(({ id }) => hints.get(id)!),
+    "switch",
+  );
+  const products: Record<string, string | null> = {};
+  for (const { id, judged_at, title } of open) {
+    const match = mapped.get(id);
+    // Missing platform data is not evidence that a refused product changed its name.
+    if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
+    if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
+  }
+  const values = JSON.stringify({ at, checkKey, products, igdb, consoles: PLATFORM_NAMES.switch });
+  // An unchanged sweep needs one read of the claims. If anything differs, the write
+  // batch reads them again so it also sees pages that finished during this check.
+  const unchanged = await db
+    .prepare(`
+    WITH ${byTitle.observations}
+    SELECT count(observed.game_id) AS linked,
+      max(CASE WHEN judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at)
+        THEN observed.at END) AS confirmed_at,
+      min(CASE WHEN judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at)
+        THEN observed.id END) AS first_id,
+      json_group_object(observed.id, observed.at)
+        FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
+        AS products,
+      json_group_object(observed.id, judged.judged_at)
+        FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
+        AS judged_before
+    FROM observed
+    LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = observed.id
+    LEFT JOIN catalog_map_review AS review ON review.provider = ?1 AND review.external_id = observed.id
+    LEFT JOIN reseller_link_judged AS judged ON judged.provider = ?1 AND judged.external_id = observed.id
+    LEFT JOIN confirmed ON confirmed.id = observed.id
+    HAVING count(*) FILTER (
+      WHERE link.game_id IS NOT observed.game_id
+        OR review.title IS NOT observed.title
+        OR review.candidates IS NOT observed.candidates
+        OR judged.provider IS NULL
+        OR (observed.at > judged.judged_at AND observed.at < ${keptSince})
+    ) = 0
+  `)
+    .bind("eshop", values, at)
+    .first<{
+      linked: number;
+      confirmed_at: number | null;
+      first_id: string | null;
+      products: string;
+      judged_before: string;
+    }>();
+  if (unchanged !== null) {
+    let stale = false;
+    if (unchanged.first_id !== null && unchanged.confirmed_at !== null) {
+      const [staleRow] = await db.batch<{ stale: number }>([
+        db.prepare(`SELECT ${staleCheck("?2")} AS stale`).bind("eshop", unchanged.judged_before),
+        db
+          .prepare(`
+          INSERT INTO reseller_link_confirmed (provider, confirmed_at, first_id, products)
+          SELECT ?1, ?2, ?3, ?4
+          WHERE NOT ${staleCheck("?5")}
+          ON CONFLICT (provider, confirmed_at, first_id) DO UPDATE SET
+            products = json_patch(products, excluded.products)
+          WHERE reseller_link_confirmed.products IS NOT excluded.products
+        `)
+          .bind(
+            "eshop",
+            unchanged.confirmed_at,
+            unchanged.first_id,
+            unchanged.products,
+            unchanged.judged_before,
+          ),
+        db
+          .prepare(
+            `DELETE FROM reseller_link_confirmed WHERE provider = ?1 AND confirmed_at < ${keptSince}`,
+          )
+          .bind("eshop"),
+      ]);
+      stale = Boolean(staleRow.results[0]?.stale);
+    }
+    if (!stale) {
+      const unmatched = open.length - unchanged.linked;
+      return { linked: states.length - unmatched, unmatched, written: 0, unlinked: 0 };
+    }
+  }
+  const result = await publishObservations(db, "eshop", open.length, values, at, byTitle);
+  result.linked += states.length - open.length;
+  return result;
+}
