@@ -1871,6 +1871,83 @@ describe("POST /v1/billing/webhook", () => {
     expect((await account(created.accountId)).plan).toBe("starter");
   });
 
+  it.each(["first link", "later update"])(
+    "limit and status edits during a %s neither block billing nor get overwritten",
+    async (path) => {
+      const created = await createAccount();
+      const { customer, subscription } = stripeSub("active", "price_test_starter");
+      let event = completed(await session(created.accountId, "starter"), customer, subscription);
+      if (path === "later update") {
+        await sendEvent(event);
+        payFor(subscription, "price_test_pro");
+        event = subEvent("customer.subscription.updated", subscription);
+      }
+      const realFake = stripeHttp.fetch;
+      // Above both plans' quotas, because an upgrade removes a lower hand-set limit.
+      const quota = 5_000_000;
+      let edits = 0;
+      stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await realFake(input, init);
+        edits++;
+        const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", {
+          monthlyQuota: quota + edits,
+          status: "suspended",
+        });
+        expect(edit.status).toBe(200);
+        return response;
+      };
+      try {
+        const response = await sendEvent(event);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ received: true, applied: true });
+      } finally {
+        stripeHttp.fetch = realFake;
+      }
+      expect(edits).toBeGreaterThan(0);
+      expect(await account(created.accountId)).toMatchObject({
+        plan: path === "first link" ? "starter" : "pro",
+        status: "suspended",
+        limits: { monthlyQuota: quota + edits },
+      });
+      expect(await (await sendEvent(event)).json()).toEqual({
+        received: true,
+        applied: false,
+        reason: "duplicate",
+      });
+    },
+  );
+
+  it("a plan edit during a first link is not overwritten by the older Stripe read", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    const event = completed(await session(created.accountId, "starter"), customer, subscription);
+    const realFake = stripeHttp.fetch;
+    let edited = false;
+    stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await realFake(input, init);
+      if (!edited) {
+        edited = true;
+        subscriptions.set(subscription, { customer, status: "active", price: "price_unmapped" });
+        const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", {
+          plan: "pro",
+          monthlyQuota: 7,
+        });
+        expect(edit.status).toBe(200);
+      }
+      return response;
+    };
+    try {
+      expect(await (await sendEvent(event)).json()).toEqual({ received: true, applied: true });
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(await account(created.accountId)).toMatchObject({
+      plan: "pro",
+      limits: { monthlyQuota: 7 },
+      billing: { subscriptionActive: true },
+    });
+  });
+
   it("links a paid Checkout whose current price maps to no plan, without granting a paid plan", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_unrelated");
