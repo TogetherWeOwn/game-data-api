@@ -654,6 +654,44 @@ describe("sampling", () => {
     ).toMatchObject({ due: 0 });
   });
 
+  describe("a read planned for midnight whose clock still shows the day before", () => {
+    const midnight = Date.parse("2026-12-04T00:00:00Z");
+    const early = (counts: Parameters<typeof steam>[0], calls: string[] = []) =>
+      deps(steam(counts, calls), midnight - 1_000);
+    const useUp = (day: string) =>
+      env.DB.prepare("INSERT INTO global_day (day, steam_calls) VALUES (?, ?)")
+        .bind(day, DAILY_CALL_CAP)
+        .run();
+
+    it("belongs to the new day with its peak, its calls and its sample", async () => {
+      await useUp("2026-12-03");
+      await env.DB.prepare(
+        "INSERT INTO global_app (appid, tier, due_at, day, day_peak) VALUES (1, 3, ?, '2026-12-03', 88)",
+      )
+        .bind(midnight)
+        .run();
+      const { sent, env: queueEnv } = captureQueue();
+      await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: midnight }, midnight);
+      await sampleChunk(env, sent[0].body as SampleMessage, early({ 1: 12 }));
+      expect(await app(1)).toMatchObject({ players: 12, day: "2026-12-04", day_peak: 12 });
+      expect(await day("2026-12-04")).toMatchObject({ steam_calls: 1, sampled: 1 });
+      expect(await day("2026-12-03")).toMatchObject({ steam_calls: DAILY_CALL_CAP, sampled: 0 });
+    });
+
+    it("isn't made once the new day's calls are used up", async () => {
+      await useUp("2026-12-04");
+      const calls: string[] = [];
+      expect(
+        await sampleChunk(
+          env,
+          { kind: GLOBAL_SAMPLE, slot: midnight, chunk: 0, appids: [1], discover: false },
+          early({ 1: 12 }, calls),
+        ),
+      ).toMatchObject({ skipped: "budget" });
+      expect(calls).toHaveLength(0);
+    });
+  });
+
   it("starts counting failures again after an answer with no stats", async () => {
     await env.DB.prepare(
       "INSERT INTO global_app (appid, tier, failures, due_at) VALUES (1, 3, 4, 0)",

@@ -279,7 +279,7 @@ async function plan(
 type Observed = PlayerRead & { at: number };
 
 async function readAll(
-  { appids, slot }: SampleMessage,
+  appids: number[],
   fetcher: Fetch,
   now: () => number,
   dayEnd: number,
@@ -292,8 +292,7 @@ async function readAll(
     while (!blocked && next < appids.length && now() < dayEnd) {
       const appid = appids[next++];
       const read = await readPlayers(fetcher, appid, key);
-      // A read follows the plan of its slot, even when this Worker's clock runs behind the planner's.
-      reads.set(appid, { ...read, at: Math.max(now(), slot) });
+      reads.set(appid, { ...read, at: now() });
       if (read.kind === "blocked") blocked = true;
     }
   }
@@ -396,7 +395,9 @@ export async function sampleChunk(
     discovered: 0,
     blocked: false,
   };
-  const start = deps.now();
+  // Nothing in a message happens before the slot it was planned for, even when this Worker's clock runs behind the planner's.
+  const now = () => Math.max(deps.now(), body.slot);
+  const start = now();
   if (start - body.slot > SAMPLE_EXPIRY_MS) return { ...outcome, skipped: "expired" };
   const callDay = utcDay(start);
   const claim = await claimAndReserve(db, body, callDay);
@@ -414,15 +415,14 @@ export async function sampleChunk(
 
   const dayEnd = Date.parse(`${callDay}T00:00:00Z`) + DAY_MS;
   const reads = await readAll(
-    body,
+    body.appids,
     deps.steamFetch,
-    deps.now,
+    now,
     dayEnd,
     env.STEAM_WEB_API_KEY?.trim() || undefined,
   );
   outcome.calls = reads.size;
-  const now = deps.now();
-  const day = utcDay(now);
+  const day = utcDay(now());
 
   const { results: rows } = await db
     .prepare(`
