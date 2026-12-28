@@ -6,14 +6,14 @@ import type {
   PlanEntry,
   Region,
 } from "../../prices/types";
-import { classifyHomePage, htmlAttribute } from "../home-page";
+import { classifyHomePage, htmlAttribute, ldJson } from "../home-page";
+import { selectByIdentity } from "../select";
 import {
   decodeXmlText,
   editionFromTitle,
   groupedNumber,
   HOUR_MS,
   isRecord,
-  parseJson,
   pricedOffer,
 } from "../shared";
 
@@ -66,18 +66,21 @@ function metadata(title: string, slug: string): OfferMeta {
   return { title, slug, kind, edition };
 }
 
+function canonicalLink(html: string) {
+  const links = Array.from(html.matchAll(/<link\b[^>]*>/gi), ([tag]) => tag);
+  return selectByIdentity(links, "canonical", (tag) => htmlAttribute(tag, "rel"));
+}
+
 export function parseZapagamesListing(
   html: string,
   region: Region,
   entry: PlanEntry,
 ): ListingParse {
-  const canon = [...html.matchAll(/<link\b[^>]*>/gi)].find(
-    ([tag]) => htmlAttribute(tag, "rel") === "canonical",
-  )?.[0];
+  const canon = canonicalLink(html);
   const cards = html.split(/<div class="product-thumb\b[^"]*">/i).slice(1);
   if (
-    canon === undefined ||
-    htmlAttribute(canon, "href") !== entry.url ||
+    canon.kind !== "match" ||
+    htmlAttribute(canon.value, "href") !== entry.url ||
     !html.includes(`"currency":"${region.currency}"`) ||
     cards.length === 0 ||
     cards.length > PAGE_SIZE
@@ -130,19 +133,26 @@ export function parseZapagamesProduct(
   });
   const input = /<input\b[^>]*\bname="product_id"[^>]*>/i.exec(html)?.[0] ?? "";
   if (!PRODUCT_ID.test(id) || htmlAttribute(input, "value") !== id) return fail("wrong product");
-  let schema: Record<string, unknown> | undefined;
-  for (const [, body] of html.matchAll(
-    /<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
-  )) {
-    const data = parseJson(body);
-    if (isRecord(data) && data["@type"] === "Product") schema = data;
-  }
-  const slug = productSlug(typeof schema?.url === "string" ? schema.url : undefined, id);
-  const title = typeof schema?.name === "string" ? decodeXmlText(schema.name).trim() : "";
+  const canon = canonicalLink(html);
+  if (canon.kind === "ambiguous") return fail("ambiguous canonical link");
+  const canonical = canon.kind === "match" ? htmlAttribute(canon.value, "href") : undefined;
+  const models = ldJson(html, "Product");
+  const selected = selectByIdentity(models, id, (model) => {
+    const key = model.productID;
+    if (typeof key === "string" || typeof key === "number") return String(key);
+    if (key !== undefined) return undefined;
+    if (canonical !== undefined) return model.url === canonical ? id : undefined;
+    // Some pages identify their sole model only by the hidden product_id.
+    return models.length === 1 || model.url === entry.url ? id : undefined;
+  });
+  if (selected.kind !== "match") return fail("missing or ambiguous product model");
+  const schema = selected.value;
+  const slug = productSlug(typeof schema.url === "string" ? schema.url : undefined, id);
+  const title = typeof schema.name === "string" ? decodeXmlText(schema.name).trim() : "";
   if (
     slug === undefined ||
     title === "" ||
-    !isRecord(schema?.offers) ||
+    !isRecord(schema.offers) ||
     schema.offers.priceCurrency !== region.currency
   ) {
     return fail("missing USD product model");
@@ -217,7 +227,12 @@ export const zapagamesAdapter: ListingAdapter = {
       const detail = parseZapagamesProduct(await read(probe), US, probe);
       storeCalls += 1;
       productsChecked += 1;
-      const own = detail.offers.at(0);
+      const selected = selectByIdentity(
+        detail.offers,
+        sample.productId,
+        (offer) => offer.productId,
+      );
+      const own = selected.kind === "match" ? selected.value : undefined;
       if (own?.status === "unavailable") continue;
       if (
         own?.status !== "priced" ||

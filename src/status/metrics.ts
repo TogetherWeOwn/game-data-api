@@ -1,5 +1,5 @@
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled, type WorkerEnv } from "../env";
-import { analyticsNumber, routeLatencyQuery } from "../metering";
+import { analyticsNumber, analyticsRows, routeLatencyQuery } from "../metering";
 import { openApiDocument } from "../openapi";
 import type { Route } from "../routes";
 import { customerOperations } from "../site/docs";
@@ -135,22 +135,27 @@ async function readRouteLatencies(
     });
   }, deadline);
   if (!response.ok) throw new Error(`Status latency query returned HTTP ${response.status}`);
-  const body = await response.json<{
-    data?: { method?: unknown; route?: unknown; requests?: unknown; durationP95Ms?: unknown }[];
-  }>();
-  if (!Array.isArray(body.data)) throw new Error("Status latency query failed");
+  const rows = await analyticsRows(response);
+  if (rows.kind === "missing" || rows.kind === "unreadable")
+    throw new Error("Status latency query failed");
   const latencies = new Map<string, number>();
-  for (const row of body.data) {
+  for (const row of rows.value) {
     const requests = analyticsNumber(row.requests);
     const p95 = analyticsNumber(row.durationP95Ms);
     const key =
       typeof row.method === "string" && typeof row.route === "string"
         ? routeKey(row.method, braces(row.route))
         : "";
-    if (!key || !requests || p95 === null || latencies.has(key)) {
+    if (
+      !key ||
+      requests.kind !== "reported" ||
+      requests.value === 0 ||
+      p95.kind !== "reported" ||
+      latencies.has(key)
+    ) {
       throw new Error("Invalid status latency aggregate");
     }
-    latencies.set(key, p95);
+    latencies.set(key, p95.value);
   }
   return latencies;
 }

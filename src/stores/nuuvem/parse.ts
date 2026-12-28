@@ -1,3 +1,4 @@
+import { decodeHTMLAttribute } from "entities";
 import { CURRENCY_EXPONENT } from "../../prices/money";
 import {
   FetchFailure,
@@ -20,19 +21,9 @@ const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Pack|Upgrade|Add-?On)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Trilogy|Anthology|Double Pack|Triple Pack)\b|^Complete\b/i;
 
-const ENTITIES: Readonly<Record<string, string>> = {
-  "&quot;": '"',
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&#39;": "'",
-};
-const unescape = (text: string) =>
-  text.replace(/&(?:quot|amp|lt|gt|#39);/g, (entity) => ENTITIES[entity]);
-
 function attribute(segment: string, name: string): Record<string, unknown> | null {
   const match = new RegExp(`${name}="([^"]{1,4000})"`).exec(segment);
-  const value = match === null ? undefined : parseJson(unescape(match[1]));
+  const value = match === null ? undefined : parseJson(decodeHTMLAttribute(match[1]));
   return isRecord(value) ? value : null;
 }
 
@@ -84,10 +75,15 @@ function parseCard(
   }
   const final = amount(attribute(segment, "data-price"), region.currency);
   if (final === null) return { productId, reason: "unreadable_price" };
-  if (final.minor === 0) return { productId, status: "no_price", meta };
   const hasBase = segment.includes("data-base-price=");
-  if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
   const base = hasBase ? amount(attribute(segment, "data-base-price"), region.currency) : final;
+  if (
+    final.minor === 0 &&
+    (final.endsAt === null || product.price !== 0 || base === null || base.minor === 0)
+  ) {
+    return { productId, status: "no_price", meta };
+  }
+  if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
   if (base === null) return { productId, reason: "unreadable_price" };
   if (final.minor > base.minor) return { productId, reason: "final_above_base" };
   const discounted = final.minor < base.minor;
@@ -111,7 +107,7 @@ export function parseCards(html: string, region: Region): ParseResult & { cards:
   ];
   if (cards.length > MAX_CARDS)
     throw new FetchFailure(`nuuvem page with ${cards.length} cards`, true);
-  const offers = new Map<string, Offer>();
+  const offers: Offer[] = [];
   const rejected: ParseResult["rejected"] = [];
   cards.forEach((card) => {
     const productId = card[2];
@@ -128,9 +124,9 @@ export function parseCards(html: string, region: Region): ParseResult & { cards:
     );
     if (parsed === null) return;
     if ("reason" in parsed) rejected.push(parsed);
-    else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
+    else offers.push(parsed);
   });
-  return { offers: [...offers.values()], rejected, cards: cards.length };
+  return { offers, rejected, cards: cards.length };
 }
 
 /** Fastly can still serve cards after their stated end. Leave those offers unconfirmed. */
@@ -159,9 +155,16 @@ export function parseNuuvemListing(
   if (cards === 0 && (sellers || body.trimStart().startsWith('<section id="campaign-'))) {
     throw new FetchFailure("nuuvem product widget without cards", true);
   }
-  const current = offers.filter(
-    (offer) =>
-      offer.status !== "priced" || offer.saleEndsAt == null || offer.saleEndsAt > fetchedAt,
-  );
-  return { offers: current, rejected, confirmedEmpty: current.length === 0 ? true : undefined };
+  // A product can have several cards. The first that has not ended counts.
+  const current = new Map<string, Offer>();
+  for (const offer of offers) {
+    const ended =
+      offer.status === "priced" && offer.saleEndsAt != null && offer.saleEndsAt <= fetchedAt;
+    if (!ended && !current.has(offer.productId)) current.set(offer.productId, offer);
+  }
+  return {
+    offers: [...current.values()],
+    rejected,
+    confirmedEmpty: current.size === 0 ? true : undefined,
+  };
 }

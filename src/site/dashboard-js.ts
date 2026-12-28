@@ -133,19 +133,16 @@ async function load(verified, signal) {
   $("plan-manage").hidden = canCheckout;
   const rows = keys.data.map((key) => {
     const row = document.createElement("tr");
-    const cells = [key.name || "—", key.prefix + "…" + key.last4 + (key.id === keyId ? " (this tab)" : ""), key.status + (key.expiresAt ? " until " + new Date(key.expiresAt).toLocaleString() : ""), new Date(key.createdAt).toLocaleDateString()];
+    const cells = [key.name || "—", key.prefix + "…" + key.last4 + (key.id === keyId ? " (this tab)" : ""), key.status + (key.status === "active" && key.expiresAt ? " until " + new Date(key.expiresAt).toLocaleString() : ""), new Date(key.createdAt).toLocaleDateString()];
     for (const text of cells) {
       const cell = document.createElement("td");
       cell.textContent = text;
       row.append(cell);
     }
     const actions = document.createElement("td");
-    if (key.status === "active" && !key.expiresAt) {
-      actions.append(
-        button("Rotate", () => rotate(key.id, key.id === keyId)),
-        " ",
-        button("Revoke", () => revoke(key.id, key.id === keyId)),
-      );
+    if (key.status === "active" && !(Date.parse(key.expiresAt) <= Date.now())) {
+      if (!key.expiresAt) actions.append(button("Rotate", () => rotate(key.id, key.id === keyId)), " ");
+      actions.append(button("Revoke", () => revoke(key.id, key.id === keyId)));
     }
     row.append(actions);
     return row;

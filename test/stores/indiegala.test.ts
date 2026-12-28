@@ -150,17 +150,30 @@ describe("indiegala feed", () => {
   });
 
   it("plans the rest of the sweep from page 1 only", () => {
+    function expectPages(next: ListingParse["next"], code: string, last: number) {
+      expect(next).toHaveLength(last - 1);
+      for (let page = 2; page <= last; page += 1) {
+        expect(next).toContainEqual({
+          key: `indiegala:${code}:page:${page}`,
+          url: `https://www.indiegala.com/store_games_rss?page=${page}`,
+        });
+      }
+    }
+
+    expectPages(parse("gb", NOW, syntheticPage(500, 4)).next, "gb", 4);
     const de = region("de");
     const first = parseIndieGalaPage(syntheticPage(500, 19), de, indieGalaFeedEntry(de, 1), NOW);
-    expect(first.next).toHaveLength(18);
+    expectPages(first.next, "de", 19);
     expect(first.next?.[0]).toEqual(indieGalaFeedEntry(de, 2));
     expect(
       parseIndieGalaPage(syntheticPage(500, 19, "9.99", 2), de, indieGalaFeedEntry(de, 2), NOW)
         .next,
     ).toEqual([]);
-    expect(
+    expectPages(
       parseIndieGalaPage(syntheticPage(500, 99), de, indieGalaFeedEntry(de, 1), NOW).next,
-    ).toHaveLength(INDIEGALA_MAX_PAGES - 1);
+      "de",
+      INDIEGALA_MAX_PAGES,
+    );
     expect(parse("us").next).toEqual([]);
   });
 

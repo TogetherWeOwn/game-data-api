@@ -119,6 +119,7 @@ beforeEach(async () => {
   await env.DB.batch(
     [
       "price_current",
+      "reseller_link_confirmed",
       "game_price_snapshot",
       "price_check",
       "store_health",

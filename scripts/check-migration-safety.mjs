@@ -67,28 +67,31 @@ export const versionRows = (files, read = readSql) =>
 
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
-  const files = execFileSync(
-    "git",
-    ["diff", "--name-only", "--diff-filter=A", base, "HEAD", "--", "migrations/*.sql"],
-    { encoding: "utf8" },
-  )
-    .split("\n")
-    .filter(Boolean);
-  const counted = versionRows(files);
+  const changed = (filter) =>
+    execFileSync(
+      "git",
+      ["diff", "--name-only", `--diff-filter=${filter}`, base, "HEAD", "--", "migrations/*.sql"],
+      { encoding: "utf8" },
+    )
+      .split("\n")
+      .filter(Boolean);
+  const files = changed("AMR");
+  // Old migrations still have the row, so only a new file is told to drop it.
+  const counted = versionRows(changed("A"));
   const found = problems(files);
   for (const line of [...counted, ...found]) {
     console.error(`::error file=${line.split(":")[0]}::${line}`);
   }
   if (found.length > 0) {
     console.error(
-      "These migrations are not rollback-safe: a rollback never undoes a migration, and production deploys on every merge.\n" +
+      "These migrations are not rollback-safe: a rollback never undoes a migration, and a deploy ships everything on main.\n" +
         "Ship the expand step now (add the new column or table, keep the old one working) and the contract step in a later release.\n" +
         "If no live code uses what this migration removes, add a `-- contract: <what, and the release that stopped using it>` line.",
     );
   }
   if (counted.length + found.length > 0) process.exit(1);
   console.log(
-    `Checked ${files.length} new migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
+    `Checked ${files.length} new or changed migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
   );
 }
 

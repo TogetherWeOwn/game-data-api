@@ -557,6 +557,7 @@ export interface ApplyInput {
   confirmedSignalKeys?: Record<string, string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
+  observations?: D1PreparedStatement | null;
   requireOpenGate?: boolean;
   crossCheckKeys?: (productId: string) => string[];
   rawResponses: readonly { url: string; body: string }[];
@@ -752,6 +753,21 @@ export async function applyOffers(
         ),
     );
   statements.push(...after);
+  if (input.observations)
+    statements.push(
+      input.observations,
+      // Saved with the observations: a count held until the refresh day is flushed is lost if the Worker stops first.
+      // changes() counts the statement above, and equals its rows_written while that table has no other index.
+      db
+        .prepare(
+          `INSERT INTO price_refresh_day (day, store, region, observation_counter_rows, observation_rows_written)
+           SELECT ?1, ?2, ?3, 1, changes() WHERE changes() > 0
+           ON CONFLICT (day, store, region) DO UPDATE SET
+             observation_counter_rows = observation_counter_rows + 1,
+             observation_rows_written = observation_rows_written + excluded.observation_rows_written`,
+        )
+        .bind(utcDay(input.fetchedAt), adapter.store, input.region),
+    );
   const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
   if (alertIndex !== -1)
     statements.push(
@@ -760,7 +776,12 @@ export async function applyOffers(
       ]),
     );
   if (statements.length === 0)
-    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+    return {
+      changes: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      changedProductIds: [],
+    };
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
   let results: D1Result<{ product_id: string; confirmed: string }>[];

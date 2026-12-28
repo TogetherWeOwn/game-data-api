@@ -13,8 +13,10 @@ function esrb($, title) {
   for (const card of cards) {
     const heading = $(card).find(".heading-content");
     const link = heading.find("h2 a");
+    const cardTitle = text(link.text());
+    if (!cardTitle) return undefined;
     const platforms = heading.find(".platforms").text().split(",").map(text);
-    if (text(link.text()) !== title || !platforms.includes("Windows PC")) continue;
+    if (cardTitle !== title || !platforms.includes("Windows PC")) continue;
     const cells = $(card).find(".content table td");
     if (cells.length !== 4) return undefined;
     const labels = text(cells.eq(1).text());
@@ -44,11 +46,9 @@ function pegi($, title) {
   const matches = [];
   for (const card of cards) {
     const row = $(card);
-    if (
-      text(row.find(".game-content__header-title h3").text()) !== title ||
-      !row.find(".platform li .icon-pc").length
-    )
-      continue;
+    const cardTitle = text(row.find(".game-content__header-title h3").text());
+    if (!cardTitle) return undefined;
+    if (cardTitle !== title || !row.find(".platform li .icon-pc").length) continue;
     const age = /^age rating (\d+)$/.exec(
       text(row.find(".game-content__header-rating img").attr("alt")),
     );
@@ -101,8 +101,10 @@ export function readUskRating(title, rows, total) {
   const matches = [];
   for (const row of rows) {
     const rendered = row?.title?.rendered;
-    if (typeof rendered !== "string" || text(load(rendered, {}, false).root().text()) !== title)
-      continue;
+    if (typeof rendered !== "string") return undefined;
+    const rowTitle = text(load(rendered, {}, false).root().text());
+    if (!rowTitle) return undefined;
+    if (rowTitle !== title) continue;
     if (!Array.isArray(row.platform)) return undefined;
     if (!row.platform.includes(673)) continue;
     const groups = row._embedded?.["wp:term"];

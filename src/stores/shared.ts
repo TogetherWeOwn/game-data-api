@@ -117,7 +117,7 @@ const XML_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 export function decodeXmlText(text: string): string {
-  return text.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,4});/gi, (whole, name: string) => {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]{2,4});/gi, (whole, name: string) => {
     if (name[0] !== "#") return XML_ENTITIES[name.toLowerCase()] ?? whole;
     const code =
       name[1] === "x" || name[1] === "X"

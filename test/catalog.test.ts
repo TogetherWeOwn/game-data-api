@@ -111,14 +111,18 @@ describe("IGDB client", () => {
         );
       }
       if (query.includes("id > 0")) {
-        return Response.json(
-          Array.from({ length: 500 }, (_, i) => ({ ...externalRow, id: i + 1 })),
-        );
+        return Response.json([
+          { ...externalRow, id: 1, game: 1, uid: "910001" },
+          { ...externalRow, id: 2, game: 1, uid: "910002" },
+          ...Array.from({ length: 498 }, (_, i) => ({ ...externalRow, id: i + 3 })),
+        ]);
       }
       return Response.json([
         { ...externalRow, id: 501 },
         { id: 502, game: 100, uid: "70010000000000", url: "https://ec.nintendo.com/example" },
         { id: 503, game: 100, uid: "unknown-id", url: "broken url" },
+        { ...externalRow, id: 504, game: 1, uid: "910002" },
+        { ...externalRow, id: 505, game: 1, uid: "910003" },
       ]);
     };
 
@@ -129,6 +133,11 @@ describe("IGDB client", () => {
     ).page(0);
     expect(nextCursor).toBe(100);
     expect(queries[2]).toContain("id > 500");
+    expect(games[0].external_ids).toEqual([
+      { provider: "steam", external_id: "910001" },
+      { provider: "steam", external_id: "910002" },
+      { provider: "steam", external_id: "910003" },
+    ]);
     expect(games.at(-1)?.external_ids).toEqual([
       { provider: "eshop", external_id: "70010000000000" },
       { provider: "steam", external_id: "292030" },

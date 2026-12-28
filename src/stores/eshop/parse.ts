@@ -30,7 +30,7 @@ function isoTime(value: unknown): number | null {
 }
 
 export interface AlgoliaPage extends ParseResult {
-  next: Slice[];
+  next: Slice[][];
 }
 
 export function parseAlgoliaResults(
@@ -83,7 +83,7 @@ export function parseAlgoliaResults(
       if (children === null) {
         throw new FetchFailure("broken_slice_overflow", false);
       }
-      page.next.push(...children);
+      page.next.push(children);
     }
     for (const hit of result.hits) {
       if (!isRecord(hit)) {
