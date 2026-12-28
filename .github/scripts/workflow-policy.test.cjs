@@ -97,6 +97,69 @@ for (const { file, text } of workflows) {
   }
 }
 
+const ci = jobs(workflows.find(({ file }) => file === "ci.yml").text);
+
+test("CI runs each Vitest shard once and checks thresholds on the merged coverage", () => {
+  const { test, vitest, coverage } = ci;
+  assert.match(test, /^    name: Test$/m);
+  assert.match(test, /make test TEST_SCRIPT=test:ci/);
+  const { scripts } = require("../../package.json");
+  assert.doesNotMatch(scripts["test:ci"], /vitest/);
+  for (const job of [test, vitest, coverage, ci["hook-tests"]]) {
+    assert.match(header(job), /!cancelled\(\) && needs\.changes\.outputs\.test != 'false'/);
+  }
+  const shards = JSON.parse(/shard: (\[.*\])/.exec(header(vitest))[1]);
+  assert.ok(shards.length > 1);
+  assert.deepEqual(
+    shards,
+    shards.map((_, i) => i + 1),
+  );
+  assert.match(header(vitest), /fail-fast: false/);
+  assert.match(vitest, /--shard="\$SHARD\/\$TOTAL"/);
+  assert.match(vitest, /--reporter=blob/);
+  assert.match(vitest, /--coverage --no-coverage\.thresholds/);
+  assert.match(coverage, /needs: \[changes, vitest\]/);
+  assert.match(coverage, /--mergeReports=\S+ --coverage/);
+  assert.doesNotMatch(coverage, /--no-coverage\.thresholds/);
+});
+
+test("Check requires every job unless the change detector explicitly allows skipping it", () => {
+  const { check, ...jobs } = ci;
+  assert.match(header(check), /^    name: Check$/m);
+  assert.match(header(check), /if: \$\{\{ always\(\) \}\}/);
+  const needs = /needs: \[(.*)\]/.exec(header(check))[1].split(", ");
+  assert.deepEqual(needs.sort(), Object.keys(jobs).sort());
+  const run = check.split("run: |\n")[1];
+  const results = Object.fromEntries(needs.map((name) => [name, { result: "success" }]));
+  function passes(overrides) {
+    const env = { ...process.env, RESULTS: JSON.stringify({ ...results, ...overrides }) };
+    return spawnSync("bash", ["-e", "-c", run], { env }).status === 0;
+  }
+  assert.ok(passes({}));
+  for (const name of needs) {
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      assert.ok(!passes({ [name]: { result } }), `${name} ${result}`);
+    }
+    assert.ok(!passes({ [name]: undefined }), `missing ${name}`);
+  }
+  const skipped = { result: "skipped" };
+  const outputs = { build: "false", typecheck: "false", test: "false" };
+  const docs = {
+    changes: { result: "success", outputs },
+    build: skipped,
+    test: skipped,
+    "hook-tests": skipped,
+    vitest: skipped,
+    coverage: skipped,
+  };
+  assert.ok(passes(docs));
+  for (const key of Object.keys(outputs)) {
+    assert.ok(
+      !passes({ ...docs, changes: { result: "success", outputs: { ...outputs, [key]: "true" } } }),
+    );
+  }
+});
+
 test("test-site.yml runs the pinned alert shadow candidate only in bare jobs, never in the deploy job", () => {
   const { text } = workflows.find((w) => w.file === "test-site.yml");
   const { "shadow-build": build, "shadow-verify": verify, deploy } = jobs(text);
