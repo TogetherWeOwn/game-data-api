@@ -254,7 +254,11 @@ test("a release stops unless its commit is the head of main with a passed Check"
   const moved = gate("b".repeat(40), passed);
   assert.equal(moved.status, 1);
   assert.match(moved.stdout, /main is at b{40}/);
-  assert.equal(gateWhile("b".repeat(40), sha, passed).status, 1, "main moved while the gate read the Check");
+  assert.equal(
+    gateWhile("b".repeat(40), sha, passed).status,
+    1,
+    "main moved while the gate read the Check",
+  );
   for (const [name, stopped] of Object.entries({
     failed: gate(sha, { status: "completed", conclusion: "failure" }),
     "still running": gate(sha, { status: "in_progress", conclusion: null }),
