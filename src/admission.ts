@@ -32,6 +32,7 @@ export interface AdmissionResult {
 interface Lease {
   leaseId: string;
   accountId: string;
+  quotaVersion: number;
   keyId: string;
   leftover: number;
   returning?: Promise<void>;
@@ -65,6 +66,7 @@ export interface AdmissionOptions {
 
 export class Admission {
   private readonly leases = new Map<string, Lease>();
+  private readonly quotas = new Map<string, { keys: number; version: number }>();
   private readonly demand = new Map<string, number>();
   private readonly clock: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -106,7 +108,10 @@ export class Admission {
           deny && isCapacityDenial(deny.code)
             ? lease.grantedAt + deny.retryAfterMs
             : lease.grant.expiresAt;
-        if (!expired && deny && now < holdsUntil) {
+        const quotaReturned =
+          deny?.code === "quota_exceeded" &&
+          lease.quotaVersion !== this.quotas.get(lease.accountId)!.version;
+        if (!expired && deny && !quotaReturned && now < holdsUntil) {
           return this.result(lease, false, refilled);
         }
       }
@@ -128,8 +133,11 @@ export class Admission {
 
   forget(keyId: string, defer?: Defer): void {
     const lease = this.leases.get(keyId);
+    if (!lease) return;
     this.leases.delete(keyId);
-    if (lease) defer?.(this.settle(lease));
+    const quota = this.quotas.get(lease.accountId)!;
+    if (--quota.keys === 0) this.quotas.delete(lease.accountId);
+    defer?.(this.settle(lease));
   }
 
   private settle(lease: Lease): Promise<void> {
@@ -137,16 +145,21 @@ export class Admission {
     const units = lease.units;
     lease.units = 0;
     lease.leftover = units;
-    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease.keyId, {
+    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease, {
       leaseId: lease.leaseId,
       units,
     });
     return lease.returning;
   }
 
+  private quotaReturned(accountId: string): void {
+    const quota = this.quotas.get(accountId);
+    if (quota) quota.version++;
+  }
+
   private async returnUnused(
     stub: ReturnType<LimiterLookup>,
-    keyId: string,
+    { accountId, keyId }: Pick<Lease, "accountId" | "keyId">,
     returned: ReturnedUnits,
   ): Promise<void> {
     try {
@@ -155,9 +168,10 @@ export class Admission {
       console.error({ code: "lease_return_failed" });
       return;
     }
+    this.quotaReturned(accountId);
     const current = this.leases.get(keyId);
     if (current?.inflight) current.outdated = true;
-    else if (isCapacityDenial(current?.grant.deny?.code)) this.leases.delete(keyId);
+    else if (isCapacityDenial(current?.grant.deny?.code)) this.forget(keyId);
   }
 
   private refill(
@@ -188,9 +202,11 @@ export class Admission {
 
     const leaseId = crypto.randomUUID();
     const pendingReturn = previous?.returning;
+    const quota = this.quotas.get(input.accountId) ?? { keys: 0, version: 0 };
     const placeholder: Lease = previous ?? {
       leaseId,
       accountId: input.accountId,
+      quotaVersion: quota.version,
       keyId: input.keyId,
       leftover: 0,
       units: 0,
@@ -201,9 +217,14 @@ export class Admission {
     };
     placeholder.units = 0;
     const stub = this.limiter(input.accountId);
+    if (!previous) {
+      quota.keys++;
+      this.quotas.set(input.accountId, quota);
+    }
     const inflight = (async () => {
       try {
         await pendingReturn;
+        const quotaVersion = quota.version;
         const grant = await stub.acquire({
           leaseId,
           keyId: input.keyId,
@@ -212,9 +233,12 @@ export class Admission {
           key: input.key,
           returned,
         });
+        if (returned && returned.units > grant.granted && grant.quotaRemaining > 0)
+          this.quotaReturned(input.accountId);
         const lease: Lease = {
           leaseId,
           accountId: input.accountId,
+          quotaVersion,
           keyId: input.keyId,
           leftover: 0,
           units: grant.granted,
@@ -229,15 +253,18 @@ export class Admission {
           else await recovery;
           return;
         }
+        if (placeholder.outdated && isCapacityDenial(grant.deny?.code)) {
+          this.forget(input.keyId);
+          return;
+        }
         this.leases.delete(input.keyId);
-        if (placeholder.outdated && isCapacityDenial(grant.deny?.code)) return;
         this.leases.set(input.keyId, lease);
         this.trim(defer);
         if (defer && grant.granted > 0) defer(this.returnOnExpiry(input, lease));
       } catch (error) {
-        if (this.leases.get(input.keyId) === placeholder) this.leases.delete(input.keyId);
+        if (this.leases.get(input.keyId) === placeholder) this.forget(input.keyId);
         if (returned) {
-          const recovery = this.returnUnused(stub, input.keyId, returned);
+          const recovery = this.returnUnused(stub, input, returned);
           if (defer) defer(recovery);
           else await recovery;
         }
