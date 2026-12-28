@@ -567,9 +567,15 @@ const STORED = [
   "SELECT * FROM global_blend_meta ORDER BY at",
   "SELECT * FROM job_lease ORDER BY name",
 ];
-const LATEST = STORED.map((sql) =>
-  sql.includes("global_blend ") ? sql.replace("ORDER", `WHERE at = ${AT} ORDER`) : sql,
-);
+
+/** Row by row, because the message of one failed deepEqual over all stored hours takes 8 GB. */
+function same(stored, base) {
+  assert.equal(stored.length, base.length);
+  base.forEach((rows, table) => {
+    assert.equal(stored[table].length, rows.length);
+    rows.forEach((row, n) => assert.deepEqual(stored[table][n], row));
+  });
+}
 
 async function parity() {
   const count = Number(take("edges", "500"));
@@ -597,7 +603,7 @@ async function parity() {
     totals.noEarlierDay += meta.some((row) => row.at === AT && row.at_24h === null) ? 1 : 0;
     for (const option of options)
       try {
-        assert.deepEqual(stored[option], stored.base);
+        same(stored[option], stored.base);
       } catch (error) {
         differences[option]++;
         failed = true;
@@ -646,7 +652,7 @@ async function parity() {
       const worker = await start(option, file(seed, option));
       await worker.send({ op: "lists", lists });
       await worker.send({ op: "full" });
-      stored[option] = (await worker.send({ op: "sql", sql: LATEST })).answer;
+      stored[option] = (await worker.send({ op: "sql", sql: STORED })).answer;
       await worker.stop();
     }
     compare(`standard ${seed}`, stored);

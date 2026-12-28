@@ -6,6 +6,7 @@ export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
   title?: string;
+  otherTitles?: { title: string; edition?: string }[];
   slug?: string;
   kind?: "game" | "dlc" | "bundle" | "edition" | "software" | "currency";
   edition?: string;
