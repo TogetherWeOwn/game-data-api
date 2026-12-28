@@ -67,14 +67,17 @@ export const versionRows = (files, read = readSql) =>
 
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
-  const files = execFileSync(
-    "git",
-    ["diff", "--name-only", "--diff-filter=A", base, "HEAD", "--", "migrations/*.sql"],
-    { encoding: "utf8" },
-  )
-    .split("\n")
-    .filter(Boolean);
-  const counted = versionRows(files);
+  const changed = (filter) =>
+    execFileSync(
+      "git",
+      ["diff", "--name-only", `--diff-filter=${filter}`, base, "HEAD", "--", "migrations/*.sql"],
+      { encoding: "utf8" },
+    )
+      .split("\n")
+      .filter(Boolean);
+  const files = changed("AMR");
+  // Old migrations still have the row, so only a new file is told to drop it.
+  const counted = versionRows(changed("A"));
   const found = problems(files);
   for (const line of [...counted, ...found]) {
     console.error(`::error file=${line.split(":")[0]}::${line}`);
@@ -88,7 +91,7 @@ function main() {
   }
   if (counted.length + found.length > 0) process.exit(1);
   console.log(
-    `Checked ${files.length} new migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
+    `Checked ${files.length} new or changed migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
   );
 }
 
