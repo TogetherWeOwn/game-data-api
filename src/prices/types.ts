@@ -6,6 +6,7 @@ export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
   title?: string;
+  otherTitles?: { title: string; edition?: string }[];
   slug?: string;
   kind?: "game" | "dlc" | "bundle" | "edition" | "software" | "currency";
   edition?: string;
@@ -73,9 +74,16 @@ export interface UnpricedOffer {
 
 export type Offer = PricedOffer | UnpricedOffer;
 
+export interface Rejected {
+  productId: string;
+  reason: string;
+  /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
+  priceOnly?: true;
+}
+
 export interface ParseResult {
   offers: Offer[];
-  rejected: { productId: string; reason: string }[];
+  rejected: Rejected[];
 }
 
 export interface Region {
@@ -96,6 +104,8 @@ interface AdapterBase {
   productUrlById?: true;
   maxBodyBytes?: number;
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** An "empty" redirect with a body over the size cap fails the read, as an unread challenge page must not count as a recovery. */
+  emptyRedirectNeedsBody?: true;
   replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   hotListingPlan?(region: Region): PlanEntry[];
   hotSweepEveryMs?: number;
@@ -165,6 +175,11 @@ export interface ListingAdapter extends AdapterBase {
     read: (entry: PlanEntry) => Promise<string | null>,
   ): Promise<PlanEntry>;
   detailKeyPrefix?: string;
+  /**
+   * For an entry whose products no other entry of the region ever reports, tells which IDs are its products. Undefined
+   * for any other entry. It goes by the entry alone, as a listing message can also read a product's own page.
+   */
+  ownedProducts?(entry: PlanEntry): ((productId: string) => boolean) | undefined;
   /** The listing lags the store (GMG's index is rebuilt about daily), so its rows are change signals only (`listing_signal`). */
   listingIsSignalOnly?: boolean;
   detailsPerPage?: number;
@@ -202,6 +217,8 @@ export interface PriceDetailMessage {
   entry: PlanEntry;
   sweepAt: number;
   requestedAt?: number;
+  /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
+  stagedAt?: number;
 }
 
 export interface PriceCanaryMessage {

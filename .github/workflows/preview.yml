@@ -3,7 +3,7 @@ name: Deploy preview
 # This runs under pull_request_target so the workflow itself comes from
 # main: a PR cannot edit the deploy steps to reach the staging environment's secrets, which only main may
 # use.
-on:
+on: # zizmor: ignore[dangerous-triggers] build job has no secrets and gates on same-repo + test-site label; deploy checks out default branch only
   pull_request_target:
     types: [labeled, synchronize, reopened]
 

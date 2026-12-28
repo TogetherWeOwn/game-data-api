@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
+import { archivedText } from "./archived-text";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   bucketCheckKey,
   bucketOf,
@@ -631,7 +632,7 @@ describe("refreshBucket", () => {
     ] as const) {
       const { objects } = await archived(day);
       expect(objects).toHaveLength(1);
-      const row = await (await env.DATA.get(objects[0].key))!.json();
+      const row = JSON.parse(await archivedText(objects[0].key));
       expect(row).toMatchObject({
         productIds: [productId],
         fetchedAt,
@@ -1538,7 +1539,7 @@ describe("archive", () => {
     expect(expected).toBeGreaterThan(0);
     const result = await archiveDay(env, "steam", "2026-12-02");
     expect(result.rows).toBe(expected);
-    const part = await (await env.DATA.get("history/steam/2026/12/02/part-00000.ndjson"))!.text();
+    const part = await archivedText("history/steam/2026/12/02/part-00000.ndjson");
     expect(part.trim().split("\n")).toHaveLength(Math.min(expected!, 5_000));
     const marker = await (await env.DATA.get("history/steam/2026/12/02/_complete.json"))!.json<{
       rows: number;
@@ -1890,4 +1891,52 @@ describe("worker entry points", () => {
     );
     expect(acked).toBe(1);
   });
+});
+
+it("logs a batch's rejected rows as counts by fixed code and writes its other prices", async () => {
+  await env.DB.prepare("DELETE FROM store_health").run();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const at = Date.parse("2027-02-02T12:00:00Z");
+  const reasons = ["missing", "missing", 'price "FAKE region"', "FAKE_UNKNOWN"];
+  const { offers } = steamAdapter.parseBatch(JSON.stringify(us), ids, steamAdapter.regions[0]);
+  const outcome = await refreshBucket(
+    env,
+    {
+      ...steamAdapter,
+      parseBatch: () => ({
+        offers,
+        rejected: reasons.map((reason) => ({ productId: "FAKE-ID", reason })),
+      }),
+    },
+    message(ids, "us", 3),
+    fetcherFor(us),
+    () => at,
+  );
+  expect(outcome).toMatchObject({ productsChecked: 5, rejected: 4 });
+  const stored = await env.DB.prepare(
+    `SELECT product_id AS productId, final_minor AS finalMinor FROM price_current
+     WHERE store = 'steam' AND region = 'us' AND status = 'priced' AND product_id IN (${ids.join()}) ORDER BY product_id`,
+  ).all();
+  expect(stored.results).toEqual(
+    offers
+      .flatMap((offer) =>
+        offer.status === "priced"
+          ? [{ productId: offer.productId, finalMinor: offer.finalMinor }]
+          : [],
+      )
+      .sort((a, b) => (a.productId < b.productId ? -1 : 1)),
+  );
+  expect(warn.mock.calls).toEqual([
+    [
+      {
+        event: "price_rejected",
+        store: "steam",
+        region: "us",
+        checkKey: bucketCheckKey(3),
+        rejected: { availability: 2, price: 1, other: 1 },
+        count: 4,
+      },
+    ],
+  ]);
 });

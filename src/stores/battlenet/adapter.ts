@@ -103,7 +103,7 @@ export const bnetAdapter: ListingAdapter = {
       ? `${base}/product/${slug}?p=${productId}`
       : base;
   },
-  sweepEveryMs: 4 * HOUR_MS,
+  sweepEveryMs: HOUR_MS,
   canary: bnetCanary,
   catalogHint: titleHint,
 

@@ -19,19 +19,22 @@ const cap = (value: unknown): string | null =>
   typeof value === "string" ? value.slice(0, 16) : null;
 
 export function observeD1Serves(inner: D1Reader): D1ServeObserver {
-  let summary: D1ServeSummary | null = null;
+  let reads = 0;
+  let replicaReads = 0;
+  let first: Pick<D1ServeSummary, "primary" | "region" | "colo"> | undefined;
 
-  const record = (meta: Partial<D1Meta> | undefined): void => {
-    if (typeof meta?.served_by_primary !== "boolean") return;
-    summary ??= {
-      reads: 0,
-      replicaReads: 0,
-      primary: meta.served_by_primary,
-      region: cap(meta.served_by_region),
-      colo: cap(meta.served_by_colo),
-    };
-    summary.reads++;
-    if (!meta.served_by_primary) summary.replicaReads++;
+  const record = (results: { meta?: Partial<D1Meta> }[]): void => {
+    reads++;
+    for (const { meta } of results) {
+      if (typeof meta?.served_by_primary !== "boolean") continue;
+      first ??= {
+        primary: meta.served_by_primary,
+        region: cap(meta.served_by_region),
+        colo: cap(meta.served_by_colo),
+      };
+      if (!meta.served_by_primary) replicaReads++;
+      break;
+    }
   };
 
   class Statement {
@@ -43,20 +46,19 @@ export function observeD1Serves(inner: D1Reader): D1ServeObserver {
 
     async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
       const result = await this.target.all<T>();
-      record(result.meta);
+      record([result]);
       return result;
     }
 
     async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
       const result = await this.target.run<T>();
-      record(result.meta);
+      record([result]);
       return result;
     }
 
     // `first()` runs as `all()` because D1 returns no `meta` for `first()`.
     async first(colName?: string): Promise<unknown> {
-      const { results, meta } = await this.target.all<Record<string, unknown>>();
-      record(meta);
+      const { results } = await this.all<Record<string, unknown>>();
       const row = results[0];
       if (row === undefined) return null;
       if (colName === undefined) return row;
@@ -75,11 +77,17 @@ export function observeD1Serves(inner: D1Reader): D1ServeObserver {
       const results = await inner.batch<T>(
         statements.map((statement) => (statement as unknown as Statement).target ?? statement),
       );
-      record(results[0]?.meta);
+      record(results);
       return results;
     },
   };
-  return { db, summary: () => summary };
+  return {
+    db,
+    summary() {
+      if (first) return { ...first, reads, replicaReads };
+      return null;
+    },
+  };
 }
 
 export function sampleD1Serve(random: () => number = Math.random): boolean {

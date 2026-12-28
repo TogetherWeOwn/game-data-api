@@ -12,13 +12,14 @@ export function priceDropAt(
   db: D1Database,
   store: string,
   region: string,
-  observedAt: number,
+  observedAts: readonly number[],
 ): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT 1 FROM price_alert_drops WHERE store = ? AND region = ? AND observed_at = ? LIMIT 1",
+      `SELECT 1 FROM price_alert_drops WHERE store = ? AND region = ?
+       AND observed_at IN (${observedAts.map(() => "?").join()}) LIMIT 1`,
     )
-    .bind(store, region, observedAt);
+    .bind(store, region, ...observedAts);
 }
 
 export async function notifyPriceDrop(env: WorkerEnv): Promise<void> {

@@ -41,15 +41,13 @@ export function forgetSlug(
   ];
 }
 
-export async function recordSlugs(
+export function slugStatements(
   db: D1Database,
   store: string,
   offers: readonly Offer[],
   observedAt: number,
-): Promise<void> {
-  const slugs = offers.filter((offer) => offer.meta?.slug);
-  if (slugs.length === 0) return;
-  await db.batch(
-    slugs.map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt)),
-  );
+): D1PreparedStatement[] {
+  return offers
+    .filter((offer) => offer.meta?.slug)
+    .map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt));
 }

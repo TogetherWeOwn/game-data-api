@@ -301,7 +301,7 @@ export async function refreshGogHot(
     const signal = error instanceof FetchFailure ? error.signal : "gog pilot: confirmation failed";
     const blocked = error instanceof FetchFailure && error.blocked;
     const at = now();
-    if (blocked) await recordBlock(env.DB, "gog", signal, at, "direct");
+    if (blocked) await recordBlock(env.DB, "gog", signal, at, "direct", health);
     await recordFailure(
       env,
       "gog",

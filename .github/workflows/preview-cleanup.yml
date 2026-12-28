@@ -2,7 +2,7 @@ name: Clean up preview
 
 # This runs under pull_request_target, so the workflow and scripts come from the default branch and
 # no PR code runs here.
-on:
+on: # zizmor: ignore[dangerous-triggers] checks out default branch only; never runs PR code
   pull_request_target:
     types: [unlabeled, closed]
 

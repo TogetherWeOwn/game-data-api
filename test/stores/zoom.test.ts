@@ -14,6 +14,9 @@ describe("zoom lists", () => {
     const parsed = parseZoomList(JSON.stringify(saleList), us, zoomListEntry(us, "sale_twelfth"));
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(8);
+    expect(new Set(parsed.offers.map((offer) => offer.productId))).toEqual(
+      new Set(saleList.flatMap((section) => section.products.map((card) => card.slug))),
+    );
     expect(parsed.offers[0]).toEqual({
       productId: "duke-nukem-3d-atomic-edition",
       status: "priced",
@@ -24,6 +27,14 @@ describe("zoom lists", () => {
       saleEndsAt: null,
       meta: { title: saleList[0].products[0].name, slug: "duke-nukem-3d-atomic-edition" },
     });
+
+    const [duke, manhattan] = saleList[0].products;
+    const [vampyre] = saleList[1].products;
+    const home = { featured: [duke, manhattan], sale: { products: [duke, vampyre] } };
+    const nested = parseZoomList(JSON.stringify(home), us, zoomListEntry(us, "home"));
+    expect(nested.offers.map((offer) => offer.productId).sort()).toEqual(
+      [duke.slug, manhattan.slug, vampyre.slug].sort(),
+    );
   });
 
   it("reads a sale, free and unsellable products, and rejects a card without a price", () => {

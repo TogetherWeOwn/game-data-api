@@ -287,6 +287,32 @@ describe("observed sale window lifetime", () => {
     });
   });
 
+  it("closes on confirmation when the priced product count drops from 20 to 19", async () => {
+    const opened = await openWindow(replay);
+    await sweep(replay, 7, opened + 10 * 60_000);
+    const hourly = opened + HOUR_MS;
+    expect(await observeSaleWindows(env.DB, hourly)).toMatchObject({
+      sampled: 1,
+      opened: [],
+      closed: [],
+    });
+
+    await env.DB.prepare(`UPDATE price_current SET status = 'unavailable', currency = NULL, initial_minor = NULL,
+      final_minor = NULL, discount_percent = NULL, sale_ends_at = NULL
+      WHERE store = 'nuuvem' AND product_id = (
+        SELECT MIN(product_id) FROM price_current WHERE store = 'nuuvem' AND discount_percent = 0
+      )`).run();
+    const confirmation = hourly + 28 * 60_000;
+    expect(await observeSaleWindows(env.DB, confirmation, { confirmOnly: true })).toMatchObject({
+      sampled: 0,
+      opened: [],
+      closed: ["nuuvem"],
+    });
+    expect(
+      await env.DB.prepare("SELECT closed_at, closed_share FROM store_observed_sale").first(),
+    ).toEqual({ closed_at: confirmation, closed_share: 7 / 19 });
+  });
+
   it("reopens for the next sale once the share has fallen back", async () => {
     const opened = await openWindow(replay);
     await sweep(replay, replay.usual, opened + HOUR_MS);

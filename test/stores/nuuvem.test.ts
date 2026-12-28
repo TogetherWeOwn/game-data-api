@@ -104,6 +104,29 @@ describe("nuuvem storefront", () => {
     ).not.toContain("563ba53769702d0c6b004c3d");
   });
 
+  it.each([
+    ["an ended card first", [-1, 1], [0]],
+    ["an ended card last", [1, -1], [0]],
+    ["only an active card", [1], [0]],
+    ["only an ended card", [-1], []],
+  ])("reads a free product with %s", (_, ends, prices) => {
+    const card = best().match(/<article[\s\S]*?<\/article>/)?.[0] ?? "";
+    const widgetCards = ends.map((hours) =>
+      card
+        .replace(
+          "2026-12-04T23:59:59.000-03:00",
+          new Date(saleEnd + hours * 3_600_000).toISOString(),
+        )
+        .replace("&quot;iv&quot;:8,", "&quot;iv&quot;:0,")
+        .replace("&quot;v&quot;:839}", "&quot;v&quot;:0}")
+        .replace("&quot;price&quot;:8.39,", "&quot;price&quot;:0,"),
+    );
+    const widget = best(widgetCards.join(""));
+    const { offers, rejected } = parse(widget, sellersEntry(br), br, saleEnd);
+    expect(rejected).toEqual([]);
+    expect(offers.map((offer) => offer.status === "priced" && offer.finalMinor)).toEqual(prices);
+  });
+
   it("requires current best sellers in both regions and checks a featured campaign", async () => {
     const read = async (entry: PlanEntry) => {
       const region = entry.key.includes(":us:") ? us : br;
@@ -129,7 +152,21 @@ describe("nuuvem storefront", () => {
 
 describe("nuuvem cards", () => {
   it("skips products such as gift cards", () => {
-    expect(parseCards(catalog, br).offers).toHaveLength(3);
+    const minecraft = "62f3c54f65d8fa7046eea12d";
+    const darksiders = "563ba53769702d0c6b004c3d";
+    const deathStranding = "62449220b193230016108780";
+    const appStore = "6488b67b0c01280b1216f5a4";
+    const offerIds = (html: string) =>
+      parseCards(html, br)
+        .offers.map((offer) => offer.productId)
+        .sort();
+    const genre = (value: string) => `&quot;genre&quot;:&quot;${value}&quot;`;
+    const reclassified = catalog
+      .replace(genre("Digital Gift Card"), genre("Action"))
+      .replace(genre("Adventure"), genre("Digital Gift Card"));
+
+    expect(offerIds(catalog)).toEqual([minecraft, darksiders, deathStranding].sort());
+    expect(offerIds(reclassified)).toEqual([minecraft, darksiders, appStore].sort());
   });
 
   it("marks an unavailable card and rejects one in another currency or with a broken price", () => {

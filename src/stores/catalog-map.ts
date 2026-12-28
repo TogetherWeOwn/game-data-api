@@ -253,7 +253,7 @@ interface Product {
   sources: Pick<CatalogHint, "page" | "parent">[];
   exact: boolean;
   noPcOffer: boolean;
-  edition?: string;
+  editions?: Map<string, string>;
 }
 
 /** The games with the name of a title, or else with the closest similar name, or else with its slug. */
@@ -285,10 +285,10 @@ export async function resolveCatalogMatches(
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
     if (hint.title && searchName(hint.title)) {
       product.titles.add(hint.title);
+      if (hint.edition) (product.editions ??= new Map()).set(hint.title, hint.edition);
       const sold = contents(hint.title, hint.edition);
       if (sold.bundle || sold.parts.length > 1) product.packs.push(sold);
     }
-    if (hint.edition) product.edition = hint.edition;
     if (hint.page || hint.parent) product.sources.push({ page: hint.page, parent: hint.parent });
     products.set(hint.productId, product);
   }
@@ -469,10 +469,12 @@ export async function resolveCatalogMatches(
 
   const tiers = new Map(
     unmatched.map((productId) => {
-      const { titles, edition } = products.get(productId)!;
+      const { titles, editions } = products.get(productId)!;
       return [
         productId,
-        [...titles].map((title) => titleTiers(title, edition).map((tier) => ({ ...tier, title }))),
+        [...titles].map((title) =>
+          titleTiers(title, editions?.get(title)).map((tier) => ({ ...tier, title })),
+        ),
       ];
     }),
   );
@@ -483,7 +485,7 @@ export async function resolveCatalogMatches(
     known,
   );
   for (const [productId, lists] of tiers) {
-    const { edition, exact, titles } = products.get(productId)!;
+    const { editions, exact, titles } = products.get(productId)!;
     const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
     // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
     const byTitle = lists.map(
@@ -525,7 +527,7 @@ export async function resolveCatalogMatches(
     // else, such as "Cinder Vale + Moss Grove Bundle", it does not say what the product is.
     const counts = (id: string, name: string, title: string) =>
       byTitle.every((games) => games.includes(id)) ||
-      plainNames(title, edition).has(name) ||
+      plainNames(title, editions?.get(title)).has(name) ||
       slugGames(title, exact).has(id);
     const depth = Math.max(0, ...lists.map((list) => list.length));
     for (let step = 0; step < depth; step++) {

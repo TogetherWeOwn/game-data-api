@@ -186,8 +186,9 @@ opening-day shape: one hourly Steam count falls from about 722,000 rows read to 
 | `UPDATE` writing the same `discount_percent` back                  |      5 |     6 |
 | `UPDATE` of `changed_at` only                                      |      2 |     2 |
 
-The price refresh upsert lists `discount_percent` in its `SET`, so any offer that changes writes
-one more row (the index entry); an offer that changes nothing still writes none. Only `status = 'priced'`
+The price refresh upsert lists `discount_percent` in its `SET`, so an offer whose price changes writes
+one more row (the index entry). A change of sale date alone does not (see
+[Sale date writes](#sale-date-writes-2026-12-23)), and an offer that changes nothing still writes none. Only `status = 'priced'`
 rows enter the index. That is at most one extra row per changed priced `price_current` row: +20% of the
 five rows a discounted offer writes, and +100% (1 row to 2) for a priced offer at 0%. If every one of the
 380,000–544,000 rows written on a sale day were a changed priced `price_current` write, the ceiling is
@@ -201,8 +202,8 @@ is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
-The migration is `-- d1: planned index build`. It applies in the production deploy of the merge that
-ships it; no approval step holds it.
+The migration is `-- d1: planned index build`. It applies in the production deploy that
+ships it.
 
 | Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
 | -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
@@ -226,14 +227,101 @@ nothing in `src/` names the index, and without it the count returns to the prima
 
 Fallbacks, in order:
 
-1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
+1. The deploy builds it at once, so start it away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   start **Deploy production** on `main` again (not a re-run of the old run).
+   start **Deploy production** on a new tag (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
    leaves alone, so it needs its own row. Until then the existing pacing and retry in
    `observeSaleWindows` keep the cron working on the old plan.
+
+## Sale date writes (2026-12-23)
+
+SQLite rewrites the entry of every index that has a column in an update's `SET`, even when the value is
+equal. `CURRENT_SQL` sets the status, currency, price, discount and sellability of each changed offer, so
+a store that only moved a sale's end rewrote all five `price_current` index entries of every offer.
+
+`SALE_END_SQL` now runs between the history insert and `CURRENT_SQL`. It sets no indexed column except
+`changed_at`, and takes only rows whose other indexed columns and stored low stay as they are.
+`CURRENT_SQL` handles the rest as before. It covers batches and single offers that are discounted and
+report a date or its absence. Two things keep it from slowing a page:
+
+- `changes()` holds the number of history rows the statement before it stored. At zero it looks up no offer.
+- The writer groups 1,000 offers instead of 250. Each group compiles its own statements, and a full page
+  saves more there than the new statement costs.
+
+`node scripts/benchmark-sale-end-writes.mjs <base commit>` runs both writers on local D1 with all
+migrations. It asserts the same results, stored rows, alert drops, API responses, price export and R2
+objects, and that every index matches its table, over 42 single changes and 120 random batches with late
+pages. Local counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
+
+| Read of 2,000 offers                   | Changes | Statements |       Rows read |    Rows written |
+| -------------------------------------- | ------: | ---------: | --------------: | --------------: |
+| Every end one week later               |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
+| Unchanged                              |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
+| 20% one week later, 5% new prices      |     500 |     18 → 8 | 16,801 → 23,701 |   5,801 → 4,201 |
+| 1 in 250 one week later                |       8 |     18 → 8 |  8,120 → 14,136 |         89 → 57 |
+| Date learned, or withdrawn             |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
+| Late reading with a later date         |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
+| New prices, with or without a new date |   2,000 |     18 → 8 | 64,001 → 72,003 | 28,001 → 28,001 |
+| One offer: one week later              |       1 |      4 → 5 |         19 → 24 |          12 → 8 |
+| One offer: unchanged                   |       0 |      4 → 5 |           7 → 9 |           1 → 1 |
+
+A written row costs as much as 1,000 read rows. The worst mix that saves anything, one date in 250
+offers, reads 752 more rows to save four writes. A page of new prices saves nothing and reads four or
+five more rows per offer.
+
+`--time 20` times both writers over SQLite in one process, compiling each statement every time. Median
+CPU time of the candidate against the base, with 95% intervals:
+
+| Read                              |         1 offer |      250 offers |      2,000 offers |
+| --------------------------------- | --------------: | --------------: | ----------------: |
+| Unchanged                         | 1.11 (+0.10 ms) | 1.06 (+0.17 ms) | 0.68 [0.65, 0.69] |
+| Every end one week later          | 1.07 (+0.11 ms) | 0.94 (−0.41 ms) | 0.87 [0.82, 0.91] |
+| 20% one week later, 5% new prices | 1.06 (+0.08 ms) | 1.06 (+0.22 ms) | 0.89 [0.84, 0.96] |
+| 1 in 250 one week later           | 1.06 (+0.08 ms) | 1.10 (+0.24 ms) | 0.82 [0.79, 0.83] |
+| New prices                        | 1.04 (+0.07 ms) | 1.00 (+0.15 ms) | 0.94 [0.90, 0.97] |
+
+A page that fits one group pays for the extra statement, at most a quarter of a millisecond here.
+
+The extra statement does not change when a sweep finishes. `node scripts/benchmark-sale-end-collection.mjs
+<base commit> --rounds 0 --paced "unchanged,mixed,one week later,all prices"` runs the Worker's queue
+handler from the base, the base again and the candidate, with production's queue settings, synthetic store
+responses 250 ms late and the real clock. Each version collected the same 78,346 offers in every mix, with
+no errors:
+
+| Paced sweep    | Base, base again, candidate | Price rows written |
+| -------------- | --------------------------: | -----------------: |
+| Unchanged      |    395.3, 395.3 and 395.3 s |              0 → 0 |
+| Mixed          |    395.3, 395.3 and 395.3 s |  180,320 → 161,504 |
+| One week later |    395.4, 395.4 and 395.5 s |  861,806 → 548,422 |
+| New prices     |    395.4, 395.4 and 395.4 s |  720,794 → 720,794 |
+
+The dispatcher sets that time, and consumers were busy 5 to 6% of it. All counts are local, not billed.
+
+## Global snapshot writes (2026-12-24)
+
+Each hour's Global snapshot stores 1,000 rows. `global_blend_subject (subject, at)` cost one more write per
+row, and only the lookup behind `GET /v1/games/{id}/rank` read it, for the newest hour. Migration 0058 drops
+the index. The snapshot's one `global_blend_meta` row now holds a map from subject to rank.
+
+Local D1, synthetic ranks, 192 hours stored:
+
+| Per                                    |   Before |    After |
+| -------------------------------------- | -------: | -------: |
+| Hour with no rising game: rows written |    2,001 |    1,001 |
+| Hour: rows read to build the map       |        0 |    1,000 |
+| Hour: CPU of the snapshot's inserts    |  9.69 ms |  4.46 ms |
+| Lookup: rows read                      |        2 |        4 |
+| Lookup: SQLite time                    | 0.021 ms | 0.094 ms |
+
+A full day writes 24,000 fewer rows. D1 does not count index entries for deletes, so the daily cleanup of old
+snapshots costs the same. `global_blend_rising_24h` and `_7d` stay: they hold only games that gained, and
+deployed code names them with `INDEXED BY`.
+
+The Steam sampler has no such write. It sets `peak_24h`, the only indexed column it touches, in a separate
+statement for apps whose peak moved.
 
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
@@ -567,6 +655,33 @@ recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 
 62,766 reads and 54,644 deletes. These resource totals include all workloads. The matched
 replay above isolates the archive scheduling change. Repeat the production comparison
 after the first complete daily archive cycle of the release.
+
+## Price archive in gzip (2026-12-25)
+
+`archiveDay` and `archiveConfirmation` store their R2 objects as gzip. The keys, the text inside and the number
+of R2 operations are the same as before. Completion markers stay plain, because the Worker reads them back.
+
+One synthetic year, five stores, about 216,000 price changes. Every object that `main` wrote was compared with
+the decoded object at the same key. All 220,643 objects of the three seeds matched byte for byte.
+
+| R2 bytes, keys included   |      Before |      After | After / before |
+| ------------------------- | ----------: | ---------: | -------------: |
+| Daily changes, seed 1     | 111,445,119 |  7,268,820 |           6.5% |
+| Confirmations, seed 1     | 102,230,230 | 53,834,080 |          52.7% |
+| All of `history/`, seed 1 | 214,014,613 | 61,442,164 |          28.7% |
+| All of `history/`, seed 2 | 213,656,334 | 61,582,540 |          28.8% |
+| All of `history/`, seed 3 | 214,261,726 | 61,741,524 |          28.8% |
+
+CPU of the whole local `workerd`, seed 1, six runs that alternate between the versions request by request. A second
+copy of `main` shows the noise.
+
+| Work                      | CPU, after / before | Two copies of `main` | D1 rows and R2 operations |
+| ------------------------- | ------------------: | -------------------: | ------------------------: |
+| Price write, 48 per run   | 1.01 (0.97 to 1.08) |         0.94 to 1.06 |                      same |
+| Daily job, 8 days per run | 1.00 (0.98 to 1.02) |         0.98 to 1.03 |                      same |
+
+Objects stored before this change stay plain. `gzip -dcf <file>` prints both kinds. Nothing
+rewrites the stored days, so the saving starts with new ones.
 
 ## IGDB image cache on staging (2026-12-04)
 

@@ -112,6 +112,14 @@ export function eaGameIdOf(entry: PlanEntry): string | null {
     : null;
 }
 
+/** Only a game's own page reports its editions and add-ons. Games move between list pages, so no list page owns one. */
+export function eaOwnedProducts(entry: PlanEntry): ((productId: string) => boolean) | undefined {
+  const gameId = eaGameIdOf(entry);
+  if (gameId === null) return undefined;
+  return (productId) =>
+    EA_PRODUCT_ID.test(productId) && productId !== gameId && eaGameId(productId) === gameId;
+}
+
 /** ea.com picks the country from the visitor, so the region does not change the link. */
 export function eaProductUrl(productId: string): string {
   const gameId = eaGameId(productId);

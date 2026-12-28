@@ -527,6 +527,7 @@ describe("GET /v1/deals", () => {
     expect(await list("region=de")).toEqual([]);
     expect(await list("min_discount=30")).toEqual(["gog:4200"]);
     expect(await list("currency=USD&max_price=1200")).toEqual(["gog:4200"]);
+    expect(await list("currency=USD&max_price=1000")).toEqual(["gog:4200"]);
     expect(await list("currency=USD&sort=price")).toEqual(["gog:4200", "steam:4100"]);
     expect(await list("sort=recent")).toHaveLength(2);
   });
@@ -583,9 +584,9 @@ describe("GET /v1/deals", () => {
   });
 
   it("re-reads only the exact (product, region) pairs asked for", async () => {
-    const both = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, true);
+    const both = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, "omit");
     expect(both.get("4100")?.map((p) => p.region)).toEqual(["de", "us"]);
-    const one = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, true, [
+    const one = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, "omit", [
       ["4100", "de"],
     ]);
     expect(one.get("4100")?.map((p) => p.region)).toEqual(["de"]);
