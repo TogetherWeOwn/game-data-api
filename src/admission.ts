@@ -12,6 +12,10 @@ import {
 const MAX_TRACKED_KEYS = 10_000;
 const MAX_ATTEMPTS = 256;
 
+function isCapacityDenial(code: DenyCode | undefined): boolean {
+  return code === "rate_limited" || code === "quota_exceeded";
+}
+
 export interface AdmissionResult {
   accountRevision?: number;
   allowed: boolean;
@@ -38,6 +42,8 @@ interface Lease {
   grant: Grant;
   size: number;
   inflight?: Promise<void>;
+  /** Units came back after the refill was sent, so its denial may be out of date. */
+  outdated?: boolean;
 }
 
 export interface AdmissionInput {
@@ -88,7 +94,7 @@ export class Admission {
 
   private async admitOnce(input: AdmissionInput, defer?: Defer): Promise<AdmissionResult> {
     let refilled = false;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const lease = this.leases.get(input.keyId);
       const now = this.clock();
       if (lease && !lease.inflight) {
@@ -99,7 +105,7 @@ export class Admission {
         }
         const deny = lease.grant.deny;
         const holdsUntil =
-          deny && (deny.code === "rate_limited" || deny.code === "quota_exceeded")
+          deny && isCapacityDenial(deny.code)
             ? lease.grantedAt + deny.retryAfterMs
             : lease.grant.expiresAt;
         const quotaReturned =
@@ -109,6 +115,7 @@ export class Admission {
           return this.result(lease, false, refilled);
         }
       }
+      if (attempt === MAX_ATTEMPTS) break;
       if (lease?.inflight) {
         await lease.inflight;
         continue;
@@ -157,10 +164,14 @@ export class Admission {
   ): Promise<void> {
     try {
       await stub.returnUnits(keyId, returned);
-      this.quotaReturned(accountId);
     } catch {
       console.error({ code: "lease_return_failed" });
+      return;
     }
+    this.quotaReturned(accountId);
+    const current = this.leases.get(keyId);
+    if (current?.inflight) current.outdated = true;
+    else if (isCapacityDenial(current?.grant.deny?.code)) this.forget(keyId);
   }
 
   private refill(
@@ -242,6 +253,10 @@ export class Admission {
           else await recovery;
           return;
         }
+        if (placeholder.outdated && isCapacityDenial(grant.deny?.code)) {
+          this.forget(input.keyId);
+          return;
+        }
         this.leases.delete(input.keyId);
         this.leases.set(input.keyId, lease);
         this.trim(defer);
@@ -262,8 +277,9 @@ export class Admission {
   }
 
   private async returnOnExpiry(input: AdmissionInput, lease: Lease): Promise<void> {
-    await this.sleep(Math.max(0, lease.grant.expiresAt - this.clock()));
-    if (this.clock() < lease.grant.expiresAt) return;
+    do {
+      await this.sleep(Math.max(0, lease.grant.expiresAt - this.clock()));
+    } while (this.clock() < lease.grant.expiresAt);
     await this.settle(lease);
   }
 
