@@ -32,8 +32,9 @@ export function gmgSlugOfPath(path: unknown): string | null {
   return match !== null && GMG_PRODUCT_ID.test(match[1]) ? match[1] : null;
 }
 
+/** Storage refuses a paid price at 100% off, and both callers refuse a zero. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function metaOf(hit: Json): OfferMeta {

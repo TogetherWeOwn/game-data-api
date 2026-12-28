@@ -411,7 +411,6 @@ describe("a regular price of zero", () => {
     expect(readMuve('"0.00"', '"price":"0.00","has_special_price":false').offers).toMatchObject([
       free,
     ]);
-    expect(readTwoGame('"price":"0.00","compareAt":null').offers).toMatchObject([free]);
     expect(readPlanet('"price":0,"discountedPrice":0').offers).toMatchObject([free]);
   });
 
@@ -424,6 +423,8 @@ describe("a regular price of zero", () => {
     ],
     ["Muve sends no price", () => readMuve('"0.00"', '"price":null,"has_special_price":false')],
     ["2Game leaves the regular price out", () => readTwoGame('"price":"0.00"')],
+    ["2Game has no sale", () => readTwoGame('"price":"0.00","compareAt":null')],
+    ["2Game repeats the zero", () => readTwoGame('"price":"0.00","compareAt":"0.00"')],
     ["2Game has a sale to zero", () => readTwoGame('"price":"0.00","compareAt":"19.99"')],
     ["2Game sends no price", () => readTwoGame('"price":null,"compareAt":null')],
     ["PlanetPlay sends one price", () => readPlanet('"price":0,"discountedPrice":null')],

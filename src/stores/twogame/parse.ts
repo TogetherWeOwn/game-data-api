@@ -82,8 +82,6 @@ interface Segment {
   until: number;
   priceMinor: number;
   initialMinor: number;
-  /** Whether the store says what the regular price is. Null says that `price` is. */
-  statesRegular: boolean;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -111,7 +109,6 @@ function readSegment(value: unknown, currency: string): Segment | string {
     until: segment.until as number,
     priceMinor: price.value,
     initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
-    statesRegular: segment.compareAt !== undefined,
   };
 }
 
@@ -155,8 +152,8 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  // A game that is always free has a stated regular price of zero. Nothing confirms a sale to zero.
-  if (current.priceMinor === 0 && (initialMinor > 0 || !current.statesRegular)) {
+  // `compareAt` is null for every product without a sale, so it does not confirm a zero.
+  if (current.priceMinor === 0) {
     return "unconfirmed_free_price";
   }
   let saleEndsAt: number | null | undefined = null;
@@ -175,8 +172,9 @@ function currentOfChoice(
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
+/** Storage refuses a paid price at 100% off, and `currentOfChoice` refuses a zero. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function cheaper(a: Current, b: Current): boolean {

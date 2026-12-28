@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decimalTextToMinor } from "../../src/prices/money";
+import { decimalTextToMinor, isValidPricedOffer } from "../../src/prices/money";
 import type { PricedOffer } from "../../src/prices/types";
 import { adapterFor } from "../../src/prices/engine";
 import { twoGameAdapter, twoGameCanary } from "../../src/stores/twogame/adapter";
@@ -145,6 +145,24 @@ describe("2game shards", () => {
       productId: "ztorm-35947",
       status: "unavailable",
     });
+  });
+
+  it("keeps a paid price at 99.5% off or more", () => {
+    const deep = JSON.parse(
+      JSON.stringify(usShard)
+        .replaceAll('"price":"2.10"', '"price":"0.04"')
+        .replaceAll('"price":"4.25"', '"price":"0.09"'),
+    );
+    const result = parse(deep, "us");
+    expect(result.rejected).toEqual([]);
+    for (const [id, finalMinor] of [
+      ["01aed71a-9b81-4337-88fe-49ff20b0a269", 4],
+      ["0f576434-7492-443f-82c5-2068431abd7c", 9],
+    ] as const) {
+      const offer = priced(result, id);
+      expect(offer).toMatchObject({ finalMinor, discountPercent: 99 });
+      expect(isValidPricedOffer(offer)).toBe(true);
+    }
   });
 
   it("restores the regular price at the exact millisecond the sale ends", () => {
