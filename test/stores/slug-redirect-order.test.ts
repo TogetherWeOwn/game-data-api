@@ -56,17 +56,14 @@ const sweep = (at: number, db: D1Database = env.DB, productIds = [id]) =>
     at,
   );
 
-/** Runs `before` ahead of the nth batch, as if the read stalled there. */
+/** Runs `before` ahead of the nth write, as if the read stalled there. */
 function stalled(nth: number, before: () => Promise<unknown>) {
   let batches = 0;
-  const db = {
-    prepare: env.DB.prepare.bind(env.DB),
-    batch: async (statements: D1PreparedStatement[]) => {
-      batches += 1;
-      if (batches === nth) await before();
-      return env.DB.batch(statements);
-    },
-  } as D1Database;
+  const db = onWrites(async (statements) => {
+    batches += 1;
+    if (batches === nth) await before();
+    return env.DB.batch(statements);
+  });
   return { db, reached: () => batches >= nth };
 }
 
