@@ -6,6 +6,7 @@ export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
   title?: string;
+  otherTitles?: { title: string; edition?: string }[];
   slug?: string;
   kind?: "game" | "dlc" | "bundle" | "edition" | "software" | "currency";
   edition?: string;
@@ -16,6 +17,24 @@ export interface OfferMeta {
   productUuid?: string;
 }
 
+/** What the store calls the parent of a product. */
+export interface ParentHint {
+  /** The games that it can be. */
+  gameIds: string[];
+  /** Whether the product may link to it. A parent that is only known by name can just rule games out. */
+  linkable: boolean;
+}
+
+/** The product's own page, which a shopper opens. */
+export interface PageHint {
+  /** The slug, without a tag or an edition if it names no game with them. */
+  slug: string;
+  /** The games that this slug names. */
+  gameIds: string[];
+  /** Only for the whole slug of the page: the games that are listed with it or have, or had, the name that it spells. */
+  ownIds?: string[];
+}
+
 export interface CatalogHint {
   productId: string;
   steamAppId?: string;
@@ -23,6 +42,10 @@ export interface CatalogHint {
   title?: string;
   exactTitle?: boolean;
   edition?: string;
+  /** The store lists the product without a PC offer, so it can be a console game. */
+  noPcOffer?: true;
+  page?: PageHint;
+  parent?: ParentHint;
 }
 
 export interface PricedOffer {
@@ -81,6 +104,8 @@ interface AdapterBase {
   productUrlById?: true;
   maxBodyBytes?: number;
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** An "empty" redirect with a body over the size cap fails the read, as an unread challenge page must not count as a recovery. */
+  emptyRedirectNeedsBody?: true;
   replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   hotListingPlan?(region: Region): PlanEntry[];
   hotSweepEveryMs?: number;
@@ -90,6 +115,7 @@ interface AdapterBase {
     productId: string,
     meta: OfferMeta | undefined,
     slug: string | null,
+    status?: OfferStatus,
   ): CatalogHint | null;
   slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   readsDirectly?(entry: PlanEntry): boolean;
@@ -132,6 +158,8 @@ export interface KnownProduct {
   title?: string;
   slug?: string;
   kind?: OfferMeta["kind"];
+  /** The listing shows the product at zero. */
+  free?: true;
 }
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";
@@ -191,6 +219,8 @@ export interface PriceDetailMessage {
   entry: PlanEntry;
   sweepAt: number;
   requestedAt?: number;
+  /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
+  stagedAt?: number;
 }
 
 export interface PriceCanaryMessage {

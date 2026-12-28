@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   sync:
+    # The production environment admits only production- tags, the staging environment only main.
+    if: inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: ${{ inputs.environment }}
@@ -30,3 +32,13 @@ jobs:
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           BASE_URL: ${{ inputs.environment == 'production' && vars.PRODUCTION_URL || vars.STAGING_URL }}
         run: scripts/stripe-endpoint-sync.sh "${BASE_URL:?Configure the environment URL variable}"
+
+  # A run from another ref skips the job above, which reads as a quiet success. Say so instead.
+  wrong-ref:
+    if: (!(inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo "::error::Run this on a production- tag for production, or on main for staging. Nothing was synced."
+          exit 1

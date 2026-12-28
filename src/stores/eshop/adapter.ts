@@ -93,7 +93,10 @@ export const eshopAdapter = {
     const eshop = eshopRegion(region);
     if (eshop.source === "algolia") {
       const page = parseAlgoliaResults(body, eshop, Date.now(), requestedFilters(entry));
-      const next = page.next.length > 0 ? algoliaRequests(eshop, page.next) : undefined;
+      const next =
+        page.next.length > 0
+          ? page.next.flatMap((children) => algoliaRequests(eshop, children))
+          : undefined;
       return {
         offers: page.offers,
         rejected: page.rejected,

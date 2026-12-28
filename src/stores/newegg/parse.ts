@@ -1,6 +1,6 @@
 import { FetchFailure } from "../../prices/types";
 import type { ListingParse, Offer, OfferMeta, Region, ResponseClass } from "../../prices/types";
-import type { PlanEntry } from "../../prices/types";
+import type { PlanEntry, Rejected } from "../../prices/types";
 import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import {
   NEWEGG_DEPARTMENT_NVALUE,
@@ -48,7 +48,7 @@ function parseItem(
   cell: Record<string, unknown>,
   region: Region,
   kind: OfferMeta["kind"],
-): Offer | { productId: string; reason: string } | null {
+): Offer | Rejected | null {
   if (
     isRecord(cell.Seller) &&
     [cell.Seller.SellerId, cell.Seller.SellerName].some(
@@ -138,9 +138,8 @@ export function parseNeweggPage(
   }
   if (state.Products.length === 0 && !pastEnd)
     throw new FetchFailure(`broken_newegg_empty_page_of_${total}`, false);
-  const offers: Offer[] = [];
-  const rejected: { productId: string; reason: string }[] = [];
-  const seen = new Set<string>();
+  const offers = new Map<string, Offer>();
+  const rejected = new Map<string, Rejected>();
   for (const product of state.Products) {
     // Newegg's own combos (several items sold together) carry a ComboCell and no item price.
     if (
@@ -154,12 +153,21 @@ export function parseNeweggPage(
       cell === null
         ? { productId: "(no item cell)", reason: "bad_entry" }
         : parseItem(cell, region, kind);
-    if (parsed === null || seen.has(parsed.productId)) continue;
-    seen.add(parsed.productId);
-    if ("reason" in parsed) rejected.push(parsed);
-    else offers.push(parsed);
+    if (parsed === null || rejected.has(parsed.productId)) continue;
+    const { productId } = parsed;
+    const first = offers.get(productId);
+    if ("reason" in parsed) {
+      if (!first) rejected.set(productId, parsed);
+    } else if (!first) {
+      offers.set(productId, parsed);
+    } else if (first.meta && parsed.meta?.title && parsed.meta.title !== first.meta.title) {
+      // Keep the first offer's price, but let the catalog compare every distinct title.
+      const { title, edition } = parsed.meta;
+      const others = (first.meta.otherTitles ??= []);
+      if (!others.some((other) => other.title === title)) others.push({ title, edition });
+    }
   }
-  return { offers, rejected, total };
+  return { offers: [...offers.values()], rejected: [...rejected.values()], total };
 }
 
 export function parseNeweggListing(html: string, region: Region, entry: PlanEntry): ListingParse {

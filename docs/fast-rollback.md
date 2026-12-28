@@ -1,6 +1,6 @@
 # Fast rollback
 
-How to put an environment back on the Worker version it ran before the latest deploy, in minutes, instead of waiting for a forward fix to build and deploy. A merge to `main` deploys production on its own, so a bad opening-day build is otherwise answered only with another merge.
+How to put an environment back on the Worker version it ran before the latest deploy, in minutes, instead of waiting for a forward fix to build and deploy. Without it, a bad opening-day build is answered only with another deploy.
 
 ## When to use it
 
@@ -8,9 +8,18 @@ A deploy broke something users see (errors, wrong prices, closed Checkout) and t
 
 ## Run it
 
-1. Actions, **Rollback**, _Run workflow_ on `main`, choose `staging` or `production`. The `production` job runs from `main` only and starts without an approval.
+1. For `production`, tag the head of `main` and run **Rollback** on that tag. It starts without an approval, and its `Check` does not have to be green.
+
+   ```sh
+   tag=production-$(date -u +%Y%m%d-%H%M%S)
+   gh api 'repos/{owner}/{repo}/git/refs' -f ref="refs/tags/$tag" -f sha="$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)"
+   gh workflow run rollback.yml --ref "$tag" -f environment=production
+   ```
+
+   For `staging`, run it on `main` with `-f environment=staging`. Any other ref fails and rolls nothing back.
+
 2. The job plans first and stops, with the reasons in its summary, if the rollback is not safe. It then re-reads the live version and the applied migrations, so a deploy that ran in between stops it, and runs `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
-3. A rollback does not stop the next deploy: the next merge to `main`, or a manual run of **Deploy production**, puts `main` back. Merge the fix or a revert promptly, and cancel a queued **Deploy production** run of the bad commit (`gh run cancel`) so it does not redeploy it ([10_deployments.md](operations/10_deployments.md)).
+3. A rollback does not stop the next deploy: the next run of **Deploy production** puts `main` back. Merge the fix or a revert before anyone starts one, and cancel a queued **Deploy production** run of the bad commit (`gh run cancel`) so it does not redeploy it ([10_deployments.md](operations/10_deployments.md)).
 
 Every deploy's job summary names its own Worker version and `BUILD_COMMIT` and the previous ones, so the target is known before it is needed. The previous version is the newest earlier 100% deployment of a different version, the one `wrangler rollback` itself would pick. Running Rollback again returns to the version you left, which is a roll forward.
 

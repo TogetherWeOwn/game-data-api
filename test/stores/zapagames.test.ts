@@ -17,7 +17,11 @@ const parse = (price: string) =>
 
 it("reads a price only when its commas group thousands", () => {
   expect(parse("$1,234.50").offers).toMatchObject([{ finalMinor: 123_450 }]);
-  for (const price of ["$1234,567.00", "$0,037.99", "$12,34.00", "$,123.00"]) {
+  expect(parse("$1,234,056.78")).toMatchObject({
+    offers: [{ initialMinor: 123_405_678, finalMinor: 123_405_678 }],
+    rejected: [],
+  });
+  for (const price of ["$1234,567.00", "$0,037.99", "$12,34.00", "$,123.00", "$1,234,56.78"]) {
     expect(parse(price), price).toEqual({
       offers: [],
       rejected: [{ productId: "74729", reason: "invalid product price bar" }],

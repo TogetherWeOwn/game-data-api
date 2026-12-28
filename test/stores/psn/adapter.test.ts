@@ -70,11 +70,27 @@ describe("psnAdapter (GAME-PRICE-CORE ListingAdapter)", () => {
   it("rejects offers in the wrong currency for the region", () => {
     const res = psnAdapter.parseListing(asRequested(gridUs), region("gb"), entryFor("us", 1));
     expect(res.offers).toHaveLength(0);
+    expect(res.rejected).toContainEqual({
+      productId: gridUs.data.categoryGridRetrieve.products[0].id,
+      reason: "currency_mismatch",
+    });
     expect(
       res.rejected.every(
         (r) => r.reason === "currency_mismatch" || r.reason === "unparsed_grid_price",
       ),
     ).toBe(true);
+
+    const mixed = structuredClone(gridUs);
+    const grid = mixed.data.categoryGridRetrieve;
+    const [dollar, pound] = grid.products;
+    pound.price.basePrice = "£39.99";
+    pound.price.discountedPrice = "£39.99";
+    grid.products = [dollar, pound];
+    grid.pageInfo = { ...grid.pageInfo, isLast: true, totalCount: 2 };
+
+    const gb = psnAdapter.parseListing(JSON.stringify(mixed), region("gb"), entryFor("gb", 1));
+    expect(gb.offers).toMatchObject([{ productId: pound.id, currency: "GBP", finalMinor: 3999 }]);
+    expect(gb.rejected).toEqual([{ productId: dollar.id, reason: "unparsed_grid_price" }]);
   });
 
   it("maps product reads with explicit sale end and member price", () => {

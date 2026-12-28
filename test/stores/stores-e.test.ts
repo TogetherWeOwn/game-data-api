@@ -20,19 +20,23 @@ describe("FireFlower Spree prices", () => {
       in_stock: true,
     },
   });
-  const response = (currency: string) => JSON.stringify({
-    data: [record(currency)],
-    meta: { count: 1, total_count: 1, total_pages: 1 },
-    links: { self: entry.url },
-  });
+  const response = (currency: string) =>
+    JSON.stringify({
+      data: [record(currency)],
+      meta: { count: 1, total_count: 1, total_pages: 1 },
+      links: { self: entry.url },
+    });
 
   it("uses the exact Spree compare-at price and checks currency", () => {
     expect(fireFlowerAdapter.parseListing(response("EUR"), region, entry)).toMatchObject({
-      offers: [{ productId: "synthetic-example", initialMinor: 1000, finalMinor: 499, currency: "EUR" }],
+      offers: [
+        { productId: "synthetic-example", initialMinor: 1000, finalMinor: 499, currency: "EUR" },
+      ],
       rejected: [],
     });
     expect(fireFlowerAdapter.parseListing(response("USD"), region, entry)).toMatchObject({
-      offers: [], rejected: [{ reason: "unexpected currency" }],
+      offers: [],
+      rejected: [{ reason: "unexpected currency" }],
     });
   });
 
@@ -42,9 +46,17 @@ describe("FireFlower Spree prices", () => {
       meta: { count: 24, total_count: 255, total_pages: 11 },
       links: { self: entry.url, next: entry.url.replace("page=1", "page=2") },
     });
-    const check = (slug: string) => fireFlowerAdapter.canary(async (request) => request.key === entry.key
-      ? listing : JSON.stringify({ data: record("EUR", slug) }), 0);
-    expect(await check("synthetic-0")).toEqual({ failures: [], storeCalls: 2, productsChecked: 25 });
+    const check = (slug: string) =>
+      fireFlowerAdapter.canary(
+        async (request) =>
+          request.key === entry.key ? listing : JSON.stringify({ data: record("EUR", slug) }),
+        0,
+      );
+    expect(await check("synthetic-0")).toEqual({
+      failures: [],
+      storeCalls: 2,
+      productsChecked: 25,
+    });
     expect((await check("wrong-product")).failures).toHaveLength(1);
   });
 });
@@ -64,9 +76,13 @@ describe("Playsum US prices", () => {
     stockStatus: "IN_STOCK",
     ordersDisabled: false,
   };
-  const productProps = (product: Record<string, unknown>) => JSON.stringify({
-    product: [0, Object.fromEntries(Object.entries(product).map(([key, value]) => [key, [0, value]]))],
-  }).replaceAll('"', "&quot;");
+  const productProps = (product: Record<string, unknown>) =>
+    JSON.stringify({
+      product: [
+        0,
+        Object.fromEntries(Object.entries(product).map(([key, value]) => [key, [0, value]])),
+      ],
+    }).replaceAll('"', "&quot;");
   const url = `https://store.playsum.live/product/${id}/synthetic-example`;
   const page = (offset: number, publicPrice = 21.84, upcoming = false) => {
     const schema = JSON.stringify({
@@ -82,60 +98,109 @@ describe("Playsum US prices", () => {
   };
 
   it("reads exact prices and dates and follows the next verified offset", () => {
-    expect(playsumAdapter.parseListing(page(24), region, entry, Date.parse("2026-12-02T00:00:00Z"))).toMatchObject({
-      offers: [{ productId: id, initialMinor: 5999, finalMinor: 2184, saleEndsAt: Date.parse(product.discountEndDate) }],
+    expect(
+      playsumAdapter.parseListing(page(24), region, entry, Date.parse("2026-12-02T00:00:00Z")),
+    ).toMatchObject({
+      offers: [
+        {
+          productId: id,
+          initialMinor: 5999,
+          finalMinor: 2184,
+          saleEndsAt: Date.parse(product.discountEndDate),
+        },
+      ],
       rejected: [],
       next: [{ url: "https://store.playsum.live/search?offset=24" }],
     });
   });
 
   it("rejects expired discounts and listings served under the wrong offset", () => {
-    expect(playsumAdapter.parseListing(page(24), region, entry, Date.parse("2026-12-05T00:00:00Z")).rejected)
-      .toEqual([{ productId: id, reason: "sale outside its published window" }]);
-    expect(playsumAdapter.parseListing(page(48), region, entry).rejected)
-      .toEqual([{ productId: "*", reason: "invalid next offset" }]);
+    expect(
+      playsumAdapter.parseListing(page(24), region, entry, Date.parse("2026-12-05T00:00:00Z"))
+        .rejected,
+    ).toEqual([{ productId: id, reason: "sale outside its published window" }]);
+    expect(playsumAdapter.parseListing(page(48), region, entry).rejected).toEqual([
+      { productId: "*", reason: "invalid next offset" },
+    ]);
   });
 
   it("uses the regular price when the public offer confirms a sale is still pending", () => {
-    expect(playsumAdapter.parseListing(page(24, 59.99), region, entry, Date.parse("2026-11-30T00:00:00Z"))).toMatchObject({
-      offers: [{ initialMinor: 5999, finalMinor: 5999 }], rejected: [],
+    expect(
+      playsumAdapter.parseListing(
+        page(24, 59.99),
+        region,
+        entry,
+        Date.parse("2026-11-30T00:00:00Z"),
+      ),
+    ).toMatchObject({
+      offers: [{ initialMinor: 5999, finalMinor: 5999 }],
+      rejected: [],
     });
   });
 
   it("keeps an upcoming item without a preorder unpriced", () => {
     expect(playsumAdapter.parseListing(page(24, 59.99, true), region, entry)).toMatchObject({
-      offers: [{ productId: id, status: "no_price" }], rejected: [],
+      offers: [{ productId: id, status: "no_price" }],
+      rejected: [],
     });
   });
 
   it("rejects a canary whose product page gives a different price", async () => {
     const detail = `<script type="application/ld+json">${JSON.stringify({
-      "@type": "Product", offers: { url, price: 99.99, priceCurrency: "USD" },
+      "@type": "Product",
+      offers: { url, price: 99.99, priceCurrency: "USD" },
     })}</script>
     <astro-island component-url="/_astro/ProductMediaGallery.hash.js" props="${productProps(product)}"></astro-island>`;
-    const result = await playsumAdapter.canary(async (request) => request.key === entry.key ? page(24) : detail,
-      Date.parse("2026-12-02T00:00:00Z"));
-    expect(result).toMatchObject({ failures: ["too few Playsum listings", `${id}: Playsum listing and product prices disagree`], storeCalls: 2 });
+    const result = await playsumAdapter.canary(
+      async (request) => (request.key === entry.key ? page(24) : detail),
+      Date.parse("2026-12-02T00:00:00Z"),
+    );
+    expect(result).toMatchObject({
+      failures: ["too few Playsum listings", `${id}: Playsum listing and product prices disagree`],
+      storeCalls: 2,
+    });
   });
 });
 
 describe("Rockstar PC downloads", () => {
   const region = rockstarAdapter.regions[0];
   const [entry] = rockstarAdapter.listingPlan(region);
-  const page = (country: string, discountEndDate = 0) => `<script id="__NEXT_DATA__">${JSON.stringify({
-    props: { pageProps: {
-      page: { slug: "view-all-games" },
-      skus: { item: [
-        { itemSkuId: "", drm: "PlayStation", externalSiteLink: "https://store.playstation.com/" },
-        {
-          itemSkuId: "204185", gameNames: { "en-US": "Red Dead Redemption 2" }, country,
-          currency: "USD", applicationId: "ROCKSTAR_STORE", drm: "Rockstar Games Launcher",
-          isPhysical: false, directFulfillment: true, externalSiteLink: "",
-          visible: true, purchasable: true, originalPrice: 59.99, salePrice: 19.99, discountEndDate,
+  const usSku = {
+    itemSkuId: "204185",
+    gameNames: { "en-US": "Red Dead Redemption 2" },
+    country: "US",
+    currency: "USD",
+    applicationId: "ROCKSTAR_STORE",
+    drm: "Rockstar Games Launcher",
+    isPhysical: false,
+    directFulfillment: true,
+    externalSiteLink: "",
+    visible: true,
+    purchasable: true,
+    originalPrice: 59.99,
+    salePrice: 19.99,
+    discountEndDate: 0,
+  };
+  const listing = (skus: (typeof usSku)[]) =>
+    `<script id="__NEXT_DATA__">${JSON.stringify({
+      props: {
+        pageProps: {
+          page: { slug: "view-all-games" },
+          skus: {
+            item: [
+              {
+                itemSkuId: "",
+                drm: "PlayStation",
+                externalSiteLink: "https://store.playstation.com/",
+              },
+              ...skus,
+            ],
+          },
         },
-      ] },
-    } },
-  })}</script>`;
+      },
+    })}</script>`;
+  const page = (country: string, discountEndDate = 0) =>
+    listing([{ ...usSku, country, discountEndDate }]);
 
   it("reads the publisher's US SKU without collecting the console link-out", () => {
     expect(rockstarAdapter.parseListing(page("US"), region, entry)).toMatchObject({
@@ -143,13 +208,37 @@ describe("Rockstar PC downloads", () => {
       rejected: [],
     });
     expect(rockstarAdapter.parseListing(page("CA"), region, entry)).toMatchObject({
-      offers: [], rejected: [{ reason: "unexpected country or currency" }],
+      offers: [],
+      rejected: [{ reason: "unexpected country or currency" }],
+    });
+  });
+
+  it("keeps the US price when a Canadian SKU shares its ID in either order", () => {
+    const caSku = { ...usSku, country: "CA", currency: "CAD", salePrice: 29.99 };
+    for (const skus of [
+      [caSku, usSku],
+      [usSku, caSku],
+    ]) {
+      expect(rockstarAdapter.parseListing(listing(skus), region, entry)).toMatchObject({
+        offers: [{ productId: "204185", currency: "USD", initialMinor: 5999, finalMinor: 1999 }],
+        rejected: [{ productId: "204185", reason: "unexpected country or currency" }],
+      });
+    }
+  });
+
+  it("rejects a second US SKU with the same ID", () => {
+    expect(rockstarAdapter.parseListing(listing([usSku, usSku]), region, entry)).toMatchObject({
+      offers: [{ productId: "204185", finalMinor: 1999 }],
+      rejected: [{ productId: "204185", reason: "duplicate SKU" }],
     });
   });
 
   it("uses the publisher's edition title for a premium SKU", () => {
     const premium = page("US")
-      .replace('"itemSkuId":"204185"', '"itemSkuId":"328603","itemTitle":"Grand Theft Auto V: Premium Edition PC SKU"')
+      .replace(
+        '"itemSkuId":"204185"',
+        '"itemSkuId":"328603","itemTitle":"Grand Theft Auto V: Premium Edition PC SKU"',
+      )
       .replace('"en-US":"Red Dead Redemption 2"', '"en-US":"Grand Theft Auto V"');
     expect(rockstarAdapter.parseListing(premium, region, entry).offers[0]).toMatchObject({
       meta: { title: "Grand Theft Auto V: Premium Edition", edition: "Premium Edition" },
@@ -159,11 +248,25 @@ describe("Rockstar PC downloads", () => {
   it("reads either absolute timestamp unit and verifies the listing against the product page", async () => {
     const now = Date.parse("2026-12-04T10:00:00Z");
     const end = now + 3_600_000;
-    expect(rockstarAdapter.parseListing(page("US", end / 1000), region, entry, now).offers[0]).toMatchObject({ saleEndsAt: end });
-    expect(rockstarAdapter.parseListing(page("US", end), region, entry, now).offers[0]).toMatchObject({ saleEndsAt: end });
-    const productPage = page("US").replace('"slug":"view-all-games"', '"details":{"slug":"buy-red-dead-redemption-2"}');
-    const result = await rockstarAdapter.canary(async (request) => request.key === entry.key ? page("US") : productPage, now);
-    expect(result).toEqual({ failures: ["only 1 priced PC downloads"], storeCalls: 2, productsChecked: 2 });
+    expect(
+      rockstarAdapter.parseListing(page("US", end / 1000), region, entry, now).offers[0],
+    ).toMatchObject({ saleEndsAt: end });
+    expect(
+      rockstarAdapter.parseListing(page("US", end), region, entry, now).offers[0],
+    ).toMatchObject({ saleEndsAt: end });
+    const productPage = page("US").replace(
+      '"slug":"view-all-games"',
+      '"details":{"slug":"buy-red-dead-redemption-2"}',
+    );
+    const result = await rockstarAdapter.canary(
+      async (request) => (request.key === entry.key ? page("US") : productPage),
+      now,
+    );
+    expect(result).toEqual({
+      failures: ["only 1 priced PC downloads"],
+      storeCalls: 2,
+      productsChecked: 2,
+    });
   });
 });
 
@@ -181,21 +284,31 @@ describe("Zapagames US activation", () => {
 
   it("uses the visible price bar and honors activation and response identity", () => {
     expect(parseZapagamesProduct(page("can be activated"), region, entry)).toMatchObject({
-      offers: [{ productId: "74729", finalMinor: 685, initialMinor: 2999 }], rejected: [],
+      offers: [{ productId: "74729", finalMinor: 685, initialMinor: 2999 }],
+      rejected: [],
     });
     expect(parseZapagamesProduct(page("cannot be activated"), region, entry)).toMatchObject({
-      offers: [{ status: "unavailable" }], rejected: [],
+      offers: [{ status: "unavailable" }],
+      rejected: [],
     });
     expect(parseZapagamesProduct(page("can be activated", "123"), region, entry)).toMatchObject({
-      offers: [], rejected: [{ reason: "wrong product" }],
+      offers: [],
+      rejected: [{ reason: "wrong product" }],
     });
   });
 
   it("handles regular listings and checks the sale page against the published product price", async () => {
-    const regular = page("can be activated")
-      .replace('<span class="price-new">$6.85</span><span class="price-old">$29.99</span>', "$6.85");
-    expect(parseZapagamesProduct(regular, region, entry).offers[0]).toMatchObject({ initialMinor: 685, finalMinor: 685 });
-    expect(parseZapagamesProduct(page("can&#39;t be activated"), region, entry).offers[0]).toMatchObject({ status: "unavailable" });
+    const regular = page("can be activated").replace(
+      '<span class="price-new">$6.85</span><span class="price-old">$29.99</span>',
+      "$6.85",
+    );
+    expect(parseZapagamesProduct(regular, region, entry).offers[0]).toMatchObject({
+      initialMinor: 685,
+      finalMinor: 685,
+    });
+    expect(
+      parseZapagamesProduct(page("can&#39;t be activated"), region, entry).offers[0],
+    ).toMatchObject({ status: "unavailable" });
     const list = (url: string) => `<link href="${url}" rel="canonical">"currency":"USD"
       ${Array.from({ length: 15 }, (_, i) => {
         const id = 74729 + i;
@@ -203,9 +316,14 @@ describe("Zapagames US activation", () => {
         <h4><a href="https://zapagames.com/synthetic-${i}">Example ${i}</a></h4>
         <p class="price"><span class="price">$6.85</span><span class="price-old">$29.99</span></p></div>`;
       }).join("")}`;
-    const check = (product: string) => zapagamesAdapter.canary(async (request) => request.key.includes(":product:")
-      ? product : list(request.url), 0);
+    const check = (product: string) =>
+      zapagamesAdapter.canary(
+        async (request) => (request.key.includes(":product:") ? product : list(request.url)),
+        0,
+      );
     expect((await check(page("can be activated"))).failures).toEqual([]);
-    expect((await check(regular)).failures).toContain("74729: Zapagames listing and product prices disagree");
+    expect((await check(regular)).failures).toContain(
+      "74729: Zapagames listing and product prices disagree",
+    );
   });
 });

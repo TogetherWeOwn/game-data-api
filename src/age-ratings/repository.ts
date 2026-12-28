@@ -30,6 +30,7 @@ interface Job {
   title: string;
   checked_at: number | null;
   release_at: number;
+  scheduled_at: number;
   facts: string | null;
 }
 
@@ -71,7 +72,7 @@ export async function requestRatings(
     )
     ON CONFLICT (game_id, board) DO UPDATE SET interest_until = excluded.interest_until
     WHERE board_rating_jobs.steam_id = excluded.steam_id AND board_rating_jobs.title = excluded.title
-      AND board_rating_jobs.interest_until <= excluded.interest_until - ?8
+      AND board_rating_jobs.interest_until < excluded.interest_until
   `)
     .bind(
       gameId,
@@ -81,7 +82,6 @@ export async function requestRatings(
       now + INTEREST,
       now,
       JSON.stringify(BOARDS),
-      DAY,
     )
     .run();
 }
@@ -143,16 +143,17 @@ export async function claimRating(db: D1Database, board: Board, now: number) {
       .bind(now, now - PACE),
     db
       .prepare(`
-      UPDATE board_rating_jobs SET lease = ?1, lease_until = ?2, started_at = ?3,
-        due_at = CASE WHEN release_at > ?3 THEN min(release_at, ?4) ELSE ?4 END
-      WHERE (game_id, board) = (
-        SELECT game_id, board FROM board_rating_jobs
+      WITH due AS MATERIALIZED (
+        SELECT game_id, board, due_at FROM board_rating_jobs
         WHERE board = ?5 AND due_at <= ?3 AND interest_until > ?3
           AND (lease_until IS NULL OR lease_until <= ?3) AND ${currentGame}
           AND NOT EXISTS (SELECT 1 FROM board_rating_jobs WHERE board = ?5 AND started_at > ?6)
         ORDER BY due_at, game_id LIMIT 1
       )
-      RETURNING game_id, board, title, checked_at, release_at
+      UPDATE board_rating_jobs SET lease = ?1, lease_until = ?2, started_at = ?3,
+        due_at = CASE WHEN release_at > ?3 THEN min(release_at, ?4) ELSE ?4 END
+      WHERE (game_id, board) = (SELECT game_id, board FROM due)
+      RETURNING game_id, board, title, checked_at, release_at, (SELECT due_at FROM due) AS scheduled_at
     `)
       .bind(lease, now + LEASE, now, now + RETRY, board, now - PACE),
   ]);
@@ -161,7 +162,8 @@ export async function claimRating(db: D1Database, board: Board, now: number) {
   const reason =
     job.checked_at === null
       ? "initial"
-      : job.checked_at < job.release_at && job.release_at <= now
+      : job.scheduled_at === job.release_at ||
+          (job.checked_at < job.release_at && job.release_at <= now)
         ? "release"
         : "refresh";
   return {
@@ -214,7 +216,7 @@ export async function saveRating(
   const result = await db
     .prepare(`
     UPDATE board_rating_jobs SET facts = ?1, checked_at = ?2, lease = NULL, lease_until = NULL,
-      due_at = CASE WHEN release_at > ?2 THEN min(release_at, ?3) ELSE ?3 END
+      due_at = CASE WHEN started_at < release_at THEN min(release_at, ?3) ELSE ?3 END
     WHERE lease = ?4 AND lease_until > ?2 AND interest_until > ?2 AND ${currentGame}
   `)
     .bind(facts ? JSON.stringify(facts) : null, now, now + REFRESH, lease)

@@ -1,6 +1,7 @@
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { homeLineReadsToday } from "../src/prices/home-line-usage";
@@ -11,6 +12,7 @@ import {
   sweepStartStatements,
 } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
+import { archivedText } from "./archived-text";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
 import usOnSale from "./fixtures/epic/search_us_onsale.json";
@@ -371,6 +373,90 @@ describe("ingest due work (Epic)", () => {
     );
   });
 
+  it("retries the whole sweep after a lost lease reply without taking another collector's pages", async () => {
+    await openGate();
+    const lost = new Error("lost lease reply");
+    const DB = {
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!sql.includes("INSERT INTO job_lease")) return statement;
+        return {
+          bind(...args: unknown[]) {
+            const bound = statement.bind(...args);
+            if (!String(args[0]).startsWith("full:epic:gb:")) return bound;
+            return {
+              async run() {
+                await bound.run();
+                throw lost;
+              },
+            };
+          },
+        };
+      },
+    };
+    const interrupted = () => ingest({ type: "due" }, { target: { ...ingestEnv, DB } });
+    await expect(interrupted()).rejects.toBe(lost);
+    const retry = (await ingest({ type: "due" })).body as Work;
+    expect(retry.pages.filter((page) => page.entry.key.includes(":full:"))).toHaveLength(18);
+
+    // At the same instant, losing the reply to a denied claim must leave the winner alone.
+    await expect(interrupted()).rejects.toBe(lost);
+    expect((await ingest({ type: "due" })).body).toEqual(retry);
+  });
+
+  it("preserves a 503 overload response when lease cleanup fails after a claim error", async () => {
+    await openGate();
+    const DB = {
+      prepare(sql: string) {
+        const statement = env.DB.prepare(sql);
+        if (!/^(INSERT INTO|DELETE FROM) job_lease/.test(sql)) return statement;
+        return {
+          bind(...args: unknown[]) {
+            const bound = statement.bind(...args);
+            if (String(args[0]).startsWith("full:epic:gb:")) {
+              return {
+                async run() {
+                  throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+                },
+              };
+            }
+            if (sql.startsWith("DELETE")) {
+              return {
+                async run() {
+                  await bound.run();
+                  throw new Error("Network connection lost.");
+                },
+              };
+            }
+            return bound;
+          },
+        };
+      },
+    };
+    const body = JSON.stringify({ type: "due" });
+    const signedAt = Date.now();
+    const request = new Request("https://game-data-api.test/v1/ingest/epic", {
+      method: "POST",
+      body,
+      headers: {
+        "X-GDA-Timestamp": String(signedAt),
+        "X-GDA-Signature": await signIngest(collectorKey, signedAt, "epic", body),
+      },
+    });
+    const response = await worker.fetch(
+      request,
+      { ...ingestEnv, DB } as typeof ingestEnv,
+      createExecutionContext(),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("5");
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+      "temporarily_unavailable",
+    );
+    const retry = (await ingest({ type: "due" })).body as Work;
+    expect(retry.pages.filter((page) => page.entry.key.includes(":full:"))).toHaveLength(18);
+  });
+
   it("keeps the slot's leases and saved tickets when follow-up reissue fails", async () => {
     await openGate();
     const db = new Proxy(env.DB, {
@@ -581,8 +667,7 @@ describe("ingest pages (Epic)", () => {
       prefix: "history/epic/2026/12/02/confirmations/us/",
     });
     expect(confirmations.objects).toHaveLength(1);
-    const confirmation = await env.DATA.get(confirmations.objects[0].key);
-    expect(await confirmation?.json()).toMatchObject({
+    expect(JSON.parse(await archivedText(confirmations.objects[0].key))).toMatchObject({
       fetchedAt: t0 + HOUR_MS,
       fetchStep: "home_proxy",
       sourceRoute: "store_api",
@@ -903,25 +988,38 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
   const productKey = (slug: string) => `humble:us:product:${slug}`;
   const searchPage = (...slugs: string[]) =>
     `<html>${slugs.map((slug) => `<div data-testid="product-card"><a href="/store/${slug}"></a></div>`).join("")}<p>${slugs.length} of ${slugs.length} products viewed</p></html>`;
-  const relay = async (ticket: string, body: string, overrides = {}) =>
+  const relay = async (
+    ticket: string,
+    body: string,
+    overrides: Record<string, unknown> = {},
+    options: { now?: number; status?: number } = {},
+  ) =>
     (
       await ingest(
-        { type: "page", ticket, status: 200, body },
-        { store: "humble", at, target: { ...target, ...overrides } },
+        { type: "page", ticket, status: options.status ?? 200, body },
+        {
+          store: "humble",
+          at: options.now ?? at,
+          target: { ...target, ...overrides },
+        },
       )
     ).body as { result: string; next: Work["pages"] };
   const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
 
-  async function sortTickets() {
+  async function dueSortTickets(now = at) {
+    const due = (await ingest({ type: "due" }, { store: "humble", at: now, target })).body as Work;
+    return ["bestselling", "newest"].map(
+      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
+    );
+  }
+
+  async function sortTickets(now = at) {
     await env.DATA.delete([
       "ingest/outstanding/humble.json",
       "ingest/outstanding-canary/humble.json",
     ]);
     await openGate("humble");
-    const due = (await ingest({ type: "due" }, { store: "humble", at, target })).body as Work;
-    return ["bestselling", "newest"].map(
-      (sort) => due.pages.find((page) => page.entry.key === `humble:us:full:${sort}:1`)!.ticket,
-    );
+    return dueSortTickets(now);
   }
 
   it("hands the second parent only the pages without a used read", async () => {
@@ -938,6 +1036,127 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
       "<html><title>Age Verification</title></html>",
     );
     expect(waiting).toMatchObject({ result: "unchanged" });
+  });
+
+  it("drops settled pages when the second parent retries a cached reply", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game"));
+    expect(keys(first.next)).toEqual([productKey("read-game")]);
+
+    const second = await relay(newest, searchPage("read-game", "new-game"));
+    expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
+
+    const settled = await relay(
+      first.next[0].ticket,
+      "<html><title>Age Verification</title></html>",
+    );
+    expect(settled).toMatchObject({ result: "unchanged", next: [] });
+
+    const retried = await relay(newest, searchPage("read-game", "new-game"));
+    expect(keys(retried.next)).toEqual([productKey("new-game")]);
+  });
+
+  it("reissues no tickets for a superseded sweep after a distinct sweep starts, while the distinct sweep reads the page", async () => {
+    const firstSweepAt = t0 + 11 * HOUR_MS + 45 * 60_000;
+    const secondSweepAt = t0 + 12 * HOUR_MS;
+    const overlapAt = secondSweepAt + 5 * 60_000;
+    const [bestselling1, newest1] = await sortTickets(firstSweepAt);
+    const first = await relay(bestselling1, searchPage("read-game"), {}, { now: firstSweepAt });
+    expect(keys(first.next)).toEqual([productKey("read-game")]);
+    expect(
+      await relay(
+        first.next[0].ticket,
+        "<html><title>Age Verification</title></html>",
+        {},
+        { now: firstSweepAt },
+      ),
+    ).toMatchObject({ result: "unchanged", next: [] });
+
+    const [bestselling2] = await dueSortTickets(secondSweepAt);
+    const stale = await relay(newest1, searchPage("read-game", "new-game"), {}, { now: overlapAt });
+    expect(keys(stale.next)).toEqual([]);
+
+    const staleRetry = await relay(bestselling1, searchPage("read-game"), {}, { now: overlapAt });
+    expect(keys(staleRetry.next)).toEqual([]);
+
+    const fresh = await relay(bestselling2, searchPage("read-game"), {}, { now: overlapAt });
+    expect(keys(fresh.next)).toEqual([productKey("read-game")]);
+    expect(
+      await relay(
+        fresh.next[0].ticket,
+        "<html><title>Age Verification</title></html>",
+        {},
+        { now: overlapAt },
+      ),
+    ).toMatchObject({ result: "unchanged", next: [] });
+  });
+
+  it("never reissues a settled or broken page when the second parent retries after an R2 failure, while a distinct sweep reads both", async () => {
+    const [bestselling, newest] = await sortTickets();
+    const first = await relay(bestselling, searchPage("read-game", "broken-game", "raced-game"));
+    expect(keys(first.next)).toEqual([
+      productKey("read-game"),
+      productKey("broken-game"),
+      productKey("raced-game"),
+    ]);
+    expect(
+      await relay(first.next[0].ticket, "<html><title>Age Verification</title></html>"),
+    ).toMatchObject({ result: "unchanged", next: [] });
+    const alert = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await relay(first.next[1].ticket, "error", {}, { status: 500 })).toMatchObject({
+        result: "broken",
+        next: [],
+      });
+    } finally {
+      alert.mockRestore();
+    }
+
+    const failingData = new Proxy(env.DATA, {
+      get(source, property) {
+        if (property === "put") return () => Promise.reject(new Error("r2 down"));
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const secondBody = searchPage("read-game", "broken-game", "raced-game", "new-game");
+    await expect(relay(newest, secondBody, { DATA: failingData })).rejects.toThrow("r2 down");
+
+    expect(
+      await relay(first.next[2].ticket, "<html><title>Age Verification</title></html>"),
+    ).toMatchObject({ result: "unchanged", next: [] });
+
+    const retried = await relay(newest, secondBody);
+    expect(keys(retried.next)).toEqual([productKey("new-game")]);
+    expect(await relay(newest, secondBody)).toEqual(retried);
+
+    const later = (
+      await ingest({ type: "due" }, { store: "humble", at: at + PAGE_TICKET_MS + 1, target })
+    ).body as Work;
+    expect(keys(later.pages)).toContain(productKey("new-game"));
+    expect(keys(later.pages)).not.toContain(productKey("read-game"));
+    expect(keys(later.pages)).not.toContain(productKey("broken-game"));
+    expect(keys(later.pages)).not.toContain(productKey("raced-game"));
+
+    const nextSweepAt = at + DAY_MS;
+    const [bestselling2] = await dueSortTickets(nextSweepAt);
+    const nextSweep = await relay(
+      bestselling2,
+      searchPage("read-game", "broken-game"),
+      {},
+      { now: nextSweepAt },
+    );
+    expect(keys(nextSweep.next)).toEqual([productKey("read-game"), productKey("broken-game")]);
+    for (const page of nextSweep.next) {
+      expect(
+        await relay(
+          page.ticket,
+          "<html><title>Age Verification</title></html>",
+          {},
+          { now: nextSweepAt },
+        ),
+      ).toMatchObject({ result: "unchanged", next: [] });
+    }
   });
 
   it("hands out every planned page when D1 fails right after the claim", async () => {
@@ -969,6 +1188,66 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
     });
     const second = await relay(newest, searchPage("read-game", "new-game"), { DB: db });
     expect(keys(second.next)).toEqual([productKey("read-game"), productKey("new-game")]);
+  });
+});
+
+describe("ingest cached reply settled filtering (GameBillet)", () => {
+  it("drops settled listing pages on cached retry while keeping detail tickets and failing open on D1 error", async () => {
+    const at = t0 + HOUR_MS;
+    const target = { ...ingestEnv, INGEST_KEY_GAMEBILLET: collectorKey };
+    const keys = (pages: Work["pages"]) => pages.map((page) => page.entry.key);
+    const send = async (ticket: string, body: string, overrides: Record<string, unknown> = {}) =>
+      (
+        await ingest(
+          { type: "page", ticket, status: 200, body },
+          { store: "gamebillet", at, target: { ...target, ...overrides } },
+        )
+      ).body as { result: string; next: Work["pages"] };
+
+    await env.DATA.delete([
+      "ingest/outstanding/gamebillet.json",
+      "ingest/outstanding-canary/gamebillet.json",
+    ]);
+    await openGate("gamebillet");
+    const due = (await ingest({ type: "due" }, { store: "gamebillet", at, target })).body as Work;
+    const start = due.pages.find((page) => page.entry.key === "gamebillet:us:full:p1")!.ticket;
+    const first = await send(start, gamebilletListing);
+    expect(first.next).toHaveLength(3);
+    const [nextListing, ...details] = first.next;
+    expect(nextListing.entry.key).toBe("gamebillet:us:full:p2");
+
+    const alert = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await send(nextListing.ticket, gamebilletListing)).toMatchObject({
+        result: "broken",
+        next: [],
+      });
+    } finally {
+      alert.mockRestore();
+    }
+
+    const retried = await send(start, gamebilletListing);
+    expect(keys(retried.next)).toEqual(keys(details));
+
+    const failingDb = new Proxy(env.DB, {
+      get(source, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("FROM ingest_followup")) throw new Error("d1 down");
+            return source.prepare(sql);
+          };
+        }
+        const value = Reflect.get(source, property) as unknown;
+        return typeof value === "function" ? value.bind(source) : value;
+      },
+    });
+    const lookupError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failOpen = await send(start, gamebilletListing, { DB: failingDb });
+      expect(keys(failOpen.next)).toEqual(keys(first.next));
+    } finally {
+      lookupError.mockRestore();
+    }
   });
 });
 
@@ -1063,5 +1342,180 @@ describe("ingest arrival clock", () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: "bad_ticket" } });
+  });
+});
+
+describe("ingest gate epochs (Epic)", () => {
+  const sweptAt = t0 + HOUR_MS;
+  const setGate = (enabledAt: number | null) =>
+    env.DB.prepare("UPDATE store_canary SET enabled_at = ?1 WHERE store = 'epic'")
+      .bind(enabledAt)
+      .run();
+  const pagesAt = async (at: number) =>
+    ((await ingest({ type: "due" }, { at })).body as Work).pages;
+  const priced = () =>
+    env.DB.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n");
+
+  async function onSaleRead() {
+    await openGate();
+    const page = (await pagesAt(sweptAt)).find(
+      ({ entry }) => entry.key === "epic:us:on_sale:editions:0",
+    )!;
+    return { type: "page", ticket: page.ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
+  }
+
+  /** The D1 binding, with `race` run just before the price batch commits. */
+  function racing(race: () => Promise<unknown>) {
+    let gated = false;
+    const DB = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            gated ||= sql.includes("canary_gate_");
+            return target.prepare(sql);
+          };
+        }
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (gated) await race();
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return { ...ingestEnv, DB };
+  }
+
+  it("refuses a page issued before the gate closed and opened again", async () => {
+    const read = await onSaleRead();
+    await setGate(sweptAt + 10 * 60_000);
+    const late = await ingest(read, { at: sweptAt + 20 * 60_000 });
+    expect(late).toMatchObject({ status: 409, body: { error: { code: "stale_ticket" } } });
+    expect(await priced()).toBe(0);
+  });
+
+  it("commits nothing when the gate closes and opens again mid-relay", async () => {
+    const read = await onSaleRead();
+    const target = racing(() => setGate(sweptAt + 1));
+    const raced = await ingest(read, { at: sweptAt, target });
+    expect(raced).toMatchObject({ status: 409, body: { error: { code: "canary_gate_closed" } } });
+    expect(await priced()).toBe(0);
+  });
+
+  it("issues no sweep pages while the gate is closed, and keeps them for when it opens", async () => {
+    await openGate();
+    const full = (pages: Work["pages"]) =>
+      pages.map(({ entry }) => entry.key).filter((key) => !key.includes(":on_sale:"));
+    const started = full(await pagesAt(sweptAt));
+    expect(started).toHaveLength(18);
+    await setGate(null);
+    expect(await pagesAt(sweptAt + 10 * 60_000)).toEqual([]);
+    for (let hour = 1; hour <= 5; hour += 1)
+      expect(await pagesAt(sweptAt + hour * HOUR_MS), `closed hour ${hour}`).toEqual([]);
+
+    const reopenedAt = sweptAt + 6 * HOUR_MS;
+    await setGate(reopenedAt);
+    const again = await pagesAt(reopenedAt + 1);
+    expect(full(again).sort()).toEqual(started.sort());
+    const page = again.find(({ entry }) => entry.key === "epic:us:on_sale:editions:0")!;
+    const relayed = await ingest(
+      { type: "page", ticket: page.ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: reopenedAt + 2 },
+    );
+    expect(relayed).toMatchObject({ status: 200, body: { result: "written" } });
+  });
+
+  it("never hands out a saved ticket from before the gate last opened", async () => {
+    const read = await onSaleRead();
+    await setGate(sweptAt + 5 * 60_000);
+    const pages = await pagesAt(sweptAt + 10 * 60_000);
+    expect(pages.map(({ ticket }) => ticket)).not.toContain(read.ticket);
+  });
+
+  it("leaves another relay's follow-up claim alone when the gate refuses this one", async () => {
+    const read = await onSaleRead();
+    const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at) VALUES (?1, ?2, ?3, ?3)",
+    )
+      .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + 1)
+      .run();
+    const target = racing(() => setGate(null));
+    expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
+    expect(
+      await env.DB.prepare("SELECT sent_at FROM listing_dispatch WHERE name = ?1")
+        .bind(name)
+        .first("sent_at"),
+    ).toBe(sweptAt + 1);
+  });
+
+  it("does not report another batch failure as a closed gate", async () => {
+    const read = await onSaleRead();
+    const target = racing(async () => {
+      await setGate(null);
+      throw new Error("D1_ERROR: storage was reset");
+    });
+    await expect(ingest(read, { at: sweptAt, target })).rejects.toThrow("storage was reset");
+  });
+});
+
+describe("ingest state left by races (Epic)", () => {
+  it("leaves no slugs or follow-up plan behind a read that lost the gate", async () => {
+    await openGate();
+    const at = t0 + HOUR_MS;
+    const due = (await ingest({ type: "due" }, { at })).body as Work;
+    const { ticket } = due.pages.find(({ entry }) => entry.key === "epic:us:on_sale:editions:0")!;
+    let gated = false;
+    const DB = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            gated ||= sql.includes("canary_gate_");
+            return target.prepare(sql);
+          };
+        }
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (gated) await target.prepare("UPDATE store_canary SET enabled_at = NULL").run();
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const body = JSON.stringify(onSalePage(40));
+    const lost = await ingest(
+      { type: "page", ticket, status: 200, body },
+      { at, target: { ...ingestEnv, DB } },
+    );
+    expect(lost.status).toBe(409);
+    for (const table of ["store_product_slug", "listing_dispatch"])
+      expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first("n"), table).toBe(0);
+  });
+
+  it("never replaces a newer first canary ticket with an older one", async () => {
+    let newer: Work["canary"] = null;
+    const DATA = new Proxy(env.DATA, {
+      get(target, property) {
+        if (property === "get") {
+          return async (key: string) => {
+            const stored = await target.get(key);
+            // Another hour's run asks, and saves its ticket, right after this one saw none.
+            if (key.startsWith("ingest/outstanding-canary/") && newer === null)
+              newer = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary;
+            return stored;
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await ingest({ type: "due" }, { at: t0, target: { ...ingestEnv, DATA } });
+    expect(newer).not.toBeNull();
+    const later = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 60_000 })).body as Work;
+    expect(later.canary).toEqual(newer);
   });
 });

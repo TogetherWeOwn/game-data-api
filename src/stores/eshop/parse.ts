@@ -30,7 +30,7 @@ function isoTime(value: unknown): number | null {
 }
 
 export interface AlgoliaPage extends ParseResult {
-  next: Slice[];
+  next: Slice[][];
 }
 
 export function parseAlgoliaResults(
@@ -83,7 +83,7 @@ export function parseAlgoliaResults(
       if (children === null) {
         throw new FetchFailure("broken_slice_overflow", false);
       }
-      page.next.push(...children);
+      page.next.push(children);
     }
     for (const hit of result.hits) {
       if (!isRecord(hit)) {
@@ -271,7 +271,9 @@ function parseSolrDoc(
   }
   // No end date in this index: left out so the end the price API recorded for the sale is kept.
   const sale = onSale && typeof discounted === "number" ? { major: discounted } : null;
-  return pricedOffer(productId, region.currency, regular, sale, meta);
+  return pricedOffer(productId, region.currency, regular, sale, meta, {
+    allowFree: doc.price_discount_percentage_f === 100,
+  });
 }
 
 /**

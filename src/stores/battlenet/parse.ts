@@ -1,5 +1,6 @@
 import { parsePriceJson } from "../../prices/money";
 import { currencyScale, displayPriceToMinor, isValidMinor } from "../money";
+import { selectByIdentity } from "../select";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import { bnetRegion, decodeKey, familyRequest, productRequest } from "./plan";
 
@@ -245,6 +246,7 @@ function familiesFrom(dest: Iterable<string>): string[] {
 }
 
 interface Candidate {
+  id: string;
   fields: PriceFields | "invalid";
   title?: string;
   slug: string;
@@ -288,12 +290,7 @@ export function parseBattlenet(
   const family = key.family;
   const rejected: { productId: string; reason: string }[] = [];
 
-  const candidates = new Map<string, Candidate[]>();
-  const add = (id: string, fields: PriceFields | "invalid", c: Omit<Candidate, "fields">) => {
-    const list = candidates.get(id) ?? [];
-    list.push({ ...c, fields });
-    candidates.set(id, list);
-  };
+  const candidates: Candidate[] = [];
 
   if (key.page === "family") {
     for (const it of items) {
@@ -320,7 +317,7 @@ export function parseBattlenet(
       }
       const id = productIdOf(ids[0]);
       if (id === null) continue;
-      add(id, fields, { title: it.title, slug: it.slug, expiresAtMs: it.expiresAtMs });
+      candidates.push({ id, fields, title: it.title, slug: it.slug, expiresAtMs: it.expiresAtMs });
     }
   } else {
     // Product page: one purchase option per productId, repeated for Buy Now and Gift.
@@ -332,7 +329,9 @@ export function parseBattlenet(
       const fields = priceFields(it.price);
       if (fields === "skip") continue;
       const action = typeof it.id === "string" ? it.id : "";
-      add(id, fields, {
+      candidates.push({
+        id,
+        fields,
         title: it.name,
         slug: key.slug,
         buy: /\.buy$/.test(action),
@@ -341,9 +340,9 @@ export function parseBattlenet(
     }
   }
 
-  for (const [id, list] of candidates) {
+  for (const [id, list] of Map.groupBy(candidates, (c) => c.id)) {
     seen++;
-    const pick = choose(list);
+    const pick = choose(id, list);
     if (typeof pick === "string") {
       rejected.push({ productId: id, reason: pick });
       continue;
@@ -393,6 +392,7 @@ export function parseBattlenet(
   }
 
   function choose(
+    id: string,
     list: Candidate[],
   ): (Candidate & { fields: PriceFields }) | "invalid_amount" | "conflicting_prices" {
     const buys = list.filter((c) => c.buy);
@@ -408,6 +408,23 @@ export function parseBattlenet(
       a.currency === b.currency &&
       a.priceMinor === b.priceMinor &&
       a.basePriceMinor === b.basePriceMinor;
-    return pool.every((c) => same(c.fields, pool[0].fields)) ? pool[0] : "conflicting_prices";
+    const price = selectByIdentity(
+      pool,
+      id,
+      (c) => c.id,
+      (a, b) => same(a.fields, b.fields),
+    );
+    if (price.kind !== "match") return "conflicting_prices";
+    if (price.value.fields.discountPercent === 0) return price.value;
+    const expiry = selectByIdentity(
+      pool.filter((c) => plausibleMs(c.expiresAtMs)),
+      id,
+      (c) => c.id,
+      (a, b) => a.expiresAtMs === b.expiresAtMs,
+    );
+    return {
+      ...price.value,
+      expiresAtMs: expiry.kind === "match" ? expiry.value.expiresAtMs : undefined,
+    };
   }
 }
