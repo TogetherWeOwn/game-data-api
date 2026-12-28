@@ -271,7 +271,9 @@ function parseSolrDoc(
   }
   // No end date in this index: left out so the end the price API recorded for the sale is kept.
   const sale = onSale && typeof discounted === "number" ? { major: discounted } : null;
-  return pricedOffer(productId, region.currency, regular, sale, meta);
+  return pricedOffer(productId, region.currency, regular, sale, meta, {
+    allowFree: doc.price_discount_percentage_f === 100,
+  });
 }
 
 /**

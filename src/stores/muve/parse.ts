@@ -121,6 +121,7 @@ export function muveOffer(
     regular.value / scale,
     { major: special.value / scale, endsAt: Number.isNaN(ends) ? null : ends },
     meta(product),
+    { allowFree: record.promo_badge === "100%" },
   );
 }
 
