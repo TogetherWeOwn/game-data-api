@@ -19,7 +19,7 @@ The version comes from the tag. Nothing is committed before the release. The Wor
 ## One-time setup
 
 1. Keep **Allow GitHub Actions to create and approve pull requests** on under Settings > Actions > General. `finalize` opens the version pull request with the workflow's own token, so it needs no app or key.
-2. Keep the `production` environment with its variables and secrets ([10_deployments.md](./10_deployments.md#environments-and-secrets)). Its only protection is a deployment branch policy that admits `main`; it has no required reviewer and no wait timer.
+2. Keep the `production` environment with its variables and secrets ([10_deployments.md](./10_deployments.md#environments-and-secrets)). Its only protection is a deployment rule that admits `production-*` tags and no branch; it has no required reviewer and no wait timer.
 3. Set the repository variable `PRODUCTION_URL` to the production Worker URL. A nightly reads the live commit from its `/v1/health`.
 4. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
 
@@ -37,7 +37,7 @@ After a stable release, open the pull request that `finalize` prints.
 
 ## Recovering
 
-- A failed production deploy never blocks the next one. Fix forward, then start **Deploy production** on `main` (`workflow_dispatch`) once the cause is gone. Never re-run an old run: it redeploys that run's older commit.
+- A failed production deploy never blocks the next one. Fix forward, then start **Deploy production** on a new tag ([10_deployments.md](./10_deployments.md)) once the cause is gone. Never re-run an old run: it redeploys that run's older commit.
 - To put an earlier commit back quickly, use the Rollback workflow ([fast-rollback.md](../fast-rollback.md)), then merge and deploy the fix or a revert.
 - A failed publisher is never cancelled by a newer run. Fix the cause and re-run the failed jobs.
 - A release stuck as a draft holds no tag. Delete it and start again.

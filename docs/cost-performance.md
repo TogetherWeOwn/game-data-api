@@ -229,7 +229,7 @@ Fallbacks, in order:
 
 1. The deploy builds it at once, so start it away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   start **Deploy production** on `main` again (not a re-run of the old run).
+   start **Deploy production** on a new tag (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
