@@ -217,6 +217,8 @@ export interface PriceDetailMessage {
   entry: PlanEntry;
   sweepAt: number;
   requestedAt?: number;
+  /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
+  stagedAt?: number;
 }
 
 export interface PriceCanaryMessage {
