@@ -1,6 +1,7 @@
 import { applyD1Migrations, createExecutionContext, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import worker from "../src/index";
 import { PUBLISHER_SOURCES } from "../src/news/publisher-sources";
 import { NEWS_CRON } from "../src/news/queue";
@@ -67,8 +68,8 @@ async function poll(slot, items, publisherFeed, newsitems = []) {
   }
 }
 
-async function news(key) {
-  const request = new Request(`${BASE}/v1/games/${game}/news`, {
+async function news(key, gameId = game) {
+  const request = new Request(`${BASE}/v1/games/${gameId}/news`, {
     headers: { Authorization: `Bearer ${key}` },
   });
   const response = await worker.fetch(
@@ -105,17 +106,22 @@ function liveUrls(items, title) {
     .sort();
 }
 
-async function setUp() {
+async function setUpPolling() {
   await reset();
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   const { key } = await createAccount({ plan: "starter" });
+  await env.DB.prepare("INSERT INTO global_app (appid, peak_24h) VALUES (?, 100)").bind(app).run();
+  return key;
+}
+
+async function setUp() {
+  const key = await setUpPolling();
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source)
       VALUES (?, 'guild-wars-2', 'Guild Wars 2', 'guild wars 2', 'steam')`).bind(game),
     env.DB.prepare(
       "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
     ).bind(pin.game.externalId, game),
-    env.DB.prepare("INSERT INTO global_app (appid, peak_24h) VALUES (?, 100)").bind(app),
   ]);
   return key;
 }
@@ -166,6 +172,98 @@ it("keeps both Steam posts when a new post creates a second exact match before a
 
 it("bug 286ab9bd: a publisher takedown keeps both Steam posts when a title edit creates a second exact match", () => {
   expect(liveUrls(afterBalance, edited)).toEqual([steam(11), steam(22)]);
+});
+
+describe("after a catalog correction moves the Steam app without a merge", () => {
+  async function correctCatalog() {
+    const key = await setUpPolling();
+    const listing = {
+      external_id: "7890",
+      name: pin.game.title,
+      metadata: { first_release_date: null, genres: [], platforms: [] },
+      external_ids: [{ provider: "steam", external_id: pin.game.externalId }],
+    };
+    await importIgdbGames(env.DB, [listing]);
+    const previous = await resolveExternalGameId(env.DB, "steam", app);
+    await poll(start, []);
+    expect(liveUrls(await news(key, previous), edited)).toEqual([publisher("balance")]);
+    const posts = [steamItem(11, edited), steamItem(22, original)];
+    await poll(start + SLOT_MS, posts);
+    expect(
+      await env.DB.prepare(
+        "SELECT game_id, appid, event_id FROM publisher_news_steam_matches WHERE source_url = ?",
+      )
+        .bind(publisher("balance"))
+        .first(),
+    ).toEqual({ game_id: previous, appid: app, event_id: "11" });
+
+    await importIgdbGames(env.DB, [
+      { ...listing, external_ids: [] },
+      { ...listing, external_id: "7891" },
+    ]);
+    const current = await resolveExternalGameId(env.DB, "steam", app);
+    expect(current).not.toBe(previous);
+    expect(
+      await env.DB.prepare("SELECT merged_into FROM games WHERE id IN (?, ?)")
+        .bind(previous, current)
+        .raw(),
+    ).toEqual([[null], [null]]);
+    await poll(start + 2 * SLOT_MS, posts);
+    expect(
+      await env.DB.prepare(
+        "SELECT event_id, game_id, title, published_at FROM steam_news_items WHERE appid = ? ORDER BY event_id",
+      )
+        .bind(app)
+        .raw(),
+    ).toEqual([
+      ["11", current, edited, Date.parse(published)],
+      ["22", current, original, Date.parse(published)],
+    ]);
+    return () => news(key, current);
+  }
+
+  async function createTwin() {
+    const read = await correctCatalog();
+    await poll(start + 3 * SLOT_MS, [steamItem(11, edited), steamItem(22, edited)]);
+    expect(liveUrls(await read(), edited)).toEqual([steam(11), steam(22)]);
+    return read;
+  }
+
+  it("keeps both Steam posts on a publisher takedown after a title edit creates a twin", async () => {
+    const read = await createTwin();
+    await takeDown("balance");
+    const items = await read();
+    expect(items).toContainEqual({ source_url: publisher("balance") });
+    expect(liveUrls(items, edited)).toEqual([steam(11), steam(22)]);
+  });
+
+  it("removes only the targeted Steam post when a twin exists", async () => {
+    const read = await createTwin();
+    await takeDown("first", "/v1/admin/news/takedowns", steam(11));
+    const items = await read();
+    expect(items).toContainEqual({ source_url: steam(11) });
+    expect(liveUrls(items, edited)).toEqual([steam(22)]);
+    expect(items.map((item) => item.source_url)).not.toContain(publisher("balance"));
+  });
+
+  it("counts a removed twin when checking a publisher takedown", async () => {
+    const read = await createTwin();
+    await takeDown("second", "/v1/admin/news/takedowns", steam(22));
+    await takeDown("balance");
+    const items = await read();
+    expect(items).toContainEqual({ source_url: steam(22) });
+    expect(items).toContainEqual({ source_url: publisher("balance") });
+    expect(liveUrls(items, edited)).toEqual([steam(11)]);
+  });
+
+  it("still removes the only exact Steam match on a publisher takedown", async () => {
+    const read = await correctCatalog();
+    await takeDown("balance");
+    const items = await read();
+    expect(items).toContainEqual({ source_url: publisher("balance") });
+    expect(items).toContainEqual({ source_url: steam(11) });
+    expect(liveUrls(items, original)).toEqual([steam(22)]);
+  });
 });
 
 describe("after a second Steam title edit undoes the clash", () => {
