@@ -26,6 +26,7 @@ import {
   splitStatements,
   versionVar,
 } from "./rollback-safety.mjs";
+import { withoutGitEnv } from "./without-git-env.mjs";
 
 const here = (file) => fileURLToPath(new URL(file, import.meta.url));
 const verdict = (sql) => classifyMigration(sql).verdict;
@@ -429,11 +430,6 @@ test("ci-verify.sh health checks only the health route of an older commit", asyn
     server.close();
   }
 });
-
-// Git hooks (the pre-push run of `npm test`) export GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
-// Inherited, they would point the throwaway repository's git calls at the real checkout.
-const withoutGitEnv = (env) =>
-  Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
 
 function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"], extraEnv = {} }) {
   const root = mkdtempSync(join(tmpdir(), "rollback-cli-"));
