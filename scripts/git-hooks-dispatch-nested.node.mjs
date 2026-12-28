@@ -37,6 +37,25 @@ function findRealGit(f) {
   throw new Error("no non-script git binary found");
 }
 
+test("a copied git-push updates the fixture remote when git is wrapped", (t) => {
+  const f = fixture(t);
+  const git = f.ok(["sh", "-c", "command -v git"]);
+  const bin = join(f.base, "bin");
+  f.hook(
+    bin,
+    "git",
+    `if [ "$1" = --exec-path ]; then echo "${bin}"; exit; fi
+exec "${git}" "$@"`,
+  );
+  if (process.platform === "linux") limitPs(f, "no");
+
+  const push = join(f.base, "git-push");
+  copyFileSync(findRealGit(f), push);
+  f.git("commit", "-q", "--allow-empty", "-m", "next");
+  f.ok([push, "-q", "origin", "main"]);
+  assert.equal(f.remoteHead(), f.git("rev-parse", "HEAD"));
+});
+
 function installDecoy(f, decoyPath, kind) {
   mkdirSync(dirname(decoyPath), { recursive: true });
   if (kind === "script") {
