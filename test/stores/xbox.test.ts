@@ -589,25 +589,72 @@ describe("Xbox adapter", () => {
     expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 5 });
   });
 
-  it("compares a paid sale in the canary when the listing starts with a giveaway", async () => {
-    const [, second] = saleUs.productSummaries;
-    const [{ listPrice, msrp }] = second.specificPrices.purchaseable;
-    const paid = structuredClone(catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C")!);
-    paid.ProductId = second.productId;
-    paid.DisplaySkuAvailabilities[0].Availabilities[0].OrderManagementData.Price = {
-      CurrencyCode: "USD",
-      ListPrice: listPrice,
-      MSRP: msrp,
-    };
-    const reads: string[] = [];
-    const result = await xboxAdapter.canary(async (entry) => {
-      reads.push(entry.key);
-      return entry.url.includes("displaycatalog")
-        ? JSON.stringify({ Products: [paid] })
-        : saleAt("0", "100");
+  describe("canary for a listing with a giveaway", () => {
+    const [first, second] = saleUs.productSummaries.map(({ productId, specificPrices }) => {
+      const [{ listPrice, msrp }] = specificPrices.purchaseable;
+      return { productId, listPrice, msrp };
     });
-    expect(reads).toEqual(["xbox:sale:us:p0", `xbox:canary:dc:${second.productId}`]);
-    expect(result.failures).toEqual([]);
+    const catalogOf = (products: (typeof first)[]) =>
+      JSON.stringify({
+        Products: products.map(({ productId, listPrice, msrp }) => ({
+          ProductId: productId,
+          DisplaySkuAvailabilities: [
+            {
+              Availabilities: [
+                {
+                  Actions: ["Details", "Purchase", "Browse"],
+                  OrderManagementData: {
+                    Price: { CurrencyCode: "USD", ListPrice: listPrice, MSRP: msrp },
+                  },
+                },
+              ],
+            },
+          ],
+        })),
+      });
+    const run = async (listing: string, catalog: (typeof first)[]) => {
+      const reads: string[] = [];
+      const { failures } = await xboxAdapter.canary(async (entry) => {
+        reads.push(entry.url);
+        return entry.url.includes("displaycatalog") ? catalogOf(catalog) : listing;
+      });
+      expect(reads).toHaveLength(2);
+      return { failures, ids: new URL(reads[1]).searchParams.get("bigIds")?.split(",") };
+    };
+    const free = (product: typeof first) => ({ ...product, listPrice: 0 });
+    const secondFree = JSON.stringify({
+      ...saleUs,
+      productSummaries: saleUs.productSummaries.map((summary, index) => {
+        const [price] = summary.specificPrices.purchaseable;
+        const purchaseable = [{ ...price, listPrice: 0, discountPercentage: 100 }];
+        return index === 1 ? { ...summary, specificPrices: { purchaseable } } : summary;
+      }),
+    });
+
+    it("passes when displaycatalog also sells it for nothing", async () => {
+      expect(await run(saleAt("0", "100"), [free(first)])).toEqual({
+        failures: [],
+        ids: [first.productId],
+      });
+      expect(await run(secondFree, [first, free(second)])).toEqual({
+        failures: [],
+        ids: [first.productId, second.productId],
+      });
+    });
+
+    it("fails when displaycatalog quotes a price, another regular price or no price", async () => {
+      const at = `${first.productId}: listing ${Math.round(first.msrp * 100)}/0, displaycatalog `;
+      for (const quote of [first, { ...free(first), msrp: 10 }, { ...free(first), msrp: 0 }]) {
+        const { failures } = await run(saleAt("0", "100"), [quote]);
+        expect(failures).toEqual([expect.stringContaining(at)]);
+      }
+      expect((await run(saleAt("0", "100"), [])).failures).toEqual([expect.stringContaining(at)]);
+    });
+
+    it("fails when displaycatalog quotes a price for a giveaway further down", async () => {
+      const { failures } = await run(secondFree, [first, second]);
+      expect(failures).toEqual([expect.stringMatching(`^${second.productId}: listing \\d+/0`)]);
+    });
   });
 
   it("fails the canary when displaycatalog disagrees with the listing", async () => {

@@ -38,11 +38,14 @@ interface CatalogPrice {
  * - In the Madden NFL 27 fixture the $0 claims lack Browse. Public free games retain Browse.
  * - The browse template has no sale end; a discount here leaves `saleEndsAt` out so the end the HOT
  *   listing recorded for the same sale is kept.
+ * - It states no discount either, so a sale to zero is refused unless the caller has the store's
+ *   confirmation from elsewhere and passes `allowFree`.
  */
 export function parseDisplayCatalog(
   body: string,
   productIds: readonly string[],
   market: XboxMarket,
+  options?: { allowFree?: boolean },
 ): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
   const json = parseJson(body);
@@ -78,7 +81,7 @@ export function parseDisplayCatalog(
       continue;
     }
     seen.add(productId);
-    const outcome = parseCatalogProduct(productId, product, market);
+    const outcome = parseCatalogProduct(productId, product, market, options);
     if (typeof outcome === "string") {
       result.rejected.push({ productId, reason: outcome });
     } else {
@@ -97,6 +100,7 @@ function parseCatalogProduct(
   productId: string,
   product: Record<string, unknown>,
   market: XboxMarket,
+  options?: { allowFree?: boolean },
 ): Offer | string {
   const localized = Array.isArray(product.LocalizedProperties)
     ? product.LocalizedProperties[0]
@@ -151,7 +155,7 @@ function parseCatalogProduct(
   }
   // MSRP is the regular price and ListPrice what the store charges now.
   const sale = list < msrp ? { major: list } : null;
-  return pricedOffer(productId, market.currency, Math.max(list, msrp), sale, meta);
+  return pricedOffer(productId, market.currency, Math.max(list, msrp), sale, meta, options);
 }
 
 /** Emerald's `MM/DD/YYYY HH:mm:ss` UTC timestamps. */

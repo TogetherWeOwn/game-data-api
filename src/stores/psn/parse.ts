@@ -620,6 +620,10 @@ export function parseProduct(
     if (member >= now) continue;
     const memberEnd = epochMs(cp.endTime);
     if (memberEnd !== null && memberEnd <= nowMs) continue;
+    if (member === 0 && !isFullDiscount(cp.discountText)) {
+      memberUnknown = true;
+      continue;
+    }
     offer.subscriptionPriceMinor = member;
     offer.subscriptionProgram = "PS_PLUS";
     if (memberEnd !== null) offer.subscriptionPriceEndsAt = new Date(memberEnd).toISOString();
