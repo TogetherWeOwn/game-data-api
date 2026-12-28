@@ -58,6 +58,13 @@ export function textRights(value: string): Rights {
   return "clear";
 }
 
+/** What a feed row says about itself. Unclear wording never hides an explicit reservation. */
+export async function statedRights(item: FeedItem, policy: Rights): Promise<Rights> {
+  const own = combineRights(item.rights, textRights(item.title));
+  if (own === "reserved" || policy === "reserved") return own;
+  return combineRights(own, (await inspectBody(item.body(), "clear")).rights);
+}
+
 function bbcode(value: string): string {
   return value
     .replace(/\[(?:\/)?(?:h[1-6]|p|list|olist|\*|quote|table|tr|td|br)(?:=[^\]]*)?\]/gi, " ")

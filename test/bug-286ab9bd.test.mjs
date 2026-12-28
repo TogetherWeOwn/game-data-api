@@ -26,9 +26,18 @@ function publisherItem(id, title) {
 }
 
 function steamItem(id, title, description = "") {
-  return `<item><title>${title}</title><link>${steam(id)}</link><pubDate>${published}</pubDate>
-    <description>${description}</description>
-    <feedname>${OFFICIAL_FEED}</feedname><appid>${app}</appid></item>`;
+  return {
+    rss: `<item><title>${title}</title><link>${steam(id)}</link><pubDate>${published}</pubDate>
+      <description>${description}</description></item>`,
+    api: {
+      appid: app,
+      feedname: OFFICIAL_FEED,
+      gid: `9${id}`,
+      url: steam(id),
+      title,
+      date: Date.parse(published) / 1000,
+    },
+  };
 }
 
 async function poll(slot, items, publisherFeed) {
@@ -56,8 +65,9 @@ async function poll(slot, items, publisherFeed) {
         ${publisherItem("winter", inserted)}${publisherItem("balance", edited)}</channel></rss>`);
     if (url === rssUrl(app))
       return xml(`<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${app}/</link>
-        <language>en-us</language><generator>Steam News RSS</generator>${items.join("")}</channel></rss>`);
-    if (url === apiUrl(app)) return Response.json({ appnews: { appid: app, newsitems: [] } });
+        <language>en-us</language><generator>Steam News RSS</generator>${items.map((item) => item.rss).join("")}</channel></rss>`);
+    if (url === apiUrl(app))
+      return Response.json({ appnews: { appid: app, newsitems: items.map((item) => item.api) } });
     throw new Error(`Unexpected feed ${url}`);
   });
   try {

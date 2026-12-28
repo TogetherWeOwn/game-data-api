@@ -32,14 +32,16 @@ async function publishSteam(app, url, date) {
   const feed = `<rss version="2.0"><channel>
     <link>https://store.steampowered.com/news/app/${app}/</link>
     <language>en-us</language><generator>Steam News RSS</generator>
-    <item><title>${title}</title><link>${url}</link><pubDate>${new Date(date).toUTCString()}</pubDate>
-    <feedname>${OFFICIAL_FEED}</feedname><appid>${app}</appid></item>
+    <item><title>${title}</title><link>${url}</link><pubDate>${new Date(date).toUTCString()}</pubDate></item>
   </channel></rss>`;
+  const row = { appid: app, feedname: OFFICIAL_FEED, gid: "900", url, title, date: date / 1000 };
   const result = await pollSteam(env, app, slot, {
     now,
     jitter: () => 0,
     fetch: async (input) =>
-      input === rssUrl(app) ? rss(feed) : Response.json({ appnews: { appid: app, newsitems: [] } }),
+      input === rssUrl(app)
+        ? rss(feed)
+        : Response.json({ appnews: { appid: app, newsitems: [row] } }),
   });
   expect(result).toBe("ok");
 }
