@@ -635,6 +635,25 @@ describe("sampling", () => {
     expect(await app(1)).toMatchObject({ failures: 0, due_at: t0 + DAY_MS });
   });
 
+  it.each<[string, Parameters<typeof steam>[0], Record<string, number>]>([
+    ["no stats", {}, { failures: 0, due_at: t0 + DAY_MS }],
+    ["players", { 1: 7 }, { failures: 0, due_at: t0 + DAY_MS, players: 7 }],
+    ["a failed read", { 1: "fail" }, { failures: 4, due_at: t0 + 4 * HOUR_MS }],
+  ])("stores %s when its clock runs a second behind the planner's", async (_, answer, stored) => {
+    await env.DB.prepare(
+      "INSERT INTO global_app (appid, tier, failures, due_at) VALUES (1, 3, 3, ?)",
+    )
+      .bind(t0)
+      .run();
+    const { sent, env: queueEnv } = captureQueue();
+    await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0);
+    await sampleChunk(env, sent[0].body as SampleMessage, deps(steam(answer), t0 - 1_000));
+    expect(await app(1)).toMatchObject(stored);
+    expect(
+      await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 + SLOT_MS }, t0 + SLOT_MS),
+    ).toMatchObject({ due: 0 });
+  });
+
   it("starts counting failures again after an answer with no stats", async () => {
     await env.DB.prepare(
       "INSERT INTO global_app (appid, tier, failures, due_at) VALUES (1, 3, 4, 0)",
