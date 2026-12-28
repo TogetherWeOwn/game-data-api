@@ -739,14 +739,25 @@ it.each(["steam", "publisher"] as const)(
       expect(await poll()).toBe("ok");
     } else {
       const siblingUrl = `https://store.steampowered.com/news/app/${app}/view/47`;
-      const steamItem = (
-        link: string,
-        headline: string,
-      ) => `<item><title>${headline}</title><link>${link}</link>
-      <pubDate>${modified}</pubDate><feedname>${OFFICIAL_FEED}</feedname><appid>${app}</appid></item>`;
+      const posts = [
+        { url: steamUrl, title },
+        { url: siblingUrl, title: "An unrelated official event" },
+      ];
       const feed = `<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${app}/</link>
       <language>en-us</language><generator>Steam News RSS</generator>
-      ${steamItem(steamUrl, title)}${steamItem(siblingUrl, "An unrelated official event")}</channel></rss>`;
+      ${posts
+        .map(
+          (post) => `<item><title>${post.title}</title><link>${post.url}</link>
+      <pubDate>${modified}</pubDate></item>`,
+        )
+        .join("")}</channel></rss>`;
+      const newsitems = posts.map((post, i) => ({
+        ...post,
+        appid: app,
+        feedname: OFFICIAL_FEED,
+        gid: String(900 + i),
+        date: Date.parse(modified) / 1_000,
+      }));
       await env.DB.prepare("INSERT INTO steam_news_sources (appid, first_success) VALUES (?, ?)")
         .bind(app, date - SLOT_MS)
         .run();
@@ -757,7 +768,7 @@ it.each(["steam", "publisher"] as const)(
           fetch: async (input) =>
             input === rssUrl(app)
               ? new Response(feed, { headers: { "content-type": "application/rss+xml" } })
-              : Response.json({ appnews: { appid: app, newsitems: [] } }),
+              : Response.json({ appnews: { appid: app, newsitems } }),
         }),
       ).toBe("ok");
       const pending = await env.DB.prepare(

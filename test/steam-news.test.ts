@@ -315,17 +315,9 @@ describe("Steam news poll replay", () => {
     {
       name: "AI opt-out in the title",
       rssRead: () =>
-        response(
-          rss(
-            item(
-              BODY,
-              `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`,
-              URL,
-              "This content may not be used to train AI models.",
-            ),
-          ),
-        ),
-      apiRead: undefined,
+        response(rss(item(BODY, "", URL, "This content may not be used to train AI models."))),
+      apiRead: () =>
+        json(api([jsonRow({ title: "This content may not be used to train AI models." })])),
       expectedTitle: "This content may not be used to train AI models.",
     },
     ...[
@@ -413,253 +405,153 @@ describe("Steam news poll replay", () => {
     },
   );
 
-  it("checks API rights when an official RSS post arrives after an earlier API poll", async () => {
-    await setup();
-    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
-    const entries = [
-      { id: "715666559007196101", gid: "901", title: "Together", aiTraining: "noai" },
-      { id: "715666559007196102", gid: "902", title: "Delayed", aiTraining: "noai" },
-      { id: "715666559007196103", gid: "903", title: "Allowed", aiTraining: "allowed" },
-    ];
-    const rssEntry = (entry: (typeof entries)[number]) =>
-      item(
-        BODY,
-        official,
-        `https://store.steampowered.com/news/app/${APP}/view/${entry.id}`,
-        entry.title,
-        DATE,
-      );
-    const apiRows = entries.map((entry) =>
+  describe("a post that one feed shows before both can confirm it", () => {
+    const FIRST = "715666559007196081";
+    const LATER = "715666559007196082";
+    const LATER_URL = URL.replace(FIRST, LATER);
+    const LATER_DATE = DATE + 30_000;
+    const LATER_BODY = "Damage: 20 to 15. Second publisher prose.";
+    const NOTICE = "AI training is prohibited. ";
+    const later = (notice = "") => item(notice + LATER_BODY, "", LATER_URL, "Second", LATER_DATE);
+    const laterRow = (fields = {}) =>
       jsonRow({
-        gid: entry.gid,
-        title: entry.title,
-        url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/${entry.gid}`,
-        aiTraining: entry.aiTraining,
-      }),
-    );
-    let poll = 0;
-    let apiCalls = 0;
-    const h = harness(
-      () =>
-        response(
-          rss(
-            entries
-              .slice(0, poll === 0 ? 1 : 3)
-              .map(rssEntry)
-              .join(""),
-          ),
-        ),
-      () => {
-        apiCalls++;
-        return json(api(apiRows));
-      },
-    );
+        gid: "902",
+        title: "Second",
+        date: LATER_DATE / 1_000,
+        url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/902`,
+        ...fields,
+      });
 
-    expect(await h.run()).toBe("ok");
-    expect(apiCalls).toBe(1);
-
-    poll = 1;
-    h.at(NOW + SLOT_MS);
-    expect(await h.run()).toBe("ok");
-    expect(apiCalls).toBe(2);
-    const rows = (await getItems()).results;
-    expect(
-      rows.map((row) => ({
-        title: row.title,
-        rights: row.rights,
-        hasSummary: row.summary !== null,
-      })),
-    ).toEqual([
-      { title: "Together", rights: "reserved", hasSummary: false },
-      { title: "Delayed", rights: "reserved", hasSummary: false },
-      { title: "Allowed", rights: "clear", hasSummary: true },
-    ]);
-    expect(h.digest).toHaveBeenCalledTimes(1);
-    expect(h.classify).not.toHaveBeenCalled();
-  });
-
-  it("holds new official RSS posts unresolved when API verification is unavailable or delayed", async () => {
-    await setup();
-    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
-    const optedOutUrl = URL.replace("715666559007196081", "715666559007196201");
-    const allowedUrl = URL.replace("715666559007196081", "715666559007196202");
-    const optedOutBody = "Damage: 10 to 8. Opted-out publisher prose.";
-    const allowedBody = "Damage: 20 to 15. Allowed publisher prose.";
-    const postDate = NOW + 60_000;
-    let phase = 0;
-    const h = harness(
-      () =>
-        response(
-          rss(
-            phase === 0
-              ? item()
-              : item() +
-                  item(optedOutBody, official, optedOutUrl, "Opted out post", postDate) +
-                  item(allowedBody, official, allowedUrl, "Allowed post", postDate),
-          ),
-        ),
-      () => {
-        if (phase === 1) return new Response("unavailable", { status: 503 });
-        if (phase === 2) return json(api([jsonRow()]));
-        return json(
-          api([
-            jsonRow(),
-            jsonRow({
-              gid: "921",
-              title: "Opted out post",
-              date: postDate / 1_000,
-              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/921`,
-              aiTraining: "noai",
-            }),
-            jsonRow({
-              gid: "922",
-              title: "Allowed post",
-              date: postDate / 1_000,
-              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/922`,
-              aiTraining: "allowed",
-            }),
-          ]),
-        );
-      },
-    );
-
-    expect(await h.run()).toBe("ok");
-
-    phase = 1;
-    h.at(NOW + SLOT_MS);
-    expect(await h.run()).toBe("ok");
-    const after503 = (await getItems()).results.filter(
-      (row) => row.event_id !== "715666559007196081",
-    );
-    expect(
-      after503.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary })),
-    ).toEqual([
-      { title: "Opted out post", rights: "unresolved", summary: null },
-      { title: "Allowed post", rights: "unresolved", summary: null },
-    ]);
-
-    phase = 2;
-    h.at(NOW + 2 * SLOT_MS);
-    expect(await h.run()).toBe("ok");
-    const afterMissing = (await getItems()).results.filter(
-      (row) => row.event_id !== "715666559007196081",
-    );
-    expect(
-      afterMissing.map((row) => ({ title: row.title, rights: row.rights, summary: row.summary })),
-    ).toEqual([
-      { title: "Opted out post", rights: "unresolved", summary: null },
-      { title: "Allowed post", rights: "unresolved", summary: null },
-    ]);
-
-    phase = 3;
-    h.at(NOW + 3 * SLOT_MS);
-    expect(await h.run()).toBe("ok");
-    const resolved = (await getItems()).results.filter(
-      (row) => row.event_id !== "715666559007196081",
-    );
-    expect(
-      resolved.map((row) => ({
-        title: row.title,
-        rights: row.rights,
-        hasSummary: row.summary !== null,
-      })),
-    ).toEqual([
-      { title: "Opted out post", rights: "reserved", hasSummary: false },
-      { title: "Allowed post", rights: "clear", hasSummary: true },
-    ]);
-    expect(h.digest.mock.calls.flat()).not.toContain(optedOutBody);
-    expect(h.digest.mock.calls.flat().filter((body) => body === allowedBody)).toHaveLength(1);
-    expect(h.classify).toHaveBeenCalledTimes(1);
-    expect(h.classify).toHaveBeenCalledWith("Allowed post", expect.any(String));
-  });
-
-  it.each(["AI training is prohibited.", "<meta name=tdm-reservation content=1>"])(
-    "keeps the RSS reservation %s when an edit removes it before API confirmation",
-    async (notice) => {
+    async function feeds() {
       await setup();
-      const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
-      let edited = false;
+      const state = { rss: "", rssHeaders: {}, api: [] as unknown[], apiHeaders: {}, down: false };
       const h = harness(
-        () => response(rss(item(`${edited ? "" : notice} Damage: 10 to 8.`, official))),
-        () => json(edited ? api() : api([])),
+        () => response(rss(state.rss), state.rssHeaders),
+        () =>
+          state.down
+            ? new Response("unavailable", { status: 503 })
+            : json(api(state.api), state.apiHeaders),
       );
+      const poll = async (at: number, change: Partial<typeof state> = {}) => {
+        Object.assign(state, change);
+        h.at(at);
+        expect(await h.run()).toBe("ok");
+      };
+      await poll(NOW - SLOT_MS);
+      return { h, poll };
+    }
 
-      expect(await h.run()).toBe("ok");
-      const original = (await getItems()).results[0];
-      edited = true;
-      h.at(NOW + DAY_MS);
-      expect(await h.run()).toBe("ok");
-      const updated = (await getItems()).results[0];
+    const delivery = () => readSteamNewsDelivery(env.DB, APP, LATER);
+    const stored = async () => (await getItems()).results.map((row) => row.event_id);
+    const published = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT event_id FROM steam_news_publications WHERE appid = ? ORDER BY event_id",
+        )
+          .bind(APP)
+          .all()
+      ).results.map((row) => row.event_id);
 
-      for (const row of [original, updated]) {
-        expect(row).toMatchObject({
-          rights: "reserved",
-          summary: null,
-          body_hash: null,
-          changed_value: null,
-        });
-      }
-      expect(h.digest).not.toHaveBeenCalled();
+    async function expectTitleAndLinkOnly(h: ReturnType<typeof harness>) {
+      const post = await delivery();
+      expect(post).toMatchObject({ title: "Second", source_url: LATER_URL });
+      expect(post).not.toHaveProperty("summary");
+      expect(post).not.toHaveProperty("changed_value");
+      expect(h.digest.mock.calls.flat()).not.toContain(LATER_BODY);
       expect(h.classify).not.toHaveBeenCalled();
-    },
-  );
+    }
 
-  async function setupAfterEmptyPoll() {
-    await setup();
-    const initial = harness(
-      () => response(rss("")),
-      () => json(api([])),
-    );
-    initial.at(NOW - SLOT_MS);
-    expect(await initial.run()).toBe("ok");
-  }
-
-  it("keeps the RSS reservation when the API header is unresolved and the notice is edited out", async () => {
-    await setupAfterEmptyPoll();
-    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
-    let edited = false;
-    const h = harness(
-      () => response(rss(item(edited ? BODY : "AI training is prohibited. " + BODY, official))),
-      () => (edited ? json() : json(api([]), { "TDM-Reservation": "ask-publisher" })),
-    );
-    expect(await h.run()).toBe("ok");
-    const original = (await getItems()).results[0];
-    edited = true;
-    h.at(NOW + DAY_MS);
-    expect(await h.run()).toBe("ok");
-    const updated = (await getItems()).results[0];
-
-    expect([original.rights, updated.rights]).toEqual(["reserved", "reserved"]);
-    expect(h.digest).not.toHaveBeenCalled();
-    expect(h.classify).not.toHaveBeenCalled();
-    expect(await readSteamNewsDelivery(env.DB, APP, String(updated.event_id))).not.toHaveProperty(
-      "summary",
-    );
-  });
-
-  it("publishes a second announcement when RSS catches up after API verification", async () => {
-    await setupAfterEmptyPoll();
-    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
-    const second = "715666559007196082";
-    const url = URL.replace("715666559007196081", second);
-    const firstPost = item(BODY, official);
-    const secondPost = item(BODY, official, url, "Second", DATE + 30_000);
-    const rows = [
-      jsonRow({ url: URL }),
-      jsonRow({ gid: "902", url, title: "Second", date: (DATE + 30_000) / 1_000 }),
+    const unclear = { "TDM-Reservation": "ask-publisher" };
+    const rssStates = [
+      { rss: "without it", posts: "", saidNo: false },
+      { rss: "with it", posts: later(), saidNo: false },
+      { rss: "with an opt-out", posts: later(NOTICE), saidNo: true },
     ];
-    let posts = firstPost;
-    const h = harness(
-      () => response(rss(posts)),
-      () => json(api(rows)),
+    const apiStates = [
+      { api: "down", down: true },
+      { api: "without it" },
+      { api: "without it, policy unclear", apiHeaders: unclear },
+      { api: "with it", row: {} },
+      { api: "with it, policy unclear", row: {}, apiHeaders: unclear },
+      { api: "with an opt-out field", row: { aiTraining: "noai" }, refused: true },
+      { api: "with an opt-out in the text", row: { contents: NOTICE }, refused: true },
+    ];
+    const links = [
+      { link: "Steam's external", url: undefined },
+      { link: "a direct", url: { url: LATER_URL } },
+    ];
+    it.each(
+      rssStates.flatMap((a) => apiStates.flatMap((b) => links.map((c) => ({ ...a, ...b, ...c })))),
+    )(
+      "keeps what either feed said about it: RSS $rss, API $api, $link link",
+      async ({ posts, saidNo, down, row, apiHeaders, refused, url }) => {
+        const { h, poll } = await feeds();
+        await poll(NOW, {
+          rss: item() + posts,
+          api: [jsonRow(), ...(row ? [laterRow({ ...url, ...row })] : [])],
+          apiHeaders: apiHeaders ?? {},
+          down: down ?? false,
+        });
+        await poll(NOW + DAY_MS, {
+          rss: item() + later(),
+          api: [jsonRow(), laterRow(url)],
+          apiHeaders: {},
+          down: false,
+        });
+        if (saidNo || refused) await expectTitleAndLinkOnly(h);
+        else expect(await delivery()).toMatchObject({ summary: expect.any(String) });
+        expect(await published()).toEqual([FIRST, LATER]);
+      },
     );
-    expect(await h.run()).toBe("ok");
-    expect(await readSteamNewsDelivery(env.DB, APP, second)).toBeNull();
 
-    posts += secondPost;
-    h.at(NOW + SLOT_MS);
-    expect(await h.run()).toBe("ok");
-    expect(await readSteamNewsDelivery(env.DB, APP, second)).toMatchObject({ title: "Second" });
+    it("keeps an API opt-out that is gone five minutes later, when RSS shows the post", async () => {
+      const { h, poll } = await feeds();
+      const link = { url: LATER_URL };
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ ...link, aiTraining: "noai" })] });
+      expect(await stored()).toEqual([FIRST]);
+
+      const marked = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+      await poll(NOW + SLOT_MS, {
+        rss: item() + item(LATER_BODY, marked, LATER_URL, "Second", LATER_DATE),
+        api: [jsonRow(), laterRow(link)],
+      });
+      await expectTitleAndLinkOnly(h);
+      expect(await published()).toEqual([FIRST, LATER]);
+      expect(await readSteamNewsDelivery(env.DB, APP, FIRST)).toHaveProperty("summary");
+    });
+
+    it("stores nothing while the API is down and keeps the opt-out afterwards", async () => {
+      const { h, poll } = await feeds();
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ aiTraining: "noai" })] });
+      await poll(NOW + SLOT_MS, { rss: item() + later(), down: true });
+      expect(await stored()).toEqual([FIRST]);
+
+      await poll(NOW + 2 * SLOT_MS, { api: [jsonRow(), laterRow()], down: false });
+      await expectTitleAndLinkOnly(h);
+    });
+
+    it("keeps a stored post's RSS opt-out that appears while the feed's policy is unclear", async () => {
+      const { poll } = await feeds();
+      await poll(NOW, { rss: later(), api: [laterRow()] });
+      expect(await delivery()).toHaveProperty("summary");
+
+      await poll(NOW + SLOT_MS, { rss: later(NOTICE), rssHeaders: unclear });
+      await poll(NOW + DAY_MS, { rss: later(), rssHeaders: {} });
+      expect(await delivery()).not.toHaveProperty("summary");
+    });
+
+    it("does not overrule an operator who released the stored post", async () => {
+      const { h, poll } = await feeds();
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ aiTraining: "noai" })] });
+      await poll(NOW + SLOT_MS, { rss: item() + later(), api: [jsonRow(), laterRow()] });
+      await expectTitleAndLinkOnly(h);
+
+      await env.DB.prepare("UPDATE steam_news_items SET rights = 'clear' WHERE event_id = ?")
+        .bind(LATER)
+        .run();
+      await poll(NOW + DAY_MS);
+      expect(await delivery()).toHaveProperty("summary");
+    });
   });
 
   it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
@@ -777,39 +669,6 @@ describe("Steam news poll replay", () => {
     ]);
   });
 
-  it("backfills a directly app-bound API post once and leaves unmatched external aliases out", async () => {
-    await setup();
-    const canonical = URL.replace("715666559007196081", "715666559007196088");
-    const h = harness(
-      () => response(rss("")),
-      () =>
-        json(
-          api([
-            jsonRow({
-              gid: "123",
-              url: canonical,
-              title: "Emergency hotfix 1.2.3",
-              contents: "Corrected the display.",
-            }),
-            jsonRow({
-              gid: "456",
-              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/456`,
-              title: "Unresolved",
-            }),
-          ]),
-        ),
-    );
-    expect(await h.run()).toBe("ok");
-    expect((await getItems()).results).toEqual([
-      expect.objectContaining({
-        source_url: canonical,
-        title: "Emergency hotfix 1.2.3",
-        kind: "hotfix",
-        natural: 0,
-      }),
-    ]);
-  });
-
   it("reclaims a failed write after its lease expires but skips a completed duplicate", async () => {
     await setup();
     const h = harness(() => response());
@@ -850,22 +709,40 @@ describe("Steam news poll replay", () => {
     const other = URL.replace("715666559007196081", "715666559007196082");
     const latest = URL.replace("715666559007196081", "715666559007196083");
     let followup = false;
-    const h = harness(() =>
-      response(
-        rss(
-          item() +
-            item(BODY, "", other) +
-            (followup
-              ? item(
-                  "Independent publisher information",
-                  `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`,
-                  latest,
-                  "Community championship",
-                  NOW + 60_000,
-                )
-              : ""),
+    const championship = { title: "Community championship", date: NOW + 60_000 };
+    const h = harness(
+      () =>
+        response(
+          rss(
+            item() +
+              item(BODY, "", other) +
+              (followup
+                ? item(
+                    "Independent publisher information",
+                    "",
+                    latest,
+                    championship.title,
+                    championship.date,
+                  )
+                : ""),
+          ),
         ),
-      ),
+      () =>
+        json(
+          api([
+            jsonRow(),
+            ...(followup
+              ? [
+                  jsonRow({
+                    title: championship.title,
+                    date: championship.date / 1_000,
+                    gid: "903",
+                    url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/903`,
+                  }),
+                ]
+              : []),
+          ]),
+        ),
     );
     expect(await h.run()).toBe("ok");
     expect((await getAliases()).results).toEqual([]);

@@ -1,13 +1,5 @@
 import type { WorkerEnv } from "../env";
-import {
-  inspectBody,
-  normalizeItem,
-  normalizePreparedItem,
-  prepareItemBody,
-  textRights,
-  titleKey,
-  type Classify,
-} from "./content";
+import { normalizeItem, statedRights, titleKey, type Classify } from "./content";
 import { readFeed, type FeedRead } from "./fetch";
 import {
   apiUrl,
@@ -22,13 +14,14 @@ import {
   claim,
   DAY_MS,
   readMatches,
+  reservationKey,
   save,
   type Alias,
+  type Host,
   type ItemWrite,
   type Restriction,
 } from "./storage";
 
-type Host = "rss" | "api";
 const FULL_INTERVAL = 6 * 60 * 60_000;
 const MINUTE = 60_000;
 
@@ -167,15 +160,9 @@ export async function pollSteam(
   await observeHost(db, "rss", rss, startedAt, jitter);
   const rssItems = (rss.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
   const knownRss = await readMatches(db, app, rssItems, [], []);
-  const knownByEvent = new Map(knownRss.items.map((row) => [row.event_id, row]));
-  const knownRemoved = new Set(knownRss.removed);
+  const knownEvents = new Set([...knownRss.items.map((row) => row.event_id), ...knownRss.removed]);
   const recent = (item: FeedItem) => item.publishedAt > startedAt - 30 * MINUTE;
-  const needsVerification = rssItems.some((item) => {
-    if (knownRemoved.has(item.id)) return false;
-    const prior = knownByEvent.get(item.id);
-    if (!prior) return item.official || recent(item);
-    return prior.rights === "unresolved" && prior.has_alias === 0 && recent(item);
-  });
+  const needsVerification = rssItems.some((item) => recent(item) && !knownEvents.has(item.id));
   const api =
     (apiDue || needsVerification) &&
     rss.feed &&
@@ -187,21 +174,29 @@ export async function pollSteam(
   const priorRights =
     source.rights === "unresolved" && rss.feed && api?.feed ? "clear" : source.rights;
   const rights = combineRights(priorRights, rss.rights, api?.rights ?? "clear");
-  const apiItems = (api?.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
-  const links = new Map<string, FeedItem>();
-  const direct = new Map<string, number>();
-  for (const item of apiItems) {
-    const link = permalink(item.url, app);
-    if (!link) continue;
-    direct.set(link.id, (direct.get(link.id) ?? 0) + 1);
-    links.set(item.id, { ...item, ...link });
-  }
-  const canonicalApi = [...links.values()];
-  const existing = apiItems.length
-    ? await readMatches(db, app, rssItems, apiItems, canonicalApi)
+  const apiFeed = (api?.feed?.items ?? []).filter((item) => item.publishedAt <= startedAt);
+  const canonicalApi = apiFeed.flatMap((item) => permalink(item.url, app) ?? []);
+  const existing = apiFeed.length
+    ? await readMatches(db, app, rssItems, apiFeed, canonicalApi)
     : knownRss;
   const current = new Map(existing.items.map((row) => [row.event_id, row]));
   const removed = new Set(existing.removed);
+  const knownAliases = new Set(existing.aliases.map((alias) => alias.gid));
+  const held: string[] = [];
+  // Once a post is stored its row keeps the reservation, so an operator can release it there.
+  const stated = async (host: Host, item: FeedItem, stored: boolean): Promise<Rights> => {
+    if (stored) return statedRights(item, rights);
+    const key = reservationKey(app, host, item.id);
+    const own = existing.held.has(key) ? "reserved" : await statedRights(item, rights);
+    if (own === "reserved") held.push(key);
+    return own;
+  };
+  const apiItems = await Promise.all(
+    apiFeed.map(async (item) => ({
+      ...item,
+      rights: await stated("api", item, knownAliases.has(item.id)),
+    })),
+  );
   const { matches: byEvent, removedAliases: aliases } = matchAliases(
     app,
     rssItems,
@@ -215,68 +210,45 @@ export async function pollSteam(
     aliases.push({ gid: item.id, event });
     if (removed.has(event)) continue;
     const prior = current.get(event)?.rights;
-    const combined = combineRights(
-      rights,
-      prior === "reserved" ? prior : "clear",
-      item.rights,
-      textRights(item.title),
-    );
-    const itemRights =
-      combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
+    const itemRights = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights);
     if (itemRights !== "clear") restrictions.push({ event, rights: itemRights });
     apiRights.set(event, itemRights);
   }
   const items: ItemWrite[] = [];
-  const afterFirstPoll = (item: FeedItem) =>
-    source.first_success !== null && item.publishedAt > source.first_success;
   let unconfirmed = 0;
   let verifyAgain = false;
   for (const item of rssItems) {
     if (removed.has(item.id)) continue;
     const apiItem = byEvent.get(item.id);
     const prior = current.get(item.id);
-    if (!item.official && !apiItem && !prior) {
+    const own = await stated("rss", item, prior !== undefined);
+    if (!apiItem && !prior) {
       unconfirmed++;
       verifyAgain ||= recent(item);
       continue;
     }
-    const awaitingApi =
-      !apiItem && (!prior || (prior.rights === "unresolved" && prior.has_alias === 0));
-    if (awaitingApi) verifyAgain ||= recent(item);
-    const policy = apiRights.get(item.id) ?? combineRights(rights, prior?.rights ?? "unresolved");
-    const body = await prepareItemBody(item, policy === "reserved" ? policy : rss.rights);
-    const itemRights = combineRights(policy, body.rights);
+    const previousRights =
+      prior?.rights === "unresolved" && apiItem ? "clear" : (prior?.rights ?? "clear");
+    const itemRights = combineRights(
+      rights,
+      previousRights,
+      apiRights.get(item.id) ?? "clear",
+      own,
+    );
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
-    const classify = prior || afterFirstPoll(item) ? deps.classify : undefined;
-    const content = await normalizePreparedItem(
+    const classify =
+      prior || (source.first_success !== null && item.publishedAt > source.first_success)
+        ? deps.classify
+        : undefined;
+    const content = await normalizeItem(
       item,
-      itemRights === "clear" ? body : { rights: itemRights, text: "", raw: "" },
+      itemRights,
       apiPatch ? ["patchnotes"] : [],
       deps.digest,
       classify,
       prior,
     );
     items.push({ item, content, apiPatch });
-  }
-  const rssIds = new Set(rssItems.map((item) => item.id));
-  const knownAliases = new Map(existing.aliases.map((alias) => [alias.gid, alias.event]));
-  for (const original of apiItems) {
-    const item = links.get(original.id);
-    if (
-      !item ||
-      (!apiDue && afterFirstPoll(item)) ||
-      direct.get(item.id) !== 1 ||
-      current.has(item.id) ||
-      removed.has(item.id) ||
-      rssIds.has(item.id) ||
-      knownAliases.has(original.id) ||
-      apiItems.filter((row) => row.id === original.id).length !== 1
-    )
-      continue;
-    const apiPatch = original.tags.includes("patchnotes");
-    const content = await normalizeItem(item, rights, original.tags, deps.digest);
-    items.push({ item, content, apiPatch, backfill: true });
-    aliases.push({ gid: original.id, event: item.id });
   }
   const successful = rss.feed !== null || rss.unchanged;
   const status = rss.feed
@@ -300,6 +272,7 @@ export async function pollSteam(
     items,
     aliases,
     restrictions,
+    held,
     unconfirmed,
     verifyAgain,
     rssStatus: rss.status,

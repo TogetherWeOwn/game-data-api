@@ -3,6 +3,8 @@ import type { Content } from "./content";
 import { invalidateNews } from "./invalidation";
 import type { FeedItem, Rights } from "./steam";
 
+export type Host = "rss" | "api";
+
 export const SLOT_MS = 5 * 60_000;
 export const DAY_MS = 86_400_000;
 const RELEASE_HASH_BATCH = 500;
@@ -57,13 +59,16 @@ interface StoredItem {
   api_patch: number;
   body_hash: string | null;
   model_kind: Content["modelKind"];
-  has_alias: number;
 }
 
 export interface Alias {
   gid: string;
   event: string;
 }
+
+/** A feed's own reservation waits here until its post is stored. */
+export const reservationKey = (app: number, host: Host, id: string) =>
+  `reserved:${app}:${host}:${id}`;
 
 export async function claim(
   db: D1Database,
@@ -89,20 +94,26 @@ export async function readMatches(
   app: number,
   rss: readonly FeedItem[],
   api: readonly FeedItem[],
-  canonicalApi: readonly FeedItem[],
-): Promise<{ items: StoredItem[]; aliases: Alias[]; removed: string[] }> {
-  if (!rss.length && !api.length) return { items: [], aliases: [], removed: [] };
+  canonicalApi: readonly { id: string }[],
+): Promise<{
+  items: StoredItem[];
+  aliases: Alias[];
+  removed: string[];
+  held: ReadonlySet<string>;
+}> {
+  if (!rss.length && !api.length) return { items: [], aliases: [], removed: [], held: new Set() };
   const dates = JSON.stringify([...new Set([...rss, ...api].map((item) => item.publishedAt))]);
   const events = JSON.stringify([...rss, ...canonicalApi].map((item) => item.id));
   const gids = JSON.stringify(api.map((item) => item.id));
-  const [stored, aliases, removed] = await db.batch<StoredItem | Alias | { event_id: string }>([
+  const holds = JSON.stringify([
+    ...rss.map((item) => reservationKey(app, "rss", item.id)),
+    ...api.map((item) => reservationKey(app, "api", item.id)),
+  ]);
+  const [stored, aliases, removed, held] = await db.batch<
+    StoredItem | Alias | { event_id: string } | { key: string }
+  >([
     db
-      .prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind,
-        EXISTS (
-          SELECT 1 FROM steam_news_aliases a
-          WHERE a.appid = steam_news_items.appid AND a.event_id = steam_news_items.event_id
-        ) AS has_alias
-      FROM steam_news_items
+      .prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind FROM steam_news_items
       WHERE appid = ?1 AND (published_at IN (SELECT value FROM json_each(?2))
         OR event_id IN (SELECT value FROM json_each(?3)))`)
       .bind(app, dates, events),
@@ -118,11 +129,15 @@ export async function readMatches(
       UNION SELECT event_id FROM steam_news_tombstone_aliases
       WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?3))`)
       .bind(app, events, gids),
+    db
+      .prepare("SELECT key FROM steam_news_controls WHERE key IN (SELECT value FROM json_each(?1))")
+      .bind(holds),
   ]);
   return {
     items: stored.results as StoredItem[],
     aliases: aliases.results as Alias[],
     removed: (removed.results as { event_id: string }[]).map((row) => row.event_id),
+    held: new Set((held.results as { key: string }[]).map((row) => row.key)),
   };
 }
 
@@ -130,7 +145,6 @@ export interface ItemWrite {
   item: FeedItem;
   content: Content;
   apiPatch: boolean;
-  backfill?: boolean;
 }
 export interface Restriction {
   event: string;
@@ -157,6 +171,7 @@ export interface Poll {
   items: ItemWrite[];
   aliases: Alias[];
   restrictions: Restriction[];
+  held: string[];
 }
 
 const LIVE_LEASE = `EXISTS (SELECT 1 FROM steam_news_sources WHERE appid = ?1 AND lease = ?2)`;
@@ -171,7 +186,7 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
   if (p.items.length) {
     writesIndex = statements.length;
     const rows = await Promise.all(
-      p.items.map(async ({ item, content, apiPatch, backfill }) => {
+      p.items.map(async ({ item, content, apiPatch }) => {
         const key = titleKey(item.title);
         return {
           id: item.id,
@@ -181,7 +196,6 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
           url: item.url,
           date: item.publishedAt,
           natural:
-            !backfill &&
             p.source.first_success !== null &&
             item.publishedAt > p.source.first_success &&
             item.publishedAt <= p.now
@@ -252,6 +266,17 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
         p.items.length,
       ),
   );
+  if (p.held.length) {
+    statements.push(
+      db
+        .prepare(`
+      INSERT INTO steam_news_controls (key, value)
+      SELECT value, ?4 FROM json_each(?3) WHERE ${LIVE_LEASE}
+      ON CONFLICT(key) DO NOTHING
+    `)
+        .bind(appid, lease, JSON.stringify(p.held), p.now),
+    );
+  }
   if (p.aliases.length) {
     statements.push(
       db

@@ -87,7 +87,6 @@ function itemFrom(source: PublisherSourceId, row: Fields): PublisherItem | null 
     source,
     rights: row.rights,
     tags: [],
-    official: true,
     body: () => values.get("body") ?? "",
     description: () => values.get("description") ?? "",
   };
