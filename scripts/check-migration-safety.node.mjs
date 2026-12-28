@@ -12,6 +12,7 @@ import {
   problems,
   versionRows,
 } from "./check-migration-safety.mjs";
+import { withoutGitEnv } from "./without-git-env.mjs";
 
 test("expand-only migrations pass", () => {
   for (const sql of [
@@ -103,11 +104,12 @@ test("a new migration may not insert a schema_version row", () => {
 test("a changed or renamed migration is checked like a new one", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "migration-safety-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = withoutGitEnv(process.env);
   const git = (...args) =>
     execFileSync(
       "git",
       ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args],
-      { cwd: repo },
+      { cwd: repo, env },
     );
   const commit = () => {
     git("add", "-A");
@@ -117,9 +119,9 @@ test("a changed or renamed migration is checked like a new one", (t) => {
     spawnSync(
       process.execPath,
       [fileURLToPath(new URL("./check-migration-safety.mjs", import.meta.url))],
-      { cwd: repo, encoding: "utf8" },
+      { cwd: repo, env, encoding: "utf8" },
     );
-  const pending = `-- ${"what this migration is for ".repeat(8)}\nCREATE TABLE later (a TEXT);\n`;
+  const pending = `-- ${"what this migration is for ".repeat(8)}\nCREATE TABLE later (a TEXT);\nINSERT INTO schema_version (version) VALUES (2);\n`;
   const unsafe = `${pending}ALTER TABLE t DROP COLUMN c;\n`;
   git("init", "-q");
   mkdirSync(join(repo, "migrations"));
@@ -131,6 +133,7 @@ test("a changed or renamed migration is checked like a new one", (t) => {
   const edited = check();
   assert.equal(edited.status, 1, edited.stdout);
   assert.match(edited.stderr, /migrations\/0002_later\.sql: drops a column of t/);
+  assert.doesNotMatch(edited.stderr, /schema_version/);
 
   git("reset", "-q", "--hard", "HEAD^");
   renameSync(join(repo, "migrations/0002_later.sql"), join(repo, "migrations/0003_later.sql"));
