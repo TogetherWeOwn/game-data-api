@@ -30,7 +30,7 @@ function steamItem(id, title, description = "") {
     <feedname>${OFFICIAL_FEED}</feedname><appid>${app}</appid></item>`;
 }
 
-async function poll(slot, items, publisherFeed) {
+async function poll(slot, items, publisherFeed, newsitems = []) {
   const messages = [];
   const bindings = {
     ...env,
@@ -56,7 +56,7 @@ async function poll(slot, items, publisherFeed) {
     if (url === rssUrl(app))
       return xml(`<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${app}/</link>
         <language>en-us</language><generator>Steam News RSS</generator>${items.join("")}</channel></rss>`);
-    if (url === apiUrl(app)) return Response.json({ appnews: { appid: app, newsitems: [] } });
+    if (url === apiUrl(app)) return Response.json({ appnews: { appid: app, newsitems } });
     throw new Error(`Unexpected feed ${url}`);
   });
   try {
@@ -177,7 +177,16 @@ describe("after a second Steam title edit undoes the clash", () => {
     const post = steamItem(11, edited, "Damage: 30 to 27.");
     const read = async () => (await news(key)).find((item) => item.source_url === steam(11));
     await poll(start, []);
-    await poll(start + SLOT_MS, [post, steamItem(22, original)]);
+    await poll(start + SLOT_MS, [post, steamItem(22, original)], undefined, [
+      {
+        appid: app,
+        feedname: OFFICIAL_FEED,
+        gid: "111",
+        url: steam(11),
+        title: edited,
+        date: Date.parse(published) / 1000,
+      },
+    ]);
     await poll(start + 2 * SLOT_MS, [post, steamItem(22, edited)]);
     expect(liveUrls(await news(key), edited)).toEqual([steam(11), steam(22)]);
     await poll(start + 3 * SLOT_MS, [post, steamItem(22, original)]);

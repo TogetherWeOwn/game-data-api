@@ -227,6 +227,8 @@ export async function pollSteam(
     apiRights.set(event, itemRights);
   }
   const items: ItemWrite[] = [];
+  const afterFirstPoll = (item: FeedItem) =>
+    source.first_success !== null && item.publishedAt > source.first_success;
   let unconfirmed = 0;
   let verifyAgain = false;
   for (const item of rssItems) {
@@ -241,18 +243,14 @@ export async function pollSteam(
     const awaitingApi =
       !apiItem && (!prior || (prior.rights === "unresolved" && prior.has_alias === 0));
     if (awaitingApi) verifyAgain ||= recent(item);
-    const itemRights =
-      apiRights.get(item.id) ??
-      (awaitingApi ? rights : combineRights(rights, prior?.rights ?? "clear"));
-    const body = await prepareItemBody(item, itemRights);
+    const policy = apiRights.get(item.id) ?? combineRights(rights, prior?.rights ?? "unresolved");
+    const body = await prepareItemBody(item, policy === "reserved" ? policy : rss.rights);
+    const itemRights = combineRights(policy, body.rights);
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
-    const classify =
-      prior || (source.first_success !== null && item.publishedAt > source.first_success)
-        ? deps.classify
-        : undefined;
+    const classify = prior || afterFirstPoll(item) ? deps.classify : undefined;
     const content = await normalizePreparedItem(
       item,
-      awaitingApi && body.rights === "clear" ? { rights: "unresolved", text: "", raw: "" } : body,
+      itemRights === "clear" ? body : { rights: itemRights, text: "", raw: "" },
       apiPatch ? ["patchnotes"] : [],
       deps.digest,
       classify,
@@ -266,6 +264,7 @@ export async function pollSteam(
     const item = links.get(original.id);
     if (
       !item ||
+      (!apiDue && afterFirstPoll(item)) ||
       direct.get(item.id) !== 1 ||
       current.has(item.id) ||
       removed.has(item.id) ||

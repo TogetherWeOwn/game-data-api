@@ -4,6 +4,7 @@ import worker from "../src/index";
 import type { WorkerEnv } from "../src/env";
 import { checkedRewrite, inspectBody, normalizeItem, overlaps } from "../src/news/content";
 import { pollSteam } from "../src/news/ingest";
+import { readSteamNewsDelivery } from "../src/news/projection";
 import { NEWS_CRON, scheduleSteamNews } from "../src/news/queue";
 import { OFFICIAL_FEED, parseApi, parseRss, rssUrl, type Fetch } from "../src/news/steam";
 import { DAY_MS, SLOT_MS } from "../src/news/storage";
@@ -602,6 +603,64 @@ describe("Steam news poll replay", () => {
       expect(h.classify).not.toHaveBeenCalled();
     },
   );
+
+  async function setupAfterEmptyPoll() {
+    await setup();
+    const initial = harness(
+      () => response(rss("")),
+      () => json(api([])),
+    );
+    initial.at(NOW - SLOT_MS);
+    expect(await initial.run()).toBe("ok");
+  }
+
+  it("keeps the RSS reservation when the API header is unresolved and the notice is edited out", async () => {
+    await setupAfterEmptyPoll();
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    let edited = false;
+    const h = harness(
+      () => response(rss(item(edited ? BODY : "AI training is prohibited. " + BODY, official))),
+      () => (edited ? json() : json(api([]), { "TDM-Reservation": "ask-publisher" })),
+    );
+    expect(await h.run()).toBe("ok");
+    const original = (await getItems()).results[0];
+    edited = true;
+    h.at(NOW + DAY_MS);
+    expect(await h.run()).toBe("ok");
+    const updated = (await getItems()).results[0];
+
+    expect([original.rights, updated.rights]).toEqual(["reserved", "reserved"]);
+    expect(h.digest).not.toHaveBeenCalled();
+    expect(h.classify).not.toHaveBeenCalled();
+    expect(await readSteamNewsDelivery(env.DB, APP, String(updated.event_id))).not.toHaveProperty(
+      "summary",
+    );
+  });
+
+  it("publishes a second announcement when RSS catches up after API verification", async () => {
+    await setupAfterEmptyPoll();
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    const second = "715666559007196082";
+    const url = URL.replace("715666559007196081", second);
+    const firstPost = item(BODY, official);
+    const secondPost = item(BODY, official, url, "Second", DATE + 30_000);
+    const rows = [
+      jsonRow({ url: URL }),
+      jsonRow({ gid: "902", url, title: "Second", date: (DATE + 30_000) / 1_000 }),
+    ];
+    let posts = firstPost;
+    const h = harness(
+      () => response(rss(posts)),
+      () => json(api(rows)),
+    );
+    expect(await h.run()).toBe("ok");
+    expect(await readSteamNewsDelivery(env.DB, APP, second)).toBeNull();
+
+    posts += secondPost;
+    h.at(NOW + SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    expect(await readSteamNewsDelivery(env.DB, APP, second)).toMatchObject({ title: "Second" });
+  });
 
   it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
     await setup();
