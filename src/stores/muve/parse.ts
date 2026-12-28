@@ -13,7 +13,7 @@ import type {
   PricedOffer,
   Region,
 } from "../../prices/types";
-import { isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
+import { alwaysFreeOffer, isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
 
 function meta(product: KnownProduct): OfferMeta {
@@ -68,7 +68,6 @@ export function parseMuveListing(
     if (item.final_price === "None" || item.final_price === null)
       offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
     else {
-      known[sku] = product;
       const price = item.final_price;
       const minor =
         typeof price === "string"
@@ -76,6 +75,7 @@ export function parseMuveListing(
           : typeof price === "number"
             ? majorToMinor(price, region.currency)
             : null;
+      known[sku] = minor === 0 ? { ...product, free: true } : product;
       if (minor !== null) shown.push({ sku, minor });
     }
   }
@@ -102,11 +102,16 @@ export function muveOffer(
   if (record.is_range === true) return "price range";
   const regular = readDecimalPrice(record.price, region.currency);
   const exponent = currencyExponent(region.currency);
-  if (regular.kind !== "reported" || regular.value <= 0 || exponent === null)
-    return "unreadable price";
+  if (regular.kind !== "reported" || exponent === null) return "unreadable price";
   const scale = 10 ** exponent;
   const onSale = readSaleFlag(record.has_special_price, record.special_price);
   if (onSale === undefined) return "unreadable sale flag";
+  if (regular.value === 0) {
+    // A game that is always free has no discount to state, so the listing has to show zero too.
+    return !onSale && product.free === true
+      ? alwaysFreeOffer(product.id, region.currency, meta(product))
+      : "unconfirmed_free_price";
+  }
   if (!onSale)
     return pricedOffer(product.id, region.currency, regular.value / scale, null, meta(product));
   const special = readDecimalPrice(record.special_price, region.currency);

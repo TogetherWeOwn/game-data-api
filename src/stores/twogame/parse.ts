@@ -82,6 +82,8 @@ interface Segment {
   until: number;
   priceMinor: number;
   initialMinor: number;
+  /** Whether the store says what the regular price is. Null says that `price` is. */
+  statesRegular: boolean;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -109,6 +111,7 @@ function readSegment(value: unknown, currency: string): Segment | string {
     until: segment.until as number,
     priceMinor: price.value,
     initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
+    statesRegular: segment.compareAt !== undefined,
   };
 }
 
@@ -152,7 +155,8 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  if (initialMinor === 0 || current.priceMinor === 0) {
+  // A game that is always free has a stated regular price of zero. Nothing confirms a sale to zero.
+  if (current.priceMinor === 0 && (initialMinor > 0 || !current.statesRegular)) {
     return "unconfirmed_free_price";
   }
   let saleEndsAt: number | null | undefined = null;

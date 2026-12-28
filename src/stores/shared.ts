@@ -51,6 +51,20 @@ export function pricedOffer(
   return offer;
 }
 
+/** A game that is always free. Callers first check that two of the store's statements say so. */
+export function alwaysFreeOffer(productId: string, currency: string, meta: OfferMeta): PricedOffer {
+  return {
+    productId,
+    status: "priced",
+    currency,
+    initialMinor: 0,
+    finalMinor: 0,
+    discountPercent: 0,
+    saleEndsAt: null,
+    meta,
+  };
+}
+
 /**
  * Whether a store's sale flag selects the sale price. Undefined when the flag is not a boolean, or
  * when it is missing next to a sale price.

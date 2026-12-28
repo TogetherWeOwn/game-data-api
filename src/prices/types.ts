@@ -158,6 +158,8 @@ export interface KnownProduct {
   title?: string;
   slug?: string;
   kind?: OfferMeta["kind"];
+  /** The listing shows the product at zero. */
+  free?: true;
 }
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";

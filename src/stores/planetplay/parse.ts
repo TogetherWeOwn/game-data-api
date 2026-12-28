@@ -7,7 +7,7 @@ import {
   type Region,
 } from "../../prices/types";
 import { writtenFraction } from "../../prices/money";
-import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import { alwaysFreeOffer, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import {
   PLANETPLAY_MAX_PAGES,
   PLANETPLAY_PAGE_SIZE,
@@ -80,6 +80,9 @@ function parseAsset(
   ) {
     return { productId, reason: "bad_price" };
   }
+  // Both prices at zero without a discount: a game that is always free.
+  if (price === 0 && discountedPrice === 0 && asset.discount == null)
+    return alwaysFreeOffer(productId, region.currency, meta);
   const offer = pricedOffer(
     productId,
     region.currency,

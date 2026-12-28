@@ -17,8 +17,11 @@ import {
 } from "../../src/stores/macgamestore/parse";
 import { macGameStoreAdapter } from "../../src/stores/macgamestore/adapter";
 import { macGameStoreDetailEntry, macGameStorePageEntry } from "../../src/stores/macgamestore/plan";
-import { muveOffer } from "../../src/stores/muve/parse";
+import { muveOffer, parseMuve } from "../../src/stores/muve/parse";
+import { MUVE_REGIONS, muveListingEntry } from "../../src/stores/muve/plan";
 import { parsePlanetPlayPage } from "../../src/stores/planetplay/parse";
+import { parseTwoGameShard } from "../../src/stores/twogame/parse";
+import { twoGameShardEntry } from "../../src/stores/twogame/plan";
 import { parseWingamestoreProduct } from "../../src/stores/wingamestore/parse";
 import { wingamestoreAdapter } from "../../src/stores/wingamestore/adapter";
 import { wingamestoreDetailEntry, wingamestorePageEntry } from "../../src/stores/wingamestore/plan";
@@ -369,5 +372,69 @@ describe("a zero price confirmed by a JSON number", () => {
     '"19.99"',
   ])("is not a giveaway at PlanetPlay at %s off", (off) => {
     expect(isFree(readPlanetPlay(off))).toBe(false);
+  });
+});
+
+describe("a regular price of zero", () => {
+  const readMuve = (listed: string, record: string) => {
+    const de = MUVE_REGIONS.find(({ code }) => code === "de")!;
+    const meta = '"meta":{"regional":{"country":"DE","currency":"EUR"}}';
+    const list = parseMuve(
+      `{${meta},"pagination":{"pages":1,"count":1},"data":[{"sku":"102","name":"Game","on_stock":true,"final_price":${listed}}]}`,
+      de,
+      muveListingEntry(de),
+      "page",
+      1,
+    );
+    const [prices] = list.next!;
+    return parseMuve(`{${meta},"data":[{"sku":"102",${record}}]}`, de, prices, "prices", 1);
+  };
+  const readTwoGame = (segment: string) => {
+    const now = NOW / 1000;
+    const release = "a".repeat(64);
+    const window = `"from":${now - 60},"until":${now + 3600}`;
+    return parseTwoGameShard(
+      `{"release":"${release}","prices":{"status":"ok","scope":{"store":"US","currency":"USD"},"release":{"manifestSha256":"${release}","generatedAt":${now - 60},"horizonUntil":${now + 3600}},"parents":{"ztorm-10045":{"parentId":"ztorm-10045","status":"priced","choices":[{"childId":"ztorm:10045","segments":[{${window},${segment}}]}]}}}}`,
+      us,
+      twoGameShardEntry(us, release, 0),
+      NOW,
+    );
+  };
+  const readPlanet = (prices: string, currency = "USD") =>
+    parsePlanetPlayPage(
+      `{"assets":[{"id":"6a03f3555be65ffd36ed445b","title":"Game","assetType":"game",${prices},"currency":"${currency}"}],"filters":{}}`,
+      us,
+    );
+
+  it("stays free when two of the store's statements agree", () => {
+    const free = { status: "priced", initialMinor: 0, finalMinor: 0, discountPercent: 0 };
+    expect(readMuve('"0.00"', '"price":"0.00","has_special_price":false').offers).toMatchObject([
+      free,
+    ]);
+    expect(readTwoGame('"price":"0.00","compareAt":null').offers).toMatchObject([free]);
+    expect(readPlanet('"price":0,"discountedPrice":0').offers).toMatchObject([free]);
+  });
+
+  it.each([
+    ["Muve lists a price", () => readMuve('"9.99"', '"price":"0.00","has_special_price":false')],
+    ["Muve lists no amount", () => readMuve('"free"', '"price":"0.00","has_special_price":false')],
+    [
+      "Muve has a sale",
+      () => readMuve('"0.00"', '"price":"0.00","has_special_price":true,"special_price":"0.00"'),
+    ],
+    ["Muve sends no price", () => readMuve('"0.00"', '"price":null,"has_special_price":false')],
+    ["2Game leaves the regular price out", () => readTwoGame('"price":"0.00"')],
+    ["2Game has a sale to zero", () => readTwoGame('"price":"0.00","compareAt":"19.99"')],
+    ["2Game sends no price", () => readTwoGame('"price":null,"compareAt":null')],
+    ["PlanetPlay sends one price", () => readPlanet('"price":0,"discountedPrice":null')],
+    ["PlanetPlay sends the other price", () => readPlanet('"price":null,"discountedPrice":0')],
+    [
+      "PlanetPlay states a discount",
+      () => readPlanet('"price":0,"discountedPrice":0,"discount":{"value":5}'),
+    ],
+    ["PlanetPlay rounds to zero", () => readPlanet('"price":1e-400,"discountedPrice":0')],
+    ["PlanetPlay uses another currency", () => readPlanet('"price":0,"discountedPrice":0', "EUR")],
+  ])("is not free when %s", (_case, read) => {
+    expect(isFree(read())).toBe(false);
   });
 });
