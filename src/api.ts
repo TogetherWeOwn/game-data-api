@@ -357,7 +357,10 @@ const billedLimitsSql = (ended: "?2" | "0") =>
 /** A few minutes above Stripe's 30-minute minimum to allow for network time. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
 const UNRESOLVED_CHECKOUT = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
-/** Advances on every account write except limit and status edits, which billing never reads or writes. */
+/**
+ * Advances on every account write except limit and status edits. Billing never touches the status, and it
+ * settles hand-set limits from the row it writes (billedLimitSql), so neither edit makes its Stripe read stale.
+ */
 const BILLING_REVISION = "(revision - limit_edits)";
 const CAN_START_CHECKOUT =
   "id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL";

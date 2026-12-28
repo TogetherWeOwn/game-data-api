@@ -1883,13 +1883,15 @@ describe("POST /v1/billing/webhook", () => {
         event = subEvent("customer.subscription.updated", subscription);
       }
       const realFake = stripeHttp.fetch;
+      // Above both plans' quotas, because an upgrade removes a lower hand-set limit.
+      const quota = 5_000_000;
       let edits = 0;
       stripeHttp.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         const response = await realFake(input, init);
         edits++;
         const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", {
-          monthlyQuota: 5_000 + edits,
-          status: edits % 2 ? "suspended" : "active",
+          monthlyQuota: quota + edits,
+          status: "suspended",
         });
         expect(edit.status).toBe(200);
         return response;
@@ -1904,8 +1906,8 @@ describe("POST /v1/billing/webhook", () => {
       expect(edits).toBeGreaterThan(0);
       expect(await account(created.accountId)).toMatchObject({
         plan: path === "first link" ? "starter" : "pro",
-        status: edits % 2 ? "suspended" : "active",
-        limits: { monthlyQuota: 5_000 + edits },
+        status: "suspended",
+        limits: { monthlyQuota: quota + edits },
       });
       expect(await (await sendEvent(event)).json()).toEqual({
         received: true,
