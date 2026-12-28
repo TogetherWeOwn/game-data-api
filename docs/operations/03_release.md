@@ -1,6 +1,6 @@
 # Release runbook
 
-How Game Data API ships. Production deploys on its own: every merge to `main` runs `.github/workflows/deploy-production.yml`, unless it changes only files in that workflow's `paths-ignore` ([10_deployments.md](./10_deployments.md)). `.github/workflows/release.yml` only tags what is live, so a version number points at a commit that is serving traffic.
+How Game Data API ships. A merge to `main` changes nothing in production; a maintainer starts each deploy by hand ([10_deployments.md](./10_deployments.md)). `.github/workflows/release.yml` only tags what is live, so a version number points at a commit that is serving traffic.
 
 ## Channels
 
@@ -14,7 +14,7 @@ Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Ma
 
 ## How a version is decided
 
-The version comes from the tag. Nothing is committed before the release. The Worker reports the version committed in `package.json` (`/v1/health` `.version`), which `scripts/ci-verify.sh` and the Rollback workflow compare against `git show <commit>:package.json`, so a deployed Worker reports the last finalized stable version until the next version pull request merges. After a stable release, the `finalize` job pushes the version to the branch `release/record-<tag>` and opens the pull request `chore(release): prepare <tag>`. `main` records the version once that pull request merges. That merge deploys like any other.
+The version comes from the tag. Nothing is committed before the release. The Worker reports the version committed in `package.json` (`/v1/health` `.version`), which `scripts/ci-verify.sh` and the Rollback workflow compare against `git show <commit>:package.json`, so a deployed Worker reports the last finalized stable version until the next version pull request merges. After a stable release, the `finalize` job pushes the version to the branch `release/record-<tag>` and opens the pull request `chore(release): prepare <tag>`. `main` records the version once that pull request merges. The next deploy ships it.
 
 ## One-time setup
 
@@ -37,8 +37,8 @@ After a stable release, open the pull request that `finalize` prints.
 
 ## Recovering
 
-- A failed production deploy never blocks the next merge. Fix forward, or start **Deploy production** on `main` (`workflow_dispatch`) once the cause is gone. Never re-run an old run: it redeploys that run's older commit.
-- To put an earlier commit back quickly, use the Rollback workflow ([fast-rollback.md](../fast-rollback.md)), then merge the fix or a revert.
+- A failed production deploy never blocks the next one. Fix forward, then start **Deploy production** on `main` (`workflow_dispatch`) once the cause is gone. Never re-run an old run: it redeploys that run's older commit.
+- To put an earlier commit back quickly, use the Rollback workflow ([fast-rollback.md](../fast-rollback.md)), then merge and deploy the fix or a revert.
 - A failed publisher is never cancelled by a newer run. Fix the cause and re-run the failed jobs.
 - A release stuck as a draft holds no tag. Delete it and start again.
 - If `finalize` fails, re-run the failed jobs. It picks up the branch and pull request it already made. If it reports that the branch holds other changes, delete or rename that branch first.

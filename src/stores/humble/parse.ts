@@ -1,6 +1,7 @@
 import { currencyExponent } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
 import { htmlAttribute } from "../home-page";
+import { selectByIdentity } from "../select";
 import { groupedNumber } from "../shared";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import {
@@ -166,7 +167,7 @@ function isPlaceholderCard(block: string): boolean {
 function cardSlug(block: string): string | undefined {
   // The split starts inside the card's opening div and can include links after its closing div.
   let depth = 1;
-  let fallback: string | undefined;
+  const links: { marked: boolean; slug?: string }[] = [];
   for (const [tag] of block.matchAll(/<div\b|<\/div>|<a\s[^>]*>/g)) {
     if (tag === "<div") depth += 1;
     else if (tag === "</div>") {
@@ -174,11 +175,17 @@ function cardSlug(block: string): string | undefined {
       if (depth === 0) break;
     } else {
       const slug = /\shref="\/store\/([^"?#]+)"/.exec(tag)?.[1];
-      if (htmlAttribute(tag, "data-testid") === "product-link") return slug;
-      fallback ??= slug;
+      const marked = htmlAttribute(tag, "data-testid") === "product-link";
+      if (marked || slug !== undefined) links.push({ marked, slug });
     }
   }
-  return fallback;
+  const selected = selectByIdentity(
+    links,
+    links.some((link) => link.marked),
+    (link) => link.marked,
+    (a, b) => a.slug === b.slug,
+  );
+  return selected.kind === "match" ? selected.value.slug : undefined;
 }
 
 export function parseSearchCards(html: string): {

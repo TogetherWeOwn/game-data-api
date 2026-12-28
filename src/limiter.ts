@@ -327,7 +327,7 @@ export class AccountLimiter extends DurableObject<unknown> {
   private async prune(now: number): Promise<void> {
     const stale: string[] = [];
     for (const [leaseId, entry] of this.ledger) {
-      if (entry.grant.expiresAt + LEDGER_RETENTION_MS > now) break;
+      if (entry.grant.expiresAt + LEDGER_RETENTION_MS > now) continue;
       stale.push(leaseId);
     }
     for (const leaseId of stale) this.ledger.delete(leaseId);

@@ -344,13 +344,22 @@ describe("Admission (per-isolate leases)", () => {
   });
 
   it("does not return a lease early if woken before it expires", async () => {
-    const { isolate, input, returns } = await setup();
+    const { isolate, input, returns, advance } = await setup();
     const deferred: Promise<unknown>[] = [];
-    const admission = isolate({ sleep: async () => {} });
+    const wakes: (() => void)[] = [];
+    const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
     await admission.admit(input, (work) => deferred.push(work));
     await admission.admit(input, (work) => deferred.push(work));
+    for (const elapsed of [9_998, 1]) {
+      advance(elapsed);
+      wakes.splice(0).forEach((wake) => wake());
+      await Promise.resolve();
+      expect(returns).toHaveLength(0);
+    }
+    advance(1);
+    wakes.forEach((wake) => wake());
     await Promise.all(deferred);
-    expect(returns).toHaveLength(0);
+    expect(returns).toHaveLength(1);
   });
 
   it("skips the expiry return when a refill already returned the units", async () => {
@@ -393,6 +402,154 @@ describe("Admission (per-isolate leases)", () => {
     wake();
     await expect(Promise.all(deferred)).resolves.toBeDefined();
   });
+
+  describe("a quota denial that crosses a return", () => {
+    // Ten units: two spent here, one left over here, seven spent elsewhere.
+    async function exhausted() {
+      const context = await setup({ requestsPerMinute: 6_000, monthlyQuota: 10 });
+      const { stub, input, calls } = context;
+      const denied = Promise.withResolvers<void>();
+      const replyDenial = Promise.withResolvers<void>();
+      const sendReturn = Promise.withResolvers<void>();
+      const finishReturn = Promise.withResolvers<void>();
+      const work: Promise<unknown>[] = [];
+      const acquire = async (request: AcquireRequest) => {
+        calls.push(request);
+        const grant = await stub.acquire(request);
+        if (grant.deny) {
+          denied.resolve();
+          await replyDenial.promise;
+        }
+        return grant;
+      };
+      const returnUnits = async (keyId: string, returned: ReturnedUnits) => {
+        await sendReturn.promise;
+        await stub.returnUnits(keyId, returned);
+        await finishReturn.promise;
+      };
+      const admission = new Admission(() => ({ acquire, returnUnits }) as never, {
+        clock: () => T0,
+      });
+      const take = (keyId: string) =>
+        stub.acquire({
+          leaseId: crypto.randomUUID(),
+          keyId,
+          want: 1,
+          account: input.account,
+          key: input.key,
+        });
+      await admission.admit(input);
+      await admission.admit(input);
+      for (let i = 0; i < 7; i++) expect((await take("key-b")).granted).toBe(1);
+      expect((await context.snapshot()).quotaRemaining).toBe(0);
+      const forget = () => admission.forget(input.keyId, (task) => work.push(task));
+      const returned = async () => {
+        sendReturn.resolve();
+        finishReturn.resolve();
+        await Promise.all(work);
+      };
+      return { ...context, admission, denied, replyDenial, sendReturn, forget, returned, take };
+    }
+
+    it("is dropped when the return ends after the denial arrived", async () => {
+      const { admission, input, replyDenial, forget, returned, snapshot } = await exhausted();
+      replyDenial.resolve();
+      forget();
+      expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
+      await returned();
+      expect((await snapshot()).quotaRemaining).toBe(1);
+      expect((await admission.admit(input)).allowed).toBe(true);
+      expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
+      expect((await snapshot()).quotaRemaining).toBe(0);
+    });
+
+    it("is asked again when the return ends while the denial is on its way", async () => {
+      const { admission, input, denied, replyDenial, forget, returned, snapshot } =
+        await exhausted();
+      forget();
+      const waiting = admission.admit(input);
+      await denied.promise;
+      await returned();
+      expect((await snapshot()).quotaRemaining).toBe(1);
+      replyDenial.resolve();
+      expect((await waiting).allowed).toBe(true);
+      expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
+      expect((await snapshot()).quotaRemaining).toBe(0);
+    });
+
+    it.each(["before", "after"])(
+      "stays when another key takes the unit and the denial arrives %s the return ends",
+      async (order) => {
+        const { admission, input, calls, denied, replyDenial, sendReturn, forget, returned, take } =
+          await exhausted();
+        forget();
+        const waiting = admission.admit(input);
+        await denied.promise;
+        if (order === "before") {
+          replyDenial.resolve();
+          expect((await waiting).allowed).toBe(false);
+        }
+        sendReturn.resolve();
+        await vi.waitFor(async () => expect((await take("key-b")).granted).toBe(1));
+        await returned();
+        replyDenial.resolve();
+        await waiting;
+        expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
+        const asked = calls.length;
+        for (let i = 0; i < 5; i++) {
+          expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
+        }
+        expect(calls).toHaveLength(asked);
+      },
+    );
+  });
+
+  it.each(["on its way", "in use"])(
+    "keeps a newer grant that is %s when an older return ends",
+    async (state) => {
+      const { stub, calls, input, used } = await setup();
+      const reserved = Promise.withResolvers<void>();
+      const replyGrant = Promise.withResolvers<void>();
+      const finishReturn = Promise.withResolvers<void>();
+      const work: Promise<unknown>[] = [];
+      const admission = new Admission(
+        () =>
+          ({
+            acquire: async (request: AcquireRequest) => {
+              const grant = await stub.acquire(request);
+              if (calls.push(request) === 3) {
+                reserved.resolve();
+                await replyGrant.promise;
+              }
+              return grant;
+            },
+            returnUnits: async (keyId: string, returned: ReturnedUnits) => {
+              await finishReturn.promise;
+              await stub.returnUnits(keyId, returned);
+            },
+          }) as never,
+        { clock: () => T0 },
+      );
+      const endReturn = async () => {
+        finishReturn.resolve();
+        await Promise.all(work);
+      };
+      await admission.admit(input);
+      await admission.admit(input);
+      admission.forget(input.keyId, (task) => work.push(task));
+      const newer = [admission.admit(input), admission.admit(input), admission.admit(input)];
+      await reserved.promise;
+      if (state === "on its way") await endReturn();
+      replyGrant.resolve();
+      expect((await Promise.all(newer)).every((result) => result.allowed)).toBe(true);
+      const asked = calls.length;
+      await endReturn();
+      // Two units spent before, three now, and the newer grant still holds one more.
+      expect((await admission.admit(input)).refilled).toBe(false);
+      expect(calls).toHaveLength(asked);
+      expect(await used()).toBe(6);
+    },
+  );
 
   it("caches a rate deny until its retry time without asking the limiter again", async () => {
     const { calls, isolate, input, advance } = await setup({
