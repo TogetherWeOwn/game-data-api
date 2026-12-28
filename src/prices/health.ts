@@ -23,14 +23,20 @@ export function isBackingOff(health: StoreHealth | null, now: number): boolean {
   return health?.state === "blocked" && health.blocked_until !== null && health.blocked_until > now;
 }
 
+/**
+ * `seen` is the health row this read checked before it called the store. If another read has recorded a block since,
+ * both met the same outage, so this one leaves the back-off as it is. Without `seen`, every block raises it.
+ */
 export async function recordBlock(
   db: D1Database,
   store: string,
   signal: string,
   now: number,
   step = "direct",
+  seen?: StoreHealth | null,
 ): Promise<void> {
   const [first, second, third] = BLOCK_BACKOFF_MS;
+  const seenBlock = seen?.state === "blocked" ? seen.updated_at : null;
   const row = await db
     .prepare(
       `INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, last_signal, updated_at)
@@ -43,9 +49,10 @@ export async function recordBlock(
            ELSE ?6 END,
          state = 'blocked', last_signal = ?3, updated_at = ?2
        WHERE store_health.updated_at <= ?2
+         AND (?8 = 0 OR store_health.state != 'blocked' OR store_health.updated_at = ?7)
        RETURNING consecutive_blocks, blocked_until`,
     )
-    .bind(store, now, signal, first, second, third)
+    .bind(store, now, signal, first, second, third, seenBlock, seen === undefined ? 0 : 1)
     .first<{ consecutive_blocks: number; blocked_until: number }>();
   if (row === null) {
     return;

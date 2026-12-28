@@ -1,7 +1,7 @@
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
-import { recordSlugs } from "./slugstore";
+import { slugStatements } from "./slugstore";
 import { eshopPriceIngestEnabled, type WorkerEnv } from "../env";
 import {
   GOG_PILOT_DAY_MS,
@@ -31,6 +31,7 @@ import { brokenSignal, countCanaryFailures, countRejections } from "./log-reason
 import {
   addRefreshDay,
   applyOffers,
+  CanaryGateClosed,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
@@ -41,7 +42,9 @@ import {
   type RefreshOutcome,
 } from "./refresh";
 import { isObservedSaleOpen } from "./observed-sale";
+import { isHeldPage, recordHeldRefusal } from "./page-hold";
 import { isStoreSaleActive } from "./sale-calendar";
+import { subscriptionObservations } from "./subscriptions";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -60,7 +63,7 @@ const MIN_PARSE_RATE = 0.8;
 const MAX_NEXT_PER_PAGE = 1000;
 /** Above the largest sweep an adapter's own page limits allow: GameBillet's 1,000 pages with 2 detail reads each. */
 const MAX_PLANNED_PER_SWEEP = 3000;
-const FETCH_TIMEOUT_MS = 20_000;
+export const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
 export const CANARY_GATE_RUNS = 6;
@@ -127,8 +130,11 @@ async function readEntryResponse(
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw new FetchFailure("body_read_error", true);
-    // Over the size cap, an empty or broken redirect keeps the verdict of its headers.
-    if (redirectVerdict !== "empty" && redirectVerdict !== "broken") throw error;
+    // Over the size cap, a broken redirect keeps the verdict of its headers, and so does an empty one unless its adapter needs the body.
+    const headersDecide =
+      redirectVerdict === "broken" ||
+      (redirectVerdict === "empty" && !adapter.emptyRedirectNeedsBody);
+    if (!headersDecide) throw error;
   }
   const challenge = challengeSignal(headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
@@ -162,6 +168,8 @@ export async function refreshListingEntry(
   now: () => number,
   options: {
     requireOpenGate?: boolean;
+    /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
+    gateOpenedBy?: number;
     onReadComplete?: () => void;
     health?: StoreHealth | null;
     recordDay?: RecordRefreshDay;
@@ -224,7 +232,16 @@ export async function refreshListingEntry(
       options.recordDay,
     );
     if (error.blocked) {
-      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry));
+      if (isHeldPage(message)) await recordHeldRefusal(db, adapter.store, error.signal, at);
+      else
+        await recordBlock(
+          db,
+          healthScope,
+          error.signal,
+          at,
+          entryFetchStep(adapter, entry),
+          health,
+        );
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -346,7 +363,9 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
+  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const nothingJudged = entries > 0 && judged === 0;
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
       observed.fetchedAt,
@@ -385,9 +404,6 @@ export async function refreshListingEntry(
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
   if (health?.state !== "blocked") options.onReadComplete?.();
-  if (region.code === adapter.regions[0]?.code) {
-    await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
-  }
 
   const detailBudget = adapter.mode === "listing" ? (adapter.detailsPerPage ?? Infinity) : Infinity;
   const signals =
@@ -414,7 +430,12 @@ export async function refreshListingEntry(
     message.kind === "price.listing"
       ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`
       : null;
-  const before: D1PreparedStatement[] = [];
+  const before: D1PreparedStatement[] =
+    options.gateOpenedBy === undefined || adapter.canary === undefined
+      ? []
+      : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  if (region.code === adapter.regions[0]?.code)
+    before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
   if (
     message.kind === "price.listing" &&
     dispatchName !== null &&
@@ -537,7 +558,8 @@ export async function refreshListingEntry(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage,
+    recordCheck: !productPage && !nothingJudged,
+    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
     offers:
       signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
     confirmedIds: signals?.confirmed,
@@ -553,6 +575,13 @@ export async function refreshListingEntry(
     ...(productPage && { pageProductUuid: observedEntry.productUuid }),
     before,
     after: after.filter((statement) => statement !== null),
+    observations: subscriptionObservations(
+      db,
+      adapter.store,
+      region.code,
+      parsed.offers,
+      fetchedAt,
+    ),
     unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
     rawResponses,
     conditionalArchive: psnDetail,
@@ -562,6 +591,18 @@ export async function refreshListingEntry(
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,
+  }).catch(async (error: unknown) => {
+    if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
+      throw error;
+    // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
+    if (dispatchName !== null)
+      await db
+        .prepare(
+          "DELETE FROM listing_dispatch WHERE name = ?1 AND created_at = ?2 AND sent_at IS NULL",
+        )
+        .bind(dispatchName, fetchedAt)
+        .run();
+    throw new CanaryGateClosed(adapter.store);
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
@@ -647,8 +688,12 @@ export async function refreshListingEntry(
         try {
           await sendListingMessages(env.REFRESH_QUEUE, [
             ...(pacePages ? [] : planned.next).map((page): PriceListingMessage => ({
-              ...message,
+              kind: "price.listing",
+              store: adapter.store,
+              region: region.code,
               entry: page,
+              sweep: message.sweep,
+              sweepAt: message.sweepAt,
               first: false,
             })),
             ...(paceDetails ? [] : planned.details).map((detail): PriceDetailMessage => ({
@@ -692,7 +737,7 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, observed.fetchedAt);
+  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 
@@ -794,13 +839,14 @@ async function pageHadPrice(
         .first()) !== null
     );
   }
+  // A refused product that this page never confirmed is stored as zero or less.
   return (
     (await db
       .prepare(
         `SELECT 1 FROM price_check c, json_each(c.confirmed) p
      JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
      WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
-       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+       AND p.value > 0 AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
       )
       .bind(store, region, checkKey, at)
       .first()) !== null
@@ -1013,7 +1059,7 @@ function pageReadStatement(
            WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) < ?4 AND signal_since <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`,
     )
     .bind(store, region, productId, readAt, entry.productUuid ?? null);
@@ -1042,9 +1088,22 @@ export function getCanaryState(db: D1Database, store: string): Promise<CanarySta
   return canaryStateQuery(db, store).first<CanaryState>();
 }
 
+const GATE_EPOCH_ERROR = "canary_gate_epoch";
+// A bad JSON path raises an error that quotes it, and it is evaluated only for the row WHERE keeps.
+const GATE_EPOCH_SQL = `SELECT json_extract('{}', '${GATE_EPOCH_ERROR}:' || c.store) FROM (SELECT ?1 AS store) AS c
+  WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at <= ?2)`;
+
+/** When the store's gate last opened: null while it is closed, 0 for a store with no canary. */
+export async function canaryGateOpenedAt(
+  db: D1Database,
+  adapter: StoreAdapter,
+): Promise<number | null> {
+  if (adapter.canary === undefined) return 0;
+  return (await getCanaryState(db, adapter.store))?.enabled_at ?? null;
+}
+
 export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Promise<boolean> {
-  if (adapter.canary === undefined) return true;
-  return (await getCanaryState(db, adapter.store))?.enabled_at != null;
+  return (await canaryGateOpenedAt(db, adapter)) !== null;
 }
 
 export function canaryCadenceMs(gateOpen: boolean, saleActive: boolean): number {
@@ -1075,6 +1134,11 @@ export function nextCanaryState(
   };
   const slot = Math.floor(scheduledAt / HOUR_MS);
   if (!passed) {
+    // The gate opens when a run finishes, which can be after the next slot's scheduled time.
+    const beforeOpening =
+      base.enabled_at !== null &&
+      base.enabled_at >= scheduledAt &&
+      slot <= (base.streak_slot ?? slot);
     return {
       ...base,
       streak_started_at: null,
@@ -1085,8 +1149,7 @@ export function nextCanaryState(
       last_failure: failure,
       runs: base.runs + 1,
       failed_slot: Math.max(base.failed_slot ?? slot, slot),
-      enabled_at:
-        base.enabled_at !== null && base.enabled_at >= scheduledAt ? null : base.enabled_at,
+      enabled_at: beforeOpening ? null : base.enabled_at,
     };
   }
   if (base.failed_slot !== null && slot <= base.failed_slot) {
@@ -1224,8 +1287,8 @@ async function probeAndRecord(
   if (!passed) {
     const [closed, row] = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE store_canary SET enabled_at = NULL WHERE store = ?1 AND enabled_at >= ?2",
-      ).bind(adapter.store, message.scheduledAt),
+        "UPDATE store_canary SET enabled_at = NULL WHERE store = ?1 AND enabled_at >= ?2 AND ?3 <= COALESCE(streak_slot, ?3)",
+      ).bind(adapter.store, message.scheduledAt, slot),
       env.DB.prepare(
         `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at, streak_runs, failed_slot)
          VALUES (?1, NULL, ?2, NULL, ?3, 1, 0, NULL, 0, ?4)
@@ -1281,7 +1344,7 @@ async function probeAndRecord(
     }
   }
   if (blockSignal !== null)
-    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
+    await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step, health);
   if (passed) await recordRecovery(env.DB, health, at);
   if (!passed) {
     console.error({
@@ -1291,6 +1354,10 @@ async function probeAndRecord(
       scheduledAt: message.scheduledAt,
     });
   } else if (previous?.enabled_at == null && next.enabled_at !== null) {
+    // A sweep that the closed gate cut short still holds its period's lease.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name GLOB ?1 OR name GLOB ?2")
+      .bind(`full:${adapter.store}:*`, `hot:${adapter.store}:*`)
+      .run();
     console.log({
       event: "price_canary_gate_opened",
       store: adapter.store,
@@ -1314,6 +1381,8 @@ export interface DueSweepPage {
 
 export interface DueListingWork {
   canary: boolean;
+  /** See canaryGateOpenedAt. */
+  gateOpenedAt: number | null;
   leases: string[];
   pages: DueSweepPage[];
 }
@@ -1324,9 +1393,37 @@ export async function dueListingWork(
   now: number,
   { canaryOnly = false } = {},
 ): Promise<DueListingWork> {
-  const work: DueListingWork = { canary: false, leases: [], pages: [] };
+  const gateOpenedAt = await canaryGateOpenedAt(env.DB, adapter);
+  const work: DueListingWork = { canary: false, gateOpenedAt, leases: [], pages: [] };
+  const owner = crypto.randomUUID();
+  async function claim(name: string, everyMs: number): Promise<boolean> {
+    try {
+      const { meta } = await env.DB.prepare(
+        `INSERT INTO job_lease (name, leased_until, owner) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET leased_until = ?2, owner = ?3
+         WHERE job_lease.leased_until <= ?4`,
+      )
+        .bind(name, now + everyMs, owner, now)
+        .run();
+      if (meta.changes === 0) return false;
+      work.leases.push(name);
+      return true;
+    } catch (error) {
+      // The write may have committed before its reply was lost, or another collector may own it.
+      try {
+        await env.DB.prepare(
+          "DELETE FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND owner = ?2",
+        )
+          .bind(JSON.stringify([...work.leases, name]), owner)
+          .run();
+      } catch {
+        // Preserve the original claim error (such as D1 overload -> 503) if cleanup also fails.
+      }
+      throw error;
+    }
+  }
   if (adapter.canary !== undefined) {
-    const gateOpen = await canaryGateOpen(env.DB, adapter);
+    const gateOpen = gateOpenedAt !== null;
     const pilotWarmup =
       adapter.store === "gog" && gogPilotWarmupDay(env.GOG_US_HOT_PILOT_DAY, now) !== null;
     const saleActive =
@@ -1335,8 +1432,7 @@ export async function dueListingWork(
         (await isObservedSaleOpen(env.DB, adapter.store)));
     const everyMs = canaryCadenceMs(gateOpen, pilotWarmup || saleActive);
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
-    work.canary = await acquireLease(env.DB, lease, now, everyMs);
-    if (work.canary) work.leases.push(lease);
+    work.canary = await claim(lease, everyMs);
     if (!gateOpen) return work;
   }
   if (canaryOnly) return work;
@@ -1360,8 +1456,7 @@ export async function dueListingWork(
     const slot = Math.floor(now / everyMs);
     for (const region of adapter.regions) {
       const lease = `${sweep}:${adapter.store}:${region.code}:${slot}`;
-      if (!(await acquireLease(env.DB, lease, now, everyMs))) continue;
-      work.leases.push(lease);
+      if (!(await claim(lease, everyMs))) continue;
       work.pages.push(...plan(region).map((entry) => ({ sweep, region: region.code, entry })));
     }
   }

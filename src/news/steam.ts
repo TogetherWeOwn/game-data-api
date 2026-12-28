@@ -17,7 +17,6 @@ export interface FeedItem {
   publishedAt: number;
   rights: Rights;
   tags: readonly string[];
-  official: boolean;
   body: () => string;
 }
 
@@ -108,7 +107,7 @@ function object(value: unknown): Record<string, unknown> | null {
 function objectRights(value: Record<string, unknown>): Rights {
   return combineRights(
     ...Object.keys(value)
-      .filter((key) => /tdm|ai.training|reservation|robots|^ai$/i.test(key))
+      .filter((key) => /tdm|ai[-_]?training|reservation|robots|^ai$/i.test(key))
       .flatMap((key) => {
         const field = value[key];
         return typeof field === "string" || typeof field === "boolean" || typeof field === "number"
@@ -151,7 +150,6 @@ export function parseApi(input: unknown, app: number): Feed | null {
       title,
       publishedAt: date * 1000,
       rights: objectRights(row),
-      official: true,
       tags: Array.isArray(tags)
         ? tags.filter((tag): tag is string => typeof tag === "string").slice(0, 30)
         : [],
@@ -215,7 +213,6 @@ function readRssItem(record: XmlFields, app: number): FeedItem | null {
     publishedAt,
     rights: record.rights,
     tags: [],
-    official: feedName === OFFICIAL_FEED && explicitApp === String(app),
     body: () => fields.get("description") ?? "",
   };
 }

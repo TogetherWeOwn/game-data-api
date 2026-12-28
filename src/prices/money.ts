@@ -1,3 +1,5 @@
+import { readProvider, type ProviderRead } from "../provider";
+
 export const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
   USD: 2,
   GBP: 2,
@@ -100,4 +102,10 @@ export function decimalTextToMinor(text: string, currency: string): number | nul
     Number(parts[1]) * 10 ** exponent +
     Number(fraction.slice(0, exponent).padEnd(exponent, "0") || "0");
   return Number.isSafeInteger(minor) ? minor : null;
+}
+
+export function readDecimalPrice(raw: unknown, currency: string): ProviderRead<number> {
+  return readProvider(raw, (value) =>
+    typeof value === "string" ? decimalTextToMinor(value, currency) : undefined,
+  );
 }

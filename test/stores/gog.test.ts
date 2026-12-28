@@ -177,7 +177,13 @@ describe("parseGogCatalogPage", () => {
     broken.products[0].price.final = "$2.94";
     const result = parseGogCatalogPage(body(broken), us);
     expect(result.rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
-    expect(result.offers).toHaveLength(1);
+    expect(result.offers).toMatchObject([{ productId: "1477689565", finalMinor: 2999 }]);
+
+    const brokenPreorder = structuredClone(usGame);
+    brokenPreorder.products[1].price.final = "$29.49";
+    const other = parseGogCatalogPage(body(brokenPreorder), us);
+    expect(other.rejected).toEqual([{ productId: "1477689565", reason: "display_mismatch" }]);
+    expect(other.offers).toMatchObject([{ productId: "1207658787", finalMinor: 249 }]);
   });
 
   it("drops duplicate ids within a page", () => {

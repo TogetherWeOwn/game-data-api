@@ -77,6 +77,18 @@ it("keeps opening counts aggregate-only, separates coverage from zero and observ
   ]);
 });
 
+it("reports zero after the grace period when tracking starts exactly at opening", async () => {
+  await env.DB.prepare(
+    "UPDATE sale_opening_signups SET tracking_started_at = NULL, attempts = 0 WHERE starts_at = ?",
+  )
+    .bind(start)
+    .run();
+  await markOpeningSignupTracking(env.DB, start);
+
+  expect(await opening(end + 59_999)).toMatchObject({ status: "pending", signupAttempts: null });
+  expect(await opening(end + 60_000)).toMatchObject({ status: "reported", signupAttempts: 0 });
+});
+
 it("reverses a failed email withdrawal without changing daily accounting", async () => {
   const attempts = () =>
     env.DB.prepare("SELECT attempts FROM sale_opening_signups WHERE starts_at = ?")

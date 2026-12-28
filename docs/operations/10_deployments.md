@@ -1,14 +1,22 @@
 # Deployments
 
-Every merge to `main` deploys production through `.github/workflows/deploy-production.yml`, with no approval step. The merge already passed the `Check` job, so the deploy runs no second round of tests. **Deploy production** can also be run by hand on `main` to redeploy its head; re-running an old run would redeploy that run's older commit, so start a new one. A labeled pull request gets its own preview site ([below](#pull-request-previews)); there is no shared staging deploy. `release.yml` only tags the commit production serves ([03_release.md](./03_release.md)). When several merges land while one deploys, only the newest waits, so production ends on the latest `main`.
+A merge to `main` changes nothing in production. Start a deploy of the head of `main` once its `Check` is green. Give the commit a `production-` tag of its own, then run the workflow on that tag:
+
+```sh
+tag=production-$(date -u +%Y%m%d-%H%M%S)
+gh api 'repos/{owner}/{repo}/git/refs' -f ref="refs/tags/$tag" -f sha="$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)"
+gh workflow run deploy-production.yml --ref "$tag"
+```
+
+Nothing else starts `.github/workflows/deploy-production.yml` (**Deploy production**). `.github/scripts/release-gate.sh` runs before the job reads a secret and stops the run when `main` has moved on or its `Check` has not passed. Tag the new head and start again then; a rerun keeps the old commit. The deploy runs no second round of tests. A labeled pull request gets its own preview site ([below](#pull-request-previews)); there is no shared staging deploy. `release.yml` only tags the commit production serves ([03_release.md](./03_release.md)). While one deploy runs, one more can wait, and a newer one replaces it.
 
 ## Environments and secrets
 
-Each GitHub environment (`production`, and `staging` for preview sites) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets are environment secrets too: `scripts/ci-deploy.sh` names each one it uploads and fails the deploy when a required one is missing or malformed. CI uploads the ones that are set; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. The `production` environment has one protection, a deployment branch policy that admits only `main`. Give each deploy token R2 object write access scoped to its bucket and `Workers R2 Storage Write` for lifecycle configuration.
+Each GitHub environment (`production`, and `staging` for preview sites) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets are environment secrets too: `scripts/ci-deploy.sh` names each one it uploads and fails the deploy when a required one is missing or malformed. CI uploads the ones that are set; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. The `production` environment has one protection, a deployment rule that admits only `production-*` tags and no branch. An old run of `main` that GitHub starts late cannot put an earlier version live. **Rollback** and **Stripe webhook endpoint sync** use the same environment, so for production they run on such a tag too, and for `staging` on `main`. Give each deploy token R2 object write access scoped to its bucket and `Workers R2 Storage Write` for lifecycle configuration.
 
 ## Rollback
 
-Run the manual **Rollback** workflow from `main` ([fast-rollback.md](../fast-rollback.md)); the next merge or **Deploy production** run puts `main` back, so merge the fix first or soon after. It refuses a target the database has moved past, runs `wrangler rollback`, and fails unless `/v1/health` reports the target commit and `billing.webhook: verified`. It deploys no code and applies no migration.
+Run the manual **Rollback** workflow on a new `production-` tag ([fast-rollback.md](../fast-rollback.md)); the next **Deploy production** run puts `main` back, so merge the fix before you start one. It refuses a target the database has moved past, runs `wrangler rollback`, and fails unless `/v1/health` reports the target commit and `billing.webhook: verified`. It deploys no code and applies no migration.
 
 A rollback never undoes applied D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Otherwise fix forward, or follow the schema recovery recorded for that release (a D1 Time Travel restore to the bookmark taken before the migration). A rollback to a Worker version before the first SDK release temporarily removes the `/sdk/` routes; the files stay in R2.
 
@@ -16,7 +24,7 @@ A rollback never undoes applied D1 migrations, and Cloudflare refuses rollbacks 
 
 **Bulk export retention.** To roll back the retention change, first restore the Worker version that runs the hourly export pruner and confirm it runs. Then remove only `bulk-export-files-v1` from the bucket, keeping all other lifecycle rules. A Worker rollback alone leaves bucket configuration in place.
 
-**D1 replica switch.** Set the environment variable `D1_READ_REPLICATION` to `disabled` and start **Deploy production** on `main` to send data reads to the primary. Use it before rolling back to a Worker version whose key lookup can use a replica. Remove the override to enable replication on the next deploy.
+**D1 replica switch.** Set the environment variable `D1_READ_REPLICATION` to `disabled` and start **Deploy production** again to send data reads to the primary. Use it before rolling back to a Worker version whose key lookup can use a replica. Remove the override to enable replication on the next deploy.
 
 **Switch-off (reversible, keeps quota state).** Disable the Worker's workers.dev route with the production deploy token: `POST /accounts/<account>/workers/scripts/game-data-api-production/subdomain` with `{"enabled": false}`, then check that `GET <PRODUCTION_URL>/v1/health` no longer answers. Re-enable with `{"enabled": true}`. It lasts only until the next deploy, so hold merges to `main` until the fix ships. Never use `wrangler delete` on the live production Worker: it deletes the Durable Object namespaces and resets every account's monthly usage.
 

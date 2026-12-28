@@ -18,7 +18,7 @@ beforeAll(async () => {
 });
 
 describe("store links", () => {
-  it("matches only exact slugs with the same name, or a named parent", () => {
+  it("matches only exact slugs with the same name", () => {
     const bySlug = new Map([
       ["hades", { slug: "hades", game_id: "g-hades", search_name: "hades", same_name: 1 }],
       ["doom", { slug: "doom", game_id: "g-doom", search_name: "doom (1993)", same_name: 1 }],
@@ -33,15 +33,10 @@ describe("store links", () => {
     );
     expect(
       matchProduct(
-        {
-          productId: "game/hades-deluxe",
-          title: "Hades Deluxe",
-          slug: "hades-deluxe",
-          parentSlug: "hades",
-        },
+        { productId: "game/hades-deluxe", title: "Hades Deluxe", slug: "hades" },
         bySlug,
       ),
-    ).toBe("g-hades");
+    ).toBeNull();
     expect(
       matchProduct({ productId: "game/doom", title: "DOOM", slug: "doom" }, bySlug),
     ).toBeNull();
@@ -52,17 +47,31 @@ describe("store links", () => {
     expect(
       matchProduct({ productId: "game/prey", title: "Prey", slug: "prey" }, bySlug),
     ).toBeNull();
-    expect(
-      matchProduct(
+  });
+
+  it("matches the listed edition by title when the page slug names its base game", () => {
+    const bySlug = new Map([
+      ["hades", { slug: "hades", game_id: "g-hades", search_name: "hades", same_name: 1 }],
+      [
+        "hades-deluxe",
         {
-          productId: "game/prey-deluxe",
-          title: "Prey Deluxe",
-          slug: "prey-deluxe",
-          parentSlug: "prey",
+          slug: "hades-deluxe",
+          game_id: "g-hades-deluxe",
+          search_name: "hades deluxe",
+          same_name: 1,
         },
-        bySlug,
-      ),
-    ).toBeNull();
+      ],
+    ]);
+    const cases = [
+      { title: "Hades Deluxe", expected: "g-hades-deluxe" },
+      { title: "Hades Deluxe Soundtrack", expected: null },
+    ];
+
+    for (const { title, expected } of cases) {
+      expect(matchProduct({ productId: "game/hades-deluxe", title, slug: "hades" }, bySlug)).toBe(
+        expected,
+      );
+    }
   });
 
   it("writes a link once, moves it with the match, and survives an IGDB refresh", async () => {

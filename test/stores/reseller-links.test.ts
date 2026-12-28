@@ -119,14 +119,17 @@ describe("reseller catalog links", () => {
     );
     expect(exact).toMatchObject({ linked: 1, unmatched: 1 });
     expect(await links("gmg")).toEqual({ "same-pc": await gog("1207666") });
-    expect(
-      await linkResellerProducts(
-        env.DB,
-        "gmg",
-        [{ productId: "plus-pc", title: "Absolum+" }],
-        t0 + 1,
-      ),
-    ).toMatchObject({ linked: 1 });
+    const loose = await linkResellerProducts(
+      env.DB,
+      "gmg",
+      [
+        { productId: "plus-pc", title: "Absolum+" },
+        { productId: "mark-pc", title: "Absolum!" },
+      ],
+      t0 + 1,
+    );
+    expect(loose).toMatchObject({ linked: 1, unmatched: 1 });
+    expect(Object.keys(await links("gmg")).sort()).toEqual(["mark-pc", "same-pc"]);
   });
 
   it("lets no older observation undo a newer link or unlink", async () => {

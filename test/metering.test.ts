@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { analyticsConfigured, readUsage, routeLatencyQuery, usageQuery } from "../src/metering";
+import {
+  analyticsConfigured,
+  meter,
+  readUsage,
+  routeLatencyQuery,
+  usageQuery,
+} from "../src/metering";
 
 const accountId = "acct_aaaaaaaaaaaaaaaa";
 
@@ -31,6 +37,31 @@ describe("Analytics Engine readback", () => {
     ).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04'", "2026-12-05 20:02:00")).toThrow();
     expect(() => routeLatencyQuery("ds", "2026-12-04 20:02:00", "x")).toThrow();
+  });
+
+  it("records the full request duration in double5 when gateway overhead stays fixed", () => {
+    const durations: (number | undefined)[] = [];
+    const dataset: AnalyticsEngineDataset = {
+      writeDataPoint: (point) => durations.push(point?.doubles?.[4]),
+    };
+
+    for (const durationMs of [2.5, 37.25]) {
+      meter(dataset, {
+        accountId,
+        keyId: "aaaaaaaaaaaaaaaa",
+        method: "GET",
+        route: "/v1/games/:id",
+        outcome: "ok",
+        requestId: "req-1",
+        colo: "LHR",
+        status: 200,
+        overheadMs: 2.5,
+        durationMs,
+        billable: true,
+      });
+    }
+
+    expect(durations).toEqual([2.5, 37.25]);
   });
 
   it("posts the query with the token and parses rows", async () => {
@@ -95,9 +126,19 @@ describe("Analytics Engine readback", () => {
     await expect(
       readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), failing),
     ).rejects.toMatchObject({ code: "analytics_upstream_error" });
-    const empty = (async () => Response.json({})) as unknown as typeof fetch;
-    expect(
-      await readUsage({ accountId: "a", token: "t", dataset: "x" }, accountId, new Date(), empty),
-    ).toEqual([]);
+    const config = { accountId: "a", token: "t", dataset: "x" };
+    for (const body of [
+      {},
+      { data: null },
+      { data: {} },
+      { data: [null] },
+      { success: false, data: [] },
+    ]) {
+      await expect(
+        readUsage(config, accountId, new Date(), (async () => Response.json(body)) as typeof fetch),
+      ).rejects.toMatchObject({ status: 502, code: "analytics_upstream_error" });
+    }
+    const empty = (async () => Response.json({ data: [] })) as typeof fetch;
+    expect(await readUsage(config, accountId, new Date(), empty)).toEqual([]);
   });
 });

@@ -202,8 +202,8 @@ is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
-The migration is `-- d1: planned index build`. It applies in the production deploy of the merge that
-ships it; no approval step holds it.
+The migration is `-- d1: planned index build`. It applies in the production deploy that
+ships it.
 
 | Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
 | -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
@@ -227,9 +227,9 @@ nothing in `src/` names the index, and without it the count returns to the prima
 
 Fallbacks, in order:
 
-1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
+1. The deploy builds it at once, so start it away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   start **Deploy production** on `main` again (not a re-run of the old run).
+   start **Deploy production** on a new tag (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
@@ -655,6 +655,33 @@ recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 
 62,766 reads and 54,644 deletes. These resource totals include all workloads. The matched
 replay above isolates the archive scheduling change. Repeat the production comparison
 after the first complete daily archive cycle of the release.
+
+## Price archive in gzip (2026-12-25)
+
+`archiveDay` and `archiveConfirmation` store their R2 objects as gzip. The keys, the text inside and the number
+of R2 operations are the same as before. Completion markers stay plain, because the Worker reads them back.
+
+One synthetic year, five stores, about 216,000 price changes. Every object that `main` wrote was compared with
+the decoded object at the same key. All 220,643 objects of the three seeds matched byte for byte.
+
+| R2 bytes, keys included   |      Before |      After | After / before |
+| ------------------------- | ----------: | ---------: | -------------: |
+| Daily changes, seed 1     | 111,445,119 |  7,268,820 |           6.5% |
+| Confirmations, seed 1     | 102,230,230 | 53,834,080 |          52.7% |
+| All of `history/`, seed 1 | 214,014,613 | 61,442,164 |          28.7% |
+| All of `history/`, seed 2 | 213,656,334 | 61,582,540 |          28.8% |
+| All of `history/`, seed 3 | 214,261,726 | 61,741,524 |          28.8% |
+
+CPU of the whole local `workerd`, seed 1, six runs that alternate between the versions request by request. A second
+copy of `main` shows the noise.
+
+| Work                      | CPU, after / before | Two copies of `main` | D1 rows and R2 operations |
+| ------------------------- | ------------------: | -------------------: | ------------------------: |
+| Price write, 48 per run   | 1.01 (0.97 to 1.08) |         0.94 to 1.06 |                      same |
+| Daily job, 8 days per run | 1.00 (0.98 to 1.02) |         0.98 to 1.03 |                      same |
+
+Objects stored before this change stay plain. `gzip -dcf <file>` prints both kinds. Nothing
+rewrites the stored days, so the saving starts with new ones.
 
 ## IGDB image cache on staging (2026-12-04)
 

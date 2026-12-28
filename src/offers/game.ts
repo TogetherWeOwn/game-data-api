@@ -319,20 +319,21 @@ export function readBatchGameIds(ids: unknown): string[] {
   return requested;
 }
 
-export async function resolveGameBatch(db: D1Reader, requested: string[], region: string) {
+export async function resolveGameBatch(db: D1Reader, requested: string[]) {
   const valid = requested.filter(isGameId);
   const games =
     valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(db, valid);
   const unique = [...new Map([...games.values()].map((game) => [game.id, game])).values()];
-  const offerCount = [...games.values()].reduce(
-    (sum, game) =>
-      sum +
-      game.listings.filter(
-        ({ store }) =>
-          adapterFor(store)?.regions.some((candidate) => candidate.code === region) === true,
-      ).length,
-    0,
-  );
+  return { games, unique };
+}
+
+export function checkBatchOfferLimit(
+  games: ReadonlyMap<string, ResolvedGame>,
+  region: string,
+  countForGame: (id: string) => number,
+) {
+  let offerCount = 0;
+  for (const game of games.values()) offerCount += countForGame(game.id);
   if (offerCount > 3_000) {
     throw new HttpError(
       400,
@@ -340,7 +341,6 @@ export async function resolveGameBatch(db: D1Reader, requested: string[], region
       `These games have more than 3000 store offers in ${region}; split the lookup`,
     );
   }
-  return { games, unique };
 }
 
 const statusRank = (status: string) => (status === "priced" ? 0 : 1);

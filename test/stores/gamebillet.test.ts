@@ -330,16 +330,27 @@ describe("gamebillet product page", () => {
          <span>Activates in United States</span></div>`;
     const canada = region.replace("United States", "Canada").replace("IN US", "IN CANADA");
     const timer = "<script>ConvertUTCTimeToLocalTime('12/03/2026 18:00:00 UTC')</script>";
-    const parse = (offers: string, after = "") =>
+    const result = (offers: string, after = "") =>
       parseGamebilletProduct(
         `<title>Example</title><div class="buy-block">${offers}</div>${after}`,
         us,
         hack,
-      ).offers;
+      );
+    const parse = (offers: string, after = "") => result(offers, after).offers;
     const second = link.replace("123", "456");
     const valid = link + price + region;
     const expected = [{ status: "priced", initialMinor: 5999, finalMinor: 3799, saleEndsAt: null }];
     expect(parse(valid)).toMatchObject(expected);
+    expect(parse(valid.replace("$37.99", "$59.98"))).toMatchObject([
+      { status: "priced", initialMinor: 5999, finalMinor: 5998, discountPercent: 1 },
+    ]);
+    expect(parse(valid.replace("$37.99", "$59.99"))).toMatchObject([
+      { status: "priced", initialMinor: 5999, finalMinor: 5999, discountPercent: 0 },
+    ]);
+    expect(result(valid.replace("$37.99", "$60.00"))).toMatchObject({
+      offers: [],
+      rejected: [{ reason: "inconsistent_discount" }],
+    });
     const marker = '<span class="countdown-timer"></span>';
     const timed = [{ ...expected[0], saleEndsAt: Date.parse("2026-12-03T18:00:00Z") }];
     expect(parse(marker + timer + valid)).toMatchObject(timed);
