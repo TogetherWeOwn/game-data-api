@@ -23,6 +23,7 @@ import { parseHits as parseAllYouPlay } from "../../src/stores/allyouplay/parse"
 import { resolveCatalogMatches } from "../../src/stores/catalog-map";
 import { parseHits } from "../../src/stores/fanatical/parse";
 import { migrate } from "../helpers";
+import { onWrites } from "./write-batches";
 
 const PC = "PC (Microsoft Windows)";
 const LONG_NAME = `Warden's ${"Ashen Shore ".repeat(7)}End`;
@@ -370,13 +371,10 @@ describe("the decision job", () => {
       const { ai } = fakeAi(() => ({
         answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } },
       }));
-      const db = {
-        prepare: env.DB.prepare.bind(env.DB),
-        batch: async (statements: D1PreparedStatement[]) => {
-          await runMapDecisions(withAi(ai), t0 + 1);
-          return env.DB.batch(statements);
-        },
-      } as D1Database;
+      const db = onWrites(async (statements) => {
+        await runMapDecisions(withAi(ai), t0 + 1);
+        return env.DB.batch(statements);
+      });
       expect(await write(db, t0 + 2)).toMatchObject({ linked: 1, unlinked: 0 });
       const decided = await review(provider, "orchard");
       expect(decided).toMatchObject({ decision: "applied" });
