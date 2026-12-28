@@ -24,9 +24,10 @@ import {
 } from "./heat";
 import { acquireLease } from "./lease";
 import { dueSteamOpeningMessages } from "./opening";
+import { observePrices, priceFreshness, type PriceSnapshot } from "./overview";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
-import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
+import { canaryGateOpen, dueListingMessages, getCanaryState, releaseLeases } from "./listing";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
@@ -157,7 +158,12 @@ export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Pr
   }
 }
 
-export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
+export async function runScheduler(
+  env: WorkerEnv,
+  now: number,
+  snapshot?: PriceSnapshot | null,
+): Promise<ScheduleSummary[]> {
+  if (snapshot === undefined) snapshot = (await observePrices(env.DB, now)).snapshot;
   const summaries: ScheduleSummary[] = [];
   await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1")
     .bind(now)
@@ -182,7 +188,7 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
   for (const adapter of Object.values(ADAPTERS)) {
     try {
       summaries.push(
-        await scheduleStore(env, adapter, now, archiveDays, archiveMarkers, promotions),
+        await scheduleStore(env, adapter, now, archiveDays, archiveMarkers, promotions, snapshot),
       );
     } catch (error) {
       failed.push(adapter.store);
@@ -379,6 +385,7 @@ async function scheduleStore(
   archiveDays: readonly string[],
   archiveMarkers: ReadonlySet<string> | null,
   promotions: ArchivePromotion[],
+  snapshot: PriceSnapshot | null,
 ): Promise<ScheduleSummary> {
   const summary: ScheduleSummary = {
     store: adapter.store,
@@ -557,10 +564,11 @@ async function scheduleStore(
     await markSlot(env, adapter.store, now, outgoing.length, true);
   }
 
+  const canary = await getCanaryState(env.DB, adapter.store);
   if (adapter.mode === "listing") {
-    if (await canaryGateOpen(env.DB, adapter)) {
+    if (adapter.canary === undefined || canary?.enabled_at != null) {
       const stale = await env.DB.prepare(
-        `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) < ?2
+        `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) <= ?2
              AND (?3 IS NULL OR substr(check_key, 1, length(?3)) <> ?3)`,
       )
         .bind(adapter.store, now - STALE_ALERT_MS, adapter.detailKeyPrefix ?? null)
@@ -606,7 +614,7 @@ async function scheduleStore(
         }),
       );
   }
-  if (summary.staleRegions.length > 0) {
+  if (priceFreshness(snapshot, now, adapter.store, canary?.enabled_at) === "stale") {
     console.error({
       event: "price_stale_alert",
       store: adapter.store,

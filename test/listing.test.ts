@@ -2,9 +2,15 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
-import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { BLOCK_BACKOFF_MS, getStoreHealth } from "../src/prices/health";
-import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
+import { priceHealth } from "../src/prices/overview";
+import {
+  applyOffers,
+  MAX_BODY_BYTES,
+  type DayCounters,
+  type RecordRefreshDay,
+} from "../src/prices/refresh";
 import {
   CANARY_GATE_RUNS,
   canaryGateOpen,
@@ -31,6 +37,7 @@ import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
 import { handleQueue } from "../src/queue";
+import { discoverCanary } from "../src/stores/discover/adapter";
 import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
 import { pageEntry as dreamgamePage } from "../src/stores/dreamgame/plan";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
@@ -669,6 +676,39 @@ function canaryFixtures(n: number) {
   return { page, prices: { _embedded: { items } } };
 }
 
+it("skips Discover's USD-only cards but fails a mostly USD page", async () => {
+  const canary = (usdCards: number, malformed = false) =>
+    discoverCanary(async ({ productUuid }) => {
+      if (productUuid) {
+        return JSON.stringify({
+          sellableProductDetail: {
+            productId: productUuid,
+            skus: [
+              {
+                availableCountries: ["DE"],
+                pricing: { currency: "EUR", price: 999, finalPrice: 999 },
+              },
+            ],
+          },
+        });
+      }
+      return JSON.stringify({
+        totalElements: 600,
+        size: 120,
+        content: Array.from({ length: 120 }, (_, i) => ({
+          alias: `game-${i}`,
+          name: malformed && i === 119 ? "" : `Game ${i}`,
+          productId: `12345678-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          pricing: i < usdCards ? { currency: "USD", discount: 50 } : { currency: "EUR" },
+        })),
+      });
+    }, t0);
+
+  expect(await canary(5)).toEqual({ failures: [], storeCalls: 4, productsChecked: 120 });
+  expect((await canary(65)).failures).not.toEqual([]);
+  expect((await canary(5, true)).failures).not.toEqual([]);
+});
+
 describe("runCanary (GOG)", () => {
   it("passes when the listing agrees with GOG's price API", async () => {
     const { page, prices } = canaryFixtures(60);
@@ -895,6 +935,79 @@ const priced = (productId: string, finalMinor: number) => ({
   initialMinor: 1999,
   finalMinor,
   discountPercent: Math.round(((1999 - finalMinor) * 100) / 1999),
+});
+
+describe("price_stale_alert", () => {
+  async function schedule(now: number) {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
+    await runScheduler(capturingEnv().env, now);
+    return error.mock.calls
+      .map(([entry]) => entry)
+      .filter((entry) => entry.event === "price_stale_alert");
+  }
+
+  async function confirm(
+    adapter: ListingAdapter | BatchAdapter,
+    checkKey: string,
+    productId: string,
+  ) {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES (?1, ?2, ?2)",
+    )
+      .bind(adapter.store, t0 - 2 * DAY_MS)
+      .run();
+    await applyOffers(env, adapter, {
+      region: "us",
+      checkKey,
+      fetchedAt: t0,
+      offers: [{ ...priced(productId, 999), status: "priced" }],
+      unconfirmedIds: [],
+      rawResponses: [],
+      bodyHash: "confirmed",
+    });
+  }
+
+  it("stays quiet with a leftover check and a confirmed current price", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:game:us:retired/game', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    expect((await priceHealth(env, t0)).ea.price_freshness).toBe("fresh");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("stays quiet when Steam has a fresh price and overdue buckets", async () => {
+    await confirm(steamAdapter, bucketCheckKey(bucketOf("620")), "620");
+    const key = "manifests/steam/top.json";
+    await env.DATA.put(
+      key,
+      JSON.stringify({
+        store: "steam",
+        generatedAt: t0,
+        firstGeneratedAt: t0 - 2 * DAY_MS,
+        productIds: ["620", "730"],
+        sources: [],
+      }),
+    );
+    onTestFinished(() => env.DATA.delete(key));
+    expect((await priceHealth(env, t0)).steam.price_freshness).toBe("fresh");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("alerts when prices stop for a day even if an empty page still succeeds", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    const now = t0 + DAY_MS;
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:list:us:20', ?1, ?1)`)
+      .bind(now)
+      .run();
+    expect((await priceHealth(env, now)).ea.price_freshness).toBe("stale");
+    expect(await schedule(now)).toEqual([
+      { event: "price_stale_alert", store: "ea", regions: ["us"] },
+    ]);
+  });
 });
 
 function fakeMessage(): PriceListingMessage {
