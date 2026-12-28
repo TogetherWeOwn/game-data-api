@@ -1,5 +1,6 @@
 import { isGameId } from "../catalog/routes";
 import { HttpError, json } from "../http";
+import { readProvider } from "../provider";
 import type { Route, RouteContext } from "../routes";
 import {
   PLANS,
@@ -100,9 +101,12 @@ async function listService(c: RouteContext): Promise<Response> {
   if (!SERVICES.includes(service))
     throw new HttpError(404, "subscription_service_not_found", "Subscription service not found");
   const market = region(c.url);
-  const platform = c.url.searchParams.get("platform") ?? "";
-  if (platform && !PLATFORMS.includes(platform as Platform))
+  const filter = readProvider(c.url.searchParams.get("platform"), (value) =>
+    PLATFORMS.find((platform) => platform === value),
+  );
+  if (filter.kind === "unreadable")
     throw new HttpError(400, "invalid_platform", "Unknown subscription platform");
+  const platform = filter.kind === "missing" ? "" : filter.value;
   const raw = c.url.searchParams.get("cursor");
   const cursor = raw ? readCursor(raw, service, platform) : ["", "", ""];
   const { results } = await c.db

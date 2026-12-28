@@ -81,7 +81,7 @@ function main() {
   }
   if (found.length > 0) {
     console.error(
-      "These migrations are not rollback-safe: a rollback never undoes a migration, and production deploys on every merge.\n" +
+      "These migrations are not rollback-safe: a rollback never undoes a migration, and a deploy ships everything on main.\n" +
         "Ship the expand step now (add the new column or table, keep the old one working) and the contract step in a later release.\n" +
         "If no live code uses what this migration removes, add a `-- contract: <what, and the release that stopped using it>` line.",
     );

@@ -202,8 +202,8 @@ is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
-The migration is `-- d1: planned index build`. It applies in the production deploy of the merge that
-ships it; no approval step holds it.
+The migration is `-- d1: planned index build`. It applies in the production deploy that
+ships it.
 
 | Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
 | -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
@@ -227,7 +227,7 @@ nothing in `src/` names the index, and without it the count returns to the prima
 
 Fallbacks, in order:
 
-1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
+1. The deploy builds it at once, so start it away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
    start **Deploy production** on `main` again (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a

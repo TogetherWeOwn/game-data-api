@@ -156,13 +156,14 @@ beforeEach(async () => {
 
 describe("pure parts", () => {
   it("folds samples into a 24 h ring, a 24 h peak and a UTC day peak flushed on rollover", () => {
-    const first = foldSample(null, 50, t0);
+    const sample = (players: number, at: number) => ({ kind: "players" as const, players, at });
+    const first = foldSample(undefined, sample(50, t0));
     expect(first).toMatchObject({ peak_24h: 50, day: "2026-12-03", day_peak: 50, flush: null });
-    const second = foldSample(first, 80, t0 + SLOT_MS);
+    const second = foldSample(first, sample(80, t0 + SLOT_MS));
     expect(second).toMatchObject({ peak_24h: 80, day_peak: 80 });
-    const lower = foldSample(second, 10, t0 + 2 * SLOT_MS);
+    const lower = foldSample(second, sample(10, t0 + 2 * SLOT_MS));
     expect(lower).toMatchObject({ peak_24h: 80, day_peak: 80 });
-    const next = foldSample(lower, 20, t0 + DAY_MS + 2 * SLOT_MS);
+    const next = foldSample(lower, sample(20, t0 + DAY_MS + 2 * SLOT_MS));
     expect(next).toMatchObject({
       peak_24h: 20,
       day: "2026-12-04",
@@ -170,11 +171,15 @@ describe("pure parts", () => {
       flush: { day: "2026-12-03", peak: 80 },
     });
     expect(JSON.parse(next.recent)).toHaveLength(1);
-    expect(JSON.parse(foldSample(next, 25, t0 + DAY_MS + 2 * SLOT_MS).recent)).toHaveLength(1);
-    expect(foldSample({ ...next, recent: "not json" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(
-      5,
+    expect(JSON.parse(foldSample(next, sample(25, t0 + DAY_MS + 2 * SLOT_MS)).recent)).toHaveLength(
+      1,
     );
-    expect(foldSample({ ...next, recent: "{}" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(5);
+    expect(
+      foldSample({ ...next, recent: "not json" }, sample(5, t0 + DAY_MS + 3 * SLOT_MS)).peak_24h,
+    ).toBe(5);
+    expect(
+      foldSample({ ...next, recent: "{}" }, sample(5, t0 + DAY_MS + 3 * SLOT_MS)).peak_24h,
+    ).toBe(5);
   });
 
   it("scores trends only with three days of history", () => {
@@ -428,7 +433,14 @@ describe("sampling", () => {
         "SELECT peak FROM global_app_day WHERE appid = 1 AND day = '2026-12-02'",
       ).first("peak"),
     ).toBe(40);
-    expect(await app(2)).toMatchObject({ players: 0, sampled_at: t0, due_at: t0 + DAY_MS });
+    expect(await app(2)).toMatchObject({
+      players: 0,
+      sampled_at: 0,
+      recent: "[]",
+      day: "",
+      failures: 0,
+      due_at: t0 + DAY_MS,
+    });
     expect(await app(3)).toMatchObject({ failures: 1, sampled_at: 0, due_at: t0 + HOUR_MS });
     expect(await app(4)).toMatchObject({ players: 12, peak_24h: 12 });
 
@@ -596,6 +608,104 @@ describe("sampling", () => {
     );
     expect(await app(1)).toMatchObject({ sampled_at: t0 + HOUR_MS, players: 99 });
     expect(await app(2)).toMatchObject({ players: 20, due_at: t0 + SLOT_MS });
+  });
+
+  it.each([
+    ["no stats", {}],
+    ["players", { 1: 7 }],
+  ])("ignores an older failed read saved after a later answer with %s", async (_, answer) => {
+    await env.DB.prepare(
+      "INSERT INTO global_app (appid, tier, sampled_at, due_at) VALUES (1, 3, 5, 0)",
+    ).run();
+    const read = (at: number, counts: Parameters<typeof steam>[0], chunk: number, DB = env.DB) =>
+      sampleChunk(
+        { ...env, DB },
+        { kind: GLOBAL_SAMPLE, slot: t0, chunk, appids: [1], discover: false },
+        deps(steam(counts), at),
+      );
+    let batches = 0;
+    const lateDb = {
+      prepare: (query: string) => env.DB.prepare(query),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (batches++ === 1) await read(t0 + 60_000, answer, 1);
+        return env.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    await read(t0, { 1: "fail" }, 0, lateDb);
+    expect(await app(1)).toMatchObject({ failures: 0, due_at: t0 + DAY_MS });
+  });
+
+  it.each<[string, Parameters<typeof steam>[0], Record<string, number>]>([
+    ["no stats", {}, { failures: 0, due_at: t0 + DAY_MS }],
+    ["players", { 1: 7 }, { failures: 0, due_at: t0 + DAY_MS, players: 7 }],
+    ["a failed read", { 1: "fail" }, { failures: 4, due_at: t0 + 4 * HOUR_MS }],
+  ])("stores %s when its clock runs a second behind the planner's", async (_, answer, stored) => {
+    await env.DB.prepare(
+      "INSERT INTO global_app (appid, tier, failures, due_at) VALUES (1, 3, 3, ?)",
+    )
+      .bind(t0)
+      .run();
+    const { sent, env: queueEnv } = captureQueue();
+    await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0);
+    await sampleChunk(env, sent[0].body as SampleMessage, deps(steam(answer), t0 - 1_000));
+    expect(await app(1)).toMatchObject(stored);
+    expect(
+      await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 + SLOT_MS }, t0 + SLOT_MS),
+    ).toMatchObject({ due: 0 });
+  });
+
+  describe("a read planned for midnight whose clock still shows the day before", () => {
+    const midnight = Date.parse("2026-12-04T00:00:00Z");
+    const early = (counts: Parameters<typeof steam>[0], calls: string[] = []) =>
+      deps(steam(counts, calls), midnight - 1_000);
+    const useUp = (day: string) =>
+      env.DB.prepare("INSERT INTO global_day (day, steam_calls) VALUES (?, ?)")
+        .bind(day, DAILY_CALL_CAP)
+        .run();
+
+    it("belongs to the new day with its peak, its calls and its sample", async () => {
+      await useUp("2026-12-03");
+      await env.DB.prepare(
+        "INSERT INTO global_app (appid, tier, due_at, day, day_peak) VALUES (1, 3, ?, '2026-12-03', 88)",
+      )
+        .bind(midnight)
+        .run();
+      const { sent, env: queueEnv } = captureQueue();
+      await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: midnight }, midnight);
+      await sampleChunk(env, sent[0].body as SampleMessage, early({ 1: 12 }));
+      expect(await app(1)).toMatchObject({ players: 12, day: "2026-12-04", day_peak: 12 });
+      expect(await day("2026-12-04")).toMatchObject({ steam_calls: 1, sampled: 1 });
+      expect(await day("2026-12-03")).toMatchObject({ steam_calls: DAILY_CALL_CAP, sampled: 0 });
+    });
+
+    it("isn't made once the new day's calls are used up", async () => {
+      await useUp("2026-12-04");
+      const calls: string[] = [];
+      expect(
+        await sampleChunk(
+          env,
+          { kind: GLOBAL_SAMPLE, slot: midnight, chunk: 0, appids: [1], discover: false },
+          early({ 1: 12 }, calls),
+        ),
+      ).toMatchObject({ skipped: "budget" });
+      expect(calls).toHaveLength(0);
+    });
+  });
+
+  it("starts counting failures again after an answer with no stats", async () => {
+    await env.DB.prepare(
+      "INSERT INTO global_app (appid, tier, failures, due_at) VALUES (1, 3, 4, 0)",
+    ).run();
+    const read = (slot: number, counts: Parameters<typeof steam>[0]) =>
+      sampleChunk(
+        env,
+        { kind: GLOBAL_SAMPLE, slot, chunk: 0, appids: [1], discover: false },
+        deps(steam(counts), slot),
+      );
+    await read(t0, {});
+    expect(await app(1)).toMatchObject({ failures: 0, due_at: t0 + DAY_MS });
+    await read(t0 + DAY_MS, { 1: "fail" });
+    expect(await app(1)).toMatchObject({ failures: 1, due_at: t0 + DAY_MS + HOUR_MS });
   });
 
   it("stops calling Steam on a block and leaves the rest due", async () => {

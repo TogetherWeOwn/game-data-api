@@ -29,7 +29,60 @@ export const INSTALLED = ".git/gda-setup-hooks";
 
 export const T3 = ["bash", "scripts/setup-worktree.sh"];
 
+const FIXTURE_FILES = [
+  ".gitattributes",
+  ".githooks",
+  ".gitignore",
+  ".oxfmtrc.json",
+  "Makefile",
+  "eslint.config.mjs",
+  "package.json",
+  "scripts/git-hooks",
+  "scripts/install-git-hooks.sh",
+  "scripts/lint-workflows.sh",
+  "scripts/setup-worktree.sh",
+];
+
+let templateDir;
+
+function getTemplate() {
+  if (templateDir) return templateDir;
+  const dir = mkdtempSync(join(tmpdir(), "gda-hooks-tpl-"));
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const clone = join(dir, "clone");
+  const remote = join(dir, "remote.git");
+  const globalConfig = join(dir, "gitconfig");
+  mkdirSync(clone);
+  writeFileSync(globalConfig, "[user]\n\tname = Test\n\temail = test@example.invalid\n");
+  for (const path of FIXTURE_FILES) {
+    mkdirSync(dirname(join(clone, path)), { recursive: true });
+    cpSync(join(source, path), join(clone, path), { recursive: true, verbatimSymlinks: true });
+  }
+  symlinkSync(join(source, "node_modules"), join(clone, "node_modules"));
+  const tplEnv = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    TMPDIR: dir,
+    GIT_CONFIG_GLOBAL: globalConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const git = (...args) => {
+    const res = spawnSync("git", args, { cwd: clone, env: tplEnv, encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")}\n${res.stdout}${res.stderr}`);
+  };
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(clone, ".git/info/exclude"), "node_modules\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("init", "-q", "--bare", remote);
+  git("remote", "add", "origin", remote);
+  git("push", "-q", "origin", "main");
+  templateDir = dir;
+  return dir;
+}
+
 export function fixture(t) {
+  const tpl = getTemplate();
   const base = mkdtempSync(join(tmpdir(), "gda-hooks-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const clone = join(base, "clone");
@@ -38,7 +91,9 @@ export function fixture(t) {
   const log = join(base, "log");
   const globalConfig = join(base, "gitconfig");
   const bin = join(base, "bin");
-  for (const dir of [clone, hooks, bin]) mkdirSync(dir);
+  for (const dir of [hooks, bin]) mkdirSync(dir);
+  cpSync(join(tpl, "clone"), clone, { recursive: true, verbatimSymlinks: true });
+  cpSync(join(tpl, "remote.git"), remote, { recursive: true, verbatimSymlinks: true });
   writeFileSync(globalConfig, "[user]\n\tname = Test\n\temail = test@example.invalid\n");
   // Setup runs npm ci. The fixture links the installed packages instead.
   writeFileSync(join(bin, "npm"), "#!/bin/sh\n", { mode: 0o755 });
@@ -57,7 +112,7 @@ export function fixture(t) {
       cwd,
       env: { ...env, ...extra },
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 45_000,
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
@@ -82,26 +137,7 @@ export function fixture(t) {
           .filter((line) => line.startsWith(name))
       : [];
 
-  for (const path of [
-    ".gitattributes",
-    ".githooks",
-    ".gitignore",
-    ".oxfmtrc.json",
-    "Makefile",
-    "eslint.config.mjs",
-    "package.json",
-    "scripts",
-  ]) {
-    cpSync(join(source, path), join(clone, path), { recursive: true, verbatimSymlinks: true });
-  }
-  symlinkSync(join(source, "node_modules"), join(clone, "node_modules"));
-  git("init", "-q", "-b", "main");
-  writeFileSync(join(clone, ".git/info/exclude"), "node_modules\n");
-  git("add", ".");
-  git("commit", "-qm", "base");
-  git("init", "-q", "--bare", remote);
-  git("remote", "add", "origin", remote);
-  git("push", "-q", "origin", "main");
+  git("remote", "set-url", "origin", remote);
 
   const commit = (staged, unstaged, { cwd = clone, ...extra } = {}) => {
     const file = join(cwd, "check.ts");

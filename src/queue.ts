@@ -19,7 +19,7 @@ import {
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { getStoreHealth, storeHealthQuery, type StoreHealth } from "./prices/health";
+import { getStoreHealth, isBackingOff, storeHealthQuery, type StoreHealth } from "./prices/health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamOpeningRetryDelay } from "./prices/heat";
 import {
   canaryGateOpen,
@@ -40,12 +40,7 @@ import {
   type RecordRefreshDay,
 } from "./prices/refresh";
 import { dispatchListings, LISTING_DISPATCH } from "./prices/listing-dispatch";
-import {
-  heldPageDelay,
-  heldPagesRefused,
-  isHeldPage,
-  type HeldListingMessage,
-} from "./prices/page-hold";
+import { heldPagesRefused, holdPage, isHeldPage } from "./prices/page-hold";
 import { seedSteamTopList } from "./prices/seed";
 import { allowsStagingJob } from "./prices/staging";
 import type {
@@ -64,6 +59,14 @@ import { eshopCheckKeys } from "./stores/eshop/adapter";
 import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
+import {
+  claimPsnRead,
+  deferPsnRead,
+  finishPsnRead,
+  psnDetailDailyCap,
+  releasePsnRead,
+  type PsnReadClaim,
+} from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
 export interface QueueDeps {
@@ -153,8 +156,22 @@ async function sweepEntry(
   ]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
   if (!gateOpen) return { result: "skipped_canary_gate" };
-  return counts(
-    await refreshListingEntry(
+  const cap = psnDetailDailyCap(env);
+  let claim: PsnReadClaim | undefined;
+  if (body.kind === "price.detail" && (cap !== null || body.stagedAt !== undefined)) {
+    const now = deps.now();
+    if (isBackingOff(health, now)) {
+      await deferPsnRead(env.DB, body, now);
+      return { result: "skipped_deferred" };
+    }
+    if (cap !== null) {
+      claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      if (claim.status !== "read") return { result: `skipped_${claim.status}` };
+    }
+  }
+  let finished = false;
+  try {
+    const outcome = await refreshListingEntry(
       env,
       adapter,
       body,
@@ -164,8 +181,24 @@ async function sweepEntry(
       },
       deps.now,
       { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
-    ),
-  );
+    );
+    if (
+      claim?.status === "read" &&
+      (outcome.result === "written" || outcome.result === "unchanged")
+    ) {
+      await finishPsnRead(env.DB, body.entry.key, claim.startedAt, claim.claimId);
+      finished = true;
+    }
+    return counts(outcome);
+  } finally {
+    if (claim?.status === "read" && !finished) {
+      try {
+        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+      } catch {
+        // Claim lease expires automatically; preserve the original read failure.
+      }
+    }
+  }
 }
 
 function directAdapter(store: string): StoreAdapter {
@@ -322,22 +355,6 @@ function isSkippedPage(body: unknown, outcome: unknown): body is PriceListingMes
   );
 }
 
-/**
- * Queues a marked copy of the page, so its later delivery cannot be mistaken for an ordinary retry. The original is
- * acked only after this returns. If the send fails, the original is retried like any other failed message.
- */
-async function holdPage(
-  env: WorkerEnv,
-  page: PriceListingMessage,
-  now: number,
-): Promise<number | null> {
-  const delaySeconds = await heldPageDelay(env.DB, directAdapter(page.store), page, now);
-  if (delaySeconds === null) return null;
-  const copy: HeldListingMessage = { ...page, held: true };
-  await env.REFRESH_QUEUE.send(copy, { contentType: "json", delaySeconds });
-  return delaySeconds;
-}
-
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
   const handler =
@@ -367,7 +384,7 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   try {
     const outcome = await handler(message.body as never, env, deps);
     const heldSeconds = isSkippedPage(message.body, outcome)
-      ? await holdPage(env, message.body, deps.now())
+      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now())
       : null;
     if (
       opening ||
