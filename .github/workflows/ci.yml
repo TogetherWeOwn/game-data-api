@@ -123,6 +123,11 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
         run: make build
 
+      - name: Smoke check price writer benchmark
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+        timeout-minutes: 2
+        run: node scripts/benchmark-sale-end-writes.mjs HEAD --smoke
+
   test:
     name: Test
     needs: changes
