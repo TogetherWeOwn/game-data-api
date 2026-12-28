@@ -18,7 +18,8 @@ concurrency:
 
 jobs:
   rollback:
-    if: github.ref == 'refs/heads/main'
+    # The production environment admits only production- tags, the staging environment only main.
+    if: inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -120,12 +121,12 @@ jobs:
             echo "The clock starts when the job starts, after any environment approval; the approval wait is the gap between the run's creation and this job's start."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A run from another branch skips the job above, which reads as a quiet success. Say so instead.
-  not-main:
-    if: github.ref != 'refs/heads/main'
+  # A run from another ref skips the job above, which reads as a quiet success. Say so instead.
+  wrong-ref:
+    if: (!(inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
       - run: |
-          echo "::error::Run the Rollback workflow on main; nothing was rolled back."
+          echo "::error::Run this on a production- tag for production, or on main for staging. Nothing was rolled back."
           exit 1
