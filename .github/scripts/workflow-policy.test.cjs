@@ -285,15 +285,30 @@ const starts = (block, ref, environment) => {
 const usesProduction = (block) =>
   /production|\$\{\{/i.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? "");
 
-test("a job gets the production environment only on a production- tag", () => {
-  const found = workflows.flatMap(({ file, text }) =>
+// A name that is an expression can be `production`, whatever the rest of the file says.
+const productionJobs = (all) =>
+  all.flatMap(({ file, text }) =>
     Object.entries(jobs(text))
-      .filter(([, block]) => usesProduction(block) && /production/.test(text))
+      .filter(([, block]) => usesProduction(block))
       .filter(
         ([, block]) => !/^ {4}environment:\s*(?:\n {6}name:)? *(?:staging|preview)/m.test(block),
       )
       .map(([name, block]) => ({ name: `${file} ${name}`, block })),
   );
+
+test("a job gets the production environment only on a production- tag", () => {
+  const added = (environment) => ({
+    file: "new.yml",
+    text: `on: workflow_dispatch\njobs:\n  new:\n    environment: ${environment}\n    steps:\n      - run: true\n`,
+  });
+  for (const [environment, count] of [
+    ["production", 1],
+    ["${{ inputs.environment }}", 1],
+    ["staging", 0],
+  ]) {
+    assert.equal(productionJobs([added(environment)]).length, count, environment);
+  }
+  const found = productionJobs(workflows);
   assert.deepEqual(found.map(({ name }) => name).sort(), [
     "deploy-production.yml deploy_production",
     "rollback.yml rollback",

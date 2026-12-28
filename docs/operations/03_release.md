@@ -19,7 +19,7 @@ The version comes from the tag. Nothing is committed before the release. The Wor
 ## One-time setup
 
 1. Keep **Allow GitHub Actions to create and approve pull requests** on under Settings > Actions > General. `finalize` opens the version pull request with the workflow's own token, so it needs no app or key.
-2. Keep the `production` environment with its variables and secrets ([10_deployments.md](./10_deployments.md#environments-and-secrets)). Its only protection is a deployment branch policy that admits `main`; it has no required reviewer and no wait timer.
+2. Keep the `production` environment with its variables and secrets ([10_deployments.md](./10_deployments.md#environments-and-secrets)). Its only protection is a deployment rule that admits `production-*` tags and no branch; it has no required reviewer and no wait timer.
 3. Set the repository variable `PRODUCTION_URL` to the production Worker URL. A nightly reads the live commit from its `/v1/health`.
 4. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
 
