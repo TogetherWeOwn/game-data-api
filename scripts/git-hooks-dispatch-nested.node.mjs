@@ -34,7 +34,12 @@ function findRealGit(f) {
       return path;
     }
   }
-  throw new Error("no non-script git binary found");
+  if (process.platform !== "linux") throw new Error("no non-script git binary found");
+
+  const binary = join(f.base, "native", "git");
+  mkdirSync(dirname(binary));
+  f.git("-c", 'alias.copy-fixture-git=!cp "/proc/$PPID/exe"', "copy-fixture-git", binary);
+  return binary;
 }
 
 test("a copied git-push updates the fixture remote when git is wrapped", (t) => {
@@ -78,7 +83,7 @@ for (const decoy of ["script", "binary"]) {
         { dir: "tools", name: "git-push", subCmd: "", mode: "copy" },
       ]) {
         const f = fixture(t);
-        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const realGit = findRealGit(f);
         const toolsDir = join(f.clone, variant.dir);
         const subDir = join(f.clone, "sub");
         mkdirSync(toolsDir, { recursive: true });
@@ -144,7 +149,7 @@ for (const decoy of ["script", "binary"]) {
 test("no-/proc external relative git -C push survives binary decoy and preserves relative callbacks", (t) => {
   for (const psStyle of ["linux", "macos"]) {
     const f = fixture(t);
-    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    const realGit = findRealGit(f);
     const realPs = f.ok(["sh", "-c", "command -v ps"]);
     if (psStyle === "macos") {
       f.hook(
@@ -241,7 +246,7 @@ for (const call of ["exec ", ""]) {
       for (const ps of ["a working", "a failing"]) {
         for (const mode of ["plain", "argv0-flag", "copied-git-push"]) {
           const f = fixture(t);
-          const realGit = f.ok(["sh", "-c", "command -v git"]);
+          const realGit = findRealGit(f);
           const emul = join(f.base, "emul", "qemu-aarch64");
           mkdirSync(dirname(emul), { recursive: true });
           copyFileSync(LINUX_LOADER, emul);
@@ -346,7 +351,7 @@ for (const call of ["exec ", ""]) {
     for (const relCmd of ["./git", "tools/git", "./git-push"]) {
       for (const envMode of LINUX_LOADER ? ["no-proc", "emulated"] : ["no-proc"]) {
         const f = fixture(t);
-        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const realGit = findRealGit(f);
         const subDir = join(f.clone, "sub");
         mkdirSync(join(subDir, "tools"), { recursive: true });
         mkdirSync(join(f.clone, "tools"), { recursive: true });
@@ -421,7 +426,7 @@ for (const call of ["exec ", ""]) {
       ]) {
         for (const envMode of LINUX_LOADER ? ["no-proc", "emulated"] : ["no-proc"]) {
           const f = fixture(t);
-          const realGit = f.ok(["sh", "-c", "command -v git"]);
+          const realGit = findRealGit(f);
           const subDir = join(f.clone, variant.sub);
           const target = join(subDir, variant.rel);
           mkdirSync(dirname(target), { recursive: true });
@@ -552,7 +557,7 @@ cd sub && exec "./h/${name}" -C foo`,
 test("no-/proc callback whose path extends a real git binary prefix does not loop", (t) => {
   for (const style of ["absolute", "relative"]) {
     const f = fixture(t);
-    const realGit = f.ok(["sh", "-c", "command -v git"]);
+    const realGit = findRealGit(f);
     const shBin = f.ok(["sh", "-c", "command -v sh"]);
     const binDir = style === "absolute" ? join(f.base, "prefix-bin") : join(f.clone, "prefix-bin");
     mkdirSync(binDir, { recursive: true });
@@ -591,7 +596,7 @@ exec "${invoke}" -c '
 
 test("qemu -chroot value option does not mask the guest git command in cmdline parsing", (t) => {
   const f = fixture(t);
-  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const realGit = findRealGit(f);
   const shBin = f.ok(["sh", "-c", "command -v sh"]);
   const probe = join(f.base, "probe-chroot.sh");
   const dispatchSrc = readFileSync(join(f.clone, "scripts/git-hooks/dispatch"), "utf8");
@@ -632,7 +637,7 @@ is_git_cmdline $$ || { echo "missed git with binfmt_misc preserved argv0" >&2; e
 
 test("debian aarch64-binfmt-P OPF cmdline and mapped guest binary identify git pushes without looping callbacks", (t) => {
   const f = fixture(t);
-  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const realGit = findRealGit(f);
   const shBin = f.ok(["sh", "-c", "command -v sh"]);
   const subDeep = join(f.clone, "sub/b/c/d");
   const sub2 = join(f.clone, "sub2");
@@ -729,7 +734,7 @@ is_git_maps $$ || rc=$?
 
 test("no-/proc -C spellings, leading global flags, deep subdirs, special dirs, and spaces survive decoys without looping callbacks", (t) => {
   const f = fixture(t);
-  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const realGit = findRealGit(f);
   const shBin = f.ok(["sh", "-c", "command -v sh"]);
   writeFileSync(
     join(f.clone, ".git/info/exclude"),
@@ -899,7 +904,7 @@ for (const dirName of ["reloc", "reloc git"]) {
     test(`a push started with a copied git in ${dirName} outside PATH (${call ? "exec" : "child"}) gets its own check`, (t) => {
       for (const ps of ["a working", "no", "a failing"]) {
         const f = fixture(t);
-        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const realGit = findRealGit(f);
         const execPath = f.git("--exec-path");
         const relocDir = join(f.base, dirName);
         mkdirSync(relocDir, { recursive: true });
@@ -934,7 +939,7 @@ for (const kind of ["symlink", "copy"]) {
     test(`a push started from a subdirectory via relative "../my tools/git" (${kind}, ${call ? "exec" : "child"}) gets its own check`, (t) => {
       for (const ps of ["a working", "no", "a failing"]) {
         const f = fixture(t);
-        const realGit = f.ok(["sh", "-c", "command -v git"]);
+        const realGit = findRealGit(f);
         const toolsDir = join(f.clone, "my tools");
         const subDir = join(f.clone, "sub");
         mkdirSync(toolsDir, { recursive: true });
@@ -993,7 +998,7 @@ for (const kind of ["symlink", "copy"]) {
 
 test('a push via relative "../my tools/git" (copy, exec) gets its own check without readlink', (t) => {
   const f = fixture(t);
-  const realGit = f.ok(["sh", "-c", "command -v git"]);
+  const realGit = findRealGit(f);
   const toolsDir = join(f.clone, "my tools");
   const subDir = join(f.clone, "sub");
   mkdirSync(toolsDir, { recursive: true });
@@ -1031,7 +1036,7 @@ for (const procMode of ["with /proc", "without /proc"]) {
   for (const call of ["exec ", ""]) {
     test(`a push via symlink git to renamed Git copy (${call ? "exec" : "child"}, ${procMode}) gets its own check`, (t) => {
       const f = fixture(t);
-      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const realGit = findRealGit(f);
       const optDir = join(f.base, "opt");
       const linkDir = join(f.base, "link");
       mkdirSync(optDir, { recursive: true });
@@ -1080,7 +1085,7 @@ for (const procMode of ["with /proc", "without /proc"]) {
 
     test(`a push via real Git copy named git-push outside exec path (${call ? "exec" : "child"}, ${procMode}) gets its own check`, (t) => {
       const f = fixture(t);
-      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const realGit = findRealGit(f);
       const optDir = join(f.base, "opt tools");
       mkdirSync(optDir, { recursive: true });
       const copiedGitPush = join(optDir, "git-push");
@@ -1146,7 +1151,7 @@ test('no-/proc fallback covers "../my tools/git" and #419 helpers with working p
   for (const kind of ["symlink", "copy"]) {
     for (const psStyle of ["linux", "macos"]) {
       const f = fixture(t);
-      const realGit = f.ok(["sh", "-c", "command -v git"]);
+      const realGit = findRealGit(f);
       const realPs = f.ok(["sh", "-c", "command -v ps"]);
       if (psStyle === "macos") {
         f.hook(
