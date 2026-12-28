@@ -265,6 +265,101 @@ test("only a manual run starts a workflow that can reach production", () => {
   }
 });
 
+// Evaluates a job's `if` for one ref and one chosen environment.
+const starts = (block, ref, environment) => {
+  const [, text] = /^ {4}if: (.+)$/m.exec(block) ?? [null, "true"];
+  const github = {
+    ref,
+    repository: "TogetherWeOwn/game-data-api",
+    event_name: "workflow_dispatch",
+  };
+  const startsWith = (value, prefix) => value.startsWith(prefix);
+  return Boolean(
+    new Function("github", "inputs", "startsWith", `return ${text}`)(
+      github,
+      { environment },
+      startsWith,
+    ),
+  );
+};
+const usesProduction = (block) =>
+  /production|\$\{\{/i.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? "");
+
+// A name that is an expression can be `production`, whatever the rest of the file says.
+const productionJobs = (all) =>
+  all.flatMap(({ file, text }) =>
+    Object.entries(jobs(text))
+      .filter(([, block]) => usesProduction(block))
+      .filter(
+        ([, block]) => !/^ {4}environment:\s*(?:\n {6}name:)? *(?:staging|preview)/m.test(block),
+      )
+      .map(([name, block]) => ({ name: `${file} ${name}`, block })),
+  );
+
+test("a job gets the production environment only on a production- tag", () => {
+  const added = (environment) => ({
+    file: "new.yml",
+    text: `on: workflow_dispatch\njobs:\n  new:\n    environment: ${environment}\n    steps:\n      - run: true\n`,
+  });
+  for (const [environment, count] of [
+    ["production", 1],
+    ["${{ inputs.environment }}", 1],
+    ["staging", 0],
+  ]) {
+    assert.equal(productionJobs([added(environment)]).length, count, environment);
+  }
+  const found = productionJobs(workflows);
+  assert.deepEqual(found.map(({ name }) => name).sort(), [
+    "deploy-production.yml deploy_production",
+    "rollback.yml rollback",
+    "stripe-endpoint-sync.yml sync",
+  ]);
+  for (const { name, block } of found) {
+    assert.equal(
+      starts(block, "refs/tags/production-20261228-050000", "production"),
+      true,
+      `${name} refuses the tag`,
+    );
+    for (const ref of [
+      "refs/heads/main",
+      "refs/heads/production-x",
+      "refs/tags/v1.0.0",
+      "refs/tags/preproduction-1",
+    ]) {
+      assert.equal(starts(block, ref, "production"), false, `${name} gets production on ${ref}`);
+    }
+  }
+});
+
+test("a rollback or Stripe sync on the wrong ref fails instead of being skipped", () => {
+  for (const [file, job] of [
+    ["rollback.yml", "rollback"],
+    ["stripe-endpoint-sync.yml", "sync"],
+  ]) {
+    const all = jobs(workflow(file));
+    for (const environment of ["staging", "production"]) {
+      for (const ref of [
+        "refs/heads/main",
+        "refs/heads/x",
+        "refs/tags/production-1",
+        "refs/tags/v1",
+      ]) {
+        assert.notEqual(
+          starts(all[job], ref, environment),
+          starts(all["wrong-ref"], ref, environment),
+          `${file} ${environment} ${ref}`,
+        );
+      }
+    }
+    assert.equal(
+      starts(all[job], "refs/heads/main", "staging"),
+      true,
+      `${file} refuses staging on main`,
+    );
+    assert.match(all["wrong-ref"], /exit 1/);
+  }
+});
+
 test("the manual-run rule sees an automatic trigger in every form", () => {
   for (const on of [
     "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n",
