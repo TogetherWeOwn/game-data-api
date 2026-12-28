@@ -4,6 +4,7 @@ import worker from "../src/index";
 import type { WorkerEnv } from "../src/env";
 import { checkedRewrite, inspectBody, normalizeItem, overlaps } from "../src/news/content";
 import { pollSteam } from "../src/news/ingest";
+import { readSteamNewsDelivery } from "../src/news/projection";
 import { NEWS_CRON, scheduleSteamNews } from "../src/news/queue";
 import { OFFICIAL_FEED, parseApi, parseRss, rssUrl, type Fetch } from "../src/news/steam";
 import { DAY_MS, SLOT_MS } from "../src/news/storage";
@@ -314,17 +315,9 @@ describe("Steam news poll replay", () => {
     {
       name: "AI opt-out in the title",
       rssRead: () =>
-        response(
-          rss(
-            item(
-              BODY,
-              `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`,
-              URL,
-              "This content may not be used to train AI models.",
-            ),
-          ),
-        ),
-      apiRead: undefined,
+        response(rss(item(BODY, "", URL, "This content may not be used to train AI models."))),
+      apiRead: () =>
+        json(api([jsonRow({ title: "This content may not be used to train AI models." })])),
       expectedTitle: "This content may not be used to train AI models.",
     },
     ...[
@@ -411,6 +404,155 @@ describe("Steam news poll replay", () => {
       expect(JSON.stringify(results)).not.toContain("Original publisher prose");
     },
   );
+
+  describe("a post that one feed shows before both can confirm it", () => {
+    const FIRST = "715666559007196081";
+    const LATER = "715666559007196082";
+    const LATER_URL = URL.replace(FIRST, LATER);
+    const LATER_DATE = DATE + 30_000;
+    const LATER_BODY = "Damage: 20 to 15. Second publisher prose.";
+    const NOTICE = "AI training is prohibited. ";
+    const later = (notice = "") => item(notice + LATER_BODY, "", LATER_URL, "Second", LATER_DATE);
+    const laterRow = (fields = {}) =>
+      jsonRow({
+        gid: "902",
+        title: "Second",
+        date: LATER_DATE / 1_000,
+        url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/902`,
+        ...fields,
+      });
+
+    async function feeds() {
+      await setup();
+      const state = { rss: "", rssHeaders: {}, api: [] as unknown[], apiHeaders: {}, down: false };
+      const h = harness(
+        () => response(rss(state.rss), state.rssHeaders),
+        () =>
+          state.down
+            ? new Response("unavailable", { status: 503 })
+            : json(api(state.api), state.apiHeaders),
+      );
+      const poll = async (at: number, change: Partial<typeof state> = {}) => {
+        Object.assign(state, change);
+        h.at(at);
+        expect(await h.run()).toBe("ok");
+      };
+      await poll(NOW - SLOT_MS);
+      return { h, poll };
+    }
+
+    const delivery = () => readSteamNewsDelivery(env.DB, APP, LATER);
+    const stored = async () => (await getItems()).results.map((row) => row.event_id);
+    const published = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT event_id FROM steam_news_publications WHERE appid = ? ORDER BY event_id",
+        )
+          .bind(APP)
+          .all()
+      ).results.map((row) => row.event_id);
+
+    async function expectTitleAndLinkOnly(h: ReturnType<typeof harness>) {
+      const post = await delivery();
+      expect(post).toMatchObject({ title: "Second", source_url: LATER_URL });
+      expect(post).not.toHaveProperty("summary");
+      expect(post).not.toHaveProperty("changed_value");
+      expect(h.digest.mock.calls.flat()).not.toContain(LATER_BODY);
+      expect(h.classify).not.toHaveBeenCalled();
+    }
+
+    const unclear = { "TDM-Reservation": "ask-publisher" };
+    const rssStates = [
+      { rss: "without it", posts: "", saidNo: false },
+      { rss: "with it", posts: later(), saidNo: false },
+      { rss: "with an opt-out", posts: later(NOTICE), saidNo: true },
+    ];
+    const apiStates = [
+      { api: "down", down: true },
+      { api: "without it" },
+      { api: "without it, policy unclear", apiHeaders: unclear },
+      { api: "with it", row: {} },
+      { api: "with it, policy unclear", row: {}, apiHeaders: unclear },
+      { api: "with an opt-out field", row: { aiTraining: "noai" }, refused: true },
+      { api: "with an opt-out in the text", row: { contents: NOTICE }, refused: true },
+    ];
+    const links = [
+      { link: "Steam's external", url: undefined },
+      { link: "a direct", url: { url: LATER_URL } },
+    ];
+    it.each(
+      rssStates.flatMap((a) => apiStates.flatMap((b) => links.map((c) => ({ ...a, ...b, ...c })))),
+    )(
+      "keeps what either feed said about it: RSS $rss, API $api, $link link",
+      async ({ posts, saidNo, down, row, apiHeaders, refused, url }) => {
+        const { h, poll } = await feeds();
+        await poll(NOW, {
+          rss: item() + posts,
+          api: [jsonRow(), ...(row ? [laterRow({ ...url, ...row })] : [])],
+          apiHeaders: apiHeaders ?? {},
+          down: down ?? false,
+        });
+        await poll(NOW + DAY_MS, {
+          rss: item() + later(),
+          api: [jsonRow(), laterRow(url)],
+          apiHeaders: {},
+          down: false,
+        });
+        if (saidNo || refused) await expectTitleAndLinkOnly(h);
+        else expect(await delivery()).toMatchObject({ summary: expect.any(String) });
+        expect(await published()).toEqual([FIRST, LATER]);
+      },
+    );
+
+    it("keeps an API opt-out that is gone five minutes later, when RSS shows the post", async () => {
+      const { h, poll } = await feeds();
+      const link = { url: LATER_URL };
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ ...link, aiTraining: "noai" })] });
+      expect(await stored()).toEqual([FIRST]);
+
+      const marked = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+      await poll(NOW + SLOT_MS, {
+        rss: item() + item(LATER_BODY, marked, LATER_URL, "Second", LATER_DATE),
+        api: [jsonRow(), laterRow(link)],
+      });
+      await expectTitleAndLinkOnly(h);
+      expect(await published()).toEqual([FIRST, LATER]);
+      expect(await readSteamNewsDelivery(env.DB, APP, FIRST)).toHaveProperty("summary");
+    });
+
+    it("stores nothing while the API is down and keeps the opt-out afterwards", async () => {
+      const { h, poll } = await feeds();
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ aiTraining: "noai" })] });
+      await poll(NOW + SLOT_MS, { rss: item() + later(), down: true });
+      expect(await stored()).toEqual([FIRST]);
+
+      await poll(NOW + 2 * SLOT_MS, { api: [jsonRow(), laterRow()], down: false });
+      await expectTitleAndLinkOnly(h);
+    });
+
+    it("keeps a stored post's RSS opt-out that appears while the feed's policy is unclear", async () => {
+      const { poll } = await feeds();
+      await poll(NOW, { rss: later(), api: [laterRow()] });
+      expect(await delivery()).toHaveProperty("summary");
+
+      await poll(NOW + SLOT_MS, { rss: later(NOTICE), rssHeaders: unclear });
+      await poll(NOW + DAY_MS, { rss: later(), rssHeaders: {} });
+      expect(await delivery()).not.toHaveProperty("summary");
+    });
+
+    it("does not overrule an operator who released the stored post", async () => {
+      const { h, poll } = await feeds();
+      await poll(NOW, { rss: item(), api: [jsonRow(), laterRow({ aiTraining: "noai" })] });
+      await poll(NOW + SLOT_MS, { rss: item() + later(), api: [jsonRow(), laterRow()] });
+      await expectTitleAndLinkOnly(h);
+
+      await env.DB.prepare("UPDATE steam_news_items SET rights = 'clear' WHERE event_id = ?")
+        .bind(LATER)
+        .run();
+      await poll(NOW + DAY_MS);
+      expect(await delivery()).toHaveProperty("summary");
+    });
+  });
 
   it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
     await setup();
@@ -527,39 +669,6 @@ describe("Steam news poll replay", () => {
     ]);
   });
 
-  it("backfills a directly app-bound API post once and leaves unmatched external aliases out", async () => {
-    await setup();
-    const canonical = URL.replace("715666559007196081", "715666559007196088");
-    const h = harness(
-      () => response(rss("")),
-      () =>
-        json(
-          api([
-            jsonRow({
-              gid: "123",
-              url: canonical,
-              title: "Emergency hotfix 1.2.3",
-              contents: "Corrected the display.",
-            }),
-            jsonRow({
-              gid: "456",
-              url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/456`,
-              title: "Unresolved",
-            }),
-          ]),
-        ),
-    );
-    expect(await h.run()).toBe("ok");
-    expect((await getItems()).results).toEqual([
-      expect.objectContaining({
-        source_url: canonical,
-        title: "Emergency hotfix 1.2.3",
-        kind: "hotfix",
-        natural: 0,
-      }),
-    ]);
-  });
-
   it("reclaims a failed write after its lease expires but skips a completed duplicate", async () => {
     await setup();
     const h = harness(() => response());
@@ -600,22 +709,40 @@ describe("Steam news poll replay", () => {
     const other = URL.replace("715666559007196081", "715666559007196082");
     const latest = URL.replace("715666559007196081", "715666559007196083");
     let followup = false;
-    const h = harness(() =>
-      response(
-        rss(
-          item() +
-            item(BODY, "", other) +
-            (followup
-              ? item(
-                  "Independent publisher information",
-                  `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`,
-                  latest,
-                  "Community championship",
-                  NOW + 60_000,
-                )
-              : ""),
+    const championship = { title: "Community championship", date: NOW + 60_000 };
+    const h = harness(
+      () =>
+        response(
+          rss(
+            item() +
+              item(BODY, "", other) +
+              (followup
+                ? item(
+                    "Independent publisher information",
+                    "",
+                    latest,
+                    championship.title,
+                    championship.date,
+                  )
+                : ""),
+          ),
         ),
-      ),
+      () =>
+        json(
+          api([
+            jsonRow(),
+            ...(followup
+              ? [
+                  jsonRow({
+                    title: championship.title,
+                    date: championship.date / 1_000,
+                    gid: "903",
+                    url: `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/903`,
+                  }),
+                ]
+              : []),
+          ]),
+        ),
     );
     expect(await h.run()).toBe("ok");
     expect((await getAliases()).results).toEqual([]);
@@ -731,13 +858,26 @@ describe("canary dispatch", () => {
     const items = Array.from({ length: 9 }, (_, i) =>
       item("An announcement for players.", official, URL + i, `Community announcement ${i}`, slot),
     ).join("");
+    const apiRows = Array.from({ length: 9 }, (_, i) =>
+      jsonRow({
+        gid: String(500 + i),
+        url: URL + i,
+        title: `Community announcement ${i}`,
+        contents: "An announcement for players.",
+        date: slot / 1_000,
+      }),
+    );
     const calls: number[] = [];
     const run = async () => {
       calls.push(Date.now());
       return { answers: { kind: { choice: "event", probabilities: { event: 0.99 } } } };
     };
     const clock = vi.spyOn(Date, "now").mockReturnValue(midnight - 1);
-    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(rss(items)));
+    const http = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        url === rssUrl(APP) ? response(rss(items)) : json(api(apiRows)),
+      );
     const DB = {
       batch: env.DB.batch.bind(env.DB),
       prepare(sql: string) {
@@ -747,7 +887,7 @@ describe("canary dispatch", () => {
           bind: (key: string) => ({
             async first() {
               const claim = await statement.bind(key).first();
-              clock.mockReturnValue(midnight);
+              if (key.startsWith("model:")) clock.mockReturnValue(midnight);
               return claim;
             },
           }),
