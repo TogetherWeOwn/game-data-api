@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   contractChanges,
   hasContractNote,
@@ -93,4 +98,45 @@ test("a new migration may not insert a schema_version row", () => {
   const [only, ...rest] = versionRows(Object.keys(files), (file) => files[file]);
   assert.match(only ?? "", /^migrations\/2\.sql: drop "INSERT INTO schema_version"/);
   assert.deepEqual(rest, []);
+});
+
+test("a changed or renamed migration is checked like a new one", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "migration-safety-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd: repo },
+    );
+  const commit = () => {
+    git("add", "-A");
+    git("commit", "-qm", "change");
+  };
+  const check = () =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./check-migration-safety.mjs", import.meta.url))],
+      { cwd: repo, encoding: "utf8" },
+    );
+  const pending = `-- ${"what this migration is for ".repeat(8)}\nCREATE TABLE later (a TEXT);\n`;
+  const unsafe = `${pending}ALTER TABLE t DROP COLUMN c;\n`;
+  git("init", "-q");
+  mkdirSync(join(repo, "migrations"));
+  writeFileSync(join(repo, "migrations/0002_later.sql"), pending);
+  commit();
+
+  writeFileSync(join(repo, "migrations/0002_later.sql"), unsafe);
+  commit();
+  const edited = check();
+  assert.equal(edited.status, 1, edited.stdout);
+  assert.match(edited.stderr, /migrations\/0002_later\.sql: drops a column of t/);
+
+  git("reset", "-q", "--hard", "HEAD^");
+  renameSync(join(repo, "migrations/0002_later.sql"), join(repo, "migrations/0003_later.sql"));
+  writeFileSync(join(repo, "migrations/0003_later.sql"), unsafe);
+  commit();
+  const renamed = check();
+  assert.equal(renamed.status, 1, renamed.stdout);
+  assert.match(renamed.stderr, /migrations\/0003_later\.sql: drops a column of t/);
 });
