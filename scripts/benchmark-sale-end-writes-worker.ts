@@ -67,17 +67,26 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
     texts.set(statement, sql);
     const proxy = new Proxy(statement, {
       get(target, property) {
+        if (property === "then") return undefined;
         if (property === "bind") {
           return (...binds: unknown[]) => wrap(target.bind(...binds), sql);
         }
-        if (property === "run" || property === "all") {
-          return async () => {
-            const result = await target[property]();
+        if (property === "run" || property === "all" || property === "first") {
+          return async (column?: string) => {
+            const result = await target[property === "first" ? "all" : property]();
             record(sql, result.meta);
-            return result;
+            if (property !== "first") return result;
+            const row = result.results[0];
+            if (!row) return null;
+            if (column === undefined) return row;
+            if (row[column] === undefined) {
+              throw new Error(`D1_COLUMN_NOTFOUND: Column not found (${column})`, {
+                cause: new Error("Column not found"),
+              });
+            }
+            return row[column];
           };
         }
-        if (property === "first") return target.first.bind(target);
         throw new TypeError(`Benchmark cannot measure D1PreparedStatement.${String(property)}`);
       },
     });
@@ -87,6 +96,7 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
   };
   return new Proxy(db, {
     get(target, property) {
+      if (property === "then") return undefined;
       if (property === "prepare") {
         return (sql: string) => wrap(target.prepare(sql), sql);
       }
