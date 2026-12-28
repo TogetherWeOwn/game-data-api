@@ -357,6 +357,11 @@ const billedLimitsSql = (ended: "?2" | "0") =>
 /** A few minutes above Stripe's 30-minute minimum to allow for network time. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
 const UNRESOLVED_CHECKOUT = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
+/**
+ * Advances on every account write except limit and status edits. Billing never touches the status, and it
+ * settles hand-set limits from the row it writes (billedLimitSql), so neither edit makes its Stripe read stale.
+ */
+const BILLING_REVISION = "(revision - limit_edits)";
 const CAN_START_CHECKOUT =
   "id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL";
 const checkoutChanged = () =>
@@ -588,7 +593,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   };
   const revisionOf = () =>
     db
-      .prepare("SELECT revision FROM accounts WHERE id = ?")
+      .prepare(`SELECT ${BILLING_REVISION} AS revision FROM accounts WHERE id = ?`)
       .bind(accountId)
       .first<number>("revision");
   const ATTEMPTS = 4;
@@ -633,7 +638,9 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   > => {
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const row = await db
-        .prepare("SELECT plan, revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?")
+        .prepare(
+          `SELECT plan, ${BILLING_REVISION} AS revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?`,
+        )
         .bind(accountId, subscriptionId)
         .first<{ plan: string; revision: number }>();
       if (!row) return { wrote: false, changed: false };
@@ -641,7 +648,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       if (!access) {
         const bumped = await db
           .prepare(
-            "UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND revision = ?",
+            `UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND ${BILLING_REVISION} = ?`,
           )
           .bind(accountId, subscriptionId, row.revision)
           .run();
@@ -658,7 +665,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
              ${billedLimitsSql("?2")},
              funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
-           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
+           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ?`,
           )
           .bind(
             plan,
@@ -726,7 +733,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
                  ${billedLimitsSql("0")},
                  funnel_paid = ${PAID_FUNNEL_FLAG},
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
-               WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+               WHERE id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
                    AND (expires_at IS NULL OR expires_at > 0 OR (expires_at = ${HELD_SESSION} AND ?)))`,
