@@ -1,5 +1,6 @@
-import { decimalTextToMinor } from "../../prices/money";
-import type { Offer, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { readDecimalPrice } from "../../prices/money";
+import type { PricedOffer, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { parseJson } from "../shared";
 import { TWOGAME_PRODUCT_ID, TWOGAME_SHARDS, twoGameShardEntry, twoGameShardOf } from "./plan";
 
 /*
@@ -20,14 +21,6 @@ function object(value: unknown): Json | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Json)
     : null;
-}
-
-function parseJson(body: string): unknown {
-  try {
-    return JSON.parse(body);
-  } catch {
-    return undefined;
-  }
 }
 
 export interface TwoGameManifest {
@@ -88,7 +81,7 @@ interface Segment {
   from: number;
   until: number;
   priceMinor: number;
-  compareAtMinor: number | null;
+  initialMinor: number;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -103,26 +96,19 @@ function readSegment(value: unknown, currency: string): Segment | string {
   if ((segment.from as number) >= (segment.until as number)) {
     return "segment with an empty time window";
   }
-  const priceMinor =
-    typeof segment.price === "string" ? decimalTextToMinor(segment.price, currency) : null;
-  if (priceMinor === null) {
+  const price = readDecimalPrice(segment.price, currency);
+  if (price.kind === "missing" || price.kind === "unreadable") {
     return `unreadable price ${JSON.stringify(segment.price)}`;
   }
-  let compareAtMinor: number | null = null;
-  if (segment.compareAt !== null && segment.compareAt !== undefined) {
-    compareAtMinor =
-      typeof segment.compareAt === "string"
-        ? decimalTextToMinor(segment.compareAt, currency)
-        : null;
-    if (compareAtMinor === null) {
-      return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
-    }
+  const compareAt = readDecimalPrice(segment.compareAt, currency);
+  if (compareAt.kind === "unreadable") {
+    return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
   }
   return {
     from: segment.from as number,
     until: segment.until as number,
-    priceMinor,
-    compareAtMinor,
+    priceMinor: price.value,
+    initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
   };
 }
 
@@ -162,7 +148,7 @@ function currentOfChoice(
     return null;
   }
   const current = segments[at];
-  const initialMinor = current.compareAtMinor ?? current.priceMinor;
+  const { initialMinor } = current;
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
@@ -173,7 +159,7 @@ function currentOfChoice(
       last + 1 < segments.length &&
       segments[last + 1].from === segments[last].until &&
       segments[last + 1].priceMinor === current.priceMinor &&
-      (segments[last + 1].compareAtMinor ?? segments[last + 1].priceMinor) === initialMinor
+      segments[last + 1].initialMinor === initialMinor
     ) {
       last += 1;
     }
@@ -196,7 +182,7 @@ function parseParent(
   region: Region,
   nowSec: number,
   horizonSec: number,
-): Offer | string {
+): PricedOffer | { productId: string; status: "unavailable" } | string {
   const parent = object(value);
   if (parent === null || parent.parentId !== productId) {
     return "entry does not name its own parent id";
@@ -219,9 +205,6 @@ function parseParent(
   }
   if (best === null) {
     return "no price segment covers now";
-  }
-  if (best.initialMinor === 0) {
-    return { productId, status: "no_price" };
   }
   return {
     productId,

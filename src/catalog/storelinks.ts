@@ -17,15 +17,13 @@ export function storeProductsFromOffers(offers: readonly Offer[]): StoreProduct[
     const meta = offer.meta;
     if (meta?.kind === undefined) return [];
     if (meta.kind !== "game" && meta.kind !== "edition") return [{ productId: offer.productId }];
-    return [
-      {
-        productId: offer.productId,
-        title: meta.title,
-        slug: meta.slug,
-        parentSlug: meta.parentSlug,
-        edition: meta.edition,
-      },
-    ];
+    return [meta, ...(meta.otherTitles ?? [])].map(({ title, edition }) => ({
+      productId: offer.productId,
+      title,
+      slug: meta.slug,
+      parentSlug: meta.parentSlug,
+      edition,
+    }));
   });
 }
 
