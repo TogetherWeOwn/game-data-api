@@ -193,7 +193,7 @@ describe("eShop Algolia parse", () => {
     const capped = { ...sliceUs, nbHits: 3561, hits: Array.from({ length: 1000 }, () => hit) };
     const slice: Slice = { scope: "all", lo: 499, hi: 499, facets: [] };
     const result = parseAlgoliaResults(multi(capped, slice), US, NOW);
-    expect(result.next).toEqual(splitSlice(slice));
+    expect(result.next).toEqual([splitSlice(slice)]);
     expect(result.offers).toHaveLength(1000);
   });
 
