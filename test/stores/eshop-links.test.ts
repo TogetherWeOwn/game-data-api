@@ -1003,6 +1003,107 @@ describe("eShop links through catalog refreshes", () => {
       expect(await shown("1")).toEqual({ [one]: 1999 });
     });
 
+    describe("and IGDB links it", () => {
+      const list = (id: string, products: string[] = [one]) =>
+        importIgdbGames(env.DB, [igdb(id, "Minefield", [SWITCH, PC], products)]);
+      const [high, low] = [700, 100];
+      const merge = async (record: string, into: string) =>
+        env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?")
+          .bind(await game(into), await game(record))
+          .run();
+
+      it.each([
+        ["an unconfirmed zero, its page first", refused(one), [high, low]],
+        ["an unconfirmed zero, its page last", refused(one), [low, high]],
+        ["a negative price, its page first", paid(one, -19.99), [high, low]],
+        ["a negative price, its page last", paid(one, -19.99), [low, high]],
+      ])("counts on the twin's page in every sweep after %s", async (_, first, order) => {
+        await list("1");
+        const pages = { [high]: [first], [low]: [paid(two, 4.99)] };
+        const afterSweep: unknown[] = [];
+        for (const sweep of [0, 1, 2]) {
+          for (const [i, lo] of order.entries()) {
+            await page(now + 10 * sweep + i, pages[lo], lo);
+            // Before its own page is read once, nothing says that the US store sells it.
+            if (sweep === 0 && i === 0) continue;
+            expect(await eshopLinks()).toEqual({ [one]: "1" });
+            expect(await shown("1")).toEqual({});
+          }
+          afterSweep.push(await stored());
+        }
+        expect(afterSweep[2]).toEqual(afterSweep[1]);
+        await page(now + 40, [paid(one, 19.99)], high);
+        await page(now + 41, [paid(two, 4.99)], low);
+        expect(await shown("1")).toEqual({ [one]: 1999 });
+      });
+
+      it("counts against a twin that was linked while its own page was checked", async () => {
+        await list("1");
+        let state = "";
+        const racing = {
+          prepare: (sql: string) => {
+            if (sql.includes("HAVING count(*) FILTER")) state = "checked";
+            return env.DB.prepare(sql);
+          },
+          batch: async (statements: D1PreparedStatement[]) => {
+            if (state === "checked") {
+              state = "raced";
+              await page(now + 1, [paid(two, 4.99)], low);
+            }
+            return env.DB.batch(statements);
+          },
+        } as D1Database;
+        await sweepRaw("us", now, true, [refused(one), ...rest], racing, high);
+        expect(state).toBe("raced");
+        expect(await shown("1")).toEqual({});
+      });
+
+      it("counts once when a page lists it twice", async () => {
+        await list("1");
+        await page(now, [refused(one), refused(one)], high);
+        expect((await stored())[2].map((row) => row.external_id)).toEqual([one]);
+        await page(now + 1, [paid(two, 4.99)], low);
+        expect(await shown("1")).toEqual({});
+      });
+
+      it("counts for the game that its record became part of", async () => {
+        await importIgdbGames(env.DB, [igdb("3", "Mine Field", [SWITCH], [one])]);
+        await page(now, [refused(one)], high);
+        await merge("3", "1");
+        await page(now + 1, [paid(two, 4.99)], low);
+        expect(await shown("1")).toEqual({});
+      });
+
+      it("counts only for its new game after IGDB corrects the link", async () => {
+        await list("1");
+        await page(now, [refused(one)], high);
+        await list("1", []);
+        await importIgdbGames(env.DB, [igdb("2", "Gecko Garden", [SWITCH, SWITCH2], [one])]);
+        await page(now + 1, [paid(two, 4.99)], low);
+        expect(await shown("1")).toEqual({ [two]: 499 });
+      });
+
+      it("still counts for the game after IGDB withdraws the link from a merged record", async () => {
+        const record = (products: string[]) =>
+          importIgdbGames(env.DB, [igdb("3", "Mine Field", [SWITCH], products)]);
+        await record([one]);
+        await merge("3", "1");
+        await page(now, [refused(one)], high);
+        await record([]);
+        await page(now + 1, [paid(two, 4.99)], low);
+        expect(await eshopLinks()).toEqual({});
+      });
+
+      it("gets no review row when its US price is known", async () => {
+        await list("1");
+        await page(now, [paid(one, 19.99)], high);
+        await page(now + 1, [refused(one)], high);
+        expect((await stored())[2]).toEqual([]);
+        await page(now + 2, [paid(two, 4.99)], low);
+        expect(await shown("1")).toEqual({ [one]: 1999 });
+      });
+    });
+
     it("keeps its link when the linked record became part of the game", async () => {
       await importIgdbGames(env.DB, [igdb("3", "Mine Field", [SWITCH])]);
       await page(now, [paid(one, 19.99, "Mine Field")]);
