@@ -79,6 +79,8 @@ export interface Rejected {
   reason: string;
   /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
   priceOnly?: true;
+  /** What the product is, where the store states that apart from the price it was refused for. */
+  meta?: OfferMeta;
 }
 
 export interface ParseResult {

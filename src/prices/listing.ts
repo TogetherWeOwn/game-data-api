@@ -451,7 +451,13 @@ export async function refreshListingEntry(
     try {
       const eligible =
         signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [];
-      eshopLinks = await prepareEshopLinkStatements(db, eligible, fetchedAt, entry.key);
+      eshopLinks = await prepareEshopLinkStatements(
+        db,
+        eligible,
+        fetchedAt,
+        entry.key,
+        parsed.rejected,
+      );
     } catch (error) {
       console.log({
         event: "store_link_failed",
