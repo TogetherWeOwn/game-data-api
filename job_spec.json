@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-gamedata-559-eshop-late-swee-a1-a2ded5333b4d",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-gamedata-559-eshop-late-sweep-r1",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "ae984ceb814d1d9180d1de9efc90675beb333e83",
+  "setup": "full",
+  "start_by": 1798533548,
+  "task": "job-gamedata-559-eshop-late-sweep-r1",
+  "timeout_seconds": 3600
+}
