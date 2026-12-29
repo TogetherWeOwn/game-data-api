@@ -161,13 +161,22 @@ describe("gamersgate parse", () => {
       },
       { name: "missing display price", amounts: { price: undefined }, reason: "price_mismatch" },
       { name: "malformed display price", amounts: { price: "$0,00" }, reason: "price_mismatch" },
-      { name: "free sale", amounts: {}, reason: null, initialMinor: 999, discountPercent: 100 },
       {
-        name: "free regular price",
-        amounts: { baseprice: "$0.00" },
+        name: "free sale",
+        amounts: { discount_percent: 100 },
         reason: null,
-        initialMinor: 0,
-        discountPercent: 0,
+        initialMinor: 999,
+        discountPercent: 100,
+      },
+      {
+        name: "zero price without a full discount",
+        amounts: { discount_percent: 90 },
+        reason: "unconfirmed_free_price",
+      },
+      {
+        name: "zero regular price",
+        amounts: { baseprice: "$0.00", discount_percent: 100 },
+        reason: "unconfirmed_free_price",
       },
     ];
     for (const { name, amounts, reason, initialMinor, discountPercent } of cases) {
@@ -192,7 +201,6 @@ describe("gamersgate parse", () => {
                   initialMinor,
                   finalMinor: 0,
                   discountPercent,
-                  ...(initialMinor === 0 && { saleEndsAt: null }),
                   meta: { title: "#DRIVE Rally", kind: "game", slug: "drive-rally" },
                 },
               ],

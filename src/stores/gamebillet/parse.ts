@@ -383,6 +383,7 @@ export function parseGamebilletProduct(
     regular,
     regular === now ? null : { major: now, endsAt },
     meta,
+    { allowFree: (summary ? summary[3] : button[1]) === "100" },
   );
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

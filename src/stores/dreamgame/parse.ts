@@ -76,6 +76,8 @@ function parseProduct(
     discounted ? old : final,
     discounted ? { major: final } : null,
     meta,
+    // The check above let a zero through only with the store's own 100% label.
+    { allowFree: price.Discount === "100" },
   );
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }

@@ -37,12 +37,14 @@ import {
   addRefreshDay,
   applyOffers,
   CanaryGateClosed,
+  countUnconfirmedZeros,
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
   recordFailure,
+  reportMostlyZeroPage,
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
@@ -368,11 +370,13 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  const judged = entries - parsed.rejected.filter(({ priceOnly }) => priceOnly).length;
+  const unconfirmed = countUnconfirmedZeros(parsed.rejected);
+  const judged = entries - unconfirmed;
   const nothingJudged = entries > 0 && judged === 0;
+  reportMostlyZeroPage(adapter.store, region.code, entry.key, parsed.offers, parsed.rejected);
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
-      new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
+      new FetchFailure(`parse_rate_${parsed.offers.length}_of_${judged}`, true),
       observed.fetchedAt,
     );
   }
@@ -404,7 +408,6 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
-
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
@@ -451,7 +454,13 @@ export async function refreshListingEntry(
     try {
       const eligible =
         signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [];
-      eshopLinks = await prepareEshopLinkStatements(db, eligible, fetchedAt, entry.key);
+      eshopLinks = await prepareEshopLinkStatements(
+        db,
+        eligible,
+        fetchedAt,
+        entry.key,
+        parsed.rejected,
+      );
     } catch (error) {
       console.log({
         event: "store_link_failed",
@@ -600,7 +609,7 @@ export async function refreshListingEntry(
       ...(productPage && { pageReadAt: readAt }),
       ...(productPage && { pageProductUuid: observedEntry.productUuid }),
       before: [...before, ...extraBefore],
-      after: after.filter((statement) => statement !== null),
+      after: [...after.filter((statement) => statement !== null), ...(eshopLinks?.after ?? [])],
       observations: subscriptionObservations(
         db,
         adapter.store,

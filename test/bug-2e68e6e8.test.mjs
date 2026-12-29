@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { twoGameShardEntry } from "../src/stores/twogame/plan";
+import { twoGameShardEntry, twoGameShardOf } from "../src/stores/twogame/plan";
 import { call, createAccount, migrate } from "./helpers";
 
 const gameId = "2e68e6e8-1000-4000-8000-000000000001";
@@ -12,6 +12,10 @@ const from = now / 1000 - 60;
 const until = now / 1000 + 3600;
 const release = "a".repeat(64);
 const observations = new Map();
+// A store pauses when more than one product in five on a page is refused.
+const others = Array.from({ length: 1000 }, (_, index) => `ztorm-${20000 + index}`)
+  .filter((id) => twoGameShardOf(id) === 0)
+  .slice(0, 4);
 
 function parent(parentId, price) {
   const childId = parentId.replace("-", ":");
@@ -35,7 +39,7 @@ beforeAll(async () => {
       VALUES ('2game', ?1, ?1, 6, 6, ?1)`).bind(now),
   ]);
 
-  // Both products belong to shard zero of the same US price book.
+  // All products belong to shard zero of the same US price book.
   const entry = twoGameShardEntry({ code: "us", currency: "USD" }, release, 0);
   const body = {
     kind: "price.listing",
@@ -54,7 +58,11 @@ beforeAll(async () => {
         status: "ok",
         scope: { store: "US", currency: "USD" },
         release: { manifestSha256: release, generatedAt: from, horizonUntil: until },
-        parents: { [oneCent]: parent(oneCent, "0.01"), [zero]: parent(zero, "0.00") },
+        parents: Object.fromEntries(
+          [[oneCent, "0.01"], [zero, "0.00"], ...others.map((id) => [id, "19.99"])].map(
+            ([id, price]) => [id, parent(id, price)],
+          ),
+        ),
       },
     });
   });
@@ -74,17 +82,9 @@ beforeAll(async () => {
   const { data } = await prices.json();
   const { items } = await availability.json();
   for (const id of [oneCent, zero]) {
-    const offer = data.offers.find((row) => row.productId === id);
-    const purchase = items[0].availability.find((row) => row.product_id === id);
-    expect(offer).toMatchObject({ store: "2game", region: "us" });
-    expect(purchase).toMatchObject({
-      store: "2game",
-      last_observed_at: new Date(now).toISOString(),
-    });
     observations.set(id, {
-      status: offer.status,
-      price: offer.price,
-      availability: purchase.status,
+      offer: data.offers.find((row) => row.productId === id),
+      purchase: items[0].availability.find((row) => row.product_id === id),
     });
   }
 });
@@ -96,16 +96,20 @@ afterAll(() => {
 
 it("reports a regular one-cent 2Game offer as available", () => {
   expect(observations.get(oneCent)).toMatchObject({
-    status: "priced",
-    price: { currency: "USD", initialMinor: 1, finalMinor: 1, discountPercent: 0 },
-    availability: "available",
+    offer: {
+      store: "2game",
+      region: "us",
+      status: "priced",
+      price: { currency: "USD", initialMinor: 1, finalMinor: 1, discountPercent: 0 },
+    },
+    purchase: {
+      store: "2game",
+      status: "available",
+      last_observed_at: new Date(now).toISOString(),
+    },
   });
 });
 
-it("bug 2e68e6e8: a confirmed regular 2Game price of zero stays priced and available", () => {
-  expect(observations.get(zero)).toMatchObject({
-    status: "priced",
-    price: { currency: "USD", initialMinor: 0, finalMinor: 0, discountPercent: 0 },
-    availability: "available",
-  });
+it("bug 2e68e6e8: a 2Game price of zero is not free, because no other field confirms it", () => {
+  expect(observations.get(zero)).toEqual({ offer: undefined, purchase: undefined });
 });

@@ -7,6 +7,7 @@ import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
+import { isValidPricedOffer } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -14,6 +15,7 @@ import {
   type FetchStep,
   type Offer,
   type PriceRefreshMessage,
+  type Rejected,
   type StoreAdapter,
 } from "./types";
 
@@ -544,6 +546,41 @@ function priceGroups(offers: readonly Offer[]): Offer[][] {
   return groups;
 }
 
+/**
+ * How many entries are sound apart from a zero price the store does not confirm. The parse rate finds
+ * a store that no longer answers normally. These entries are no such sign, so it leaves them out.
+ */
+export function countUnconfirmedZeros(rejected: readonly Rejected[]): number {
+  return rejected.filter(
+    ({ priceOnly, reason }) => priceOnly || reason === "unconfirmed_free_price",
+  ).length;
+}
+
+/** How many entries were refused as unconfirmed zeros for operator warnings, including EA multi-zero pages. */
+function countZeroWarnings(rejected: readonly Rejected[]): number {
+  return rejected.filter(
+    ({ priceOnly, unconfirmedZero, reason }) =>
+      priceOnly || unconfirmedZero || reason === "unconfirmed_free_price",
+  ).length;
+}
+
+/**
+ * Zeros on most of a page's priced and rejected entries can be a fault in the store's prices.
+ * They do not pause it on their own, so this tells the operator; a lone refused zero (count <= 1) is not logged.
+ */
+export function reportMostlyZeroPage(
+  store: string,
+  region: string,
+  checkKey: string,
+  offers: readonly Offer[],
+  rejected: readonly Rejected[],
+): void {
+  const unconfirmed = countZeroWarnings(rejected);
+  const count = offers.filter((offer) => offer.status === "priced").length + rejected.length;
+  if (count > 1 && unconfirmed > count / 2)
+    console.error({ event: "price_page_mostly_zero", store, region, checkKey, unconfirmed, count });
+}
+
 export interface ApplyInput {
   region: string;
   checkKey: string;
@@ -612,7 +649,20 @@ export async function applyOffers(
     throw new KeyedSteamWebApiRead(adapter.store);
   }
   const db = env.DB;
-  const { offers } = input;
+  const offers: Offer[] = [];
+  const invalidIds: string[] = [];
+  for (const offer of input.offers) {
+    if (offer.status === "priced" && !isValidPricedOffer(offer)) {
+      invalidIds.push(offer.productId);
+    } else {
+      offers.push(offer);
+    }
+  }
+  const invalidSet = invalidIds.length > 0 ? new Set(invalidIds) : null;
+  const refusedIds =
+    invalidIds.length > 0
+      ? [...new Set([...input.unconfirmedIds, ...invalidIds])]
+      : input.unconfirmedIds;
   const before = input.before ?? [];
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
@@ -691,14 +741,16 @@ export async function applyOffers(
     }
     groupStarts.push(statements.length);
   }
-  const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const rawConfirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const confirmedIds =
+    invalidSet === null ? rawConfirmedIds : rawConfirmedIds.filter((id) => !invalidSet.has(id));
   const recordCheck = input.recordCheck !== false;
   const { ownsProduct } = input;
   const offered = new Set(confirmedIds);
   const unconfirmedIds =
     ownsProduct === undefined
-      ? input.unconfirmedIds
-      : [...new Set(input.unconfirmedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
+      ? refusedIds
+      : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
   const hasRejections = unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
@@ -932,7 +984,7 @@ export async function refreshBucket(
   const unchangedBody = previousHash === bodyHash;
 
   const offers: Offer[] = [];
-  const rejected: { productId: string; reason: string }[] = [];
+  const rejected: Rejected[] = [];
   try {
     fetched.forEach((entry, index) => {
       const parsed = adapter.parseBatch(entry.body, chunks[index], region);
@@ -944,8 +996,12 @@ export async function refreshBucket(
   }
   outcome.rejected = rejected.length;
   const validOpeningPrice = opening && offers.some((offer) => offer.status === "priced");
-  if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * message.productIds.length) {
-    const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
+  const unconfirmed = countUnconfirmedZeros(rejected);
+  const judged = message.productIds.length - unconfirmed;
+  const nothingJudged = unconfirmed > 0 && judged === 0;
+  reportMostlyZeroPage(adapter.store, region.code, checkKey, offers, rejected);
+  if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * judged) {
+    const signal = `parse_rate_${offers.length}_of_${judged}`;
     await recordFailure(
       env,
       adapter.store,
@@ -986,6 +1042,7 @@ export async function refreshBucket(
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     checkKey,
+    recordCheck: !nothingJudged,
     offers,
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
@@ -1013,7 +1070,8 @@ export async function refreshBucket(
     bookkeepingBatches: 1,
     notModifiedReads,
   });
-  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
+  if (!nothingJudged && (!opening || rejected.length === 0))
+    await recordRecovery(db, health, fetchedAt);
   return outcome;
 }
 

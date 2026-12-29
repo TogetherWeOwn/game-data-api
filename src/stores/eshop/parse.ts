@@ -1,5 +1,5 @@
 import { FetchFailure, type Offer, type OfferMeta, type ParseResult } from "../../prices/types";
-import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import { editionFromTitle, isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import {
   ALGOLIA_HITS_CAP,
   sliceFromFilters,
@@ -95,9 +95,11 @@ export function parseAlgoliaResults(
         page.rejected.push({ productId: productId || "?", reason: "bad_nsuid" });
         continue;
       }
-      const outcome = parseAlgoliaHit(productId, hit, region, now);
+      const title = typeof hit.title === "string" ? hit.title : "";
+      const meta = metaFor(title, algoliaKind(hit.dlcType));
+      const outcome = parseAlgoliaHit(productId, hit, meta, region, now);
       if (typeof outcome === "string") {
-        page.rejected.push({ productId, reason: outcome });
+        page.rejected.push({ productId, reason: outcome, meta });
       } else {
         page.offers.push(outcome);
       }
@@ -116,11 +118,10 @@ function algoliaKind(dlcType: unknown): OfferKind {
 function parseAlgoliaHit(
   productId: string,
   hit: Record<string, unknown>,
+  meta: OfferMeta,
   region: EshopRegion,
   now: number,
 ): Offer | string {
-  const title = typeof hit.title === "string" ? hit.title : "";
-  const meta = metaFor(title, algoliaKind(hit.dlcType));
   const details = hit.eshopDetails;
   if (!isRecord(details)) {
     return { productId, status: "no_price", meta };
@@ -262,13 +263,18 @@ function parseSolrDoc(
   if (regular === 0) {
     return { productId, status: "no_price", meta };
   }
-  if (hasDiscount === true && typeof discounted !== "number") {
+  const onSale = readSaleFlag(hasDiscount, discounted);
+  if (onSale === undefined) {
+    return "bad_sale_flag";
+  }
+  if (onSale && typeof discounted !== "number") {
     return "non_numeric_price";
   }
   // No end date in this index: left out so the end the price API recorded for the sale is kept.
-  const sale =
-    hasDiscount === true && typeof discounted === "number" ? { major: discounted } : null;
-  return pricedOffer(productId, region.currency, regular, sale, meta);
+  const sale = onSale && typeof discounted === "number" ? { major: discounted } : null;
+  return pricedOffer(productId, region.currency, regular, sale, meta, {
+    allowFree: doc.price_discount_percentage_f === 100,
+  });
 }
 
 /**

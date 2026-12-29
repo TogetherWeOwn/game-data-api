@@ -6,7 +6,8 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import { writtenFraction } from "../../prices/money";
+import { alwaysFreeOffer, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import {
   PLANETPLAY_MAX_PAGES,
   PLANETPLAY_PAGE_SIZE,
@@ -18,10 +19,11 @@ import {
 /*
  * GET /assets/search?page=&size=&country=&hideNonSellable=true&sortBy=title&sortOrder=asc
  *   → { assets: [{ id, title, assetType, price, discountedPrice, currency, soldOut, ... }], filters }
- * `price` is the regular price and `discountedPrice` the price now, both in major units of
- * `currency`; a product with no price yet has both null or absent. `soldOut` or `outOfStock` means
- * it cannot be bought now. The listing carries no sale end (only the per-product endpoint has
- * `discount.expiresAt`), so sales are written without one and the sweep runs every 3 h.
+ * `price` is the regular price, `discountedPrice` the price now and `discount.value` the amount off,
+ * all in major units of `currency`; a product with no price yet has both prices null or absent.
+ * `soldOut` or `outOfStock` means it cannot be bought now. The listing carries no sale end (only the
+ * per-product endpoint has `discount.expiresAt`), so sales are written without one and the sweep runs
+ * every 3 h.
  */
 
 const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = {
@@ -35,6 +37,15 @@ const PLATFORM_SUFFIX = /\s*\((?:Steam|Epic|GOG|Mac)\)\s*$/i;
 
 export function planetPlayTitle(title: string): string {
   return title.replace(PLATFORM_SUFFIX, "").trim();
+}
+
+/** Whether the store's own discount is the whole regular price, compared digit for digit. */
+function takesOffWholePrice(asset: Record<string, unknown>, price: number): boolean {
+  const { discount } = asset;
+  if (!isRecord(discount) || typeof discount.value !== "number") return false;
+  const [off, offScale] = writtenFraction(discount, "value", discount.value);
+  const [regular, regularScale] = writtenFraction(asset, "price", price);
+  return off * regularScale === regular * offScale;
 }
 
 function parseAsset(
@@ -69,12 +80,16 @@ function parseAsset(
   ) {
     return { productId, reason: "bad_price" };
   }
+  // Both prices at zero without a discount: a game that is always free.
+  if (price === 0 && discountedPrice === 0 && asset.discount == null)
+    return alwaysFreeOffer(productId, region.currency, meta);
   const offer = pricedOffer(
     productId,
     region.currency,
     price,
     discountedPrice === price ? null : { major: discountedPrice },
     meta,
+    { allowFree: takesOffWholePrice(asset, price) },
   );
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }

@@ -5,6 +5,7 @@ import catalogCanary from "../fixtures/xbox/displaycatalog-browse-us-canary.json
 import allJp from "../fixtures/xbox/emerald-browse-all-jp.json";
 import gamepassUs from "../fixtures/xbox/emerald-browse-gamepass-us.json";
 import saleUs from "../fixtures/xbox/emerald-browse-onsale-us.json";
+import { MALFORMED_PERCENTAGES } from "../raw-giveaways";
 import type { PlanEntry } from "../../src/prices/types";
 import { xboxAdapter } from "../../src/stores/xbox/adapter";
 import {
@@ -29,6 +30,25 @@ const JP = xboxMarket({ code: "jp" });
 
 function body(entry: PlanEntry): Record<string, unknown> {
   return JSON.parse(entry.init?.body ?? "{}");
+}
+
+/** The saved sale page with its first product at this price. Text, so that no number is rounded. */
+function saleAt(listPrice: string, percentage: string | undefined): string {
+  const [first, ...rest] = saleUs.productSummaries;
+  const [price] = first.specificPrices.purchaseable;
+  const purchaseable = [
+    { ...price, discountPercentage: undefined, listPrice: "@PRICE@", percentage: "@PERCENTAGE@" },
+  ];
+  const page = {
+    ...saleUs,
+    productSummaries: [{ ...first, specificPrices: { purchaseable } }, ...rest],
+  };
+  return JSON.stringify(page)
+    .replace('"@PRICE@"', listPrice)
+    .replace(
+      ',"percentage":"@PERCENTAGE@"',
+      percentage === undefined ? "" : `,"discountPercentage":${percentage}`,
+    );
 }
 
 describe("Xbox emerald plan", () => {
@@ -291,6 +311,79 @@ describe("Xbox emerald parse", () => {
   });
 });
 
+describe("Xbox giveaways", () => {
+  const id = saleUs.productSummaries[0].productId;
+  const read = (listPrice: string, percentage: string | undefined) => {
+    const { offers, rejected } = parseEmeraldBrowse(saleAt(listPrice, percentage), US);
+    return {
+      offer: offers.find((offer) => offer.productId === id),
+      rejected: rejected.filter((entry) => entry.productId === id),
+    };
+  };
+
+  it.each([
+    ["0", "100"],
+    ["0.0", "100.0"],
+    ["0", "1e2"],
+  ])("keeps a zero price of %s with a stated discount of %s", (listPrice, percentage) => {
+    expect(read(listPrice, percentage)).toMatchObject({
+      offer: { status: "priced", initialMinor: 3999, finalMinor: 0, discountPercent: 100 },
+      rejected: [],
+    });
+  });
+
+  it.each([
+    undefined,
+    "null",
+    '"100"',
+    "true",
+    "0",
+    "50.012505",
+    "99",
+    "99.99999999999999999",
+    "100.00000000000000000001",
+    ...MALFORMED_PERCENTAGES,
+  ])("rejects a zero price with a stated discount of %s", (percentage) => {
+    expect(read("0", percentage)).toEqual({
+      offer: undefined,
+      rejected: [{ productId: id, reason: "unconfirmed_free_price" }],
+    });
+  });
+
+  it.each([
+    ["1e-400", "inexact_minor_units"],
+    ["-0.01", "inexact_minor_units"],
+    ["null", "non_numeric_price"],
+    ['""', "non_numeric_price"],
+    ['"0"', "non_numeric_price"],
+  ])("rejects a price of %s even with a stated discount of 100", (listPrice, reason) => {
+    expect(read(listPrice, "100")).toEqual({
+      offer: undefined,
+      rejected: [{ productId: id, reason }],
+    });
+  });
+
+  it("does not let one product's discount confirm a member-only or displaycatalog zero", () => {
+    const page = JSON.parse(saleAt("0", "100"));
+    page.productSummaries[0].specificPrices.purchaseable[0].eligibilityInfo.eligibility =
+      "GamePass";
+    expect(
+      parseEmeraldBrowse(JSON.stringify(page), US).offers.find((offer) => offer.productId === id),
+    ).toMatchObject({ status: "unavailable" });
+
+    const product = structuredClone(catalogCanary.Products[0]);
+    for (const sku of product.DisplaySkuAvailabilities)
+      for (const { OrderManagementData } of sku.Availabilities)
+        if (OrderManagementData.Price.MSRP > 0) OrderManagementData.Price.ListPrice = 0;
+    expect(
+      parseDisplayCatalog(JSON.stringify({ Products: [product] }), [product.ProductId], US),
+    ).toEqual({
+      offers: [],
+      rejected: [{ productId: product.ProductId, reason: "unconfirmed_free_price" }],
+    });
+  });
+});
+
 describe("Xbox displaycatalog (canary cross-check)", () => {
   const ids = [...catalogUs.Products.map((p) => p.ProductId), "9ZZZZZZZZZZZ"];
   const { offers, rejected } = parseDisplayCatalog(JSON.stringify(catalogUs), ids, US);
@@ -494,6 +587,74 @@ describe("Xbox adapter", () => {
     });
     expect(reads).toEqual(["xbox:sale:us:p0", "xbox:canary:dc:9P8RQH67TTT1"]);
     expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 5 });
+  });
+
+  describe("canary for a listing with a giveaway", () => {
+    const [first, second] = saleUs.productSummaries.map(({ productId, specificPrices }) => {
+      const [{ listPrice, msrp }] = specificPrices.purchaseable;
+      return { productId, listPrice, msrp };
+    });
+    const catalogOf = (products: (typeof first)[]) =>
+      JSON.stringify({
+        Products: products.map(({ productId, listPrice, msrp }) => ({
+          ProductId: productId,
+          DisplaySkuAvailabilities: [
+            {
+              Availabilities: [
+                {
+                  Actions: ["Details", "Purchase", "Browse"],
+                  OrderManagementData: {
+                    Price: { CurrencyCode: "USD", ListPrice: listPrice, MSRP: msrp },
+                  },
+                },
+              ],
+            },
+          ],
+        })),
+      });
+    const run = async (listing: string, catalog: (typeof first)[]) => {
+      const reads: string[] = [];
+      const { failures } = await xboxAdapter.canary(async (entry) => {
+        reads.push(entry.url);
+        return entry.url.includes("displaycatalog") ? catalogOf(catalog) : listing;
+      });
+      expect(reads).toHaveLength(2);
+      return { failures, ids: new URL(reads[1]).searchParams.get("bigIds")?.split(",") };
+    };
+    const free = (product: typeof first) => ({ ...product, listPrice: 0 });
+    const secondFree = JSON.stringify({
+      ...saleUs,
+      productSummaries: saleUs.productSummaries.map((summary, index) => {
+        const [price] = summary.specificPrices.purchaseable;
+        const purchaseable = [{ ...price, listPrice: 0, discountPercentage: 100 }];
+        return index === 1 ? { ...summary, specificPrices: { purchaseable } } : summary;
+      }),
+    });
+
+    it("passes when displaycatalog also sells it for nothing", async () => {
+      expect(await run(saleAt("0", "100"), [free(first)])).toEqual({
+        failures: [],
+        ids: [first.productId],
+      });
+      expect(await run(secondFree, [first, free(second)])).toEqual({
+        failures: [],
+        ids: [first.productId, second.productId],
+      });
+    });
+
+    it("fails when displaycatalog quotes a price, another regular price or no price", async () => {
+      const at = `${first.productId}: listing ${Math.round(first.msrp * 100)}/0, displaycatalog `;
+      for (const quote of [first, { ...free(first), msrp: 10 }, { ...free(first), msrp: 0 }]) {
+        const { failures } = await run(saleAt("0", "100"), [quote]);
+        expect(failures).toEqual([expect.stringContaining(at)]);
+      }
+      expect((await run(saleAt("0", "100"), [])).failures).toEqual([expect.stringContaining(at)]);
+    });
+
+    it("fails when displaycatalog quotes a price for a giveaway further down", async () => {
+      const { failures } = await run(secondFree, [first, second]);
+      expect(failures).toEqual([expect.stringMatching(`^${second.productId}: listing \\d+/0`)]);
+    });
   });
 
   it("fails the canary when displaycatalog disagrees with the listing", async () => {

@@ -152,6 +152,10 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
+  // `compareAt` is null for every product without a sale, so it does not confirm a zero.
+  if (current.priceMinor === 0) {
+    return "unconfirmed_free_price";
+  }
   let saleEndsAt: number | null | undefined = null;
   if (initialMinor > current.priceMinor) {
     let last = at;
@@ -168,8 +172,9 @@ function currentOfChoice(
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
+/** Storage refuses a paid price at 100% off, and `currentOfChoice` refuses a zero. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function cheaper(a: Current, b: Current): boolean {
