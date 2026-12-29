@@ -6,6 +6,8 @@ import { refreshListingEntry } from "../src/prices/listing";
 import { refreshBucket } from "../src/prices/refresh";
 import type { ListingAdapter } from "../src/prices/types";
 import { eaAdapter, eaListingPage } from "../src/stores/ea";
+import { eshopAdapter } from "../src/stores/eshop/adapter";
+import { algoliaRequests, ESHOP_REGIONS, sliceFilters } from "../src/stores/eshop/plan";
 import { fireFlowerAdapter } from "../src/stores/fireflower/adapter";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { xboxAdapter } from "../src/stores/xbox/adapter";
@@ -579,5 +581,53 @@ describe("EA listing pages with multiple refused zeros", () => {
       last_signal: "parse_rate_1_of_2",
     });
     expect(logged()).toEqual([]);
+  });
+});
+
+describe("eShop prices below zero", () => {
+  const id = (n: number) => `7001990000${String(n).padStart(4, "0")}`;
+  const read = (prices: [regular: number, sale: number | null][], at: number) => {
+    const [us] = ESHOP_REGIONS;
+    const slice = { scope: "all" as const, lo: 0, hi: 3000, facets: [] };
+    const [entry] = algoliaRequests(us, [slice]);
+    const hits = prices.map(([regularPrice, discountPrice], n) => ({
+      nsuid: id(n),
+      title: `Game ${n}`,
+      dlcType: null,
+      eshopDetails: { isPurchasable: true, regularPrice, discountPrice, currency: "USD" },
+    }));
+    const params = new URLSearchParams({ filters: sliceFilters(slice) }).toString();
+    return refreshListingEntry(
+      testEnv,
+      eshopAdapter,
+      {
+        kind: "price.listing",
+        store: "eshop",
+        region: "us",
+        entry,
+        sweep: "full",
+        sweepAt: at,
+        first: true,
+      },
+      async () => Response.json({ results: [{ hits, nbHits: hits.length, params }] }),
+      () => at,
+    );
+  };
+  const eshop: Store = { store: "eshop", id, read: () => Promise.reject(new Error("unused")) };
+  const paid: [number, null] = [19.99, null];
+
+  it.each<[string, boolean, [number, number | null]]>([
+    ["a negative sale price", true, [19.99, -5]],
+    ["a negative price", true, [-19.99, null]],
+    ["a negative part of a cent", true, [19.99, -0.001]],
+    ["an unconfirmed zero", false, [19.99, 0]],
+  ])("%s on three of four games pauses the store: %s", async (_, pauses, refused) => {
+    const logged = errors();
+    await read([paid, paid, paid, paid], t0);
+    await read([paid, refused, refused, refused], t0 + HOUR_MS);
+    expect((await health(eshop))?.state).toBe(pauses ? "blocked" : undefined);
+    expect(await lastError(eshop)).toBe(pauses ? "parse_rate_1_of_4" : null);
+    expect(logged().some(({ event }) => event === "price_page_mostly_zero")).toBe(!pauses);
+    expect(await stored(eshop, 1)).toEqual([1999]);
   });
 });

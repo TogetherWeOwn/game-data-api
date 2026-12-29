@@ -955,6 +955,14 @@ describe("eShop links through catalog refreshes", () => {
       expect(await eshopLinks()).toEqual({});
     });
 
+    it("counts on a page of nothing but refused zeros, which does not pause the store", async () => {
+      const { result } = await sweepRaw("us", now, true, [refused(one)]);
+      expect(result).toBe("unchanged");
+      await page(now + 1, [paid(two, 4.99)], 100);
+      expect(await eshopLinks()).toEqual({});
+      expect(await shown("1")).toEqual({});
+    });
+
     it("links it when a price arrives, and changes nothing until then", async () => {
       await page(now, [refused(one)]);
       const waiting = await stored();
