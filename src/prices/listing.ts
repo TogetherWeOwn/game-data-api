@@ -368,14 +368,7 @@ export async function refreshListingEntry(
   const unconfirmed = countUnconfirmedZeros(parsed.rejected);
   const judged = entries - unconfirmed;
   const nothingJudged = entries > 0 && judged === 0;
-  reportMostlyZeroPage(
-    adapter.store,
-    region.code,
-    entry.key,
-    unconfirmed,
-    parsed.offers,
-    parsed.rejected,
-  );
+  reportMostlyZeroPage(adapter.store, region.code, entry.key, parsed.offers, parsed.rejected);
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${judged}`, true),

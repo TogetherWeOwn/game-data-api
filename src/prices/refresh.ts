@@ -556,6 +556,14 @@ export function countUnconfirmedZeros(rejected: readonly Rejected[]): number {
   ).length;
 }
 
+/** How many entries were refused as unconfirmed zeros for operator warnings, including EA multi-zero pages. */
+function countZeroWarnings(rejected: readonly Rejected[]): number {
+  return rejected.filter(
+    ({ priceOnly, unconfirmedZero, reason }) =>
+      priceOnly || unconfirmedZero || reason === "unconfirmed_free_price",
+  ).length;
+}
+
 /**
  * Zeros on most of a page's priced and rejected entries can be a fault in the store's prices.
  * They do not pause it on their own, so this tells the operator; a lone refused zero (count <= 1) is not logged.
@@ -564,10 +572,10 @@ export function reportMostlyZeroPage(
   store: string,
   region: string,
   checkKey: string,
-  unconfirmed: number,
   offers: readonly Offer[],
   rejected: readonly Rejected[],
 ): void {
+  const unconfirmed = countZeroWarnings(rejected);
   const count = offers.filter((offer) => offer.status === "priced").length + rejected.length;
   if (count > 1 && unconfirmed > count / 2)
     console.error({ event: "price_page_mostly_zero", store, region, checkKey, unconfirmed, count });
@@ -991,7 +999,7 @@ export async function refreshBucket(
   const unconfirmed = countUnconfirmedZeros(rejected);
   const judged = message.productIds.length - unconfirmed;
   const nothingJudged = unconfirmed > 0 && judged === 0;
-  reportMostlyZeroPage(adapter.store, region.code, checkKey, unconfirmed, offers, rejected);
+  reportMostlyZeroPage(adapter.store, region.code, checkKey, offers, rejected);
   if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * judged) {
     const signal = `parse_rate_${offers.length}_of_${judged}`;
     await recordFailure(

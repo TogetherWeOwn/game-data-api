@@ -79,6 +79,8 @@ export interface Rejected {
   reason: string;
   /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
   priceOnly?: true;
+  /** The entry was refused as an unconfirmed zero, kept for operator warnings even when counted toward a pause. */
+  unconfirmedZero?: true;
 }
 
 export interface ParseResult {

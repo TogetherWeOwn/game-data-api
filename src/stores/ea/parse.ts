@@ -94,12 +94,12 @@ function priceOffer(
   if (typeof p.discountPercentage !== "number") {
     return { productId, reason: "missing_discount" };
   }
-  const unconfirmedZero: Pick<Rejected, "priceOnly"> =
+  const unconfirmedZero: Pick<Rejected, "priceOnly" | "unconfirmedZero"> =
     finalMinor === 0 &&
     Number.isInteger(p.discountPercentage) &&
     p.discountPercentage >= 0 &&
     p.discountPercentage <= 100
-      ? { priceOnly: true }
+      ? { priceOnly: true, unconfirmedZero: true }
       : {};
   if (initialMinor === 0 && finalMinor === 0) {
     // Free (Apex Legends' $0.00 edition, stated 0%): listed without a price.

@@ -5,6 +5,7 @@ import { getStoreHealth, recordBlock } from "../src/prices/health";
 import { refreshListingEntry } from "../src/prices/listing";
 import { refreshBucket } from "../src/prices/refresh";
 import type { ListingAdapter } from "../src/prices/types";
+import { eaAdapter, eaListingPage } from "../src/stores/ea";
 import { fireFlowerAdapter } from "../src/stores/fireflower/adapter";
 import { psnAdapter } from "../src/stores/psn/adapter";
 import { xboxAdapter } from "../src/stores/xbox/adapter";
@@ -465,5 +466,118 @@ describe.each<[string, Store]>([
     expect(logged()).toEqual([]);
     expect(await health(store)).toBeNull();
     expect(await check(store)).toBeNull();
+  });
+});
+
+describe("EA listing pages with multiple refused zeros", () => {
+  type EaKind = "paid" | "zero" | "nonzeroMismatch";
+  const us = { code: "us", currency: "USD" };
+  const entry = eaListingPage(us, 0);
+  const eaPrices: Record<EaKind, object> = {
+    paid: {
+      displayTotal: "$19.99",
+      displayTotalWithDiscount: "$19.99",
+      discountPercentage: 0,
+      currency: "USD",
+    },
+    zero: {
+      displayTotal: "$19.99",
+      displayTotalWithDiscount: "$0.00",
+      discountPercentage: 0,
+      currency: "USD",
+    },
+    nonzeroMismatch: {
+      displayTotal: "$19.99",
+      displayTotalWithDiscount: "$4.99",
+      discountPercentage: 10,
+      currency: "USD",
+    },
+  };
+  const eaStore: Store = {
+    store: "ea",
+    id: (n) => `f/game-${n}`,
+    read: () => {
+      throw new Error("use eaRead");
+    },
+  };
+  const eaRead = (kinds: EaKind[], at: number) =>
+    refreshListingEntry(
+      testEnv,
+      eaAdapter,
+      {
+        kind: "price.listing",
+        store: "ea",
+        region: us.code,
+        entry,
+        sweep: "full",
+        sweepAt: at,
+        first: true,
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            totalItems: kinds.length,
+            items: kinds.map((kind, n) => ({
+              slug: `game-${n}`,
+              franchiseSlug: "f",
+              price: eaPrices[kind],
+            })),
+          }),
+        ),
+      () => at,
+    );
+
+  it("emits price_page_mostly_zero once, still pauses EA, and keeps previous prices on 2 refused zeros and 1 paid game", async () => {
+    await eaRead(["paid", "paid", "paid"], t0);
+    expect(await stored(eaStore, 0)).toEqual([1999]);
+    expect(await stored(eaStore, 1)).toEqual([1999]);
+    expect(await stored(eaStore, 2)).toEqual([1999]);
+
+    const logged = errors();
+    const outcome = await eaRead(["zero", "zero", "paid"], t0 + HOUR_MS);
+    expect(outcome).toMatchObject({ result: "blocked", productsChecked: 3, rejected: 2 });
+    expect(logged()).toEqual([
+      expect.objectContaining({
+        event: "price_page_mostly_zero",
+        store: "ea",
+        unconfirmed: 2,
+        count: 3,
+      }),
+    ]);
+    expect(await health(eaStore)).toMatchObject({
+      ...BLOCKED,
+      last_signal: "parse_rate_1_of_3",
+      blocked_until: t0 + HOUR_MS + 15 * MIN,
+    });
+    expect(await lastError(eaStore)).toBe("parse_rate_1_of_3");
+    expect(await stored(eaStore, 0)).toEqual([1999]);
+    expect(await stored(eaStore, 1)).toEqual([1999]);
+    expect(await stored(eaStore, 2)).toEqual([1999]);
+    expect(await check(eaStore)).toMatchObject({
+      at: t0,
+      confirmed: { "f/game-0": t0, "f/game-1": t0, "f/game-2": t0 },
+    });
+  });
+
+  it("does not emit price_page_mostly_zero on 2 nonzero discount mismatches and 1 paid game", async () => {
+    const logged = errors();
+    const outcome = await eaRead(["nonzeroMismatch", "nonzeroMismatch", "paid"], t0);
+    expect(outcome).toMatchObject({ result: "blocked", productsChecked: 3, rejected: 2 });
+    expect(await health(eaStore)).toMatchObject({
+      ...BLOCKED,
+      last_signal: "parse_rate_1_of_3",
+    });
+    expect(logged()).toEqual([]);
+  });
+
+  it("does not count a nonzero discount mismatch alongside 1 refused zero", async () => {
+    const logged = errors();
+    const outcome = await eaRead(["zero", "nonzeroMismatch", "paid"], t0);
+    expect(outcome).toMatchObject({ result: "blocked", productsChecked: 3, rejected: 2 });
+    expect(await health(eaStore)).toMatchObject({
+      ...BLOCKED,
+      last_signal: "parse_rate_1_of_2",
+    });
+    expect(logged()).toEqual([]);
   });
 });
