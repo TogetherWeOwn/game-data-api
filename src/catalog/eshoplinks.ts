@@ -13,6 +13,7 @@ import type { LinkOutcome } from "./storelinks";
 // Count claims in the batch that publishes the page. A current observation replaces that
 // product's old claim, including when a renamed product and its replacement arrive together.
 // Links without a judgement belong to IGDB. They count only for US products, and a title cannot replace them.
+// A US price or a review row shows that the US store has the product. IGDB lists other regions' products too.
 // A product with a refused price is still a claim. It keeps a link that its title supports, but gets no new one,
 // which could show an older price under another game. Its review row keeps the claim for the other pages.
 const byTitle = listingQueries(`
@@ -47,13 +48,17 @@ const byTitle = listingQueries(`
           WHERE judged.provider = ?1 AND judged.external_id = link.external_id)
         OR EXISTS (SELECT 1 FROM price_current AS price
           WHERE price.store = ?1 AND price.product_id = link.external_id AND price.region = 'us')
+        OR EXISTS (SELECT 1 FROM catalog_map_review AS review
+          WHERE review.provider = ?1 AND review.external_id = link.external_id)
         OR link.external_id IN (SELECT value->>'id' FROM json_each(?2, '$.igdb'))
       )
   ), claims AS (
     SELECT game_id, id FROM page WHERE game_id IS NOT NULL
     UNION SELECT game_id, id FROM linked
-    UNION SELECT candidates->>0, external_id FROM catalog_map_review
-      WHERE provider = ?1 AND external_id NOT IN (SELECT id FROM page)
+    UNION SELECT review.candidates->>0, review.external_id FROM catalog_map_review AS review
+      WHERE review.provider = ?1 AND review.external_id NOT IN (SELECT id FROM page)
+        AND NOT EXISTS (SELECT 1 FROM game_external_ids AS link
+          WHERE link.provider = ?1 AND link.external_id = review.external_id)
   ), excess AS (
     SELECT claims.game_id, games.display_name AS title
     FROM claims CROSS JOIN games ON games.id = claims.game_id
@@ -83,8 +88,23 @@ const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || ex
     ON judged.provider = ?1 AND judged.external_id = expect.key
   WHERE judged.judged_at IS NOT expect.value`;
 
+// A product that IGDB links has no US price while the store's first price for it is refused. Without a
+// review row it would not count on another page. The row stays, as other rows of products that IGDB links do.
+const newRefusedClaims = `
+  SELECT link.provider, link.external_id, game.display_name, json_array(game.id), ?2->>'at'
+  FROM json_each(?2, '$.refused') AS refused
+  CROSS JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = refused.value
+  CROSS JOIN games AS linked ON linked.id = link.game_id
+  CROSS JOIN games AS game ON game.id = coalesce(linked.merged_into, linked.id)
+  WHERE NOT EXISTS (SELECT 1 FROM price_current AS price
+      WHERE price.store = ?1 AND price.product_id = link.external_id AND price.region = 'us')
+    AND NOT EXISTS (SELECT 1 FROM catalog_map_review AS review
+      WHERE review.provider = ?1 AND review.external_id = link.external_id)`;
+
 export interface EshopLinkPlan {
   statements: D1PreparedStatement[];
+  /** For the end of the same batch, after the links and prices. */
+  after: D1PreparedStatement[];
   fallback?: () => D1PreparedStatement[];
   needsWrite: boolean;
   unchangedLinked: number | null;
@@ -153,8 +173,17 @@ export async function prepareEshopLinkStatements(
     consoles: PLATFORM_NAMES.switch,
     refused: refused.map(({ productId }) => productId),
   });
-  // An unchanged sweep needs one read of the claims. If anything differs, the write
-  // batch reads them again so it also sees pages that finished during this check.
+  const after = refused.length
+    ? [
+        db
+          .prepare(`INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
+            ${newRefusedClaims}
+            ON CONFLICT (provider, external_id) DO NOTHING`)
+          .bind("eshop", values),
+      ]
+    : [];
+  // An unchanged sweep needs one read of the claims. If anything differs or a claim is new, the
+  // write batch reads them again so it also sees pages that finished during this check.
   const unchanged = await db
     .prepare(`
     WITH ${byTitle.observations}
@@ -178,7 +207,7 @@ export async function prepareEshopLinkStatements(
         OR review.candidates IS NOT observed.candidates
         OR judged.provider IS NULL
         OR (observed.at > judged.judged_at AND observed.at < ${keptSince})
-    ) = 0
+    ) = 0 AND NOT EXISTS (${newRefusedClaims})
   `)
     .bind("eshop", values, at)
     .first<{
@@ -214,6 +243,7 @@ export async function prepareEshopLinkStatements(
     }
     return {
       statements,
+      after,
       fallback: () => observationStatements(db, "eshop", values, at, byTitle),
       needsWrite,
       unchangedLinked: unchanged.linked,
@@ -224,6 +254,7 @@ export async function prepareEshopLinkStatements(
   }
   return {
     statements: observationStatements(db, "eshop", values, at, byTitle),
+    after,
     needsWrite: true,
     unchangedLinked: null,
     openCount: open.length,

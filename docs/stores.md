@@ -83,7 +83,7 @@ Each full sweep of the US eShop links its base games (NSUIDs that start with `70
 
 The eShop sells a game once per console. When more US products have the name of a game than it has Switch consoles in IGDB, some of them are other games. IGDB links from other regions (such as Great Britain, Germany or Japan) do not count toward this US limit. All of those US products stay unlinked and are listed at `/v1/catalog/mappings/review/eshop`. No model decides about them. A product that left the store keeps its row there, and so keeps its twin unlinked, until an operator deletes the row.
 
-A US product whose price is refused, such as an unconfirmed zero, still counts as a product of its name. It keeps a title link that its current name supports, with the last good price. It gets no new link until a full US sweep reads a valid price. Until then it is listed at `/v1/catalog/mappings/review/eshop` too.
+A US product whose price is refused, such as an unconfirmed zero, still counts as a product of its name. It keeps a title link that its current name supports, with the last good price. It gets no new link until a full US sweep reads a valid price. Until then it is listed at `/v1/catalog/mappings/review/eshop` too. A product that IGDB links keeps that link and counts as well. If it has no US price yet, it gets a row in that list, and the row stays after a valid price arrives.
 
 IGDB's own eShop links always win. A link from a title has a row in `reseller_link_judged`, and a link from IGDB has none. A catalog import keeps the first kind, and removes the second when IGDB no longer lists it. After that a title can link the product again. To remove every link from a title after a rollback, run these in order:
 

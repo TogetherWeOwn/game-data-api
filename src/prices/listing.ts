@@ -606,7 +606,7 @@ export async function refreshListingEntry(
       ...(productPage && { pageReadAt: readAt }),
       ...(productPage && { pageProductUuid: observedEntry.productUuid }),
       before: [...before, ...extraBefore],
-      after: after.filter((statement) => statement !== null),
+      after: [...after.filter((statement) => statement !== null), ...(eshopLinks?.after ?? [])],
       observations: subscriptionObservations(
         db,
         adapter.store,
