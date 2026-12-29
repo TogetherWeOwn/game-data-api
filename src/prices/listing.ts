@@ -1,3 +1,8 @@
+import {
+  ESHOP_STALE_ERROR,
+  prepareEshopLinkStatements,
+  type EshopLinkPlan,
+} from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
@@ -436,6 +441,27 @@ export async function refreshListingEntry(
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
+  const fullListing = message.kind === "price.listing" && message.sweep === "full";
+  const omittedIds = new Set(parsed.omittedIds);
+  // The Canadian eShop shares the US product IDs, and the European ones have their own.
+  // Resolve and commit title links in the same D1 batch as prices so a changed NSUID never
+  // exposes its new price under an older title link when linking fails.
+  let eshopLinks: EshopLinkPlan | null = null;
+  if (fullListing && adapter.store === "eshop" && region.code === "us") {
+    try {
+      const eligible =
+        signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [];
+      eshopLinks = await prepareEshopLinkStatements(db, eligible, fetchedAt, entry.key);
+    } catch (error) {
+      console.log({
+        event: "store_link_failed",
+        store: adapter.store,
+        key: entry.key,
+        error: String(error),
+      });
+      throw error;
+    }
+  }
   if (
     message.kind === "price.listing" &&
     dispatchName !== null &&
@@ -545,7 +571,6 @@ export async function refreshListingEntry(
       : productPage
         ? [pageReadStatement(db, adapter.store, region.code, observedEntry, parsed.offers, readAt)]
         : [];
-  const fullListing = message.kind === "price.listing" && message.sweep === "full";
   const home = parsed.homeFollowup;
   if (fullListing && home !== undefined && eshopPriceIngestEnabled(env)) {
     const job = { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt, ...home };
@@ -554,56 +579,65 @@ export async function refreshListingEntry(
   const confirmedSignals =
     identityListing && signals?.confirmed.length ? new Set(signals.confirmed) : null;
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
-  const omittedIds = new Set(parsed.omittedIds);
-  const applied = await applyOffers(env, adapter, {
-    region: region.code,
-    checkKey: checkKey ?? entry.key,
-    recordCheck: !productPage && !nothingJudged,
-    ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
-    offers:
-      signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
-    confirmedIds: signals?.confirmed,
-    confirmedSignalKeys:
-      confirmedSignals !== null
-        ? Object.fromEntries(
-            parsed.offers
-              .filter((offer) => confirmedSignals.has(offer.productId))
-              .map((offer) => [offer.productId, listingSignalKey(offer)]),
-          )
-        : undefined,
-    ...(productPage && { pageReadAt: readAt }),
-    ...(productPage && { pageProductUuid: observedEntry.productUuid }),
-    before,
-    after: after.filter((statement) => statement !== null),
-    observations: subscriptionObservations(
-      db,
-      adapter.store,
-      region.code,
-      parsed.offers,
+  const bodyHash = await sha256Hex(JSON.stringify(rawResponses));
+  const commitOffers = (extraBefore: D1PreparedStatement[]) =>
+    applyOffers(env, adapter, {
+      region: region.code,
+      checkKey: checkKey ?? entry.key,
+      recordCheck: !productPage && !nothingJudged,
+      ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
+      offers:
+        signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
+      confirmedIds: signals?.confirmed,
+      confirmedSignalKeys:
+        confirmedSignals !== null
+          ? Object.fromEntries(
+              parsed.offers
+                .filter((offer) => confirmedSignals.has(offer.productId))
+                .map((offer) => [offer.productId, listingSignalKey(offer)]),
+            )
+          : undefined,
+      ...(productPage && { pageReadAt: readAt }),
+      ...(productPage && { pageProductUuid: observedEntry.productUuid }),
+      before: [...before, ...extraBefore],
+      after: after.filter((statement) => statement !== null),
+      observations: subscriptionObservations(
+        db,
+        adapter.store,
+        region.code,
+        parsed.offers,
+        fetchedAt,
+      ),
+      unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
+      rawResponses,
+      conditionalArchive: psnDetail,
+      crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,
+      observationFetchStep: entryFetchStep(adapter, entry),
+      notModifiedReads,
+      bodyHash,
       fetchedAt,
-    ),
-    unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...omittedIds],
-    rawResponses,
-    conditionalArchive: psnDetail,
-    crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,
-    observationFetchStep: entryFetchStep(adapter, entry),
-    notModifiedReads,
-    bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
-    fetchedAt,
-    requireOpenGate: options.requireOpenGate,
-  }).catch(async (error: unknown) => {
-    if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
-      throw error;
-    // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
-    if (dispatchName !== null)
-      await db
-        .prepare(
-          "DELETE FROM listing_dispatch WHERE name = ?1 AND created_at = ?2 AND sent_at IS NULL",
-        )
-        .bind(dispatchName, fetchedAt)
-        .run();
-    throw new CanaryGateClosed(adapter.store);
-  });
+      requireOpenGate: options.requireOpenGate,
+    });
+  const applied = await commitOffers(eshopLinks?.statements ?? [])
+    .catch((error: unknown) => {
+      if (!String(error).includes(ESHOP_STALE_ERROR) || eshopLinks?.fallback === undefined) {
+        throw error;
+      }
+      return commitOffers(eshopLinks.fallback());
+    })
+    .catch(async (error: unknown) => {
+      if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
+        throw error;
+      // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
+      if (dispatchName !== null)
+        await db
+          .prepare(
+            "DELETE FROM listing_dispatch WHERE name = ?1 AND created_at = ?2 AND sent_at IS NULL",
+          )
+          .bind(dispatchName, fetchedAt)
+          .run();
+      throw new CanaryGateClosed(adapter.store);
+    });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
