@@ -2,7 +2,12 @@ import type { Offer } from "../prices/types";
 import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
 import { ESHOP_TITLE_ID } from "./igdb";
-import { keptSince, listingQueries, publishObservations } from "./listing-links";
+import {
+  keptSince,
+  listingQueries,
+  observationStatements,
+  publishObservations,
+} from "./listing-links";
 import type { LinkOutcome } from "./storelinks";
 
 // Count claims in the batch that publishes the page. A current observation replaces that
@@ -62,19 +67,30 @@ const byTitle = listingQueries(`
     LEFT JOIN confirmed AS lc ON lc.id = linked.id
   )`);
 
-const staleCheck = (expected: string) => `EXISTS (
-  SELECT 1 FROM json_each(${expected}) AS expect
+export const ESHOP_STALE_ERROR = "eshop_links_stale";
+// A bad JSON path raises an error that quotes it, and it is evaluated only for rows WHERE keeps.
+const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || expect.key)
+  FROM json_each(?2) AS expect
   LEFT JOIN reseller_link_judged AS judged
     ON judged.provider = ?1 AND judged.external_id = expect.key
-  WHERE judged.judged_at IS NOT expect.value
-)`;
+  WHERE judged.judged_at IS NOT expect.value`;
 
-export async function linkEshopProducts(
+export interface EshopLinkPlan {
+  statements: D1PreparedStatement[];
+  fallback?: () => D1PreparedStatement[];
+  needsWrite: boolean;
+  unchangedLinked: number | null;
+  openCount: number;
+  totalCount: number;
+  values: string;
+}
+
+export async function prepareEshopLinkStatements(
   db: D1Database,
   offers: readonly Offer[],
   at: number,
   checkKey?: string,
-): Promise<LinkOutcome> {
+): Promise<EshopLinkPlan> {
   const hints = new Map(
     offers.flatMap(({ productId, meta }) => {
       if (!ESHOP_TITLE_ID.test(productId) || meta === undefined) return [];
@@ -132,9 +148,7 @@ export async function linkEshopProducts(
       json_group_object(observed.id, observed.at)
         FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
         AS products,
-      json_group_object(observed.id, judged.judged_at)
-        FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
-        AS judged_before
+      json_group_object(observed.id, judged.judged_at) AS judged_all
     FROM observed
     LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = observed.id
     LEFT JOIN catalog_map_review AS review ON review.provider = ?1 AND review.external_id = observed.id
@@ -154,43 +168,73 @@ export async function linkEshopProducts(
       confirmed_at: number | null;
       first_id: string | null;
       products: string;
-      judged_before: string;
+      judged_all: string;
     }>();
   if (unchanged !== null) {
-    let stale = false;
-    if (unchanged.first_id !== null && unchanged.confirmed_at !== null) {
-      const [staleRow] = await db.batch<{ stale: number }>([
-        db.prepare(`SELECT ${staleCheck("?2")} AS stale`).bind("eshop", unchanged.judged_before),
+    const statements: D1PreparedStatement[] = [];
+    if (unchanged.judged_all !== "{}") {
+      statements.push(db.prepare(ESHOP_STALE_SQL).bind("eshop", unchanged.judged_all));
+    }
+    const needsWrite = unchanged.first_id !== null && unchanged.confirmed_at !== null;
+    if (needsWrite) {
+      statements.push(
         db
           .prepare(`
           INSERT INTO reseller_link_confirmed (provider, confirmed_at, first_id, products)
-          SELECT ?1, ?2, ?3, ?4
-          WHERE NOT ${staleCheck("?5")}
+          VALUES (?1, ?2, ?3, ?4)
           ON CONFLICT (provider, confirmed_at, first_id) DO UPDATE SET
             products = json_patch(products, excluded.products)
           WHERE reseller_link_confirmed.products IS NOT excluded.products
         `)
-          .bind(
-            "eshop",
-            unchanged.confirmed_at,
-            unchanged.first_id,
-            unchanged.products,
-            unchanged.judged_before,
-          ),
+          .bind("eshop", unchanged.confirmed_at, unchanged.first_id, unchanged.products),
         db
           .prepare(
             `DELETE FROM reseller_link_confirmed WHERE provider = ?1 AND confirmed_at < ${keptSince}`,
           )
           .bind("eshop"),
-      ]);
-      stale = Boolean(staleRow.results[0]?.stale);
+      );
     }
-    if (!stale) {
-      const unmatched = open.length - unchanged.linked;
-      return { linked: states.length - unmatched, unmatched, written: 0, unlinked: 0 };
+    return {
+      statements,
+      fallback: () => observationStatements(db, "eshop", values, at, byTitle),
+      needsWrite,
+      unchangedLinked: unchanged.linked,
+      openCount: open.length,
+      totalCount: states.length,
+      values,
+    };
+  }
+  return {
+    statements: observationStatements(db, "eshop", values, at, byTitle),
+    needsWrite: true,
+    unchangedLinked: null,
+    openCount: open.length,
+    totalCount: states.length,
+    values,
+  };
+}
+
+export async function linkEshopProducts(
+  db: D1Database,
+  offers: readonly Offer[],
+  at: number,
+  checkKey?: string,
+): Promise<LinkOutcome> {
+  const plan = await prepareEshopLinkStatements(db, offers, at, checkKey);
+  if (plan.unchangedLinked !== null) {
+    if (!plan.needsWrite) {
+      const unmatched = plan.openCount - plan.unchangedLinked;
+      return { linked: plan.totalCount - unmatched, unmatched, written: 0, unlinked: 0 };
+    }
+    try {
+      await db.batch(plan.statements);
+      const unmatched = plan.openCount - plan.unchangedLinked;
+      return { linked: plan.totalCount - unmatched, unmatched, written: 0, unlinked: 0 };
+    } catch (error) {
+      if (!String(error).includes(ESHOP_STALE_ERROR)) throw error;
     }
   }
-  const result = await publishObservations(db, "eshop", open.length, values, at, byTitle);
-  result.linked += states.length - open.length;
+  const result = await publishObservations(db, "eshop", plan.openCount, plan.values, at, byTitle);
+  result.linked += plan.totalCount - plan.openCount;
   return result;
 }

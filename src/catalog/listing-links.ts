@@ -102,7 +102,7 @@ export function catalogLinkStatements(
   );
 }
 
-function observationStatements(
+export function observationStatements(
   db: D1Database,
   provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
   values: string,
