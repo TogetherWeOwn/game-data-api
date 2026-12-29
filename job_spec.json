@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-gamedata-23-gog-sale-end-che-a1-878a3bc32f2f",
+  "mode": "diagnose",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-gamedata-23-gog-sale-end-check2-r1",
+  "repo": "TogetherWeOwn/game-data-api",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "ae984ceb814d1d9180d1de9efc90675beb333e83",
+  "setup": "full",
+  "start_by": 1798536341,
+  "task": "job-gamedata-23-gog-sale-end-check2-r1",
+  "timeout_seconds": 3600
+}
