@@ -57,7 +57,7 @@ const confirmedCurrentPrice = `EXISTS (
     AND current.product_id = confirmed.key AND current.status = 'priced'
 )`;
 
-interface PriceSnapshot {
+export interface PriceSnapshot {
   at: number;
   stores: string[];
   checks?: CheckSummary[];
@@ -65,7 +65,7 @@ interface PriceSnapshot {
 
 const FRESHNESS_KEY = "store-health/price-freshness.json";
 
-async function observePrices(db: D1Database, at: number) {
+export async function observePrices(db: D1Database, at: number) {
   const { results, meta } = await db
     .prepare(
       `WITH units AS (
@@ -126,7 +126,22 @@ async function observePrices(db: D1Database, at: number) {
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
   const { snapshot, meta } = await observePrices(env.DB, at);
   await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
-  return { d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+}
+
+export function priceFreshness(
+  snapshot: PriceSnapshot | null,
+  now: number,
+  store: string,
+  enabledAt: number | null | undefined,
+) {
+  const recent = snapshot !== null && now - snapshot.at < 2 * HOUR_MS ? snapshot : null;
+  if (recent?.stores.includes(store)) return "fresh";
+  const since =
+    enabledAt ?? snapshot?.checks?.find((row) => row.store === store)?.earliest_success_at;
+  if (since == null) return "pending";
+  if (recent === null) return "unknown";
+  return recent.at - since < DAY_MS ? "warming" : "stale";
 }
 
 async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
@@ -229,22 +244,12 @@ async function loadPriceHealth(
   const observedBy = new Map(
     (observedRows.results as ObservedSaleRow[]).map((row) => [row.store, row]),
   );
-  const recent = observation !== null && now - observation.at < 2 * HOUR_MS ? observation : null;
-  const freshStores = new Set(recent?.stores);
-
   return Object.fromEntries(
     Object.values(ADAPTERS).map((adapter) => {
       const check = checkBy.get(adapter.store);
       const canary = canaryBy.get(adapter.store);
       const block = healthBy.get(adapter.store);
       const blocked = block?.state === "blocked" && (block.blocked_until ?? 0) > now;
-      const enabledAt = canary?.enabled_at ?? check?.earliest_success_at;
-      let freshness: "pending" | "fresh" | "unknown" | "warming" | "stale" = "pending";
-      if (freshStores.has(adapter.store)) freshness = "fresh";
-      else if (enabledAt != null) {
-        freshness =
-          recent === null ? "unknown" : recent.at - enabledAt < DAY_MS ? "warming" : "stale";
-      }
       return [
         adapter.store,
         {
@@ -254,7 +259,7 @@ async function loadPriceHealth(
           ...(blocked ? { blocked_until: iso(block?.blocked_until) } : {}),
           last_checked_at: iso(check?.last_checked_at),
           last_success_at: iso(check?.last_success_at),
-          price_freshness: freshness,
+          price_freshness: priceFreshness(observation, now, adapter.store, canary?.enabled_at),
           canary:
             adapter.canary === undefined
               ? null

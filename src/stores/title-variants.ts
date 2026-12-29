@@ -206,6 +206,12 @@ function sameName(one: string, other: string): boolean {
   return a === b;
 }
 
+/** Whether a store's title is the name of this game itself, not of an edition or a former name. */
+export function isSameTitle(title: string, name: string): boolean {
+  // "Quillon™2" is "Quillon 2".
+  return sameName(title.replace(MARKS, " "), name.replace(MARKS, " "));
+}
+
 /** Whether this is the name of the other game, or of a remaster or an edition of it. */
 export function isVersionOf(name: string, original: string): boolean {
   return [name, withoutEdition(name, undefined), withoutRelease(name)].some((base) =>

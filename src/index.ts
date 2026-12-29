@@ -44,18 +44,20 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   const sample = stagingPriceSample(env);
   const saleCounter = countD1Usage(env.DB);
   const saleWindows = observeSaleWindows(saleCounter.db, scheduledTime);
+  const freshnessCounter = countD1Usage(env.DB);
+  const prices = snapshotPriceFreshness(withDb(env, freshnessCounter.db), scheduledTime);
   const jobs = [
     ["sale_windows", () => saleWindows],
     [
       "prices",
       async (env: WorkerEnv) => {
         await saleWindows.catch(() => undefined);
-        return sample
-          ? scheduleStagingPrices(env, sample, scheduledTime)
-          : runScheduler(env, scheduledTime);
+        if (sample) return scheduleStagingPrices(env, sample, scheduledTime);
+        const observation = await prices.catch(() => null);
+        return runScheduler(env, scheduledTime, observation?.snapshot ?? null);
       },
     ],
-    ["price_freshness", (env: WorkerEnv) => snapshotPriceFreshness(env, scheduledTime)],
+    ["price_freshness", () => prices],
     ["price_alerts", (env: WorkerEnv) => schedulePriceAlerts(env, scheduledTime)],
     [
       "news_takedowns",
@@ -102,22 +104,22 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   const timings = await Promise.all(
     jobs.map(async ([name, run]) => {
       const jobStarted = performance.now();
-      const counter = name === "sale_windows" ? saleCounter : countD1Usage(env.DB);
+      const counter =
+        name === "sale_windows"
+          ? saleCounter
+          : name === "price_freshness"
+            ? freshnessCounter
+            : countD1Usage(env.DB);
       const jobEnv = withDb(env, counter.db);
       let usage:
-        | Awaited<
-            ReturnType<
-              | typeof snapshotMappingStatus
-              | typeof snapshotPriceFreshness
-              | typeof observeSaleWindows
-            >
-          >
+        | Awaited<ReturnType<typeof snapshotMappingStatus | typeof observeSaleWindows>>
+        | { r2_puts: number }
         | undefined;
       let outcome: "fulfilled" | "rejected" = "fulfilled";
       let errorClass: CronErrorClass | undefined;
       try {
         if (name === "mapping_status") usage = await run(jobEnv);
-        else if (name === "price_freshness") usage = await run(jobEnv);
+        else if (name === "price_freshness") usage = { r2_puts: (await run()).r2_puts };
         else if (name === "sale_windows") usage = await run();
         else await run(jobEnv);
       } catch (error) {

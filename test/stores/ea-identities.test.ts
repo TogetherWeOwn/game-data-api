@@ -15,6 +15,7 @@ import {
 } from "../../src/stores/ea";
 import { ubisoftAdapter } from "../../src/stores/ubisoft";
 import { migrate } from "../helpers";
+import { onWrites } from "./write-batches";
 
 const US = { code: "us", currency: "USD" };
 const PRICE = {
@@ -165,13 +166,10 @@ describe("console games that EA lists without a price", () => {
 
   it("does not bring back a link that a page with a price removed during matching", async () => {
     await setLink("ea", PRODUCT, await game("2027"));
-    const DB = {
-      prepare: (sql: string) => env.DB.prepare(sql),
-      batch: async (statements: D1PreparedStatement[]) => {
-        await list(t0 + 1, { price: PRICE });
-        return env.DB.batch(statements);
-      },
-    } as unknown as D1Database;
+    const DB = onWrites(async (statements) => {
+      await list(t0 + 1, { price: PRICE });
+      return env.DB.batch(statements);
+    });
     await linkResellerPage({ ...env, DB }, eaAdapter, offersOf({ price: null }), t0 + 2);
     expect(await linkOf("ea", PRODUCT)).toBeNull();
   });

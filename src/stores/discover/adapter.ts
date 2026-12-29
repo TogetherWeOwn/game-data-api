@@ -7,8 +7,9 @@ import {
   type PricedOffer,
   type ResponseClass,
 } from "../../prices/types";
-import { classifyJson, HOUR_MS, parseJson } from "../shared";
+import { classifyJson, HOUR_MS, MIN_PARSE_RATE, parseJson } from "../shared";
 import {
+  currencyMismatch,
   isNotFound,
   parseDiscoverDetail,
   parseDiscoverListing,
@@ -45,9 +46,13 @@ export async function discoverCanary(
     failures.push(`only ${String(page.total)} products listed`);
   if (priced.length < CANARY_MIN_PRICED)
     failures.push(`only ${priced.length} priced products on page 0`);
-  if (page.rejected.length > 0)
-    failures.push(`${page.rejected.length} rejected: ${page.rejected[0].reason}`);
-  const planned = ((page.next?.length ?? 0) + 1) * (page.offers.length + page.rejected.length);
+  const productsChecked = page.offers.length + page.rejected.length;
+  const rejected =
+    priced.length < MIN_PARSE_RATE * (priced.length + page.rejected.length)
+      ? page.rejected
+      : page.rejected.filter(({ reason }) => reason !== currencyMismatch("USD", de));
+  if (rejected.length > 0) failures.push(`${rejected.length} rejected: ${rejected[0].reason}`);
+  const planned = ((page.next?.length ?? 0) + 1) * productsChecked;
   if (page.total !== undefined && planned < page.total)
     failures.push(`${page.total} products listed but only ${planned} planned`);
 
@@ -83,7 +88,7 @@ export async function discoverCanary(
   return {
     failures,
     storeCalls: 1 + samples.length,
-    productsChecked: page.offers.length + page.rejected.length,
+    productsChecked,
   };
 }
 
