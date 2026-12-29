@@ -139,6 +139,39 @@ describe("PSN product reads", () => {
     expect(o.member).toBeUndefined();
   });
 
+  it.each([
+    ["$0.00", 0, "-50%"],
+    ["$0.00", undefined, "-50%"],
+    ["$０.００", undefined, "-50%"],
+    ["Free", 0, "-50%"],
+    ["$0.00", 0, null],
+    ["$0.00", 0, "-1100%"],
+    ["$0.00", 0, "-100% extra"],
+  ])(
+    "keeps the stored member price when a member zero of %s (%s) states %s",
+    (discountedPrice, discountedValue, discountText) => {
+      const [o] = priced(
+        product((c) => Object.assign(plus(c), { discountedPrice, discountedValue, discountText }))
+          .offers,
+      );
+      expect(o).toMatchObject({ finalMinor: 2999, initialMinor: 2999 });
+      expect(o.member).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["$0.00", 0],
+    ["$０.００", undefined],
+    ["Free", 0],
+  ])("reads a member giveaway of %s (%s) at -100%%", (discountedPrice, discountedValue) => {
+    const [o] = priced(
+      product((c) =>
+        Object.assign(plus(c), { discountedPrice, discountedValue, discountText: "-100%" }),
+      ).offers,
+    );
+    expect(o).toMatchObject({ finalMinor: 2999, member: { program: "PS_PLUS", priceMinor: 0 } });
+  });
+
   it("clears a member price whose end has passed", () => {
     const [o] = priced(product((c) => (plus(c).endTime = "1000000000000")).offers);
     expect(o.member).toBeNull();

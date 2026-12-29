@@ -79,6 +79,10 @@ export interface Rejected {
   reason: string;
   /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
   priceOnly?: true;
+  /** The entry was refused as an unconfirmed zero, kept for operator warnings even when counted toward a pause. */
+  unconfirmedZero?: true;
+  /** What the product is, where the store states that apart from the price it was refused for. */
+  meta?: OfferMeta;
 }
 
 export interface ParseResult {
@@ -158,6 +162,8 @@ export interface KnownProduct {
   title?: string;
   slug?: string;
   kind?: OfferMeta["kind"];
+  /** The listing shows the product at zero. */
+  free?: true;
 }
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";

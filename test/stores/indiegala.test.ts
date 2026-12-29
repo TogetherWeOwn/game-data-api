@@ -97,6 +97,31 @@ describe("indiegala feed", () => {
     });
   });
 
+  it("keeps the regular price before and after a sale to zero, and refuses the zero during it", () => {
+    const start = page.lastIndexOf("<item>", page.indexOf("/1001640<"));
+    const end = page.indexOf("</item>", start);
+    const item = page
+      .slice(start, end)
+      .replace(/(<discountPriceUSD>)[^<]*/, "$10.00")
+      .replace(/(<discountPercentUSD>)[^<]*/, "$185.0");
+    expect(item).toContain("<discountPriceUSD>0.00<");
+    const zero = page.slice(0, start) + item + page.slice(end);
+    const beesStart = Date.parse("2026-11-05T02:00:00Z");
+    for (const now of [beesStart - 1, BEES_END, BEES_END + 1]) {
+      expect(priced(parse("us", now, zero), "1001640")).toMatchObject({
+        initialMinor: 999,
+        finalMinor: 999,
+        discountPercent: 0,
+        saleEndsAt: null,
+      });
+    }
+    for (const now of [beesStart, BEES_END - 1]) {
+      const { offers, rejected } = parse("us", now, zero);
+      expect(offers.map((offer) => offer.productId)).not.toContain("1001640");
+      expect(rejected).toEqual([{ productId: "1001640", reason: "unconfirmed_free_price" }]);
+    }
+  });
+
   it("reads a far-future end as a sale with no end", () => {
     expect(priced(parse("us"), "00001_ig")).toMatchObject({
       initialMinor: 5999,

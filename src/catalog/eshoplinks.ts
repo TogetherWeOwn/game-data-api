@@ -1,4 +1,4 @@
-import type { Offer } from "../prices/types";
+import type { Offer, Rejected } from "../prices/types";
 import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
 import { ESHOP_TITLE_ID } from "./igdb";
@@ -13,12 +13,18 @@ import type { LinkOutcome } from "./storelinks";
 // Count claims in the batch that publishes the page. A current observation replaces that
 // product's old claim, including when a renamed product and its replacement arrive together.
 // Links without a judgement belong to IGDB. They count only for US products, and a title cannot replace them.
+// A US price or a review row shows that the US store has the product. IGDB lists other regions' products too.
+// A product with a refused price is still a claim. It keeps a link that its title supports, but gets no new one,
+// which could show an older price under another game. Its review row keeps the claim for the other pages.
 const byTitle = listingQueries(`
   page AS MATERIALIZED (
-    SELECT product.key AS id, product.value AS game_id, ?2->>'at' AS at
+    SELECT product.key AS id, product.value AS game_id, ?2->>'at' AS at,
+      product.value IS NOT NULL AND product.key IN (SELECT value FROM json_each(?2, '$.refused'))
+        AND coalesce(link_game.merged_into, link.game_id) IS NOT product.value AS held
     FROM json_each(?2, '$.products') AS product
     LEFT JOIN reseller_link_judged AS judged ON judged.provider = ?1 AND judged.external_id = product.key
     LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = product.key
+    LEFT JOIN games AS link_game ON link_game.id = link.game_id
     LEFT JOIN price_current AS price ON price.store = ?1 AND price.product_id = product.key AND price.region = 'us'
     LEFT JOIN confirmed ON confirmed.id = product.key
     WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
@@ -42,13 +48,17 @@ const byTitle = listingQueries(`
           WHERE judged.provider = ?1 AND judged.external_id = link.external_id)
         OR EXISTS (SELECT 1 FROM price_current AS price
           WHERE price.store = ?1 AND price.product_id = link.external_id AND price.region = 'us')
+        OR EXISTS (SELECT 1 FROM catalog_map_review AS review
+          WHERE review.provider = ?1 AND review.external_id = link.external_id)
         OR link.external_id IN (SELECT value->>'id' FROM json_each(?2, '$.igdb'))
       )
   ), claims AS (
     SELECT game_id, id FROM page WHERE game_id IS NOT NULL
     UNION SELECT game_id, id FROM linked
-    UNION SELECT candidates->>0, external_id FROM catalog_map_review
-      WHERE provider = ?1 AND external_id NOT IN (SELECT id FROM page)
+    UNION SELECT review.candidates->>0, review.external_id FROM catalog_map_review AS review
+      WHERE review.provider = ?1 AND review.external_id NOT IN (SELECT id FROM page)
+        AND NOT EXISTS (SELECT 1 FROM game_external_ids AS link
+          WHERE link.provider = ?1 AND link.external_id = review.external_id)
   ), excess AS (
     SELECT claims.game_id, games.display_name AS title
     FROM claims CROSS JOIN games ON games.id = claims.game_id
@@ -57,9 +67,12 @@ const byTitle = listingQueries(`
       WHERE value IN (SELECT value FROM json_each(?2, '$.consoles'))
     )
   ), observed AS (
-    SELECT page.id, page.at, CASE WHEN excess.game_id IS NULL THEN page.game_id END AS game_id,
-      excess.title, CASE WHEN excess.game_id IS NOT NULL THEN json_array(page.game_id) END AS candidates
+    SELECT page.id, page.at,
+      CASE WHEN excess.game_id IS NULL AND NOT page.held THEN page.game_id END AS game_id,
+      coalesce(excess.title, held_game.display_name) AS title,
+      CASE WHEN excess.game_id IS NOT NULL OR page.held THEN json_array(page.game_id) END AS candidates
     FROM page LEFT JOIN excess USING (game_id)
+    LEFT JOIN games AS held_game ON page.held AND held_game.id = page.game_id
     UNION ALL
     SELECT linked.id, max(judged.judged_at, coalesce(lc.at, 0), ?2->>'at'), NULL, excess.title, json_array(linked.game_id)
     FROM linked JOIN excess USING (game_id)
@@ -75,8 +88,23 @@ const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || ex
     ON judged.provider = ?1 AND judged.external_id = expect.key
   WHERE judged.judged_at IS NOT expect.value`;
 
+// A product that IGDB links has no US price while the store's first price for it is refused. Without a
+// review row it would not count on another page. The row stays, as other rows of products that IGDB links do.
+const newRefusedClaims = `
+  SELECT link.provider, link.external_id, game.display_name, json_array(game.id), ?2->>'at'
+  FROM json_each(?2, '$.refused') AS refused
+  CROSS JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = refused.value
+  CROSS JOIN games AS linked ON linked.id = link.game_id
+  CROSS JOIN games AS game ON game.id = coalesce(linked.merged_into, linked.id)
+  WHERE NOT EXISTS (SELECT 1 FROM price_current AS price
+      WHERE price.store = ?1 AND price.product_id = link.external_id AND price.region = 'us')
+    AND NOT EXISTS (SELECT 1 FROM catalog_map_review AS review
+      WHERE review.provider = ?1 AND review.external_id = link.external_id)`;
+
 export interface EshopLinkPlan {
   statements: D1PreparedStatement[];
+  /** For the end of the same batch, after the links and prices. */
+  after: D1PreparedStatement[];
   fallback?: () => D1PreparedStatement[];
   needsWrite: boolean;
   unchangedLinked: number | null;
@@ -90,9 +118,12 @@ export async function prepareEshopLinkStatements(
   offers: readonly Offer[],
   at: number,
   checkKey?: string,
+  rejected: readonly Rejected[] = [],
 ): Promise<EshopLinkPlan> {
+  const offered = new Set(offers.map(({ productId }) => productId));
+  const refused = rejected.filter(({ productId }) => !offered.has(productId));
   const hints = new Map(
-    offers.flatMap(({ productId, meta }) => {
+    [...offers, ...refused].flatMap(({ productId, meta }) => {
       if (!ESHOP_TITLE_ID.test(productId) || meta === undefined) return [];
       const nonGame = meta.kind !== undefined && meta.kind !== "game" && meta.kind !== "edition";
       if (!nonGame && (!meta.title || !tidy(meta.title))) return [];
@@ -134,9 +165,25 @@ export async function prepareEshopLinkStatements(
     if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
     if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
   }
-  const values = JSON.stringify({ at, checkKey, products, igdb, consoles: PLATFORM_NAMES.switch });
-  // An unchanged sweep needs one read of the claims. If anything differs, the write
-  // batch reads them again so it also sees pages that finished during this check.
+  const values = JSON.stringify({
+    at,
+    checkKey,
+    products,
+    igdb,
+    consoles: PLATFORM_NAMES.switch,
+    refused: refused.map(({ productId }) => productId),
+  });
+  const after = refused.length
+    ? [
+        db
+          .prepare(`INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
+            ${newRefusedClaims}
+            ON CONFLICT (provider, external_id) DO NOTHING`)
+          .bind("eshop", values),
+      ]
+    : [];
+  // An unchanged sweep needs one read of the claims. If anything differs or a claim is new, the
+  // write batch reads them again so it also sees pages that finished during this check.
   const unchanged = await db
     .prepare(`
     WITH ${byTitle.observations}
@@ -160,7 +207,7 @@ export async function prepareEshopLinkStatements(
         OR review.candidates IS NOT observed.candidates
         OR judged.provider IS NULL
         OR (observed.at > judged.judged_at AND observed.at < ${keptSince})
-    ) = 0
+    ) = 0 AND NOT EXISTS (${newRefusedClaims})
   `)
     .bind("eshop", values, at)
     .first<{
@@ -196,6 +243,7 @@ export async function prepareEshopLinkStatements(
     }
     return {
       statements,
+      after,
       fallback: () => observationStatements(db, "eshop", values, at, byTitle),
       needsWrite,
       unchangedLinked: unchanged.linked,
@@ -206,6 +254,7 @@ export async function prepareEshopLinkStatements(
   }
   return {
     statements: observationStatements(db, "eshop", values, at, byTitle),
+    after,
     needsWrite: true,
     unchangedLinked: null,
     openCount: open.length,

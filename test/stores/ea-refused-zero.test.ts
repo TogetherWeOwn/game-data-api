@@ -313,17 +313,17 @@ describe("a game page that mixes a refused zero with other editions", () => {
   });
 
   it.each([
-    ["an unreadable price", { bad: refusedZero, worse: unreadable }, "parse_rate_0_of_2"],
-    ["a missing price field", { bad: refusedZero, worse: undefined }, "parse_rate_0_of_2"],
+    ["an unreadable price", { bad: refusedZero, worse: unreadable }, "parse_rate_0_of_1"],
+    ["a missing price field", { bad: refusedZero, worse: undefined }, "parse_rate_0_of_1"],
     [
       "a valid edition and an unreadable price",
       { good: sale, bad: refusedZero, worse: unreadable },
-      "parse_rate_1_of_3",
+      "parse_rate_1_of_2",
     ],
     [
       "many refused zeros and an unreadable price",
       { bad: refusedZero, b: refusedZero, c: refusedZero, d: refusedZero, worse: unreadable },
-      "parse_rate_0_of_5",
+      "parse_rate_0_of_1",
     ],
   ])("backs off on a refused zero beside %s", async (_name, editions, signal) => {
     const outcome = await readGame(FIRST, editions, t0);
@@ -972,6 +972,6 @@ describe("EA listing pages", () => {
 
   it("still back off when one refused zero joins too many unreadable prices", async () => {
     expect((await page([sale, sale, sale, refusedZero, unreadable])).result).toBe("blocked");
-    expect(await health()).toMatchObject({ last_signal: "parse_rate_3_of_5" });
+    expect(await health()).toMatchObject({ last_signal: "parse_rate_3_of_4" });
   });
 });
