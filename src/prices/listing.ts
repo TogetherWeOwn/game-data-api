@@ -378,7 +378,7 @@ export async function refreshListingEntry(
   );
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
-      new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
+      new FetchFailure(`parse_rate_${parsed.offers.length}_of_${judged}`, true),
       observed.fetchedAt,
     );
   }

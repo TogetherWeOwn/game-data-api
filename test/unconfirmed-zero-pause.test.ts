@@ -199,6 +199,10 @@ const check = async ({ store }: Store) => {
     .first<{ last_success_at: number; confirmed: string }>();
   return row && { at: row.last_success_at, confirmed: JSON.parse(row.confirmed) };
 };
+const lastError = ({ store }: Store) =>
+  env.DB.prepare("SELECT last_error FROM price_check WHERE store = ?")
+    .bind(store)
+    .first<string | null>("last_error");
 
 function errors() {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -413,7 +417,7 @@ describe.each<[string, Store]>([
 
     const logged = errors();
     const outcome = await store.read(games({ zero: 3, unreadable: 1 }), t0 + HOUR_MS);
-    expect(outcome).toMatchObject({ result: "blocked" });
+    expect(outcome).toMatchObject({ result: "blocked", productsChecked: 4 });
     expect(logged()).toEqual([
       expect.objectContaining({
         event: "price_page_mostly_zero",
@@ -424,14 +428,27 @@ describe.each<[string, Store]>([
     ]);
     expect(await health(store)).toMatchObject({
       ...BLOCKED,
+      last_signal: "parse_rate_0_of_1",
       blocked_until: t0 + HOUR_MS + 15 * MIN,
     });
+    expect(await lastError(store)).toBe("parse_rate_0_of_1");
     expect(await stored(store, 0)).toEqual([1999]);
     expect(await stored(store, 3)).toEqual([1999]);
     expect(await check(store)).toMatchObject({
       at: t0,
       confirmed: { [store.id(0)]: t0, [store.id(3)]: t0 },
     });
+  });
+
+  it("reports the judged denominator in parse_rate_2_of_3 while keeping full productsChecked on 2 paid, 1 unreadable, and 1 refused zero", async () => {
+    const outcome = await store.read(games({ paid: 2, unreadable: 1, zero: 1 }), t0);
+    expect(outcome).toMatchObject({ result: "blocked", productsChecked: 4, rejected: 2 });
+    expect(await health(store)).toMatchObject({
+      ...BLOCKED,
+      last_signal: "parse_rate_2_of_3",
+      blocked_until: t0 + 15 * MIN,
+    });
+    expect(await lastError(store)).toBe("parse_rate_2_of_3");
   });
 });
 

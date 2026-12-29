@@ -993,7 +993,7 @@ export async function refreshBucket(
   const nothingJudged = unconfirmed > 0 && judged === 0;
   reportMostlyZeroPage(adapter.store, region.code, checkKey, unconfirmed, offers, rejected);
   if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * judged) {
-    const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
+    const signal = `parse_rate_${offers.length}_of_${judged}`;
     await recordFailure(
       env,
       adapter.store,
