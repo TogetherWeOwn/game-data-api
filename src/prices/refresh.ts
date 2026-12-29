@@ -556,7 +556,10 @@ export function countUnconfirmedZeros(rejected: readonly Rejected[]): number {
   ).length;
 }
 
-/** Zeros on most of a page's priced entries can be a fault in the store's prices. They do not pause it, so this tells the operator. */
+/**
+ * Zeros on most of a page's priced and rejected entries can be a fault in the store's prices.
+ * They do not pause it on their own, so this tells the operator; a lone refused zero (count <= 1) is not logged.
+ */
 export function reportMostlyZeroPage(
   store: string,
   region: string,
@@ -988,6 +991,7 @@ export async function refreshBucket(
   const unconfirmed = countUnconfirmedZeros(rejected);
   const judged = message.productIds.length - unconfirmed;
   const nothingJudged = unconfirmed > 0 && judged === 0;
+  reportMostlyZeroPage(adapter.store, region.code, checkKey, unconfirmed, offers, rejected);
   if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * judged) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
     await recordFailure(
@@ -1021,8 +1025,6 @@ export async function refreshBucket(
       count: rejected.length,
     });
   }
-
-  reportMostlyZeroPage(adapter.store, region.code, checkKey, unconfirmed, offers, rejected);
 
   // This includes the bucket's own check, whose later answers can be newer than its last_success_at.
   const ownCheckKeys = [checkKey];

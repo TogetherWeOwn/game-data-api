@@ -401,3 +401,52 @@ describe("price_page_mostly_zero leaves games without a price out of the count",
     ]);
   });
 });
+
+describe.each<[string, Store]>([
+  ["Xbox catalog", xbox],
+  ["PlayStation deals", psn],
+])("mostly-zero page that also fails parse rate on %s", (_, store) => {
+  it("logs price_page_mostly_zero once, pauses the store, and keeps prior prices on 3 refused zeros and 1 unreadable price", async () => {
+    await store.read(games({ paid: 4 }), t0);
+    expect(await stored(store, 0)).toEqual([1999]);
+    expect(await stored(store, 3)).toEqual([1999]);
+
+    const logged = errors();
+    const outcome = await store.read(games({ zero: 3, unreadable: 1 }), t0 + HOUR_MS);
+    expect(outcome).toMatchObject({ result: "blocked" });
+    expect(logged()).toEqual([
+      expect.objectContaining({
+        event: "price_page_mostly_zero",
+        store: store.store,
+        unconfirmed: 3,
+        count: 4,
+      }),
+    ]);
+    expect(await health(store)).toMatchObject({
+      ...BLOCKED,
+      blocked_until: t0 + HOUR_MS + 15 * MIN,
+    });
+    expect(await stored(store, 0)).toEqual([1999]);
+    expect(await stored(store, 3)).toEqual([1999]);
+    expect(await check(store)).toMatchObject({
+      at: t0,
+      confirmed: { [store.id(0)]: t0, [store.id(3)]: t0 },
+    });
+  });
+});
+
+describe.each<[string, Store]>([
+  ["Xbox catalog", xbox],
+  ["PlayStation deals", psn],
+])("lone refused zero on a single-entry %s page", (_, store) => {
+  it("does not log price_page_mostly_zero, pause the store, or record a check when count is 1", async () => {
+    const logged = errors();
+    expect(await store.read(games({ zero: 1 }), t0)).toMatchObject({
+      rejected: 1,
+      productsChecked: 1,
+    });
+    expect(logged()).toEqual([]);
+    expect(await health(store)).toBeNull();
+    expect(await check(store)).toBeNull();
+  });
+});

@@ -368,6 +368,14 @@ export async function refreshListingEntry(
   const unconfirmed = countUnconfirmedZeros(parsed.rejected);
   const judged = entries - unconfirmed;
   const nothingJudged = entries > 0 && judged === 0;
+  reportMostlyZeroPage(
+    adapter.store,
+    region.code,
+    entry.key,
+    unconfirmed,
+    parsed.offers,
+    parsed.rejected,
+  );
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * judged) {
     return fail(
       new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true),
@@ -402,15 +410,6 @@ export async function refreshListingEntry(
       count: parsed.rejected.length,
     });
   }
-  reportMostlyZeroPage(
-    adapter.store,
-    region.code,
-    entry.key,
-    unconfirmed,
-    parsed.offers,
-    parsed.rejected,
-  );
-
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
