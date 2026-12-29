@@ -1,6 +1,6 @@
 import type { Offer } from "../prices/types";
 import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
-import { isSameTitle } from "../stores/title-variants";
+import { isSameTitle, tidy } from "../stores/title-variants";
 import { ESHOP_TITLE_ID } from "./igdb";
 import { keptSince, listingQueries, publishObservations } from "./listing-links";
 import type { LinkOutcome } from "./storelinks";
@@ -77,7 +77,10 @@ export async function linkEshopProducts(
 ): Promise<LinkOutcome> {
   const hints = new Map(
     offers.flatMap(({ productId, meta }) => {
-      const hint = ESHOP_TITLE_ID.test(productId) ? titleHint(productId, meta) : null;
+      if (!ESHOP_TITLE_ID.test(productId) || meta === undefined) return [];
+      const nonGame = meta.kind !== undefined && meta.kind !== "game" && meta.kind !== "edition";
+      if (!nonGame && (!meta.title || !tidy(meta.title))) return [];
+      const hint = titleHint(productId, meta);
       return hint === null ? [] : [[productId, hint] as const];
     }),
   );

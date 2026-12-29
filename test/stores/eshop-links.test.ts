@@ -360,6 +360,33 @@ describe("more products of one name than consoles", () => {
     expect(await refused()).toEqual([one, two]);
   });
 
+  it("keeps existing links and refusals when an offer has no usable title", async () => {
+    await importIgdbGames(env.DB, [igdb("3", "Lantern Keep", [SWITCH])]);
+    await linkEshopProducts(env.DB, [offer(three, "Lantern Keep"), ...pair], t0);
+    expect(await eshopLinks()).toEqual({ [three]: "3" });
+    expect(await refused()).toEqual([one, two]);
+
+    await linkEshopProducts(
+      env.DB,
+      [
+        offer(three, ""),
+        { productId: one, status: "no_price", meta: { kind: "game" } },
+        offer(two, "Minefield"),
+      ],
+      t0 + HOUR,
+    );
+    expect(await eshopLinks()).toEqual({ [three]: "3" });
+    expect(await refused()).toEqual([one, two]);
+
+    await linkEshopProducts(env.DB, [offer(three, "   ")], t0 + 2 * HOUR);
+    await linkEshopProducts(env.DB, [offer(three, "™")], t0 + 2 * HOUR + 1);
+    expect(await eshopLinks()).toEqual({ [three]: "3" });
+
+    // Reclassifying a product as a non-game still unlinks it.
+    await linkEshopProducts(env.DB, [offer(three, "Lantern Keep", "dlc")], t0 + 3 * HOUR);
+    expect(await eshopLinks()).toEqual({});
+  });
+
   it("asks no model about the products it left out", async () => {
     await linkEshopProducts(env.DB, [offer(one, "Minefield"), offer(two, "Minefield")], t0);
     const run = vi.fn();
