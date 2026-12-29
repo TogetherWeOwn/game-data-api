@@ -81,6 +81,8 @@ export interface Rejected {
   priceOnly?: true;
   /** The entry was refused as an unconfirmed zero, kept for operator warnings even when counted toward a pause. */
   unconfirmedZero?: true;
+  /** What the product is, where the store states that apart from the price it was refused for. */
+  meta?: OfferMeta;
 }
 
 export interface ParseResult {

@@ -234,7 +234,11 @@ describe("eShop Algolia parse", () => {
       US,
       Date.parse("2026-12-18T00:00:00Z"),
     );
-    expect(page.rejected).toContainEqual({ productId: onSale.nsuid, reason: "bad_sale_date" });
+    expect(page.rejected).toContainEqual({
+      productId: onSale.nsuid,
+      reason: "bad_sale_date",
+      meta: expect.objectContaining({ title: onSale.title }),
+    });
   });
 
   it("flags a body that is not a multi-query response", () => {
