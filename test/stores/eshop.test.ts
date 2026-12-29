@@ -193,7 +193,7 @@ describe("eShop Algolia parse", () => {
     const capped = { ...sliceUs, nbHits: 3561, hits: Array.from({ length: 1000 }, () => hit) };
     const slice: Slice = { scope: "all", lo: 499, hi: 499, facets: [] };
     const result = parseAlgoliaResults(multi(capped, slice), US, NOW);
-    expect(result.next).toEqual(splitSlice(slice));
+    expect(result.next).toEqual([splitSlice(slice)]);
     expect(result.offers).toHaveLength(1000);
   });
 
@@ -234,7 +234,11 @@ describe("eShop Algolia parse", () => {
       US,
       Date.parse("2026-12-18T00:00:00Z"),
     );
-    expect(page.rejected).toContainEqual({ productId: onSale.nsuid, reason: "bad_sale_date" });
+    expect(page.rejected).toContainEqual({
+      productId: onSale.nsuid,
+      reason: "bad_sale_date",
+      meta: expect.objectContaining({ title: onSale.title }),
+    });
   });
 
   it("flags a body that is not a multi-query response", () => {
@@ -456,10 +460,57 @@ describe("eShop adapter", () => {
         ],
       },
     };
-    const result = eshopAdapter.parseListing(JSON.stringify(groups), GB, solrRequest(GB, "all", 0));
-    expect(result.offers).toEqual([]);
-    expect(result.total).toBeUndefined();
-    expect(result.confirmedEmpty).toBe(true);
+    const single = { nsuid_txt: ["70010000000001"], title: "Single", type: "GAME" };
+    const cases = [
+      {
+        name: "only skipped documents",
+        extra: [],
+        expected: { offers: [], rejected: [], total: undefined, confirmedEmpty: true },
+      },
+      {
+        name: "a rejected price among skipped documents",
+        extra: [{ ...single, price_regular_f: "49.99" }],
+        expected: {
+          offers: [],
+          rejected: [{ productId: "70010000000001", reason: "non_numeric_price" }],
+          total: 3,
+          confirmedEmpty: undefined,
+        },
+      },
+      {
+        name: "a free title among skipped documents",
+        extra: [{ ...single, price_regular_f: 0 }],
+        expected: {
+          offers: [
+            {
+              productId: "70010000000001",
+              status: "no_price",
+              meta: { title: "Single", kind: "game" },
+            },
+          ],
+          rejected: [],
+          total: 3,
+          confirmedEmpty: undefined,
+        },
+      },
+    ];
+    for (const { name, extra, expected } of cases) {
+      const docs = [...groups.response.docs, ...extra];
+      const result = eshopAdapter.parseListing(
+        JSON.stringify({ response: { numFound: docs.length, start: 0, docs } }),
+        GB,
+        solrRequest(GB, "all", 0),
+      );
+      expect(
+        {
+          offers: result.offers,
+          rejected: result.rejected,
+          total: result.total,
+          confirmedEmpty: result.confirmedEmpty,
+        },
+        name,
+      ).toEqual(expected);
+    }
   });
 
   it("links to Nintendo's own product pages", () => {

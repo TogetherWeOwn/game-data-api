@@ -1,3 +1,4 @@
+import { readProvider, type ProviderRead } from "../provider";
 import type { PricedOffer } from "./types";
 
 export const MAX_MINOR = 10_000_000_000;
@@ -319,4 +320,10 @@ export function isValidPricedOffer(offer: PricedOffer): boolean {
     }
   }
   return true;
+}
+
+export function readDecimalPrice(raw: unknown, currency: string): ProviderRead<number> {
+  return readProvider(raw, (value) =>
+    typeof value === "string" ? decimalTextToMinor(value, currency) : undefined,
+  );
 }

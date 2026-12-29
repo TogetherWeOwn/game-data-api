@@ -82,32 +82,38 @@ export const xboxAdapter = {
       failures.push(`sale listing parse rate ${listing.offers.length}/${parsed}`);
     }
 
-    const hot = listing.offers.find(
-      (offer): offer is PricedOffer =>
-        offer.status === "priced" && offer.finalMinor > 0 && offer.finalMinor < offer.initialMinor,
-    );
+    // Every giveaway is compared, because the listing alone decides that it is free.
+    const compared = listing.offers
+      .filter(
+        (offer): offer is PricedOffer =>
+          offer.status === "priced" && offer.finalMinor < offer.initialMinor,
+      )
+      .filter((offer, index) => index === 0 || offer.finalMinor === 0)
+      .slice(0, DISPLAYCATALOG_MAX_BATCH);
     let storeCalls = 1;
-    if (hot === undefined) {
+    if (compared.length === 0) {
       failures.push("sale listing has no discounted product");
     } else {
       storeCalls += 1;
+      const productIds = compared.map((offer) => offer.productId);
       const body = await read({
-        key: `xbox:canary:dc:${hot.productId}`,
-        url: displayCatalogUrl([hot.productId], US),
+        key: `xbox:canary:dc:${productIds[0]}`,
+        url: displayCatalogUrl(productIds, US),
       });
-      const check = parseDisplayCatalog(body, [hot.productId], US).offers.find(
-        (offer) => offer.productId === hot.productId,
-      );
-      if (
-        check?.status !== "priced" ||
-        check.initialMinor !== hot.initialMinor ||
-        check.finalMinor !== hot.finalMinor
-      ) {
-        failures.push(
-          `${hot.productId}: listing ${hot.initialMinor}/${hot.finalMinor}, displaycatalog ${JSON.stringify(check)}`,
-        );
+      const { offers } = parseDisplayCatalog(body, productIds, US, { allowFree: true });
+      for (const hot of compared) {
+        const check = offers.find((offer) => offer.productId === hot.productId);
+        if (
+          check?.status !== "priced" ||
+          check.initialMinor !== hot.initialMinor ||
+          check.finalMinor !== hot.finalMinor
+        ) {
+          failures.push(
+            `${hot.productId}: listing ${hot.initialMinor}/${hot.finalMinor}, displaycatalog ${JSON.stringify(check)}`,
+          );
+        }
       }
     }
-    return { failures, storeCalls, productsChecked: listing.offers.length + (hot ? 1 : 0) };
+    return { failures, storeCalls, productsChecked: listing.offers.length + compared.length };
   },
 } satisfies BatchAdapter;

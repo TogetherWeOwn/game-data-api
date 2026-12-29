@@ -98,7 +98,7 @@ async function record(environment) {
       `| This deploy | ${split ? "traffic split between versions" : cell(live?.versionId)} | ${cell(live?.commit)} |`,
       `| Previous (rollback target) | ${cell(before?.versionId)} | ${cell(before?.commit)} |`,
       "",
-      `To return to the previous version, run the Rollback workflow on main with environment \`${environment}\` (docs/fast-rollback.md).`,
+      `To return to the previous version, run the Rollback workflow with environment \`${environment}\`, on ${environment === "production" ? "a production- tag" : "main"} (docs/fast-rollback.md).`,
     ].join("\n"),
   );
 }

@@ -8,7 +8,14 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, groupedNumber, isRecord, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  isRecord,
+  parseJson,
+  pricedOffer,
+} from "../shared";
 import {
   WINGAMESTORE_MAX_PAGES,
   WINGAMESTORE_PAGE_SIZE,
@@ -47,6 +54,12 @@ const DLC =
   /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Franchise Pack)\b/i;
 
+/** Whether the store's only discount label says 100% off. */
+function saysFullDiscount(html: string): boolean {
+  const labels = html.match(PERCENT_LABEL) ?? [];
+  return labels.length === 1 && FULL_DISCOUNT.test(labels[0]);
+}
+
 const CURRENCY_SYMBOL: Readonly<Record<string, string>> = { USD: "$" };
 
 /** Kind and edition from the title: the store marks neither anywhere else. */
@@ -74,8 +87,7 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = decimalTextToMinor(price[4], region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  const labels = cost.match(PERCENT_LABEL) ?? [];
-  if (finalMinor === 0 && !(labels.length === 1 && FULL_DISCOUNT.test(labels[0]))) {
+  if (finalMinor === 0 && !saysFullDiscount(cost)) {
     return { productId, reason: "unconfirmed_free_price" };
   }
   return {
@@ -155,12 +167,7 @@ const LD_JSON = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
 
 export function wingamestoreProductData(html: string): Record<string, unknown> | null {
   for (const match of html.matchAll(LD_JSON)) {
-    let data: unknown;
-    try {
-      data = JSON.parse(match[1]);
-    } catch {
-      continue;
-    }
+    const data = parseJson(match[1]);
     if (isRecord(data) && data["@type"] === "Product") return data;
   }
   return null;
@@ -215,7 +222,8 @@ export function parseWingamestoreProduct(
 
   const barStart = html.indexOf('<div id="price-bar"');
   if (barStart === -1) return fail("no price bar");
-  const bar = PRICE_EM.exec(html.slice(barStart, html.indexOf("</div>", barStart)));
+  const barHtml = html.slice(barStart, html.indexOf("</div>", barStart));
+  const bar = PRICE_EM.exec(barHtml);
   if (bar === null) return fail("unreadable price bar");
   const symbol = CURRENCY_SYMBOL[region.currency];
   if (bar[3].trim() !== symbol || (bar[1] !== undefined && bar[1].trim() !== symbol))
@@ -232,6 +240,7 @@ export function parseWingamestoreProduct(
     regular,
     regular === now ? null : { major: now, endsAt: saleEnd(html) },
     meta,
+    { allowFree: saysFullDiscount(barHtml) },
   );
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

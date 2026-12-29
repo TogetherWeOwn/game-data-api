@@ -87,6 +87,41 @@ describe("PSN product reads", () => {
     expect(res.offers).toEqual([]);
   });
 
+  it.each([
+    { value: 99, display: "$0.99", percent: 1 },
+    { value: 100, display: "$1.00", percent: 0 },
+    { value: 101, display: "$1.01", percent: null },
+  ])(
+    "validates $display against a 100-cent base without clamping",
+    ({ value, display, percent }) => {
+      const res = product((c) =>
+        Object.assign(buy(c), {
+          basePriceValue: 100,
+          basePrice: "$1.00",
+          discountedValue: value,
+          discountedPrice: display,
+          discountText: null,
+        }),
+      );
+      if (percent === null) {
+        expect(res.offers).toEqual([]);
+        expect(res.rejected).toEqual([{ productId: ID, reason: "invalid_amount" }]);
+      } else {
+        expect(res.rejected).toEqual([]);
+        expect(res.offers).toMatchObject([
+          {
+            productId: ID,
+            status: "priced",
+            currency: "USD",
+            initialMinor: 100,
+            finalMinor: value,
+            discountPercent: percent,
+          },
+        ]);
+      }
+    },
+  );
+
   it("rejects a free flag that contradicts a shown price", () => {
     const res = product((c) => Object.assign(buy(c), { isFree: true }));
     expect(res.offers).toEqual([]);
@@ -102,6 +137,39 @@ describe("PSN product reads", () => {
       }).offers,
     );
     expect(o.member).toBeUndefined();
+  });
+
+  it.each([
+    ["$0.00", 0, "-50%"],
+    ["$0.00", undefined, "-50%"],
+    ["$０.００", undefined, "-50%"],
+    ["Free", 0, "-50%"],
+    ["$0.00", 0, null],
+    ["$0.00", 0, "-1100%"],
+    ["$0.00", 0, "-100% extra"],
+  ])(
+    "keeps the stored member price when a member zero of %s (%s) states %s",
+    (discountedPrice, discountedValue, discountText) => {
+      const [o] = priced(
+        product((c) => Object.assign(plus(c), { discountedPrice, discountedValue, discountText }))
+          .offers,
+      );
+      expect(o).toMatchObject({ finalMinor: 2999, initialMinor: 2999 });
+      expect(o.member).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["$0.00", 0],
+    ["$０.００", undefined],
+    ["Free", 0],
+  ])("reads a member giveaway of %s (%s) at -100%%", (discountedPrice, discountedValue) => {
+    const [o] = priced(
+      product((c) =>
+        Object.assign(plus(c), { discountedPrice, discountedValue, discountText: "-100%" }),
+      ).offers,
+    );
+    expect(o).toMatchObject({ finalMinor: 2999, member: { program: "PS_PLUS", priceMinor: 0 } });
   });
 
   it("clears a member price whose end has passed", () => {

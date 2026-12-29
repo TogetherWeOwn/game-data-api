@@ -4,7 +4,7 @@ import { ESHOP_EXACT_CHECK_PREFIX } from "../stores/eshop/adapter";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 import { canaryCadenceMs, type CanaryState } from "./listing";
 import { OBSERVED_SALE_SOURCE, observedSaleWindows, type ObservedSaleRow } from "./observed-sale";
-import { storeSaleWindows, type SaleWindow } from "./sale-calendar";
+import { operatorSaleWindows, storeSaleWindows, type SaleWindow } from "./sale-calendar";
 
 const iso = (epochMs: number | null | undefined): string | null =>
   epochMs === null || epochMs === undefined ? null : new Date(epochMs).toISOString();
@@ -57,7 +57,7 @@ const confirmedCurrentPrice = `EXISTS (
     AND current.product_id = confirmed.key AND current.status = 'priced'
 )`;
 
-interface PriceSnapshot {
+export interface PriceSnapshot {
   at: number;
   stores: string[];
   checks?: CheckSummary[];
@@ -65,7 +65,7 @@ interface PriceSnapshot {
 
 const FRESHNESS_KEY = "store-health/price-freshness.json";
 
-async function observePrices(db: D1Database, at: number) {
+export async function observePrices(db: D1Database, at: number) {
   const { results, meta } = await db
     .prepare(
       `WITH units AS (
@@ -126,7 +126,22 @@ async function observePrices(db: D1Database, at: number) {
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
   const { snapshot, meta } = await observePrices(env.DB, at);
   await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
-  return { d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+}
+
+export function priceFreshness(
+  snapshot: PriceSnapshot | null,
+  now: number,
+  store: string,
+  enabledAt: number | null | undefined,
+) {
+  const recent = snapshot !== null && now - snapshot.at < 2 * HOUR_MS ? snapshot : null;
+  if (recent?.stores.includes(store)) return "fresh";
+  const since =
+    enabledAt ?? snapshot?.checks?.find((row) => row.store === store)?.earliest_success_at;
+  if (since == null) return "pending";
+  if (recent === null) return "unknown";
+  return recent.at - since < DAY_MS ? "warming" : "stale";
 }
 
 async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
@@ -151,18 +166,22 @@ const share = (value: number | null) => (value === null ? null : Math.round(valu
 
 function canarySchedule(
   sales: readonly SaleWindow[],
+  operatorSales: readonly SaleWindow[],
   observed: ObservedSaleRow | undefined,
   gateOpen: boolean,
   now: number,
   pilotWarmup: boolean,
 ) {
   const sale = sales[0];
+  const operatorSale = operatorSales[0];
+  const started = (window: SaleWindow | undefined) =>
+    window !== undefined && window.starts_at <= now;
   const observedOpen = observed !== undefined && observed.closed_at === null;
   return {
     cadence_hours:
       canaryCadenceMs(
         gateOpen,
-        pilotWarmup || observedOpen || (sale !== undefined && sale.starts_at <= now),
+        pilotWarmup || observedOpen || started(sale) || started(operatorSale),
       ) / HOUR_MS,
     observed_sale_window:
       observed === undefined
@@ -176,6 +195,14 @@ function canarySchedule(
             opened_share: share(observed.opened_share),
             closed_share: share(observed.closed_share),
           },
+    operator_sale_window:
+      operatorSale === undefined
+        ? null
+        : {
+            source: "operator",
+            starts_at: iso(operatorSale.starts_at),
+            ends_at: iso(operatorSale.ends_at),
+          },
     sale_window:
       sale === undefined
         ? null
@@ -187,7 +214,9 @@ function canarySchedule(
             after_hours:
               canaryCadenceMs(
                 gateOpen,
-                sales.some((next) => next.starts_at <= sale.ends_at && next.ends_at > sale.ends_at),
+                [...sales, ...operatorSales].some(
+                  (next) => next.starts_at <= sale.ends_at && next.ends_at > sale.ends_at,
+                ),
               ) / HOUR_MS,
           },
   };
@@ -199,11 +228,12 @@ async function loadPriceHealth(
   snapshot: Promise<PriceSnapshot | null>,
   pilotDay?: string,
 ) {
-  const [[canaries, health, sales, observedRows], observation] = await Promise.all([
+  const [[canaries, health, sales, operatorSales, observedRows], observation] = await Promise.all([
     db.batch([
       db.prepare("SELECT * FROM store_canary"),
       db.prepare("SELECT store, state, blocked_until FROM store_health"),
       storeSaleWindows(db, now),
+      operatorSaleWindows(db, now),
       observedSaleWindows(db, now),
     ]),
     snapshot,
@@ -214,22 +244,12 @@ async function loadPriceHealth(
   const observedBy = new Map(
     (observedRows.results as ObservedSaleRow[]).map((row) => [row.store, row]),
   );
-  const recent = observation !== null && now - observation.at < 2 * HOUR_MS ? observation : null;
-  const freshStores = new Set(recent?.stores);
-
   return Object.fromEntries(
     Object.values(ADAPTERS).map((adapter) => {
       const check = checkBy.get(adapter.store);
       const canary = canaryBy.get(adapter.store);
       const block = healthBy.get(adapter.store);
       const blocked = block?.state === "blocked" && (block.blocked_until ?? 0) > now;
-      const enabledAt = canary?.enabled_at ?? check?.earliest_success_at;
-      let freshness: "pending" | "fresh" | "unknown" | "warming" | "stale" = "pending";
-      if (freshStores.has(adapter.store)) freshness = "fresh";
-      else if (enabledAt != null) {
-        freshness =
-          recent === null ? "unknown" : recent.at - enabledAt < DAY_MS ? "warming" : "stale";
-      }
       return [
         adapter.store,
         {
@@ -239,7 +259,7 @@ async function loadPriceHealth(
           ...(blocked ? { blocked_until: iso(block?.blocked_until) } : {}),
           last_checked_at: iso(check?.last_checked_at),
           last_success_at: iso(check?.last_success_at),
-          price_freshness: freshness,
+          price_freshness: priceFreshness(observation, now, adapter.store, canary?.enabled_at),
           canary:
             adapter.canary === undefined
               ? null
@@ -257,6 +277,9 @@ async function loadPriceHealth(
                   gate_opened_at: iso(canary?.enabled_at),
                   ...canarySchedule(
                     (sales.results as SaleWindow[]).filter(({ store }) => store === adapter.store),
+                    (operatorSales.results as SaleWindow[]).filter(
+                      ({ store }) => store === adapter.store,
+                    ),
                     observedBy.get(adapter.store),
                     canary?.enabled_at != null,
                     now,

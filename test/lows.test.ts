@@ -20,6 +20,45 @@ describe("computeLows", () => {
     expect(lows.trackedSince).toBe(now - 400 * DAY_MS);
   });
 
+  it.each([
+    {
+      event: "a same-price observation",
+      point: priced(390, 300),
+      startDaysAgo: 400,
+      exact: false,
+    },
+    {
+      event: "an unavailable period",
+      point: {
+        observed_at: now - 390 * DAY_MS,
+        status: "unavailable",
+        currency: null,
+        final_minor: null,
+      },
+      startDaysAgo: 380,
+      exact: true,
+    },
+    {
+      event: "a foreign-currency period at the same amount",
+      point: priced(390, 300, "EUR"),
+      startDaysAgo: 380,
+      exact: true,
+    },
+  ])(
+    "reports the carried low's start after $event in truncated history",
+    ({ point, startDaysAgo, exact }) => {
+      const history = [priced(400, 300), point, priced(380, 300), priced(10, 900)];
+      const expectedLow = { finalMinor: 300, at: now - startDaysAgo * DAY_MS, exact };
+
+      expect(computeLows(history, "USD", now, false)).toEqual({
+        trackedSince: now - 400 * DAY_MS,
+        allTime: expectedLow,
+        months12: expectedLow,
+        months3: expectedLow,
+      });
+    },
+  );
+
   it("counts the price already in effect when the window opens as the low", () => {
     const history = [priced(120, 300), priced(30, 900)];
     expect(computeLows(history, "USD", now)!.months3).toEqual({

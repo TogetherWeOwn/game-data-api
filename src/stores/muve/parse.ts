@@ -1,4 +1,9 @@
-import { currencyExponent, decimalTextToMinor } from "../../prices/money";
+import {
+  currencyExponent,
+  decimalTextToMinor,
+  majorToMinor,
+  readDecimalPrice,
+} from "../../prices/money";
 import type {
   KnownProduct,
   ListingParse,
@@ -8,14 +13,8 @@ import type {
   PricedOffer,
   Region,
 } from "../../prices/types";
-import { isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
+import { alwaysFreeOffer, isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
-
-function major(text: unknown, currency: string): number | null {
-  const minor = typeof text === "string" ? decimalTextToMinor(text, currency) : null;
-  const exponent = currencyExponent(currency);
-  return minor === null || exponent === null ? null : minor / 10 ** exponent;
-}
 
 function meta(product: KnownProduct): OfferMeta {
   return { title: product.title, slug: product.slug };
@@ -31,7 +30,7 @@ export function parseMuveListing(
   region: Region,
   entry: PlanEntry,
   page: number,
-): ListingParse & { listed?: number } {
+): ListingParse & { listed?: number; shown?: { sku: string; minor: number }[] } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.data)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
@@ -43,6 +42,7 @@ export function parseMuveListing(
       rejected: [{ productId: entry.key, reason: "answered for another region" }],
     };
   const known: Record<string, KnownProduct> = {};
+  const shown: { sku: string; minor: number }[] = [];
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const pagination = isRecord(json.pagination) ? json.pagination : {};
@@ -67,7 +67,17 @@ export function parseMuveListing(
     // else, readable or not, is left to the price read.
     if (item.final_price === "None" || item.final_price === null)
       offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
-    else known[sku] = product;
+    else {
+      const price = item.final_price;
+      const minor =
+        typeof price === "string"
+          ? decimalTextToMinor(price, region.currency)
+          : typeof price === "number"
+            ? majorToMinor(price, region.currency)
+            : null;
+      known[sku] = minor === 0 ? { ...product, free: true } : product;
+      if (minor !== null) shown.push({ sku, minor });
+    }
   }
   const next: PlanEntry[] = [];
   if (page === 1 && typeof pagination.pages === "number") {
@@ -79,6 +89,7 @@ export function parseMuveListing(
     offers,
     rejected,
     next,
+    shown,
     listed: typeof pagination.count === "number" ? pagination.count : undefined,
   };
 }
@@ -89,13 +100,22 @@ export function muveOffer(
   region: Region,
 ): PricedOffer | string {
   if (record.is_range === true) return "price range";
-  const regular = major(record.price, region.currency);
-  if (regular === null || regular <= 0) return "unreadable price";
+  const regular = readDecimalPrice(record.price, region.currency);
+  const exponent = currencyExponent(region.currency);
+  if (regular.kind !== "reported" || exponent === null) return "unreadable price";
+  const scale = 10 ** exponent;
   const onSale = readSaleFlag(record.has_special_price, record.special_price);
   if (onSale === undefined) return "unreadable sale flag";
-  if (!onSale) return pricedOffer(product.id, region.currency, regular, null, meta(product));
-  const special = major(record.special_price, region.currency);
-  if (special === null) return "unreadable special price";
+  if (regular.value === 0) {
+    // A game that is always free has no discount to state, so the listing has to show zero too.
+    return !onSale && product.free === true
+      ? alwaysFreeOffer(product.id, region.currency, meta(product))
+      : "unconfirmed_free_price";
+  }
+  if (!onSale)
+    return pricedOffer(product.id, region.currency, regular.value / scale, null, meta(product));
+  const special = readDecimalPrice(record.special_price, region.currency);
+  if (special.kind !== "reported") return "unreadable special price";
   const ends =
     typeof record.special_to_date === "string"
       ? Date.parse(record.special_to_date.replace(" ", "T"))
@@ -103,9 +123,10 @@ export function muveOffer(
   return pricedOffer(
     product.id,
     region.currency,
-    regular,
-    { major: special, endsAt: Number.isNaN(ends) ? null : ends },
+    regular.value / scale,
+    { major: special.value / scale, endsAt: Number.isNaN(ends) ? null : ends },
     meta(product),
+    { allowFree: record.promo_badge === "100%" },
   );
 }
 

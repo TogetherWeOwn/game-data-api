@@ -17,8 +17,8 @@ interface GridPrice {
   isFree?: boolean | null;
   isTiedToSubscription?: boolean | null;
   serviceBranding?: string[] | null;
-  upsellServiceBranding?: string[] | null;
-  upsellText?: string | null;
+  upsellServiceBranding?: unknown;
+  upsellText?: unknown;
 }
 
 interface GridProduct {
@@ -48,7 +48,7 @@ interface CtaPrice {
   isFree?: boolean | null;
   isTiedToSubscription?: boolean | null;
   serviceBranding?: string[] | null;
-  upsellText?: string | null;
+  upsellText?: unknown;
 }
 
 interface Cta {
@@ -195,6 +195,15 @@ function displayIn(display: string | null | undefined, currency: string): number
   return displayPriceToMinor(text, currency);
 }
 
+/** Text without an amount, such as "Included", is in every currency. */
+const shownIn = (display: unknown, currency: string) =>
+  display == null ||
+  (typeof display === "string" && (!NUMBER.test(display) || displayIn(display, currency) !== null));
+
+/** The store's JSON is not checked, so a code can be any type. */
+const codeIs = (code: unknown, currency: string) =>
+  code == null || (typeof code === "string" && code.toUpperCase() === currency);
+
 function subscriptionLabel(
   service: string | undefined,
   upsellText: string | null | undefined,
@@ -217,16 +226,40 @@ function subscriptionLabel(
   }
 }
 
+const isText = (value: unknown): value is string | null | undefined =>
+  value == null || typeof value === "string";
+
+const isServices = (value: unknown): value is string[] | null | undefined =>
+  value == null || (Array.isArray(value) && value.every((service) => typeof service === "string"));
+
+const isSoundTierPrice = (price: CtaPrice, currency: string) =>
+  codeIs(price.currencyCode, currency) &&
+  shownIn(price.basePrice, currency) &&
+  shownIn(price.discountedPrice, currency) &&
+  typeof (price.basePriceValue ?? 0) === "number" &&
+  typeof (price.isFree ?? false) === "boolean" &&
+  typeof (price.isTiedToSubscription ?? false) === "boolean" &&
+  isText(price.discountText) &&
+  isText(price.endTime) &&
+  isServices(price.serviceBranding);
+
+/** What a grid price says about memberships. Malformed data says nothing. */
+function gridUpsell({ upsellServiceBranding: services, upsellText: text }: GridPrice) {
+  return isServices(services) && isText(text)
+    ? { services: services ?? [], text: (text ?? "").trim() }
+    : { services: [], text: "" };
+}
+
 /**
  * Grid prices are display strings only (no currency code, no sale end, no
  * member price), so the currency comes from the region. Catalog inclusion is
  * read only from unambiguous English tier words; `upsellText` is localised
  * and "Premium" also marks 1-hour trials, so product reads are authoritative.
  */
-function gridSubscriptions(p: GridPrice): string[] | undefined {
-  const service = p.upsellServiceBranding?.find((s) => s !== "NONE");
-  const text = (p.upsellText ?? "").trim();
-  if (!service) return undefined;
+function gridSubscriptions(p: GridPrice, currency: string): string[] | undefined {
+  const { services, text } = gridUpsell(p);
+  const service = services.find((s) => s !== "NONE");
+  if (!service || !isSoundTierPrice(p, currency)) return undefined;
   if (service === "PS_PLUS" && text === "Extra") return ["PS_PLUS_EXTRA"];
   if (text === "Included") {
     const label = subscriptionLabel(service, "");
@@ -242,17 +275,17 @@ function gridSubscriptions(p: GridPrice): string[] | undefined {
  * read has. Anything else says nothing.
  */
 function memberUpsell(p: GridPrice): "none" | "discount" | undefined {
-  const b = p.upsellServiceBranding;
-  if (Array.isArray(b) && b.length === 1 && b[0] === "NONE") return "none";
-  if (
-    b?.includes("PS_PLUS") &&
-    !/^(Extra|Premium|Essential|Included)$/i.test((p.upsellText ?? "").trim())
-  )
+  const { services, text } = gridUpsell(p);
+  if (services.length === 1 && services[0] === "NONE") return "none";
+  if (services.includes("PS_PLUS") && !/^(Extra|Premium|Essential|Included)$/i.test(text))
     return "discount";
   return undefined;
 }
 
-function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
+function gridOffer(
+  r: PsnRegion,
+  p: GridProduct,
+): NormalizedOffer | "unconfirmed_free_price" | null {
   const price = p.price;
   if (!price || typeof p.name !== "string" || p.name.length > MAX_TITLE) return null;
   const kind = kindFromClassification(p.storeDisplayClassification);
@@ -267,8 +300,8 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   if (base === null || now === null || now > base) return null;
   const statedPct = parseDiscountText(price.discountText);
   if (!isFree) {
-    if (base === 0 && now === 0) return null;
-    if (now === 0 && base > 0 && !isFullDiscount(price.discountText)) return null;
+    if (now === 0 && (base === 0 || !isFullDiscount(price.discountText)))
+      return "unconfirmed_free_price";
     if (now > 0 && statedPct === 100) return null;
   }
   const offer: NormalizedOffer = {
@@ -286,7 +319,7 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
     isFree: isFree || (base === 0 && now === 0),
     url: productUrl(r, p.id),
   };
-  const subs = gridSubscriptions(price);
+  const subs = gridSubscriptions(price, r.currency);
   if (subs) offer.subscriptions = subs;
   const upsell = memberUpsell(price);
   if (upsell) offer.memberUpsell = upsell;
@@ -410,8 +443,9 @@ export function parseGrid(key: string, body: unknown): ParseResult {
       continue;
     }
     const o = gridOffer(r, p);
-    if (o) offers.push(o);
-    else rejected.push({ productId: p.id, reason: "unparsed_grid_price" });
+    if (o === null || typeof o === "string")
+      rejected.push({ productId: p.id, reason: o ?? "unparsed_grid_price" });
+    else offers.push(o);
   }
   const next: FetchRequest[] = [];
   const info = validPageInfo(grid?.pageInfo);
@@ -572,12 +606,15 @@ export function parseProduct(
   for (const c of ctas) {
     if (c.type !== MEMBER_CTA) continue;
     const cp = c.price;
-    const cur = cp?.currencyCode ? cp.currencyCode.toUpperCase() : currency;
-    const member = cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null;
+    const member =
+      cp && isText(cp.discountedPrice)
+        ? amount(cp.discountedValue, cp.discountedPrice, currency)
+        : null;
     if (
       !cp ||
-      cur !== currency ||
+      !codeIs(cp.currencyCode, currency) ||
       member === null ||
+      !isServices(cp.serviceBranding) ||
       !cp.serviceBranding?.includes("PS_PLUS") ||
       cp.isTiedToSubscription
     ) {
@@ -587,6 +624,10 @@ export function parseProduct(
     if (member >= now) continue;
     const memberEnd = epochMs(cp.endTime);
     if (memberEnd !== null && memberEnd <= nowMs) continue;
+    if (member === 0 && !isFullDiscount(cp.discountText)) {
+      memberUnknown = true;
+      continue;
+    }
     offer.subscriptionPriceMinor = member;
     offer.subscriptionProgram = "PS_PLUS";
     if (memberEnd !== null) offer.subscriptionPriceEndsAt = new Date(memberEnd).toISOString();
@@ -596,11 +637,12 @@ export function parseProduct(
 
   const subs = new Set<string>();
   for (const c of ctas) {
-    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
-      continue;
-    const service = c.price.serviceBranding?.find((s) => s !== "NONE");
-    if (!service) continue;
     const cp = c.price;
+    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !cp || TRIAL_RE.test(c.type))
+      continue;
+    if (!isSoundTierPrice(cp, currency) || !isText(cp.upsellText)) continue;
+    const service = cp.serviceBranding?.find((s) => s !== "NONE");
+    if (!service) continue;
     if (
       cp.isTiedToSubscription &&
       (isUnshownZero(cp.discountedValue, cp.discountedPrice) ||
@@ -638,7 +680,8 @@ export function classifyResponse(status: number, body: string, location?: string
   }
   if (typeof json !== "object" || json === null || Array.isArray(json)) return "broken";
   const { data, errors } = json as { data?: unknown; errors?: unknown };
-  if (Array.isArray(errors) && errors.length > 0) {
+  const hasErrors = Array.isArray(errors) && errors.length > 0;
+  if (hasErrors) {
     const messages = errors
       .slice(0, 5)
       .map((e) =>
@@ -663,9 +706,10 @@ export function classifyResponse(status: number, body: string, location?: string
     const grid = d.categoryGridRetrieve as { products?: unknown; pageInfo?: unknown } | null;
     if (typeof grid !== "object" || grid === null) return "broken";
     if (Array.isArray(grid.products) && grid.products.length > 0) return "ok";
+    if (hasErrors || validPageInfo(grid.pageInfo) !== null) return "ok";
     if ((grid.pageInfo as { totalCount?: unknown } | null | undefined)?.totalCount === 0)
       return "empty";
-    return validPageInfo(grid.pageInfo) === null ? "blocked" : "ok";
+    return "blocked";
   }
   if ("productRetrieve" in d) return d.productRetrieve ? "ok" : "empty";
   return "broken";

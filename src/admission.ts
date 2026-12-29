@@ -12,6 +12,10 @@ import {
 const MAX_TRACKED_KEYS = 10_000;
 const MAX_ATTEMPTS = 256;
 
+function isCapacityDenial(code: DenyCode | undefined): boolean {
+  return code === "rate_limited" || code === "quota_exceeded";
+}
+
 export interface AdmissionResult {
   accountRevision?: number;
   allowed: boolean;
@@ -28,6 +32,7 @@ export interface AdmissionResult {
 interface Lease {
   leaseId: string;
   accountId: string;
+  quotaVersion: number;
   keyId: string;
   leftover: number;
   returning?: Promise<void>;
@@ -37,6 +42,8 @@ interface Lease {
   grant: Grant;
   size: number;
   inflight?: Promise<void>;
+  /** Units came back after the refill was sent, so its denial may be out of date. */
+  outdated?: boolean;
 }
 
 export interface AdmissionInput {
@@ -59,6 +66,7 @@ export interface AdmissionOptions {
 
 export class Admission {
   private readonly leases = new Map<string, Lease>();
+  private readonly quotas = new Map<string, { keys: number; version: number }>();
   private readonly demand = new Map<string, number>();
   private readonly clock: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -86,7 +94,7 @@ export class Admission {
 
   private async admitOnce(input: AdmissionInput, defer?: Defer): Promise<AdmissionResult> {
     let refilled = false;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const lease = this.leases.get(input.keyId);
       const now = this.clock();
       if (lease && !lease.inflight) {
@@ -97,13 +105,17 @@ export class Admission {
         }
         const deny = lease.grant.deny;
         const holdsUntil =
-          deny && (deny.code === "rate_limited" || deny.code === "quota_exceeded")
+          deny && isCapacityDenial(deny.code)
             ? lease.grantedAt + deny.retryAfterMs
             : lease.grant.expiresAt;
-        if (!expired && deny && now < holdsUntil) {
+        const quotaReturned =
+          deny?.code === "quota_exceeded" &&
+          lease.quotaVersion !== this.quotas.get(lease.accountId)!.version;
+        if (!expired && deny && !quotaReturned && now < holdsUntil) {
           return this.result(lease, false, refilled);
         }
       }
+      if (attempt === MAX_ATTEMPTS) break;
       if (lease?.inflight) {
         await lease.inflight;
         continue;
@@ -121,8 +133,11 @@ export class Admission {
 
   forget(keyId: string, defer?: Defer): void {
     const lease = this.leases.get(keyId);
+    if (!lease) return;
     this.leases.delete(keyId);
-    if (lease) defer?.(this.settle(lease));
+    const quota = this.quotas.get(lease.accountId)!;
+    if (--quota.keys === 0) this.quotas.delete(lease.accountId);
+    defer?.(this.settle(lease));
   }
 
   private settle(lease: Lease): Promise<void> {
@@ -130,21 +145,33 @@ export class Admission {
     const units = lease.units;
     lease.units = 0;
     lease.leftover = units;
-    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease.keyId, {
+    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease, {
       leaseId: lease.leaseId,
       units,
     });
     return lease.returning;
   }
 
-  private returnUnused(
+  private quotaReturned(accountId: string): void {
+    const quota = this.quotas.get(accountId);
+    if (quota) quota.version++;
+  }
+
+  private async returnUnused(
     stub: ReturnType<LimiterLookup>,
-    keyId: string,
+    { accountId, keyId }: Pick<Lease, "accountId" | "keyId">,
     returned: ReturnedUnits,
   ): Promise<void> {
-    return stub.returnUnits(keyId, returned).catch(() => {
+    try {
+      await stub.returnUnits(keyId, returned);
+    } catch {
       console.error({ code: "lease_return_failed" });
-    });
+      return;
+    }
+    this.quotaReturned(accountId);
+    const current = this.leases.get(keyId);
+    if (current?.inflight) current.outdated = true;
+    else if (isCapacityDenial(current?.grant.deny?.code)) this.forget(keyId);
   }
 
   private refill(
@@ -175,9 +202,11 @@ export class Admission {
 
     const leaseId = crypto.randomUUID();
     const pendingReturn = previous?.returning;
+    const quota = this.quotas.get(input.accountId) ?? { keys: 0, version: 0 };
     const placeholder: Lease = previous ?? {
       leaseId,
       accountId: input.accountId,
+      quotaVersion: quota.version,
       keyId: input.keyId,
       leftover: 0,
       units: 0,
@@ -188,9 +217,14 @@ export class Admission {
     };
     placeholder.units = 0;
     const stub = this.limiter(input.accountId);
+    if (!previous) {
+      quota.keys++;
+      this.quotas.set(input.accountId, quota);
+    }
     const inflight = (async () => {
       try {
         await pendingReturn;
+        const quotaVersion = quota.version;
         const grant = await stub.acquire({
           leaseId,
           keyId: input.keyId,
@@ -199,9 +233,12 @@ export class Admission {
           key: input.key,
           returned,
         });
+        if (returned && returned.units > grant.granted && grant.quotaRemaining > 0)
+          this.quotaReturned(input.accountId);
         const lease: Lease = {
           leaseId,
           accountId: input.accountId,
+          quotaVersion,
           keyId: input.keyId,
           leftover: 0,
           units: grant.granted,
@@ -216,14 +253,18 @@ export class Admission {
           else await recovery;
           return;
         }
+        if (placeholder.outdated && isCapacityDenial(grant.deny?.code)) {
+          this.forget(input.keyId);
+          return;
+        }
         this.leases.delete(input.keyId);
         this.leases.set(input.keyId, lease);
         this.trim(defer);
         if (defer && grant.granted > 0) defer(this.returnOnExpiry(input, lease));
       } catch (error) {
-        if (this.leases.get(input.keyId) === placeholder) this.leases.delete(input.keyId);
+        if (this.leases.get(input.keyId) === placeholder) this.forget(input.keyId);
         if (returned) {
-          const recovery = this.returnUnused(stub, input.keyId, returned);
+          const recovery = this.returnUnused(stub, input, returned);
           if (defer) defer(recovery);
           else await recovery;
         }
@@ -236,8 +277,9 @@ export class Admission {
   }
 
   private async returnOnExpiry(input: AdmissionInput, lease: Lease): Promise<void> {
-    await this.sleep(Math.max(0, lease.grant.expiresAt - this.clock()));
-    if (this.clock() < lease.grant.expiresAt) return;
+    do {
+      await this.sleep(Math.max(0, lease.grant.expiresAt - this.clock()));
+    } while (this.clock() < lease.grant.expiresAt);
     await this.settle(lease);
   }
 

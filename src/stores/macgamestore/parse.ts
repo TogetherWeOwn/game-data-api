@@ -35,6 +35,8 @@ const ITEM_LINK =
   /<a class="click-box" href="https:\/\/www\.macgamestore\.com\/product\/(\d+)\/[^"]*" title="([^"]*)"/;
 const DOLLARS = /<em><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/em>/;
 const PERCENT_OFF = /<span class="percentoff">-([0-9]{1,3})<i>%<\/i><\/span>/;
+const PERCENT_LABEL = /<span class="(?:percentoff|save)">[\s\S]*?<\/span>/g;
+const FULL_DISCOUNT = /^<span class="(?:percentoff|save)">\s*-100\s*<i>%<\/i>\s*<\/span>$/;
 const TOTAL = /<div class="new_ResultsTotalString">([0-9,]+) MATCHING/;
 
 export const AGE_GATE = "age gate";
@@ -42,6 +44,12 @@ export const AGE_GATE = "age gate";
 const OUT_OF_STOCK = new Set(
   ["OutOfStock", "SoldOut", "Discontinued"].map((state) => `https://schema.org/${state}`),
 );
+
+/** Whether the store's only discount label says 100% off. */
+function saysFullDiscount(html: string): boolean {
+  const labels = html.match(PERCENT_LABEL) ?? [];
+  return labels.length === 1 && FULL_DISCOUNT.test(labels[0]);
+}
 
 function hasClass(classes: string, name: string): boolean {
   return classes.split(/\s+/).includes(name);
@@ -88,7 +96,7 @@ export function parseMacGameStoreListing(
       rejected.push({ productId, reason: "unreadable_price" });
       continue;
     }
-    if (finalMinor === 0) {
+    if (finalMinor === 0 && !saysFullDiscount(item)) {
       rejected.push({ productId, reason: "unconfirmed_free_price" });
       continue;
     }
@@ -185,7 +193,8 @@ export function parseMacGameStoreProduct(
     wasMajor === undefined ? finalMinor : decimalTextToMinor(wasMajor, region.currency);
   if (initialMinor === null || initialMinor < finalMinor)
     return fail(`unreadable was-price ${wasMajor}`);
-  if (initialMinor === 0 || finalMinor === 0) return fail("unconfirmed_free_price");
+  if (initialMinor === 0 || (finalMinor === 0 && !saysFullDiscount(bar[2])))
+    return fail("unconfirmed_free_price");
   const onSale = initialMinor > finalMinor;
   return {
     offers: [

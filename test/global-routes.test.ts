@@ -491,3 +491,24 @@ it("keeps the better app, tie order, and Steam sample cutoff in the per-game ran
   expect(ranked).toMatchObject({ rank: 2, row: { appid: 300 } });
   expect(await rankOfApps(env.DB, [100, 900], now)).toBeNull();
 });
+
+it("counts a tied lower-ID competitor only when its sample reaches the freshness cutoff", async () => {
+  const cutoff = now - RANK_FRESH_MS;
+  await env.DB.prepare(`INSERT INTO global_app (appid, peak_24h, sampled_at) VALUES
+    (1000, 8000, ?1), (1100, 8000, ?1), (1200, 8000, ?1)
+  `)
+    .bind(cutoff)
+    .run();
+  for (const [sampleOffset, expectedRank] of [
+    [-1, 2],
+    [0, 3],
+  ]) {
+    await env.DB.prepare("UPDATE global_app SET sampled_at = ? WHERE appid = 1000")
+      .bind(cutoff + sampleOffset)
+      .run();
+    expect(await rankOfApps(env.DB, [1200], now)).toMatchObject({
+      rank: expectedRank,
+      row: { appid: 1200 },
+    });
+  }
+});

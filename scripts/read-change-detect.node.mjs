@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import {
   evenSample,
   readChangeDetect,
@@ -671,11 +672,12 @@ test("reads the day's confirmations and validators from R2 with paging, without 
         ],
       });
     }
-    return Response.json(
-      bodies.get(
-        decodeURIComponent(pathname.slice(pathname.indexOf("/objects/") + "/objects/".length)),
-      ),
+    const key = decodeURIComponent(
+      pathname.slice(pathname.indexOf("/objects/") + "/objects/".length),
     );
+    const text = JSON.stringify(bodies.get(key));
+    // Newer confirmations are stored as gzip, older ones as plain text.
+    return new Response(key === keys[0] ? gzipSync(text) : text);
   };
   const report = await readChangeDetect(["production", "2026-12-07"], env, request, async () => "");
   assert.equal(report.stores.length, 1);
