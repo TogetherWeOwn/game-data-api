@@ -5,29 +5,20 @@ import type { LinkOutcome } from "./storelinks";
 // Older evidence than this, such as a stored slug, moves its product's own `judged_at` instead.
 const KEEP_CONFIRMED_MS = 86_400_000;
 
-const keptSince = `(SELECT max(confirmed_at) - ${KEEP_CONFIRMED_MS} FROM reseller_link_confirmed WHERE provider = ?1)`;
+export const keptSince = `(SELECT max(confirmed_at) - ${KEEP_CONFIRMED_MS} FROM reseller_link_confirmed WHERE provider = ?1)`;
 
 /** What the links were judged by: a listing page, or the stored slug of a product, or its 404. */
 export type LinkEvidence = "page" | "slug" | "gone";
 
 /** The start of each statement below, from what a page says about its products. */
-function queries(observed: string) {
-  // Another read can change the stored slug before this transaction. A slug counts only while it is
-  // still the stored one, and a 404 only while it has left no slug.
+export function listingQueries(observedCtes: string) {
   const observations = `
-  observed AS (${observed}
-    WHERE CASE value->>'evidence'
-      WHEN 'slug' THEN EXISTS (SELECT 1 FROM store_product_slug
-        WHERE store = ?1 AND product_id = value->>'id' AND observed_at = value->>'at')
-      WHEN 'gone' THEN NOT EXISTS (SELECT 1 FROM store_product_slug
-        WHERE store = ?1 AND product_id = value->>'id')
-      ELSE true END
-  ), confirmed AS MATERIALIZED (
+  confirmed AS MATERIALIZED (
     SELECT product.key AS id, max(product.value) AS at
     FROM reseller_link_confirmed AS batch CROSS JOIN json_each(batch.products) AS product
     WHERE batch.provider = ?1 AND batch.confirmed_at >= ?3
     GROUP BY product.key
-  )`;
+  ), ${observedCtes}`;
   const accepted = `
   WITH ${observations}, accepted AS (
     SELECT observed.* FROM observed
@@ -44,6 +35,19 @@ function queries(observed: string) {
       ON review.provider = ?1 AND review.external_id = accepted.id AND review.decision = 'applied'
   )`;
   return { observations, accepted, desired };
+}
+
+function queries(observed: string) {
+  // Another read can change the stored slug before this transaction. A slug counts only while it is
+  // still the stored one, and a 404 only while it has left no slug.
+  return listingQueries(`observed AS (${observed}
+    WHERE CASE value->>'evidence'
+      WHEN 'slug' THEN EXISTS (SELECT 1 FROM store_product_slug
+        WHERE store = ?1 AND product_id = value->>'id' AND observed_at = value->>'at')
+      WHEN 'gone' THEN NOT EXISTS (SELECT 1 FROM store_product_slug
+        WHERE store = ?1 AND product_id = value->>'id')
+      ELSE true END
+  )`);
 }
 
 const ordinary = queries(`
@@ -88,9 +92,24 @@ export function catalogLinkStatements(
     }),
   );
   // `confirmed` needs the oldest read. Finding it in SQL reads the whole page again in each statement.
-  const page = [provider, values, Math.min(...ids.map(observedAt))];
   const mayKeep = ids.some((id) => resolution.ambiguous.get(id)?.keep !== undefined);
-  const { observations, accepted, desired } = mayKeep ? keeping : ordinary;
+  return observationStatements(
+    db,
+    provider,
+    values,
+    Math.min(...ids.map(observedAt)),
+    mayKeep ? keeping : ordinary,
+  );
+}
+
+function observationStatements(
+  db: D1Database,
+  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
+  values: string,
+  oldestAt: number,
+  { observations, accepted, desired }: ReturnType<typeof listingQueries>,
+): D1PreparedStatement[] {
+  const page = [provider, values, oldestAt];
   return [
     db
       .prepare(`
@@ -197,6 +216,26 @@ export async function publishCatalogLinks(
     linked,
     written: written.meta.changes,
     unmatched: ids.length - linked,
+    unlinked: unlinked.meta.changes,
+  };
+}
+
+export async function publishObservations(
+  db: D1Database,
+  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
+  count: number,
+  values: string,
+  oldestAt: number,
+  querySet: ReturnType<typeof listingQueries>,
+): Promise<LinkOutcome> {
+  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
+    observationStatements(db, provider, values, oldestAt, querySet),
+  );
+  const linked = counts.results[0].linked;
+  return {
+    linked,
+    written: written.meta.changes,
+    unmatched: count - linked,
     unlinked: unlinked.meta.changes,
   };
 }
