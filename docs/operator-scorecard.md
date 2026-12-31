@@ -120,7 +120,7 @@ Copy the report's `ai` field into the existing scorecard input when its start an
 
 ## Add the scorecard to the Cost / Performance / CX Optloop
 
-`scripts/optloop-scorecard.mjs` takes the existing `t3-optloop` report as its Markdown base. Its weekly section covers the seven completed UTC signup days as of the report timestamp. The shared Optloop's rolling measurements retain their original scope.
+`scripts/optloop-scorecard.mjs` takes a saved operator report as its Markdown base. Its weekly section covers the seven completed UTC signup days as of the report timestamp. The shared Optloop's rolling measurements retain their original scope.
 
 The Winter Sale section reports tagged daily cohorts and a closed-week total. Each rate shows its eligible denominator, and each daily row gives the number of UTC date boundaries since signup. The December 17 daily cohort combines tagged signups before and after the 18:00 UTC opening. The campaign visit readout pairs a separate opening-hours signup count with measured page loads for the same six hours. Late activations and first paid conversions update their original signup day while it is in the report window. These milestones count accounts once. Gross list MRR is a separate capture-time snapshot of current subscriptions across all sources. The report dates the latest published cost window and calculates cost coverage only when complete cost attribution covers the report week. [Campaign readout](./go-to-market.md#steam-winter-sale-campaign)
 
