@@ -29,7 +29,7 @@ Run `env -i PATH="$PATH" "$verify" offers`. The helper signs store pages and pos
 
 The other seven GamersGate offers keep their saved prices.
 
-The helper also compares each reply from ingest. A missing reply means that the API never asked for that page.
+The helper compares the three ingest replies below. It does not check the counts on the initial GamersGate page or the ZapaGames list. A missing reply means that the API never asked for that page.
 
 | Page sent              | `result`    | `changes` | `rejected` |
 | ---------------------- | ----------- | --------- | ---------- |
@@ -98,8 +98,8 @@ Cleanup removes only the temporary checkout. The printed proof folder stays in `
 
 The API caches a store's price list. Read it once, after the last page.
 
-The API refuses a whole page when it rejects more than 20% of the offers. The edited page has 11 offers, so a third rejection removes both expected alerts and keeps every saved price.
+The edited page has 11 offers. The two unconfirmed zeros count as rejected, but the API applies its 80% parse requirement to the other nine. If one more offer fails to parse, the API still writes the two price drops. If two more fail, it blocks the page with four rejections, keeps the saved prices and records no alerts.
 
-The alert goes to `alerts.invalid`, so each delivery stays `pending` with `destination_not_public`. This check covers the recorded event. It does not cover webhook delivery.
+The check can read a recorded event before the first delivery attempt. A pending delivery to `alerts.invalid` can have zero attempts and no error yet. After an attempt, it can show `destination_not_public`. The check does not verify webhook delivery.
 
 GamersGate and ZapaGames stand in for every store here. A pass does not cover another store's parser.
