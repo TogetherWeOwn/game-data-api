@@ -1049,6 +1049,45 @@ describe("eShop links through catalog refreshes", () => {
     },
   );
 
+  it("does not publish a unique title match after a catalog import makes it ambiguous", async () => {
+    const title = "Woven Orchard";
+    await importIgdbGames(env.DB, [igdb("1", title, [SWITCH])]);
+    const id = nsuid(997);
+    const now = Date.now();
+    const sqlOf = new WeakMap<D1PreparedStatement, string>();
+    let attempts = 0;
+    const db = {
+      prepare(sql: string) {
+        const stmt = env.DB.prepare(sql);
+        const bind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = bind(...values);
+          sqlOf.set(bound, sql);
+          return bound;
+        };
+        return stmt;
+      },
+      async batch(statements: D1PreparedStatement[]) {
+        if (
+          statements.some((stmt) => sqlOf.get(stmt)?.includes("INSERT INTO game_price_snapshot")) &&
+          ++attempts === 1
+        ) {
+          await importIgdbGames(env.DB, [igdb("2", title, [SWITCH])]);
+        }
+        return env.DB.batch(statements);
+      },
+    } as D1Database;
+    await sweepRaw("us", now, true, [hit(id, title, 7.99)], db);
+    expect(await eshopLinks()).toEqual({});
+    expect(attempts).toBe(2);
+    const rows = await env.DB.prepare(`SELECT final_minor FROM game_price_snapshot
+      WHERE store = 'eshop' AND product_id = ?`)
+      .bind(id)
+      .all();
+    expect(rows.results).toEqual([{ final_minor: 799 }]);
+    expect(await sweepRaw("us", now, true, [hit(id, title, 7.99)])).toMatchObject({ changes: 0 });
+  });
+
   it("does not attach a newer unmatched product's price to an older title", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),

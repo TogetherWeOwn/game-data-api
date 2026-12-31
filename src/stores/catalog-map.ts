@@ -80,6 +80,14 @@ export const IGDB_SQL = idSql("igdb");
 export const NAME_SQL = recordSql(
   "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value",
 );
+const CONSOLE_TITLE_STATE_SQL = `WITH actual AS MATERIALIZED (
+    SELECT key, game_id, name, platforms FROM (${NAME_SQL}) WHERE game_id IS NOT NULL
+  ), expected AS MATERIALIZED (
+    SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?2)
+  )
+  SELECT json_extract('{}', ?3) WHERE
+    EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
+    OR EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)`;
 export const SLUG_SQL = recordSql("CROSS JOIN games ON games.slug = keys.value");
 /** For games whose id is known already. */
 export const GAME_SQL = recordSql("CROSS JOIN games ON games.id = keys.value");
@@ -266,11 +274,12 @@ interface Product {
  * For a console store, which gives no more than a title. Most games never came to a console, so the
  * title has to be the name of exactly one game there, and of none whose platforms are unknown.
  */
-async function resolveConsoleTitles(
+export async function resolveConsoleTitles(
   db: D1Database,
   hints: readonly CatalogHint[],
   platform: Platform,
-): Promise<Resolution> {
+  staleCatalogError?: string,
+): Promise<Resolution & { guards: D1PreparedStatement[] }> {
   const titles = new Map(
     hints.flatMap(({ productId, title, edition }) => {
       if (!title || !searchName(title)) return [];
@@ -282,11 +291,24 @@ async function resolveConsoleTitles(
     }),
   );
   const known = new Map<string, CatalogGame>();
-  const [nameRows] = await lookUp(db, [
-    NAME_SQL,
-    [...titles.values()].flatMap(({ names }) => names),
-  ]);
+  const keys = [...new Set([...titles.values()].flatMap(({ names }) => names))];
+  const [nameRows] = await lookUp(db, [NAME_SQL, keys]);
   const named = matches(nameRows, known);
+  const guards: D1PreparedStatement[] = [];
+  if (staleCatalogError) {
+    // Use the same candidate query and chunk size as planning so the commit sees catalog imports too.
+    for (let offset = 0; offset < keys.length; offset += BATCH) {
+      const terms = new Set(keys.slice(offset, offset + BATCH));
+      const expected = nameRows.flatMap(({ key, game_id, name, platforms }) =>
+        game_id !== null && terms.has(key) ? [[key, game_id, name, platforms]] : [],
+      );
+      guards.push(
+        db
+          .prepare(CONSOLE_TITLE_STATE_SQL)
+          .bind(JSON.stringify([...terms]), JSON.stringify(expected), staleCatalogError),
+      );
+    }
+  }
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
   for (const [productId, { title, names }] of titles) {
     const games = new Set(names.flatMap((name) => [...(named.games.get(name) ?? [])]));
@@ -303,7 +325,7 @@ async function resolveConsoleTitles(
         candidates: candidates.map(({ id }) => id).sort(),
       });
   }
-  return resolution;
+  return { ...resolution, guards };
 }
 
 /** The games with the name of a title, or else with the closest similar name, or else with its slug. */

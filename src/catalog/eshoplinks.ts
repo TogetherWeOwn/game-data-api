@@ -1,5 +1,5 @@
 import type { Offer, Rejected } from "../prices/types";
-import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
+import { PLATFORM_NAMES, resolveConsoleTitles, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
 import { ESHOP_TITLE_ID } from "./igdb";
 import {
@@ -164,10 +164,11 @@ export async function prepareEshopLinkStatements(
   const igdb = states.flatMap(({ id, canonical_id, judged_at }) =>
     canonical_id && judged_at === null ? [{ id, gameId: canonical_id }] : [],
   );
-  const { mapped } = await resolveCatalogMatches(
+  const { mapped, guards } = await resolveConsoleTitles(
     db,
     open.map(({ id }) => hints.get(id)!),
     "switch",
+    ESHOP_STALE_ERROR,
   );
   const products: Record<string, string | null> = {};
   for (const { id, judged_at, title } of open) {
@@ -181,9 +182,9 @@ export async function prepareEshopLinkStatements(
     judgedAt: judged_at,
     gameId: game_id,
   }));
-  const guards = expected.length
-    ? [db.prepare(ESHOP_PLAN_STATE_SQL).bind("eshop", JSON.stringify(expected))]
-    : [];
+  if (expected.length > 0) {
+    guards.push(db.prepare(ESHOP_PLAN_STATE_SQL).bind("eshop", JSON.stringify(expected)));
+  }
   const fallback = useFullStatements
     ? undefined
     : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, true);
