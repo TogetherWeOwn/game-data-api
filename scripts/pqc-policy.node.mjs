@@ -16,6 +16,7 @@ test("the release check needs a complete Git tree", () => {
 });
 
 test("native dependencies need separate TLS evidence", () => {
+  assert.equal(tlsPolicyError({ status: 0, stdout: stdout + "kit/dockerfiles/index.md\0" }), null);
   for (const path of [
     "Cargo.lock",
     "lib/Cargo.toml",
@@ -23,6 +24,9 @@ test("native dependencies need separate TLS evidence", () => {
     "Dockerfile",
     "kit/Dockerfile.dev",
     "kit/worker.Dockerfile",
+    "kit/worker.Dockerfile.release",
+    "kit/Dockerfile-release",
+    "kit/worker_DOCKERFILE.release",
   ]) {
     assert.ok(tlsPolicyError({ status: 0, stdout: stdout + path + "\0" }), path);
   }
