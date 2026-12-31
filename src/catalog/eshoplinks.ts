@@ -1,3 +1,4 @@
+import { newerUsEshopProducts } from "../prices/eshop-confirmations";
 import type { Offer, Rejected } from "../prices/types";
 import { PLATFORM_NAMES, resolveConsoleTitles, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
@@ -31,6 +32,7 @@ const byTitle = listingQueries(`
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
       AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at')
+      AND product.key NOT IN (${newerUsEshopProducts("?3")})
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
         AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
   ), targets AS (

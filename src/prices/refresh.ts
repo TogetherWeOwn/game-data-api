@@ -4,6 +4,7 @@ import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
+import { newerUsEshopProducts } from "./eshop-confirmations";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
@@ -179,7 +180,7 @@ const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELEC
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
+const snapshotSql = (lateReadsFillRefused: boolean, usEshop: boolean) => `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -225,6 +226,7 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
 ), changed AS (
   SELECT * FROM keyed i
   WHERE CASE WHEN previous_key IS state_key THEN false ELSE
+    ${usEshop ? `i.product_id NOT IN (${newerUsEshopProducts("?4")}) AND` : ""}
     (NOT EXISTS (
       SELECT 1 FROM json_each(?11) AS key
       CROSS JOIN price_check AS checks
@@ -689,7 +691,12 @@ export async function applyOffers(
   const groupStarts: number[] = [];
   if (groups.length > 0) {
     await ensureSource();
-    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined));
+    const snapshot = db.prepare(
+      snapshotSql(
+        input.ownsProduct !== undefined,
+        adapter.store === "eshop" && input.region === "us",
+      ),
+    );
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     // A batch can still echo the HOT discount after its published end without reporting a new end.

@@ -823,21 +823,10 @@ describe("eShop links through catalog refreshes", () => {
     ]);
   });
 
-  it("cannot publish an unmatched price under a link inserted after planning", async () => {
-    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
-    const now = Date.now();
-    const id = nsuid(987);
-    const old = { ...hits[1], nsuid: id };
-    const newer = [
-      {
-        ...old,
-        title: "Unknown",
-        eshopDetails: { ...old.eshopDetails, regularPrice: 29.99 },
-      },
-    ];
+  const beforePriceCommit = (inject: () => Promise<void>) => {
     let injected = false;
     const batchSql = new WeakMap<D1PreparedStatement, string>();
-    const racingDb = {
+    return {
       prepare: (sql: string) => {
         const statement = env.DB.prepare(sql);
         const bind = statement.bind.bind(statement);
@@ -856,15 +845,108 @@ describe("eShop links through catalog refreshes", () => {
           )
         ) {
           injected = true;
-          await sweepRaw("us", now - 1000, true, [old], env.DB, 701);
-          expect(await eshopLinks()).toEqual({ [id]: "1" });
+          await inject();
         }
         return env.DB.batch(statements);
       },
     } as D1Database;
+  };
 
-    await sweepRaw("us", now, true, newer, racingDb);
-    expect(injected).toBe(true);
+  it.each([700, 701])(
+    "ignores a late match after page %i confirms an unmatched product at the same price",
+    async (page) => {
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      const target = await game("1");
+      const { key, keyId } = await createAccount({ plan: "pro" });
+      const now = Date.now();
+      const id = nsuid(1000 + page);
+      const unmatched = [hit(id, "Unknown", 29.99)];
+      await env.DB.prepare(`INSERT INTO price_alerts
+        (id,key_id,endpoint,signing_secret,challenge,game_id,store,region,currency,target_minor,created_at,verified_at)
+        VALUES (?,?,'https://sink.test/price','test','test',?,'eshop','us','USD',1500,?4,?4)`)
+        .bind(id, keyId, target, now - 3000)
+        .run();
+      await sweepRaw("us", now - 2000, true, unmatched, env.DB, page);
+      const confirm = vi.fn(async () => {
+        expect(await sweepRaw("us", now, true, unmatched, env.DB, page)).toMatchObject({
+          storeCalls: 1,
+          changes: 0,
+          priceRowsWritten: 0,
+        });
+        expect(
+          await env.DB.prepare(`SELECT max(json_extract(confirmed, ?)) AS at FROM price_check
+          WHERE store = 'eshop' AND region = 'us'`)
+            .bind(`$."${id}"`)
+            .first("at"),
+        ).toBe(now);
+      });
+      const older = [hit(id, "Lantern Keep", 7.99)];
+      const late = await sweepRaw("us", now - 1000, true, older, beforePriceCommit(confirm));
+      expect(confirm).toHaveBeenCalledOnce();
+      const origin = `https://late-${page}.test`;
+      const response = await call(`/v1/games/${target}/prices?region=us`, { key, origin });
+      expect(response.status).toBe(200);
+      const { data } = await response.json<{ data: { offers: unknown[] } }>();
+      const product = await call(`/v1/prices/eshop/${id}?region=us`, { key, origin });
+      expect(product.status).toBe(200);
+      const { prices } = await product.json<{ prices: { price: { finalMinor: number } }[] }>();
+      const history = await env.DB.prepare(`SELECT observed_at, final_minor FROM game_price_snapshot
+        WHERE store = 'eshop' AND product_id = ? AND region = 'us' ORDER BY observed_at`)
+        .bind(id)
+        .all();
+      const alerts = await env.DB.prepare(`SELECT previous_minor, final_minor FROM price_alert_drops
+        WHERE store = 'eshop' AND product_id = ?`)
+        .bind(id)
+        .all();
+      expect({
+        links: await eshopLinks(),
+        offers: data.offers,
+        price: prices[0].price.finalMinor,
+        history: history.results,
+        alerts: alerts.results,
+        changes: late.changes,
+        calls: late.storeCalls,
+      }).toEqual({
+        links: {},
+        offers: [],
+        price: 2999,
+        history: [{ observed_at: now - 2000, final_minor: 2999 }],
+        alerts: [],
+        changes: 0,
+        calls: 1,
+      });
+      expect(await sweepRaw("us", now - 1000, true, older)).toMatchObject({ changes: 0 });
+      expect(await eshopLinks()).toEqual({});
+
+      // The same drop on a genuinely newer read is still eligible for an alert.
+      expect(await sweepRaw("us", now + 1000, true, older)).toMatchObject({ changes: 1 });
+      expect(await eshopLinks()).toEqual({ [id]: "1" });
+      expect(
+        await env.DB.prepare("SELECT final_minor FROM price_alert_drops WHERE product_id = ?")
+          .bind(id)
+          .all(),
+      ).toMatchObject({ results: [{ final_minor: 799 }] });
+    },
+  );
+
+  it("cannot publish an unmatched price under a link inserted after planning", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    const now = Date.now();
+    const id = nsuid(987);
+    const old = { ...hits[1], nsuid: id };
+    const newer = [
+      {
+        ...old,
+        title: "Unknown",
+        eshopDetails: { ...old.eshopDetails, regularPrice: 29.99 },
+      },
+    ];
+    const inject = vi.fn(async () => {
+      await sweepRaw("us", now - 1000, true, [old], env.DB, 701);
+      expect(await eshopLinks()).toEqual({ [id]: "1" });
+    });
+    await sweepRaw("us", now, true, newer, beforePriceCommit(inject));
+    expect(inject).toHaveBeenCalledOnce();
     expect(await eshopLinks()).toEqual({});
     const { key } = await createAccount({ plan: "pro" });
     const response = await call(`/v1/games/${await game("1")}/prices?region=us`, {
@@ -1218,6 +1300,19 @@ describe("eShop links through catalog refreshes", () => {
     it("finds the twin when both pages arrive at once", async () => {
       await Promise.all([page(now, [refused(one)], 700), page(now + 1, [paid(two, 4.99)], 100)]);
       expect(await eshopLinks()).toEqual({});
+    });
+
+    it("keeps a deleted link out of a late page but accepts the product the newer US page refused", async () => {
+      await page(now, [paid(one, 29.99), paid(two, 29.99, "Unknown")], 701);
+      expect(await eshopLinks()).toEqual({ [one]: "1" });
+      await page(now + 2, [paid(one, 29.99, "Unknown"), refused(two, "Unknown")], 701);
+      expect(await eshopLinks()).toEqual({});
+      await sweep("ca", now + 3, true, [paid(two, 29.99, "Unknown")]);
+
+      // The US page retained two's earlier confirmation. Only one was confirmed at now + 2.
+      await page(now + 1, [paid(one, 7.99), paid(two, 9.99)]);
+      expect(await eshopLinks()).toEqual({ [two]: "1" });
+      expect(await shown("1")).toEqual({ [two]: 999 });
     });
 
     it("counts on a page of nothing but refused zeros, which does not pause the store", async () => {
