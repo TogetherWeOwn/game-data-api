@@ -2,7 +2,7 @@ import { PROVIDERS } from "../catalog/model";
 import { BLEND_SIZE, blendTop, snapshots } from "../global/blend";
 import { storeName } from "../offers/stores";
 import { ADAPTERS, DAY_MS } from "../prices/engine";
-import { currencyExponent } from "../prices/money";
+import { currencyExponent, validPriceAmountsSql } from "../prices/money";
 
 const PAGE = 1_000;
 const RECENT_DROP_LIMIT = 4 * PAGE;
@@ -19,11 +19,12 @@ interface PriceDropRow {
   changed_at: number;
 }
 
-const DIRECT_PRICE =
-  "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
+const DIRECT_PRICE = `p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')
+  AND ${validPriceAmountsSql("p")}`;
 const previousPrice = (amount: string) => `
   SELECT CASE WHEN h.status = 'priced' AND h.api_sellable = 1 AND h.currency = p.currency
     AND h.source_route IN ('store_api', 'scrape') AND h.final_minor > p.final_minor
+    AND ${validPriceAmountsSql("h")}
     THEN ${amount} END
   FROM game_price_snapshot h
   WHERE h.store = p.store AND h.product_id = p.product_id AND h.region = p.region AND h.observed_at < p.changed_at

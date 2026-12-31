@@ -203,7 +203,7 @@ function productPrice(
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime:
               row.low_currency === lowCurrency && row.cached_low !== null && !unsellableHistory
-                ? lowJson(JSON.parse(row.cached_low) as Low)
+                ? lowJson(cachedLow(row.cached_low))
                 : null,
             months12: lowJson(lows.months12),
             months3: lowJson(lows.months3),
@@ -212,11 +212,48 @@ function productPrice(
   };
 }
 
-const publicLowSource = (alias: string, serve: boolean) =>
-  serve ? "" : `AND ${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
+const lowSource = (alias: string, serve: boolean) =>
+  serve ? "1" : `${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
 
-// A retained cache entry can outlive the snapshot that established it. Recompute only when
-// the source observation is present and proves the cached value invalid.
+const eligibleLow = (alias: string, serve: boolean) =>
+  `${alias}.status = 'priced' AND ${lowSource(alias, serve)} AND ${validPriceAmountsSql(alias)}`;
+
+// A legacy writer could carry low_since through an invalid observation at the same
+// price. Check the latest run backwards, keeping ineligible observations as breaks.
+function cachedLow(value: string): Low {
+  const low = JSON.parse(value) as Low & { period?: (number | null)[] };
+  if (!low.period) return low;
+  let start: number | null = null;
+  for (const at of low.period) {
+    if (at !== null) start = at;
+    else if (start !== null) return { finalMinor: low.finalMinor, at: start, exact: true };
+  }
+  if (start !== null && start > low.at && low.period.length === PERIOD_LOOKBACK) {
+    return { finalMinor: low.finalMinor, at: start, exact: false };
+  }
+  return low;
+}
+
+// If the price has since risen, the indexed public minimum can still point to a
+// later occurrence. Use it only as a lookback bound, never as proof of eligibility.
+const cachedPeriodSql = (serve: boolean) => `(
+  SELECT json_group_array(point) FROM (
+    SELECT CASE WHEN h.currency = c.low_currency AND h.final_minor = c.low_minor
+      AND ${eligibleLow("h", serve)} THEN h.observed_at END AS point
+    FROM game_price_snapshot h
+    WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
+      AND h.observed_at >= c.low_since AND h.observed_at <= CASE
+        WHEN c.final_minor = c.low_minor THEN c.changed_at
+        ELSE (SELECT m.observed_at FROM price_history_minimum m
+          WHERE m.store = c.store AND m.product_id = c.product_id AND m.region = c.region
+            AND m.scope = 'all-time' AND m.currency = c.low_currency AND m.final_minor = c.low_minor
+            AND m.observed_at > c.low_since AND m.observed_at <= c.changed_at) END
+    ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
+  )
+)`;
+
+// Retained lows can outlive their snapshots. Replay only a proven bad source, and
+// never claim a partial currency history establishes an all-time minimum.
 const cachedLowSql = (
   serve: boolean,
 ) => `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT NULL THEN
@@ -225,37 +262,29 @@ const cachedLowSql = (
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
       AND h.observed_at = c.low_since AND h.status = 'priced'
       AND h.currency = c.low_currency AND h.final_minor = c.low_minor
-      AND NOT coalesce(${validPriceAmountsSql("h")}, 0)
+      AND NOT (${eligibleLow("h", serve)})
   ) THEN (
-    SELECT json_object('finalMinor', h.final_minor, 'at', min(period.observed_at), 'exact', json('true'))
+    SELECT json_object('finalMinor', amount, 'at', observed_at, 'exact', json('true'))
     FROM (
-      SELECT h.final_minor, h.observed_at FROM game_price_snapshot h
-      WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
-        AND h.currency = c.low_currency AND h.status = 'priced' AND ${validPriceAmountsSql("h")}
-        AND h.observed_at <= c.changed_at
-        ${publicLowSource("h", serve)}
-        AND h.observed_at > coalesce((
-          SELECT max(previous.observed_at) FROM game_price_snapshot previous
-          WHERE previous.store = c.store AND previous.product_id = c.product_id AND previous.region = c.region
-            AND previous.status = 'priced' AND previous.currency != c.low_currency
-            AND previous.observed_at < c.changed_at
-            AND ${validPriceAmountsSql("previous")} ${publicLowSource("previous", serve)}
-        ), -1)
-      ORDER BY h.final_minor, h.observed_at DESC LIMIT 1
-    ) h
-    JOIN game_price_snapshot period
-      ON period.store = c.store AND period.product_id = c.product_id AND period.region = c.region
-      AND period.observed_at <= h.observed_at
-      AND period.observed_at > coalesce((
-        SELECT max(gap.observed_at) FROM game_price_snapshot gap
-        WHERE gap.store = c.store AND gap.product_id = c.product_id AND gap.region = c.region
-          AND gap.observed_at < h.observed_at
-          AND NOT coalesce(gap.status = 'priced' AND gap.currency = c.low_currency
-            AND gap.final_minor = h.final_minor AND ${validPriceAmountsSql("gap")} ${publicLowSource("gap", serve)}, 0)
-      ), -1)
-    GROUP BY h.final_minor
+      SELECT observed_at, amount, lag(amount) OVER (ORDER BY observed_at) AS previous,
+        min(observed_at) OVER () AS oldest, max(reset_at) OVER () AS reset_at
+      FROM (
+        SELECT h.observed_at,
+          CASE WHEN h.currency = c.low_currency AND ${eligibleLow("h", serve)} THEN h.final_minor END AS amount,
+          CASE WHEN h.currency != c.low_currency AND ${eligibleLow("h", serve)} THEN h.observed_at END AS reset_at
+        FROM game_price_snapshot h
+        WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
+          AND h.observed_at <= c.changed_at
+        ORDER BY h.observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT}
+      )
+    )
+    WHERE amount IS NOT NULL AND amount IS NOT previous
+      AND (oldest = c.first_seen_at OR reset_at IS NOT NULL)
+      AND observed_at > coalesce(reset_at, -1)
+    ORDER BY amount, observed_at DESC LIMIT 1
   ) WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR}
-    THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'))
+    THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
+      'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
   END
 END`;
 
@@ -324,12 +353,9 @@ export function currentPricesRead(
   };
   const sellable = unsellable === "omit" ? "AND c.api_sellable = 1" : "";
   const serve = unsellable === "serve";
-  const historyStatus = serve
-    ? "g.status"
-    : "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END";
   const firstUnsellable = serve
     ? "0"
-    : `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+    : `COALESCE((SELECT NOT (${lowSource("h", serve)}) FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`;
   const unsellableHistory = serve
     ? "0"
@@ -349,8 +375,8 @@ export function currentPricesRead(
        SELECT b.product_id, b.region, (
          SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
          FROM (
-           SELECT g.observed_at, ${historyStatus} AS status, g.currency,
-             CASE WHEN ${validPriceAmountsSql("g")} THEN g.final_minor END AS final_minor
+           SELECT g.observed_at, g.status, g.currency,
+             CASE WHEN ${eligibleLow("g", serve)} THEN g.final_minor END AS final_minor
            FROM game_price_snapshot g
            WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
            ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}

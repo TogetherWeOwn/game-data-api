@@ -7,7 +7,7 @@ import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
-import { isValidPricedOffer } from "./money";
+import { isValidPricedOffer, validPriceAmountsSql } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -256,7 +256,7 @@ const NEW_PRICED = "excluded.status = 'priced'";
 const LOW_RESET =
   "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
-  AND price_current.final_minor = excluded.final_minor)`;
+  AND price_current.final_minor = excluded.final_minor AND ${validPriceAmountsSql("price_current")})`;
 
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -296,7 +296,7 @@ const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
 WHERE store = ?2 AND region = ?3
   AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
-  AND status = 'priced' AND changed_at < ?4 AND EXISTS (
+  AND status = 'priced' AND changed_at < ?4 AND ${validPriceAmountsSql("price_current")} AND EXISTS (
     SELECT 1 FROM game_price_snapshot s
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4
       AND s.source_ref = ?5 AND s.state_key != price_current.state_key

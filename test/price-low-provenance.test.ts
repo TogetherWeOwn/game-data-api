@@ -1,0 +1,212 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, expect, it } from "vitest";
+import { currentPricesRead, readCurrentPrices } from "../src/prices/read";
+import { applyOffers } from "../src/prices/refresh";
+import { steamAdapter } from "../src/prices/steam";
+import { call, createAccount, migrate } from "./helpers";
+
+beforeAll(migrate);
+
+const first = Date.now() - 60_000;
+const at = (index: number) => first + index * 10_000;
+const affiliate = { final: 1000, discount: 50, route: "affiliate_feed" };
+const malformed = { final: 0, discount: 99 };
+const publicPrice = { final: 1500, discount: 25 };
+const valid = { final: 1000, discount: 50 };
+const badDiscount = { final: 1000, discount: 5 };
+
+interface Observation {
+  initial?: number;
+  final: number;
+  discount: number;
+  route?: string;
+}
+
+async function seed(id: string, rows: readonly Observation[], cached: number) {
+  const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
+    (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', ?3, ?4, ?5, 'fixture', ?6, 'direct', 1, 'fixture')`);
+  await env.DB.batch([
+    ...rows.map(({ initial = 2000, final, discount, route = "store_api" }, index) =>
+      snapshot.bind(id, at(index), initial, final, discount, route),
+    ),
+    env.DB.prepare(`INSERT INTO price_current
+      (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+       low_currency, low_minor, low_since)
+      SELECT store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, observed_at, source_route, fetch_step, api_sellable, source_ref, ?2, currency, ?3, ?4
+      FROM game_price_snapshot WHERE store = 'steam' AND product_id = ?1 AND region = 'us'
+      ORDER BY observed_at DESC LIMIT 1`).bind(id, first, rows[cached].final, at(cached)),
+  ]);
+}
+
+function lows(finalMinor: number, index: number) {
+  const low = { finalMinor, since: new Date(at(index)).toISOString(), sinceExact: true };
+  return { allTime: low, months3: low, months12: low };
+}
+
+it.each([
+  ["771101", [affiliate, malformed, publicPrice]],
+  ["771102", [affiliate, publicPrice, malformed]],
+  ["771103", [malformed, affiliate, publicPrice]],
+  ["771104", [malformed, publicPrice, affiliate]],
+  ["771105", [publicPrice, affiliate, malformed]],
+  ["771106", [publicPrice, malformed, affiliate]],
+  ["771107", [affiliate, publicPrice]],
+] as const)(
+  "uses only eligible observations for cached and rolling lows of %s",
+  async (id, rows) => {
+    const history: readonly Observation[] = rows;
+    await seed(id, history, Math.max(0, history.indexOf(malformed)));
+    for (const view of ["withhold", "omit", "serve"] as const) {
+      const prices = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now(), view);
+      const source = view === "serve" ? affiliate : publicPrice;
+      const actual = prices.get(id)?.[0].lows;
+      expect.soft(actual, view).toMatchObject(lows(source.final, history.indexOf(source)));
+      if (view !== "serve" && history[0] === affiliate)
+        expect.soft(actual?.trackedSince).toBeNull();
+    }
+  },
+);
+
+it("replays each product independently, including a giveaway and a history with no public low", async () => {
+  const ids = ["771115", "771116", "771117"];
+  await seed(ids[0], [affiliate, malformed, publicPrice], 1);
+  await seed(ids[1], [affiliate, malformed, { final: 0, discount: 100 }], 1);
+  await seed(ids[2], [affiliate, malformed], 1);
+  const prices = await readCurrentPrices(env, steamAdapter, ids, ["us"], Date.now());
+  expect(ids.map((id) => prices.get(id)?.[0].lows)).toMatchObject([
+    lows(1500, 2),
+    lows(0, 2),
+    { allTime: null, months3: null, months12: null },
+  ]);
+});
+
+it.each([
+  ["771108", [valid, badDiscount, valid]],
+  ["771112", [valid, badDiscount, valid, publicPrice]],
+  ["771113", [valid, affiliate, valid]],
+] as const)(
+  "restarts the low after an ineligible observation at the same final price for %s",
+  async (id, rows) => {
+    await seed(id, rows, 0);
+    const prices = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now());
+    expect(prices.get(id)?.[0].lows).toMatchObject(lows(1000, 2));
+  },
+);
+
+it("bounds all-time checks even for long histories without rolling windows", async () => {
+  const id = "771114";
+  await seed(id, [valid, badDiscount, valid], 0);
+  await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000)
+    INSERT INTO game_price_snapshot
+      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, source_route, fetch_step, api_sellable, source_ref)
+    SELECT 'steam', ?1, 'us', ?2 + i, 'priced', 'USD', 2000, 1000, 50, 'fixture', 'store_api', 'direct', 1, 'fixture'
+    FROM seq`)
+    .bind(id, at(1))
+    .run();
+  const read = currentPricesRead(
+    env,
+    steamAdapter,
+    [id],
+    ["us"],
+    Date.now(),
+    "omit",
+    undefined,
+    false,
+  );
+  const results = await env.DB.batch(read.statements);
+  expect(results).toHaveLength(2);
+  expect(results[0].meta.rows_read).toBeLessThan(100);
+  expect(read.parse(results).get(id)?.[0].lows?.allTime).toMatchObject({
+    finalMinor: 1000,
+    sinceExact: false,
+  });
+});
+
+it.each([
+  ["771109", badDiscount],
+  ["771110", { ...valid, initial: 3000 }],
+] as const)("resets low_since when refresh restores a valid price for %s", async (id, bad) => {
+  await seed(id, [valid, bad], 0);
+  await applyOffers(env, steamAdapter, {
+    region: "us",
+    checkKey: `product:${id}`,
+    fetchedAt: at(2),
+    offers: [
+      {
+        productId: id,
+        status: "priced",
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1000,
+        discountPercent: 50,
+      },
+    ],
+    unconfirmedIds: [],
+    rawResponses: [],
+    bodyHash: id,
+  });
+  expect(
+    await env.DB.prepare("SELECT low_since FROM price_current WHERE product_id = ?")
+      .bind(id)
+      .first("low_since"),
+  ).toBe(at(2));
+});
+
+it("keeps product batches, game offers and MCP public while internal prices include the feed", async () => {
+  const id = "771111";
+  const game = "00000000-0000-4000-8000-000000771111";
+  await seed(id, [affiliate, publicPrice], 0);
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
+      VALUES (?1, ?1, 'Game', 'game', 'igdb', '{}')`).bind(game),
+    env.DB.prepare(
+      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+    ).bind(id, game),
+  ]);
+  const { key } = await createAccount({ plan: "pro" });
+  const internal = await createAccount({ plan: "internal" });
+  const expected = { lows: lows(1500, 1) };
+  const path = `/v1/prices/steam?ids=${id}&region=us`;
+  expect
+    .soft(await (await call(path, { key })).json())
+    .toMatchObject({ items: [{ prices: [expected] }] });
+  expect
+    .soft(await (await call(path, { key: internal.key })).json())
+    .toMatchObject({ items: [{ prices: [{ lows: lows(1000, 0) }] }] });
+  const offers = { offers: [expected], summary: [{ historicalLow: { finalMinor: 1500 } }] };
+  expect
+    .soft(await (await call(`/v1/games/${game}/prices?region=us`, { key })).json())
+    .toMatchObject({ data: offers });
+  const batch = await call("/v1/games/prices", {
+    key,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: [game], region: "us" }),
+  });
+  expect.soft(await batch.json()).toMatchObject({
+    items: [
+      {
+        prices: {
+          offers: [{ lows: { allTime: expected.lows.allTime, months12: null, months3: null } }],
+        },
+      },
+    ],
+  });
+  const response = await call("/mcp", {
+    key,
+    method: "POST",
+    headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "current_prices", arguments: { game_id: game, region: "us" } },
+    }),
+  });
+  expect.soft(await response.json()).toMatchObject({ result: { structuredContent: offers } });
+});
