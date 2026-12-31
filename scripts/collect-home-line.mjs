@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { countCanaryFailures } from "../src/prices/log-reasons.ts";
 import {
   allowedHost as hostIn,
@@ -117,14 +118,25 @@ if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:"
   fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:${CALLER_JOB[store]}`;
 
-const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
-try {
-  mkdirSync(lockDir);
-} catch {
-  const age = Date.now() - statSync(lockDir).mtimeMs;
-  if (age < 3 * 3_600_000) fail(`another ${store} collector run is in progress`);
+const configuredStateHome = process.env.XDG_STATE_HOME ?? "";
+const stateHome = isAbsolute(configuredStateHome)
+  ? configuredStateHome
+  : join(homedir(), ".local", "state");
+const lockDir = join(stateHome, "game-data-api");
+mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+const lockFd = openSync(join(lockDir, `gda-collector-${store}.lock`), "a", 0o600);
+// flock and this process share one open file description. The lock lasts until the collector exits.
+const lock = spawnSync("flock", ["-n", "-E", "73", "3"], {
+  stdio: ["ignore", "ignore", "pipe", lockFd],
+  encoding: "utf8",
+});
+if (lock.status !== 0) {
+  closeSync(lockFd);
+  if (lock.status === 73) fail(`another ${store} collector run is in progress`);
+  fail(
+    `could not lock the ${store} collector: ${lock.error?.message ?? (lock.stderr || lock.signal)}`,
+  );
 }
-process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
 
 const RATE_LIMIT_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
 const RATE_LIMIT_MAX_RETRIES = 12;

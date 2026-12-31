@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ async function collectCanary(t, canaryReply) {
         env: {
           PATH: process.env.PATH,
           TMPDIR: temp,
+          XDG_STATE_HOME: temp,
           GDA_INGEST_URL: `http://127.0.0.1:${server.address().port}`,
           GDA_INGEST_KEY: "fake-key",
           PAGE_READ: "/bin/false",
@@ -100,4 +101,65 @@ test("a canary read with no store answer is logged by its fixed code", async (t)
   assert.deepEqual(summary.canary, { passed: false, failures: { no_store_answer: 1 } });
   assert.deepEqual(summary.homeReadsByDay, {});
   assert.equal(code, 1);
+});
+
+test("collectors with different TMPDIR values share a store lock that survives until process exit", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "gda-collector-lock-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tmp = [join(root, "first"), join(root, "second")];
+  await Promise.all(tmp.map((path) => mkdir(path)));
+
+  let calls = 0;
+  let receivedFirst;
+  const firstRequest = new Promise((resolve) => {
+    receivedFirst = resolve;
+  });
+  const server = createServer((_request, response) => {
+    calls += 1;
+    if (calls === 1) receivedFirst();
+    else response.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  function collect(temp) {
+    let child;
+    const result = new Promise((resolve) => {
+      child = execFile(
+        process.execPath,
+        [collector, "gmg"],
+        {
+          env: {
+            PATH: process.env.PATH,
+            TMPDIR: temp,
+            XDG_STATE_HOME: root,
+            GDA_INGEST_URL: `http://127.0.0.1:${server.address().port}`,
+            GDA_INGEST_KEY: "fake-key",
+            PAGE_READ: "/bin/false",
+          },
+        },
+        (error, stdout, stderr) =>
+          resolve({ code: error?.code ?? 0, signal: error?.signal, stdout, stderr }),
+      );
+    });
+    t.after(() => child.kill());
+    return { child, result };
+  }
+
+  const first = collect(tmp[0]);
+  await Promise.race([
+    firstRequest,
+    first.result.then(({ stderr }) => assert.fail(`First collector exited early: ${stderr}`)),
+  ]);
+  const second = await collect(tmp[1]).result;
+  assert.equal(second.code, 2);
+  assert.match(second.stderr, /another gmg collector run is in progress/);
+  assert.equal(calls, 1);
+
+  first.child.kill("SIGKILL");
+  assert.equal((await first.result).signal, "SIGKILL");
+  assert.equal((await collect(tmp[1]).result).code, 0);
+  assert.equal(calls, 2);
 });
