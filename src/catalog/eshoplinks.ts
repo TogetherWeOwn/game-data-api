@@ -1,4 +1,4 @@
-import { newerUsEshopProducts } from "../prices/eshop-confirmations";
+import { planUsEshopConfirmations } from "../prices/eshop-confirmations";
 import type { Offer, Rejected } from "../prices/types";
 import { PLATFORM_NAMES, resolveConsoleTitles, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
@@ -11,6 +11,8 @@ import {
 } from "./listing-links";
 import type { LinkOutcome } from "./storelinks";
 
+// A changed price can outlive its page confirmation. Its raw source key distinguishes
+// a full observation from a deals page, which supplies no title evidence.
 // Count claims in the batch that publishes the page. A current observation replaces that
 // product's old claim, including when a renamed product and its replacement arrive together.
 // Links without a judgement belong to IGDB. They count only for US products, and a title cannot replace them.
@@ -31,8 +33,8 @@ const byTitle = listingQueries(`
     WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
-      AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at')
-      AND product.key NOT IN (${newerUsEshopProducts("?3")})
+      AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at'
+        OR price.source_ref GLOB 'raw/eshop/us/eshop_deals_us_*')
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
         AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
   ), targets AS (
@@ -114,6 +116,7 @@ const newRefusedClaims = `
       WHERE review.provider = ?1 AND review.external_id = link.external_id)`;
 
 export interface EshopLinkPlan {
+  newerFull: ReadonlySet<string>;
   statements: D1PreparedStatement[];
   /** For the end of the same batch, after the links and prices. */
   after: D1PreparedStatement[];
@@ -122,7 +125,7 @@ export interface EshopLinkPlan {
   unchangedLinked: number | null;
   openCount: number;
   totalCount: number;
-  values: string;
+  guardCount: number;
 }
 
 export async function prepareEshopLinkStatements(
@@ -135,8 +138,15 @@ export async function prepareEshopLinkStatements(
 ): Promise<EshopLinkPlan> {
   const offered = new Set(offers.map(({ productId }) => productId));
   const refused = rejected.filter(({ productId }) => !offered.has(productId));
+  const newer = await planUsEshopConfirmations(
+    db,
+    at,
+    [...offered, ...refused.map(({ productId }) => productId)],
+    ESHOP_STALE_ERROR,
+  );
   const hints = new Map(
     [...offers, ...refused].flatMap(({ productId, meta }) => {
+      if (newer.confirmed.has(productId)) return [];
       if (!ESHOP_TITLE_ID.test(productId) || meta === undefined) return [];
       const nonGame = meta.kind !== undefined && meta.kind !== "game" && meta.kind !== "edition";
       if (!nonGame && (!meta.title || !tidy(meta.title))) return [];
@@ -172,6 +182,7 @@ export async function prepareEshopLinkStatements(
     "switch",
     ESHOP_STALE_ERROR,
   );
+  guards.push(newer.guard);
   const products: Record<string, string | null> = {};
   for (const { id, judged_at, title } of open) {
     const match = mapped.get(id);
@@ -269,6 +280,7 @@ export async function prepareEshopLinkStatements(
       );
     }
     return {
+      newerFull: newer.confirmed,
       statements,
       after,
       fallback,
@@ -276,10 +288,11 @@ export async function prepareEshopLinkStatements(
       unchangedLinked: unchanged.linked,
       openCount: open.length,
       totalCount: states.length,
-      values,
+      guardCount: guards.length,
     };
   }
   return {
+    newerFull: newer.confirmed,
     statements: [...guards, ...observationStatements(db, "eshop", values, at, byTitle)],
     after,
     fallback,
@@ -287,7 +300,7 @@ export async function prepareEshopLinkStatements(
     unchangedLinked: null,
     openCount: open.length,
     totalCount: states.length,
-    values,
+    guardCount: guards.length,
   };
 }
 
@@ -297,21 +310,21 @@ export async function linkEshopProducts(
   at: number,
   checkKey?: string,
 ): Promise<LinkOutcome> {
+  const publish = async (plan: EshopLinkPlan) => {
+    if (plan.unchangedLinked !== null) {
+      if (plan.needsWrite) await db.batch(plan.statements);
+      const unmatched = plan.openCount - plan.unchangedLinked;
+      return { linked: plan.totalCount - unmatched, unmatched, written: 0, unlinked: 0 };
+    }
+    const result = await publishObservations(db, plan.openCount, plan.statements, plan.guardCount);
+    result.linked += plan.totalCount - plan.openCount;
+    return result;
+  };
   const plan = await prepareEshopLinkStatements(db, offers, at, checkKey);
-  if (plan.unchangedLinked !== null) {
-    if (!plan.needsWrite) {
-      const unmatched = plan.openCount - plan.unchangedLinked;
-      return { linked: plan.totalCount - unmatched, unmatched, written: 0, unlinked: 0 };
-    }
-    try {
-      await db.batch(plan.statements);
-      const unmatched = plan.openCount - plan.unchangedLinked;
-      return { linked: plan.totalCount - unmatched, unmatched, written: 0, unlinked: 0 };
-    } catch (error) {
-      if (!String(error).includes(ESHOP_STALE_ERROR)) throw error;
-    }
+  try {
+    return await publish(plan);
+  } catch (error) {
+    if (!String(error).includes(ESHOP_STALE_ERROR) || !plan.fallback) throw error;
+    return publish(await plan.fallback());
   }
-  const result = await publishObservations(db, "eshop", plan.openCount, plan.values, at, byTitle);
-  result.linked += plan.totalCount - plan.openCount;
-  return result;
 }

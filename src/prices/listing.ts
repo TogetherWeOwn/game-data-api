@@ -608,6 +608,7 @@ export async function refreshListingEntry(
           : undefined,
       ...(productPage && { pageReadAt: readAt }),
       ...(productPage && { pageProductUuid: observedEntry.productUuid }),
+      newerFullUsEshop: links?.newerFull,
       before: [...before, ...(links?.statements ?? [])],
       after: [...after.filter((statement) => statement !== null), ...(links?.after ?? [])],
       observations: subscriptionObservations(

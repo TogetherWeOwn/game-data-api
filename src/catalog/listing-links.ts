@@ -222,15 +222,12 @@ export async function publishCatalogLinks(
 
 export async function publishObservations(
   db: D1Database,
-  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
   count: number,
-  values: string,
-  oldestAt: number,
-  querySet: ReturnType<typeof listingQueries>,
+  statements: D1PreparedStatement[],
+  guardCount: number,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
-    observationStatements(db, provider, values, oldestAt, querySet),
-  );
+  const results = await db.batch<{ linked: number }>(statements);
+  const [, , , written, unlinked, counts] = results.slice(guardCount);
   const linked = counts.results[0].linked;
   return {
     linked,

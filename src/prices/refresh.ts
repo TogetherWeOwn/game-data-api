@@ -4,7 +4,7 @@ import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
-import { newerUsEshopProducts } from "./eshop-confirmations";
+import { newerUsEshopPriceSql } from "./eshop-confirmations";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
@@ -180,7 +180,7 @@ const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELEC
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean, usEshop: boolean) => `WITH incoming AS (
+const snapshotSql = (lateReadsFillRefused: boolean, newerPricesSql?: string) => `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -226,7 +226,7 @@ const snapshotSql = (lateReadsFillRefused: boolean, usEshop: boolean) => `WITH i
 ), changed AS (
   SELECT * FROM keyed i
   WHERE CASE WHEN previous_key IS state_key THEN false ELSE
-    ${usEshop ? `i.product_id NOT IN (${newerUsEshopProducts("?4")}) AND` : ""}
+    ${newerPricesSql ? `i.product_id NOT IN (${newerPricesSql}) AND` : ""}
     (NOT EXISTS (
       SELECT 1 FROM json_each(?11) AS key
       CROSS JOIN price_check AS checks
@@ -593,6 +593,8 @@ export interface ApplyInput {
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
+  /** US full sweeps guard this set in the link batch. */
+  newerFullUsEshop?: ReadonlySet<string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
   observations?: D1PreparedStatement | null;
@@ -670,8 +672,13 @@ export async function applyOffers(
   const statements: D1PreparedStatement[] = [...before];
   const readAt = (productId: string) => input.readAt?.[productId] ?? input.fetchedAt;
   const lastReadAt = Math.max(input.fetchedAt, ...Object.values(input.readAt ?? {}));
+  // Keep the whole page for check bookkeeping, but only snapshot eligible prices.
+  const { newerFullUsEshop } = input;
+  const candidates = newerFullUsEshop?.size
+    ? offers.filter(({ productId }) => !newerFullUsEshop.has(productId))
+    : offers;
   // Every group is stored with one observed_at.
-  const groups = [...Map.groupBy(offers, (offer) => readAt(offer.productId)).values()].flatMap(
+  const groups = [...Map.groupBy(candidates, (offer) => readAt(offer.productId)).values()].flatMap(
     priceGroups,
   );
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
@@ -694,7 +701,9 @@ export async function applyOffers(
     const snapshot = db.prepare(
       snapshotSql(
         input.ownsProduct !== undefined,
-        adapter.store === "eshop" && input.region === "us",
+        adapter.store === "eshop" && input.region === "us"
+          ? newerUsEshopPriceSql(newerFullUsEshop !== undefined)
+          : undefined,
       ),
     );
     const saleEnd = db.prepare(SALE_END_SQL);
