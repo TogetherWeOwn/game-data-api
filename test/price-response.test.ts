@@ -1,11 +1,13 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it, vi } from "vitest";
-import { bucketCheckKey, bucketOf } from "../src/prices/engine";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { bucketCheckKey, bucketOf, HOUR_MS } from "../src/prices/engine";
 import { BLOCK_BACKOFF_MS, getStoreHealth } from "../src/prices/health";
 import { readEntry, refreshListingEntry } from "../src/prices/listing";
+import { readSlugRedirects } from "../src/prices/slugs";
 import { handleQueue } from "../src/queue";
 import { indieGalaAdapter } from "../src/stores/indiegala/adapter";
+import { twoGameAdapter } from "../src/stores/twogame/adapter";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -19,6 +21,49 @@ function refused(cancel: () => Promise<void>) {
     status: 429,
   });
 }
+
+it("acks a 2Game 429 and pauses slug reads for an hour even when cancellation rejects", async () => {
+  const body = { kind: "price.slugs" as const, store: "2game", productIds: ["ztorm-1", "ztorm-2"] };
+  const message = { body, attempts: 1, ack: vi.fn(), retry: vi.fn() };
+  const warn = vi.spyOn(console, "warn");
+  onTestFinished(() => warn.mockRestore());
+  const cancel = vi.fn(async () => {
+    throw new Error("cleanup failed");
+  });
+  const fetchSlug = vi.fn(async () => refused(cancel));
+  await handleQueue({ queue: "refresh", messages: [message] } as unknown as MessageBatch, env, {
+    fetcher: vi.fn(),
+    fetchSlug,
+    now: () => start,
+  });
+  expect(message.retry).not.toHaveBeenCalled();
+  expect(message.ack).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledWith({
+    event: "slug_reads_stopped",
+    store: "2game",
+    signal: "http_429",
+  });
+  const until = start + HOUR_MS;
+  expect(await readSlugRedirects(env, twoGameAdapter, body, fetchSlug, () => until - 1)).toEqual({
+    read: 0,
+    slugs: 0,
+    stopped: "cooldown",
+  });
+  expect(fetchSlug).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+
+  const redirect = async () =>
+    new Response(new ReadableStream<Uint8Array>({ cancel }), {
+      status: 308,
+      headers: { Location: "/en-us/product/example-steam-key" },
+    });
+  expect(await readSlugRedirects(env, twoGameAdapter, body, redirect, () => until)).toEqual({
+    read: 2,
+    slugs: 2,
+    stopped: null,
+  });
+  expect(cancel).toHaveBeenCalledTimes(3);
+});
 
 it("records repeated IndieGala 429s and respects backoff even when cancellation rejects", async () => {
   const cancel = vi.fn(async () => {
