@@ -6,7 +6,14 @@ import { ALL_REGIONS, storeName } from "../offers/stores";
 import type { RouteContext } from "../routes";
 import { adapterFor } from "./engine";
 import { WINDOWS } from "./lows";
-import { eligibleLow, replayLow, replaySql, type Replay } from "./low-replay";
+import {
+  eligibleLow,
+  lowBounds,
+  lowBoundsSql,
+  replayLow,
+  replaySql,
+  type Replay,
+} from "./low-replay";
 import { currencyExponent, validPriceAmountsSql } from "./money";
 import { hasPublicHistory, parseRegion, productIdFor, storeAdapter } from "./read";
 
@@ -26,6 +33,8 @@ interface LowRow {
   product_id: string;
   currency: string;
   slug: string | null;
+  bounds: string;
+  recent_start: number;
   all_time: string | null;
   recent: string | null;
   carry_minor: number | null;
@@ -98,9 +107,11 @@ const lowPointSql = (alias: string) =>
 
 // A retained minimum has no initial price or discount. Require an eligible
 // observation at that time, even when only the current row survives.
+// A newer candidate can prune in-window prices. Replay up to the request
+// instant if the first surviving candidate is already past it.
 const minimumOrReplay = (alias: string, scope: "all" | "recent" | "sale") => `CASE
   WHEN ${alias}.observed_at IS NULL THEN NULL
-  WHEN coalesce((
+  WHEN ${scope === "recent" ? "q.observed_at <= ?4 AND " : ""}coalesce((
     SELECT original.currency = m.currency AND original.final_minor = ${alias}.final_minor
       AND ${eligibleLow("original", false)} ${scope === "sale" ? "AND original.final_minor < original.initial_minor" : ""}
     FROM game_price_snapshot original
@@ -112,6 +123,7 @@ const minimumOrReplay = (alias: string, scope: "all" | "recent" | "sale") => `CA
   ELSE ${replaySql(scope)} END`;
 
 const LOWS_SQL = `SELECT m.store, m.product_id, m.currency, u.slug,
+    ${lowBoundsSql("m")} AS bounds, ?3 AS recent_start,
     ${minimumOrReplay("m", "all")} AS all_time,
     (SELECT ${minimumOrReplay("q", "recent")} FROM price_history_candidate q
       WHERE q.store = m.store AND q.product_id = m.product_id AND q.region = m.region AND q.currency = m.currency
@@ -153,7 +165,8 @@ function lowView(row: LowRow, region: string) {
     // A carry-in cannot by itself prove a minimum over an unresolved window.
     return result === undefined ? null : chooseLow(result, carry, (point) => point.at);
   }
-  const allTime = parseLow(row.all_time);
+  const check = lowBounds(row.bounds);
+  const allTime = check(parseLow(row.all_time));
   if (allTime === null) return [];
   const attribution: Attribution = {
     store: row.store,
@@ -169,7 +182,14 @@ function lowView(row: LowRow, region: string) {
           id: row.event_id,
           startsAt: iso(row.event_start!),
           endsAt: iso(row.event_end!),
-          low: view(parseLow(row.event_low, point(row.event_carry_minor, row.event_carry_at))),
+          low: view(
+            check(
+              parseLow(row.event_low, point(row.event_carry_minor, row.event_carry_at)),
+              row.event_start!,
+              row.event_end!,
+              true,
+            ),
+          ),
         }
       : null;
   return [
@@ -178,7 +198,9 @@ function lowView(row: LowRow, region: string) {
       currency: row.currency,
       exponent: currencyExponent(row.currency),
       allTime: view(allTime)!,
-      days90: view(parseLow(row.recent, point(row.carry_minor, row.carry_at))),
+      days90: view(
+        check(parseLow(row.recent, point(row.carry_minor, row.carry_at)), row.recent_start),
+      ),
       saleEvent: event,
     },
   ];

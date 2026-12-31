@@ -8,6 +8,8 @@ import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import {
   eligibleLow,
+  lowBounds,
+  lowBoundsSql,
   lowSource,
   PERIOD_LOOKBACK,
   replayLow,
@@ -63,6 +65,7 @@ interface StoredCurrentRow extends CurrentRow {
   first_seen_at: number;
   low_currency: string | null;
   cached_low: string | null;
+  bounds: string;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -77,7 +80,7 @@ interface PairHistoryRow {
   points: string;
 }
 
-type HistoryTuple = [number, string, string | null, number | null];
+type HistoryTuple = [number, string, string | null, number | null, number | null];
 
 const WINDOW_HISTORY_LIMIT = 2_000;
 
@@ -181,6 +184,16 @@ export function earliestPriceExpiry(prices: Iterable<ProductPrice>): number {
   return expiresAt;
 }
 
+// A cached low can change as soon as the opening instant crosses a sale end
+// or the next observation, even if the current price is still fresh.
+function windowExpiry(history: HistoryPoint[], now: number, duration: number) {
+  const start = now - duration;
+  const index = history.findLastIndex((point) => point.observed_at <= start);
+  const saleEnd = history[index]?.sale_ends_at ?? Infinity;
+  const next = history[index + 1]?.observed_at ?? Infinity;
+  return Math.min(saleEnd > start ? saleEnd : Infinity, next) + duration;
+}
+
 function productPrice(
   adapter: StoreAdapter,
   row: StoredCurrentRow,
@@ -199,16 +212,20 @@ function productPrice(
     isValidPriceAmounts(row.currency, row.initial_minor, row.final_minor, row.discount_percent)
       ? row.final_minor
       : null;
+  // The extra oldest row signals overflow. The remaining suffix still
+  // covers any window whose opening instant it reaches.
+  const truncated = history.length > PAIR_HISTORY_LIMIT;
+  if (truncated) history.shift();
   // A missing latest snapshot can be supplied by the current observation.
-  // Never bridge a gap at the history cap.
   if (
     windows &&
-    history.length < PAIR_HISTORY_LIMIT &&
+    row.changed_at <= now &&
     (history.at(-1)?.observed_at ?? -Infinity) < row.changed_at &&
     latest !== null
   ) {
     history.push({
       observed_at: row.changed_at,
+      sale_ends_at: row.sale_ends_at,
       status: row.status,
       currency: row.currency,
       final_minor: latest,
@@ -217,11 +234,16 @@ function productPrice(
   const fromStart = history[0]?.observed_at === row.first_seen_at;
   const rolling =
     windows && lowCurrency !== null ? computeLows(history, lowCurrency, now, fromStart) : null;
-  const allTime =
+  if (truncated && rolling) {
+    if (rolling.trackedSince > now - WINDOWS.months12) rolling.months12 = null;
+    if (rolling.trackedSince > now - WINDOWS.months3) rolling.months3 = null;
+  }
+  const check = lowBounds(row.bounds);
+  const allTime = check(
     lowCurrency !== null &&
-    row.low_currency === lowCurrency &&
-    row.cached_low !== null &&
-    !unsellableHistory
+      row.low_currency === lowCurrency &&
+      row.cached_low !== null &&
+      !unsellableHistory
       ? cachedLow(
           row.cached_low,
           lowCurrency,
@@ -229,8 +251,19 @@ function productPrice(
           latest,
           fromStart && history.at(-1)?.observed_at === row.changed_at ? rolling : null,
         )
-      : null;
+      : null,
+  );
   const current = currentPrice(row, confirmed, now, unsellable);
+  // A concurrent refresh may already have written changes after this request began.
+  if (windows && row.changed_at > now) {
+    current[priceExpiry] = now;
+  } else if (rolling) {
+    current[priceExpiry] = Math.min(
+      current[priceExpiry],
+      windowExpiry(history, now, WINDOWS.months12),
+      windowExpiry(history, now, WINDOWS.months3),
+    );
+  }
   return {
     region: row.region,
     ...current,
@@ -242,8 +275,8 @@ function productPrice(
             trackedSince:
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime: lowJson(allTime),
-            months12: lowJson(rolling?.months12 ?? null, allTime),
-            months3: lowJson(rolling?.months3 ?? null, allTime),
+            months12: lowJson(check(rolling?.months12 ?? null, now - WINDOWS.months12), allTime),
+            months3: lowJson(check(rolling?.months3 ?? null, now - WINDOWS.months3), allTime),
           },
     provenance: provenance(adapter, row, current.fetched_at),
   };
@@ -403,15 +436,16 @@ export function currentPricesRead(
            WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
            ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
          FROM price_current c
-         WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
+         WHERE c.store = ?1 AND ${scope("?2", "?3", "?6")} ${sellable})
        SELECT b.product_id, b.region, (
-         SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
+         SELECT json_group_array(json_array(observed_at, status, currency, final_minor, sale_ends_at))
          FROM (
-           SELECT g.observed_at, g.status, g.currency,
+           SELECT g.observed_at, g.status, g.currency, g.sale_ends_at,
              CASE WHEN ${eligibleLow("g", serve)} THEN g.final_minor END AS final_minor
            FROM game_price_snapshot g
-           WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
-           ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
+           WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region
+             AND g.observed_at BETWEEN b.since AND ?5
+           ORDER BY g.observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT + 1}
          )
        ) AS points
        FROM bounds b`,
@@ -424,6 +458,7 @@ export function currentPricesRead(
           JSON.stringify(chunk),
           regionList,
           windowStart,
+          now,
           ...pairsFor(chunk),
         ),
       );
@@ -439,7 +474,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low,
+           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve)} AS bounds,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
@@ -489,8 +524,9 @@ function parseCurrentPrices(
     for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
-        .map(([observed_at, status, currency, final_minor]) => ({
+        .map(([observed_at, status, currency, final_minor, sale_ends_at]) => ({
           observed_at,
+          sale_ends_at,
           status,
           currency,
           final_minor,

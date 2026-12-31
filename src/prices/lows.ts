@@ -3,6 +3,7 @@ import { isValidMinorAmount } from "./money";
 
 export interface HistoryPoint {
   observed_at: number;
+  sale_ends_at?: number | null;
   status: string;
   currency: string | null;
   final_minor: number | null;
@@ -65,10 +66,11 @@ export function computeLows(
     }
     const next = history[index + 1];
     const nextFinal = next === undefined ? null : effectiveFinal(next, currency);
-    if (nextFinal === final) continue;
+    const saleEnd = point.sale_ends_at ?? Infinity;
+    if (nextFinal === final && (!next || saleEnd >= next.observed_at)) continue;
 
     if (final !== null) {
-      const end = next?.observed_at ?? Infinity;
+      const end = Math.min(next?.observed_at ?? Infinity, saleEnd);
       const at = history[periodStart].observed_at;
       const allTime = isLower(lows.allTime, final, at);
       const months12 = end > yearStart && isLower(lows.months12, final, at);

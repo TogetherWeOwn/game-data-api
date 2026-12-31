@@ -10,8 +10,8 @@ beforeAll(migrate);
 const first = Date.now() - 60_000;
 
 // A malformed zero masks a public low near the beginning, followed by higher prices.
-async function history(ids: string[], count: number) {
-  await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?3)
+async function history(ids: string[], count: number, start = 0) {
+  await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(?4) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?3)
     INSERT INTO game_price_snapshot
       (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
        state_key, source_route, fetch_step, api_sellable, source_ref)
@@ -20,7 +20,7 @@ async function history(ids: string[], count: number) {
       CASE i WHEN 0 THEN 99 WHEN 1 THEN 50 ELSE 25 - i % 2 * 5 END,
       'fixture', 'store_api', 'direct', 1, 'fixture'
     FROM json_each(?1) CROSS JOIN seq`)
-    .bind(JSON.stringify(ids), first, count)
+    .bind(JSON.stringify(ids), first, count, start)
     .run();
 }
 
@@ -203,3 +203,39 @@ it.each([5, 3000])(
     });
   },
 );
+
+it("bounds reads before and after a correction removes the cheapest valid change", async () => {
+  const normal = "9400000";
+  await history([normal], 3002, 1);
+  await env.DB.prepare(`INSERT INTO price_current
+    (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+     low_currency, low_minor, low_since)
+    VALUES ('steam', ?1, 'us', 'priced', 'USD', 2000, 1600, 20, 'fixture', ?2+3001,
+      'store_api', 'direct', 1, 'fixture', ?2+1, 'USD', 1000, ?2+1)`)
+    .bind(normal, first)
+    .run();
+  const low = { finalMinor: 1000, since: new Date(first + 1).toISOString(), sinceExact: true };
+  expect(await current(normal, false)).toEqual(low);
+  expect(await current(normal, true)).toEqual(low);
+  expect(await dedicated(normal)).toMatchObject({
+    currencies: [{ allTime: { finalMinor: 1000 } }],
+  });
+
+  const productId = "9400001";
+  await append(productId, 3000, [1500]);
+  for (const corrected of [false, true]) {
+    if (corrected) {
+      await env.DB.prepare(
+        "DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?",
+      )
+        .bind(productId, first + 1)
+        .run();
+    }
+    expect.soft(await current(productId, false)).toEqual(corrected ? null : low);
+    expect.soft(await current(productId, true)).toEqual(corrected ? null : low);
+    expect.soft(await dedicated(productId)).toMatchObject({
+      currencies: corrected ? [] : [{ allTime: { finalMinor: 1000 } }],
+    });
+  }
+});

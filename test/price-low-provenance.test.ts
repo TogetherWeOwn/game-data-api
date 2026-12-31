@@ -24,15 +24,19 @@ interface Observation {
   route?: string;
 }
 
-async function seed(id: string, rows: readonly Observation[], cached: number) {
-  const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
+function snapshot() {
+  return env.DB.prepare(`INSERT INTO game_price_snapshot
     (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
      state_key, source_route, fetch_step, api_sellable, source_ref)
     VALUES ('steam', ?1, 'us', ?2, 'priced', ?7, ?3, ?4, ?5, 'fixture', ?6, 'direct', 1, 'fixture')`);
+}
+
+async function seed(id: string, rows: readonly Observation[], cached: number) {
+  const insert = snapshot();
   await env.DB.batch([
     ...rows.map(
       ({ currency = "USD", initial = 2000, final, discount, route = "store_api" }, index) =>
-        snapshot.bind(id, at(index), initial, final, discount, route, currency),
+        insert.bind(id, at(index), initial, final, discount, route, currency),
     ),
     env.DB.prepare(`INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
@@ -468,4 +472,148 @@ it("does not turn a later confirmation of a missing recurrence into its exact st
   const low = { ...lows(1000, 3).allTime, sinceExact: false };
   const prices = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now());
   expect(prices.get(id)?.[0].lows).toMatchObject({ allTime: low, months3: low, months12: low });
+});
+
+it.each([
+  ["771133", [publicPrice, valid, malformed, publicPrice], 2],
+  ["771134", [malformed, valid, publicPrice], 0],
+] as const)(
+  "keeps an interrupted correction unknown across retries for %s",
+  async (id, rows, cached) => {
+    await seed(id, rows, cached);
+    const game = "00000000-0000-4000-8000-000000" + id;
+    await mapGame(id, game);
+    const { key } = await createAccount({ plan: "pro" });
+    const product = `/v1/prices/steam/${id}`;
+    for (const attempt of [1, 2]) {
+      await prune(id, 1);
+      // A fresh cache key forces both attempts through D1.
+      const origin = `https://retry-${attempt}.test`;
+      const get = async (path: string) => {
+        const response = await call(path + "?region=us", { key, origin });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect(await get(product + "/history")).toMatchObject({
+        changes: rows
+          .map((row, i) => ({
+            observedAt: new Date(at(i)).toISOString(),
+            price: row === malformed ? null : { finalMinor: row.final },
+          }))
+          .filter((_, i) => i !== 1)
+          .reverse(),
+      });
+      const lows = { allTime: null, months3: null, months12: null };
+      expect
+        .soft(await get(product))
+        .toMatchObject({ prices: [{ price: { finalMinor: 1500 }, lows }] });
+      expect.soft(await get(product + "/lows")).toMatchObject({ currencies: [] });
+      expect.soft(await get(`/v1/games/${game}/prices`)).toMatchObject({
+        data: { offers: [{ lows }], summary: [{ historicalLow: null }] },
+      });
+      expect.soft(await get(`/v1/games/${game}/prices/lows`)).toMatchObject({
+        data: { stores: [], summary: [] },
+      });
+      const batch = await call("/v1/games/prices", {
+        key,
+        origin,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [game], region: "us" }),
+      });
+      expect.soft(await batch.json()).toMatchObject({
+        items: [
+          { prices: { offers: [{ lows: { allTime: null } }], summary: [{ historicalLow: null }] } },
+        ],
+      });
+    }
+
+    await snapshot().bind(id, at(1), 2000, 1000, 50, "store_api", "USD").run();
+    expect(
+      (await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now())).get(id)?.[0].lows,
+    ).toMatchObject(lows(1000, 1));
+    expect(await (await call(product + "/lows?region=us", { key })).json()).toMatchObject({
+      currencies: [{ allTime: { finalMinor: 1000 }, days90: { finalMinor: 1000 } }],
+    });
+  },
+);
+
+it.each([
+  ["771135", [malformed, publicPrice]],
+  ["771136", [publicPrice]],
+] as const)(
+  "never publishes a higher low than the valid current price at a conflicting timestamp for %s",
+  async (id, rows) => {
+    await seed(id, rows, 0);
+    await env.DB.prepare(
+      "UPDATE price_current SET final_minor = 1000, discount_percent = 50 WHERE product_id = ?",
+    )
+      .bind(id)
+      .run();
+    const { key } = await createAccount({ plan: "pro" });
+    const path = `/v1/prices/steam/${id}`;
+    expect.soft(await (await call(path + "?region=us", { key })).json()).toMatchObject({
+      prices: [
+        { price: { finalMinor: 1000 }, lows: { allTime: null, months3: null, months12: null } },
+      ],
+    });
+    const prices = await readCurrentPrices(
+      env,
+      steamAdapter,
+      [id],
+      ["us"],
+      Date.now(),
+      "omit",
+      undefined,
+      false,
+    );
+    expect.soft(prices.get(id)?.[0].lows?.allTime).toBeNull();
+    expect
+      .soft(await (await call(path + "/lows?region=us", { key })).json())
+      .toMatchObject({ currencies: [] });
+  },
+);
+
+it("keeps corroborated, lower and unrelated prices after correction", async () => {
+  const ids = ["771137", "771138", "771139", "771140"];
+  await seed(ids[0], [malformed, valid, valid, publicPrice], 0);
+  await seed(ids[1], [malformed, valid, { final: 0, discount: 100 }, publicPrice], 0);
+  await seed(ids[2], [malformed, { ...valid, currency: "CAD" }, publicPrice], 0);
+  await seed(ids[3], [malformed, affiliate, publicPrice], 0);
+  for (const id of ids) await prune(id, 1);
+  const tie = { ...lows(1000, 2).allTime, sinceExact: false };
+  const expected = [
+    { allTime: tie, months3: tie, months12: tie },
+    lows(0, 2),
+    lows(1500, 2),
+    lows(1500, 2),
+  ];
+  const prices = await readCurrentPrices(env, steamAdapter, ids, ["us"], Date.now());
+  expect(ids.map((id) => prices.get(id)?.[0].lows)).toMatchObject(expected);
+  const { key } = await createAccount({ plan: "pro" });
+  for (const [i, id] of ids.entries()) {
+    const low = {
+      finalMinor: expected[i].allTime.finalMinor,
+      observedAt: expected[i].allTime.since,
+    };
+    expect(
+      await (await call(`/v1/prices/steam/${id}/lows?region=us`, { key })).json(),
+    ).toMatchObject({ currencies: [{ currency: "USD", allTime: low, days90: low }] });
+  }
+});
+
+it("withholds only the affected sale low when an earlier cheaper price survives", async () => {
+  const id = "771141";
+  await env.DB.prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at)
+    VALUES ('correction', 'steam', ?, ?)`)
+    .bind(at(1), at(5))
+    .run();
+  await seed(id, [{ final: 500, discount: 75 }, malformed, valid, publicPrice], 1);
+  await prune(id, 2);
+  const { key } = await createAccount({ plan: "pro" });
+  const path = `/v1/prices/steam/${id}/lows?region=us&event=correction`;
+  const low = { finalMinor: 500, observedAt: new Date(first).toISOString() };
+  expect(await (await call(path, { key })).json()).toMatchObject({
+    currencies: [{ allTime: low, days90: low, saleEvent: { low: null } }],
+  });
 });

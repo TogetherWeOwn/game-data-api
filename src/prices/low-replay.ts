@@ -32,7 +32,7 @@ export function replaySql(scope: "current" | "all" | "recent" | "sale", serve = 
     ({
       current: `AND ${at} <= c.changed_at`,
       all: "",
-      recent: `AND ${at} >= ?3`,
+      recent: `AND ${at} BETWEEN ?3 AND ?4`,
       sale: `AND ${at} >= e.starts_at AND ${at} < e.ends_at`,
     })[scope];
   const eligible = (alias: string) => `${eligibleLow(alias, serve)}
@@ -123,4 +123,69 @@ export function replayLow(
   }
   if (!complete || (nextAt !== null && tail === null)) return undefined;
   return low;
+}
+
+// A deletion can be invisible in both the replay prefix and the candidate
+// index. Bound the raw gaps before checking eligibility, just as for replay.
+// A price in effect at a window boundary can also constrain that window.
+export function lowBoundsSql(pair: "c" | "m", serve = false) {
+  const currency = pair === "c" ? "coalesce(c.currency, c.low_currency)" : "m.currency";
+  return `(
+    SELECT json_group_array(json_array(observed_at, amount, discounted, next_at, sale_ends_at))
+    FROM (
+      SELECT g.observed_at, CASE WHEN g.currency = ${currency} AND ${lowSource("g", serve)}
+        AND ${validPriceAmountsSql("g")} THEN g.final_minor END amount,
+        g.final_minor < g.initial_minor discounted, (
+          SELECT s.observed_at FROM game_price_snapshot s
+          WHERE s.store = g.store AND s.product_id = g.product_id AND s.region = g.region
+            AND s.observed_at > g.observed_at ORDER BY s.observed_at LIMIT 1
+        ) next_at, g.sale_ends_at
+      FROM (
+        SELECT * FROM price_history_gap
+        WHERE store = ${pair}.store AND product_id = ${pair}.product_id AND region = ${pair}.region
+        ORDER BY observed_at DESC LIMIT ${PERIOD_LOOKBACK + 1}
+      ) g
+      UNION ALL
+      SELECT c.changed_at, c.final_minor, c.final_minor < c.initial_minor, NULL, c.sale_ends_at
+      WHERE c.currency = ${currency} AND ${eligibleLow("c", serve)} AND EXISTS (
+        SELECT 1 FROM game_price_snapshot h
+        WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
+          AND h.observed_at = c.changed_at AND (h.currency IS NOT c.currency
+            OR h.final_minor IS NOT c.final_minor OR NOT (${eligibleLow("h", serve)}))
+      )
+    )
+  )`;
+}
+
+type Bound = [
+  at: number,
+  amount: number | null,
+  discounted: number,
+  next: number | null,
+  expiry: number | null,
+];
+
+// Neither a gap nor a contradictory current row proves a replacement low.
+// They can rule out a higher result even on the cached and full-history paths.
+export function lowBounds(value: string) {
+  const gaps = JSON.parse(value) as Bound[];
+  const overflow = gaps.length > PERIOD_LOOKBACK;
+  return function check<T extends { finalMinor: number; at: number }>(
+    low: T | null,
+    start = -Infinity,
+    end = Infinity,
+    sale = false,
+  ): T | null {
+    if (low === null || (overflow && low.finalMinor > 0)) return null;
+    for (const [at, amount, discounted, next, expiry] of gaps) {
+      if (amount === null || amount > low.finalMinor || at >= end || (sale && !discounted))
+        continue;
+      if (at < start && ((next !== null && next <= start) || (expiry !== null && expiry <= start)))
+        continue;
+      if (amount < low.finalMinor) return null;
+      // A surviving tie proves the amount, but may be a continuation.
+      if (next === low.at && "exact" in low) low = { ...low, exact: false };
+    }
+    return low;
+  };
 }

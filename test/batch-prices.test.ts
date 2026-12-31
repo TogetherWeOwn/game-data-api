@@ -255,14 +255,16 @@ describe("batch current prices", () => {
     );
   });
 
-  it("keeps the earliest 2050 history rows when a pair exceeds the history cap", async () => {
-    const id = "9100999";
+  it.each([2050, 2051])("only reports complete rolling lows at %i history rows", async (count) => {
+    const id = String(9100999 + count);
     await track(id, "us", "USD", [
       { at: now - 2051, initial: 1000, final: 900 },
-      { at: now - 1, initial: 1000, final: 100 },
+      count === 2050
+        ? { at: now - 2, initial: 1000, final: 500 }
+        : { at: now - 1, initial: 1000, final: 100 },
     ]);
     await env.DB.prepare(
-      `WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+      `WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?3)
        INSERT INTO game_price_snapshot
          (store, product_id, region, observed_at, status, currency, initial_minor, final_minor,
           discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
@@ -271,11 +273,16 @@ describe("batch current prices", () => {
          'cap', 'store_api', 'direct', 1, 'cap'
        FROM seq`,
     )
-      .bind(id, now)
+      .bind(id, now, count - 1)
       .run();
     const body = await (await get(`/v1/prices/steam?ids=${id}&region=us`)).json<BatchBody>();
     const low = { finalMinor: 500, since: new Date(now - 2).toISOString(), sinceExact: true };
-    expect(body.items[0].prices?.[0].lows).toMatchObject({ months12: low, months3: low });
+    const latest = { finalMinor: 100, since: new Date(now - 1).toISOString(), sinceExact: true };
+    expect(body.items[0].prices?.[0].lows).toMatchObject(
+      count === 2050
+        ? { allTime: low, months12: low, months3: low }
+        : { allTime: latest, months12: null, months3: null },
+    );
   });
 
   it("reads 50 ids in one D1 round trip: current rows, check rows and five history chunks", async () => {
