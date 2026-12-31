@@ -153,12 +153,24 @@ export async function regionsWithoutFreshPrices(
 
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
   const { snapshot, meta } = await observePrices(env.DB, at);
-  await writePriceFreshness(env.DATA, snapshot);
-  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+  const usage = await writePriceFreshness(env.DATA, snapshot);
+  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, ...usage };
 }
 
-export async function writePriceFreshness(data: R2Bucket, snapshot: PriceSnapshot): Promise<void> {
-  await data.put(FRESHNESS_KEY, JSON.stringify(snapshot));
+export async function writePriceFreshness(data: R2Bucket, snapshot: PriceSnapshot) {
+  // An older write can finish after the next tick. The ETag condition fences the write itself.
+  const body = JSON.stringify(snapshot);
+  for (let reads = 1; reads <= 3; reads += 1) {
+    const current = await data.get(FRESHNESS_KEY);
+    const previous = await current?.json<PriceSnapshot>().catch(() => null);
+    if (previous != null && previous.at > snapshot.at) return { r2_gets: reads, r2_puts: 0 };
+    const onlyIf = new Headers(
+      current === null ? { "If-None-Match": "*" } : { "If-Match": current.httpEtag },
+    );
+    const written = await data.put(FRESHNESS_KEY, body, { onlyIf });
+    if (written !== null) return { r2_gets: reads, r2_puts: 1 };
+  }
+  throw new Error("R2 price freshness write encountered repeated concurrent updates");
 }
 
 export function priceFreshness(

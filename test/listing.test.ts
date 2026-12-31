@@ -1000,6 +1000,47 @@ describe("price_stale_alert", () => {
     );
   });
 
+  it("keeps scheduling other stores when the regional diagnosis hangs", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'de', 'ea:list:de:0', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const pending = Promise.withResolvers<{ results: { region: string }[] }>();
+    const db = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "prepare")
+          return (sql: string) =>
+            sql.includes("SELECT region.value AS region")
+              ? { bind: () => ({ all: () => pending.promise }) }
+              : target.prepare(sql);
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const tick = runScheduler({ ...capturingEnv().env, DB: db }, t0);
+    let completed = false;
+    void tick.then(() => {
+      completed = true;
+    });
+    try {
+      await vi.waitFor(() => expect(completed).toBe(true), { timeout: 2_500 });
+      expect(await tick).toEqual(
+        expect.arrayContaining([expect.objectContaining({ store: "xbox" })]),
+      );
+      expect(warn).toHaveBeenCalledWith({
+        event: "price_stale_check_degraded",
+        store: "ea",
+        error_class: "timeout",
+      });
+    } finally {
+      pending.resolve({ results: [] });
+      await tick;
+    }
+  });
+
   it("does not emit a stale alert without a stale region", async () => {
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('ea', ?1, ?1)",

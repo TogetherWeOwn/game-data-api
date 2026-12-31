@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { runScheduled } from "../src/index";
+import { writePriceFreshness } from "../src/prices/overview";
 import { observeSaleWindows } from "../src/prices/observed-sale";
 import { runScheduler } from "../src/prices/scheduler";
 import { migrate } from "./helpers";
@@ -108,4 +109,27 @@ it("runs prices when the sale-window observation has not finished", async ({ onT
     sale.resolve({ sampled: 0, opened: [], closed: [], d1_rows_read: 0, d1_rows_written: 0 });
     await run;
   }
+});
+
+it("does not let a late freshness write overwrite a newer tick", async ({ onTestFinished }) => {
+  await env.DATA.delete(freshnessKey);
+  onTestFinished(() => env.DATA.delete(freshnessKey));
+  const older = { at, stores: ["ea"] };
+  const newer = { at: at + 3_600_000, stores: ["steam"] };
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const data = replaceBindingMethod(env.DATA, "put", (async (...args) => {
+    started.resolve();
+    await release.promise;
+    return (env.DATA.put as (...args: unknown[]) => ReturnType<R2Bucket["put"]>)(...args);
+  }) as R2Bucket["put"]);
+  const late = writePriceFreshness(data, older);
+  await started.promise;
+  try {
+    await writePriceFreshness(env.DATA, newer);
+  } finally {
+    release.resolve();
+    await late;
+  }
+  expect(await (await env.DATA.get(freshnessKey))?.json()).toEqual(newer);
 });

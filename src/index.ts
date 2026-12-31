@@ -1,5 +1,5 @@
 import { scheduleMapDecisions } from "./catalog/mapdecide";
-import { cronErrorClass, type CronErrorClass } from "./cron-error";
+import { cronErrorClass, withinCronBudget, type CronErrorClass } from "./cron-error";
 import { schedulePriceAlerts } from "./alerts/outbox";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
@@ -41,20 +41,6 @@ function withDb(env: WorkerEnv, db: D1Database): WorkerEnv {
 
 const PRICE_INPUT_WAIT_MS = 5_000;
 
-async function withinPriceInputBudget<T>(pending: Promise<T>, name: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      pending,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${name} timed out`)), PRICE_INPUT_WAIT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function priceScheduleInput<T>(pending: Promise<T>, name: string): Promise<T | null> {
   try {
     return await pending;
@@ -74,9 +60,10 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   const saleCounter = countD1Usage(env.DB);
   const saleWindows = observeSaleWindows(saleCounter.db, scheduledTime);
   const freshnessCounter = countD1Usage(env.DB);
-  const prices = withinPriceInputBudget(
+  const prices = withinCronBudget(
     observePrices(freshnessCounter.db, scheduledTime),
     "price_freshness",
+    PRICE_INPUT_WAIT_MS,
   );
   const jobs = [
     ["sale_windows", () => saleWindows],
@@ -84,7 +71,10 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       "prices",
       async (env: WorkerEnv) => {
         const [, observation] = await Promise.all([
-          priceScheduleInput(withinPriceInputBudget(saleWindows, "sale_windows"), "sale_windows"),
+          priceScheduleInput(
+            withinCronBudget(saleWindows, "sale_windows", PRICE_INPUT_WAIT_MS),
+            "sale_windows",
+          ),
           sample ? null : priceScheduleInput(prices, "price_freshness"),
         ]);
         if (sample) return scheduleStagingPrices(env, sample, scheduledTime);
@@ -95,11 +85,11 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       "price_freshness",
       async () => {
         const { snapshot } = await prices;
-        await withinPriceInputBudget(
+        return withinCronBudget(
           writePriceFreshness(env.DATA, snapshot),
           "price_freshness_write",
+          PRICE_INPUT_WAIT_MS,
         );
-        return { r2_puts: 1 };
       },
     ],
     ["price_alerts", (env: WorkerEnv) => schedulePriceAlerts(env, scheduledTime)],
@@ -157,13 +147,13 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       const jobEnv = withDb(env, counter.db);
       let usage:
         | Awaited<ReturnType<typeof snapshotMappingStatus | typeof observeSaleWindows>>
-        | { r2_puts: number }
+        | Awaited<ReturnType<typeof writePriceFreshness>>
         | undefined;
       let outcome: "fulfilled" | "rejected" = "fulfilled";
       let errorClass: CronErrorClass | undefined;
       try {
         if (name === "mapping_status") usage = await run(jobEnv);
-        else if (name === "price_freshness") usage = { r2_puts: (await run()).r2_puts };
+        else if (name === "price_freshness") usage = await run();
         else if (name === "sale_windows") usage = await run();
         else await run(jobEnv);
       } catch (error) {

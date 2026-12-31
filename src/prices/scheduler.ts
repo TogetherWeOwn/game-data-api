@@ -1,4 +1,4 @@
-import { cronErrorClass, cronErrorPhrase } from "../cron-error";
+import { cronErrorClass, cronErrorPhrase, withinCronBudget } from "../cron-error";
 import type { WorkerEnv } from "../env";
 import { planGogPilot } from "../stores/gog/pilot";
 import {
@@ -46,6 +46,7 @@ import type {
 const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
 const SEED_LEASE_MS = 2 * HOUR_MS;
 const STALE_ALERT_MS = DAY_MS;
+const REGIONAL_FRESHNESS_WAIT_MS = 500;
 const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
@@ -629,7 +630,11 @@ async function scheduleStore(
     try {
       stalePriceRegions =
         candidates.length > 0
-          ? await regionsWithoutFreshPrices(env.DB, adapter.store, candidates, now)
+          ? await withinCronBudget(
+              regionsWithoutFreshPrices(env.DB, adapter.store, candidates, now),
+              "regional price freshness",
+              REGIONAL_FRESHNESS_WAIT_MS,
+            )
           : [];
     } catch (error) {
       console.warn({
