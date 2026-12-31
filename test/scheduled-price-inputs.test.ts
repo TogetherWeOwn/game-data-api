@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { runScheduled } from "../src/index";
-import { writePriceFreshness } from "../src/prices/overview";
+import { cachedPriceHealth, writePriceFreshness } from "../src/prices/overview";
 import { observeSaleWindows } from "../src/prices/observed-sale";
 import { runScheduler } from "../src/prices/scheduler";
 import { migrate } from "./helpers";
@@ -23,7 +23,7 @@ vi.mock("../src/prices/observed-sale", async (importOriginal) => {
 beforeAll(migrate);
 
 const at = Date.parse("2026-12-03T20:07:00Z");
-const freshnessKey = "store-health/price-freshness.json";
+const freshnessKey = "store-health/price-freshness-v2.json";
 
 function replaceBindingMethod<T extends object, K extends keyof T>(
   binding: T,
@@ -111,25 +111,112 @@ it("runs prices when the sale-window observation has not finished", async ({ onT
   }
 });
 
-it("does not let a late freshness write overwrite a newer tick", async ({ onTestFinished }) => {
+it.each([0, 3_600_000])(
+  "keeps the first committed snapshot when a delayed write is %i ms older",
+  async (offset) => {
+    await env.DATA.delete(freshnessKey);
+    onTestFinished(() => env.DATA.delete(freshnessKey));
+    const older = { at, stores: ["ea"] };
+    const newer = { at: at + offset, stores: ["steam"] };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const data = replaceBindingMethod(env.DATA, "put", (async (...args) => {
+      started.resolve();
+      await release.promise;
+      return (env.DATA.put as (...args: unknown[]) => ReturnType<R2Bucket["put"]>)(...args);
+    }) as R2Bucket["put"]);
+    const late = writePriceFreshness(data, older);
+    await started.promise;
+    try {
+      await writePriceFreshness(env.DATA, newer);
+    } finally {
+      release.resolve();
+      await late;
+    }
+    expect(await (await env.DATA.get(freshnessKey))?.json()).toEqual(newer);
+  },
+);
+
+it("uses the legacy snapshot during rollout and ignores its later writes once the new key exists", async ({
+  onTestFinished,
+}) => {
+  const legacy = "store-health/price-freshness.json";
+  await env.DATA.delete(freshnessKey);
+  onTestFinished(async () => {
+    await env.DATA.delete([legacy, freshnessKey]);
+  });
+  await env.DATA.put(legacy, JSON.stringify({ at, stores: ["ea"] }));
+  expect((await cachedPriceHealth(env, at)).ea.price_freshness).toBe("fresh");
+  const next = at + 3_600_000;
+  await writePriceFreshness(env.DATA, { at: next, stores: ["steam"] });
+  await env.DATA.put(legacy, JSON.stringify({ at, stores: ["ea"] }));
+  expect((await cachedPriceHealth(env, next)).steam.price_freshness).toBe("fresh");
+});
+
+it("finishes the hourly summary even when the sale-window observation never resolves", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const window = Promise.withResolvers<Awaited<ReturnType<typeof observeSaleWindows>>>();
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  onTestFinished(() => log.mockRestore());
+  vi.mocked(observeSaleWindows).mockReturnValueOnce(window.promise);
+  const wrote = Promise.withResolvers<void>();
+  const put = env.DATA.put.bind(env.DATA) as (...args: unknown[]) => ReturnType<R2Bucket["put"]>;
+  const data = replaceBindingMethod(env.DATA, "put", (async (...args) => {
+    try {
+      return await put(...args);
+    } finally {
+      if (args[0] === freshnessKey) wrote.resolve();
+    }
+  }) as R2Bucket["put"]);
+  await env.DATA.delete(freshnessKey);
+  const run = runScheduled({ ...env, DATA: data }, at).catch((error: unknown) => error);
+  let done = false;
+  void run.then(() => {
+    done = true;
+  });
+  try {
+    await wrote.promise;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(done).toBe(true);
+    expect(await run).toEqual(
+      expect.objectContaining({ message: "scheduled jobs failed: sale_windows, mapping_status" }),
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "cron_summary",
+        jobs: expect.arrayContaining([
+          expect.objectContaining({ name: "prices", outcome: "fulfilled" }),
+          expect.objectContaining({ name: "sale_windows", error_class: "timeout" }),
+          expect.objectContaining({ name: "mapping_status", error_class: "timeout" }),
+        ]),
+      }),
+    );
+  } finally {
+    window.resolve({ sampled: 0, opened: [], closed: [], d1_rows_read: 0, d1_rows_written: 0 });
+    await run;
+    await env.DATA.delete(freshnessKey);
+  }
+});
+
+it("does not write over a current snapshot whose body cannot be read", async ({
+  onTestFinished,
+}) => {
   await env.DATA.delete(freshnessKey);
   onTestFinished(() => env.DATA.delete(freshnessKey));
-  const older = { at, stores: ["ea"] };
   const newer = { at: at + 3_600_000, stores: ["steam"] };
-  const started = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const data = replaceBindingMethod(env.DATA, "put", (async (...args) => {
-    started.resolve();
-    await release.promise;
-    return (env.DATA.put as (...args: unknown[]) => ReturnType<R2Bucket["put"]>)(...args);
-  }) as R2Bucket["put"]);
-  const late = writePriceFreshness(data, older);
-  await started.promise;
-  try {
-    await writePriceFreshness(env.DATA, newer);
-  } finally {
-    release.resolve();
-    await late;
-  }
+  await writePriceFreshness(env.DATA, newer);
+  const current = (await env.DATA.get(freshnessKey))!;
+  const unreadable = replaceBindingMethod(current, "json", async () => {
+    throw new Error("R2 read failed after headers");
+  });
+  const data = replaceBindingMethod(env.DATA, "get", (async () => unreadable) as R2Bucket["get"]);
+  await expect(writePriceFreshness(data, { at, stores: ["ea"] })).rejects.toThrow(
+    "R2 read failed after headers",
+  );
   expect(await (await env.DATA.get(freshnessKey))?.json()).toEqual(newer);
 });

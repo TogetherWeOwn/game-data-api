@@ -63,7 +63,9 @@ export interface PriceSnapshot {
   checks?: CheckSummary[];
 }
 
-const FRESHNESS_KEY = "store-health/price-freshness.json";
+const LEGACY_FRESHNESS_KEY = "store-health/price-freshness.json";
+// In-flight invocations on the previous deployment can only write the legacy object.
+const FRESHNESS_KEY = "store-health/price-freshness-v2.json";
 
 export async function observePrices(db: D1Database, at: number) {
   const { results, meta } = await db
@@ -142,6 +144,7 @@ export async function regionsWithoutFreshPrices(
     ) AND NOT (?4 AND EXISTS (
       SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
       WHERE signal.store = ?1 AND signal.region = region.value AND signal.read_at > ?3
+        AND signal.read_at >= signal.signal_since
         AND current.store = signal.store AND current.region = signal.region
         AND current.product_id = signal.product_id AND current.status = 'priced'
     ))
@@ -162,8 +165,11 @@ export async function writePriceFreshness(data: R2Bucket, snapshot: PriceSnapsho
   const body = JSON.stringify(snapshot);
   for (let reads = 1; reads <= 3; reads += 1) {
     const current = await data.get(FRESHNESS_KEY);
-    const previous = await current?.json<PriceSnapshot>().catch(() => null);
-    if (previous != null && previous.at > snapshot.at) return { r2_gets: reads, r2_puts: 0 };
+    const previous = await current?.json<PriceSnapshot>();
+    if (current !== null && !Number.isSafeInteger(previous?.at)) {
+      throw new Error("R2 price freshness object has no valid scheduled timestamp");
+    }
+    if (previous != null && previous.at >= snapshot.at) return { r2_gets: reads, r2_puts: 0 };
     const onlyIf = new Headers(
       current === null ? { "If-None-Match": "*" } : { "If-Match": current.httpEtag },
     );
@@ -190,7 +196,8 @@ export function priceFreshness(
 
 async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
   try {
-    const snapshot = await (await data.get(FRESHNESS_KEY))?.json<PriceSnapshot>();
+    const current = (await data.get(FRESHNESS_KEY)) ?? (await data.get(LEGACY_FRESHNESS_KEY));
+    const snapshot = await current?.json<PriceSnapshot>();
     return snapshot === undefined || snapshot.at > now ? null : snapshot;
   } catch {
     return null;

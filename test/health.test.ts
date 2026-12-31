@@ -8,6 +8,7 @@ import {
   cachedPriceHealth,
   priceHealth,
   PRICE_HEALTH_TTL_MS,
+  regionsWithoutFreshPrices,
   snapshotPriceFreshness,
 } from "../src/prices/overview";
 import { readCurrentPrices } from "../src/prices/read";
@@ -251,6 +252,13 @@ describe("GET /v1/health", () => {
         rawResponses: [],
         bodyHash: "detail",
       });
+      const signal = env.DB.prepare(`UPDATE listing_signal SET signal_since = ?1, read_at = ?2
+        WHERE store = 'discover' AND region = 'de' AND product_id = ?3`);
+      await signal.bind(checkedAt, checkedAt - 1, offer.productId).run();
+      expect(await regionsWithoutFreshPrices(env.DB, "discover", ["de"], now)).toEqual(["de"]);
+      await signal.bind(checkedAt, checkedAt, offer.productId).run();
+      expect(await regionsWithoutFreshPrices(env.DB, "discover", ["de"], now)).toEqual([]);
+      await signal.bind(detailAt, detailAt, offer.productId).run();
       await check(checkedAt - 1, []);
       expect(await store(now)).toMatchObject({ price_freshness: "stale" });
 
@@ -295,7 +303,7 @@ describe("GET /v1/health", () => {
         env.DB.prepare("DELETE FROM listing_signal WHERE store = 'discover'"),
         env.DB.prepare("DELETE FROM store_canary WHERE store = 'discover'"),
       ]);
-      await env.DATA.delete("store-health/price-freshness.json");
+      await env.DATA.delete("store-health/price-freshness-v2.json");
     }
   });
 
@@ -325,9 +333,9 @@ describe("GET /v1/health", () => {
       ),
     ]);
     try {
-      const readSnapshot = async () => {
-        await snapshotPriceFreshness(env, now);
-        const object = await env.DATA.get("store-health/price-freshness.json");
+      const readSnapshot = async (at = now) => {
+        await snapshotPriceFreshness(env, at);
+        const object = await env.DATA.get("store-health/price-freshness-v2.json");
         return await object!.json<{
           stores: string[];
           checks: { store: string; last_checked_at: number }[];
@@ -348,7 +356,7 @@ describe("GET /v1/health", () => {
           "DELETE FROM price_check WHERE store = 'eshop' AND check_key = 'eshop:listing:gb'",
         ),
       ]);
-      const after = await readSnapshot();
+      const after = await readSnapshot(now + 1);
       expect(after.stores).toContain("eshop");
       expect(after.stores).not.toContain("ea");
       expect(after.checks.some(({ store }) => store === "eshop")).toBe(false);
@@ -357,7 +365,7 @@ describe("GET /v1/health", () => {
         env.DB.prepare("DELETE FROM price_check WHERE store IN ('ea', 'eshop')"),
         env.DB.prepare("DELETE FROM price_current WHERE store IN ('ea', 'eshop')"),
       ]);
-      await env.DATA.delete("store-health/price-freshness.json");
+      await env.DATA.delete("store-health/price-freshness-v2.json");
     }
   });
 
