@@ -496,16 +496,41 @@ export async function refreshListingEntry(
         ).values(),
       ];
     }
-    if (next.length > 0 || details.length > 0) {
-      const pending = await db
-        .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
-        .bind(dispatchName)
-        .first<string>("payload");
+    const dispatchBudget =
+      signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity;
+    const hasWork = next.length > 0 || details.length > 0;
+    // An empty or superseded retry can still claim a plan staged before the slice cap.
+    const pending =
+      hasWork || Number.isFinite(dispatchBudget)
+        ? await db
+            .prepare(
+              "SELECT payload, created_at FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL",
+            )
+            .bind(dispatchName)
+            .first<{ payload: string; created_at: number }>()
+        : null;
+    if (hasWork || pending !== null) {
       const merged = mergePlanned(
-        pending === null ? null : (JSON.parse(pending) as Planned),
+        pending === null ? null : (JSON.parse(pending.payload) as Planned),
         { next, details },
-        signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity,
+        dispatchBudget,
       );
+      if (
+        pending &&
+        pending.created_at < fetchedAt &&
+        Number.isFinite(dispatchBudget) &&
+        !signals?.superseded &&
+        detailRequest
+      ) {
+        // A staged key can fall outside this observation's top candidates. Refresh its
+        // whole request from the listing without changing its position or adding work.
+        const byKey = new Map(merged.details.map((detail) => [detail.key, detail]));
+        for (const { productId, meta } of parsed.offers) {
+          const detail = detailRequest(productId, region, meta);
+          if (byKey.has(detail.key)) byKey.set(detail.key, detail);
+        }
+        merged.details = [...byKey.values()];
+      }
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
       const relayedSweep =
         adapter.fetchStep === "home_proxy"

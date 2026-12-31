@@ -129,32 +129,36 @@ describe("gmg responses", () => {
 });
 
 describe("gmg signal-only sweeps", () => {
+  const slice = (from: number, count = GMG_DETAILS_PER_SLICE + 1) => {
+    const hits = Array.from({ length: count }, (_, i) => ({
+      GameVariantId: from + i,
+      Url: `/games/game-${from + i}/`,
+      Regions: { US: { CurrencyCode: "USD", Rrp: 10, Drp: 9 } },
+    }));
+    return serve(JSON.stringify({ hits, nbHits: hits.length, exhaustiveNbHits: true }));
+  };
+  const requests = (from: number, count = GMG_DETAILS_PER_SLICE) =>
+    Array.from({ length: count }, (_, i) => gmgDetailEntry(`game-${from + i}`, region));
+  const dispatch = () =>
+    env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
+
+  // Accounting runs after staging and committing signals, before claiming the dispatch.
+  async function interrupt(fetch: EntryFetcher, at = t0) {
+    await expect(
+      refreshListingEntry(env, gmgAdapter, listing(t0), fetch, () => at, {
+        recordDay: async () => {
+          throw new Error("interrupted");
+        },
+      }),
+    ).rejects.toThrow("interrupted");
+  }
+
   it.each(["changed", "unchanged"])(
     "replays the staged slice once with %s candidates after an interruption",
     async (candidates) => {
-      const slice = (from: number) => {
-        const hits = Array.from({ length: GMG_DETAILS_PER_SLICE + 1 }, (_, i) => ({
-          GameVariantId: from + i,
-          Url: `/games/game-${from + i}/`,
-          Regions: { US: { CurrencyCode: "USD", Rrp: 10, Drp: 9 } },
-        }));
-        return serve(JSON.stringify({ hits, nbHits: hits.length, exhaustiveNbHits: true }));
-      };
       const message = listing(t0);
-      const expected = Array.from({ length: GMG_DETAILS_PER_SLICE }, (_, i) =>
-        gmgDetailEntry(`game-${58000 + i}`, region),
-      );
-      const dispatch = () =>
-        env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
-
-      // Accounting runs after staging and committing signals, before claiming the dispatch.
-      await expect(
-        refreshListingEntry(env, gmgAdapter, message, slice(58_000), () => t0, {
-          recordDay: async () => {
-            throw new Error("interrupted");
-          },
-        }),
-      ).rejects.toThrow("interrupted");
+      const expected = requests(58_000);
+      await interrupt(slice(58_000));
       const staged = await dispatch();
       expect(staged).toEqual({
         payload: JSON.stringify({ next: [], details: expected }),
@@ -187,6 +191,81 @@ describe("gmg signal-only sweeps", () => {
       expect((await signal("game-59000"))?.attempts).toBe(0);
     },
   );
+
+  it.each(["empty", "superseded"])(
+    "caps a legacy unsent dispatch on %s input and leaves the rest for the next sweep",
+    async (retry) => {
+      const count = 2 * GMG_DETAILS_PER_SLICE;
+      await interrupt(slice(58_000, count), t0 + 1000);
+      // Before the per-slice cap, two interrupted reads could stage both sets of details.
+      const legacy = requests(58_000, count);
+      await env.DB.prepare("UPDATE listing_dispatch SET payload = ?1, planned = ?2")
+        .bind(JSON.stringify({ next: [], details: legacy }), count)
+        .run();
+
+      const empty = retry === "empty";
+      const at = empty ? t0 + HOUR_MS : t0;
+      const body = empty ? slice(58_000, 0) : slice(59_000);
+      const result = await refreshListingEntry(env, gmgAdapter, listing(t0), body, () => at);
+      const kept = legacy.slice(0, GMG_DETAILS_PER_SLICE);
+      expect(result.details).toHaveLength(GMG_DETAILS_PER_SLICE);
+      expect(result.details).toEqual(kept);
+      expect(await dispatch()).toEqual({
+        payload: JSON.stringify({ next: [], details: kept }),
+        planned: kept.length,
+        sent_at: at,
+      });
+      const { results } = await env.DB.prepare(
+        "SELECT product_id, attempts FROM listing_signal ORDER BY product_id",
+      ).all();
+      expect(results).toEqual(
+        legacy.map((_, i) => ({
+          product_id: `game-${58000 + i}`,
+          attempts: i < kept.length ? 1 : 0,
+        })),
+      );
+
+      const later = t0 + gmgAdapter.sweepEveryMs;
+      const next = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        listing(later),
+        slice(58_000, count),
+        () => later,
+      );
+      expect(next.details).toEqual(legacy.slice(kept.length));
+    },
+  );
+
+  it("refreshes matching staged entries in place before a delayed claim", async () => {
+    await interrupt(slice(58_001));
+    // The first staged key ranks just outside the retry's top 12, the second is in both.
+    const expected = requests(58_001).reverse();
+    const outdated = expected.map((entry) => ({
+      ...entry,
+      url: "https://example.test/old",
+      init: { method: "POST" },
+      known: { old: { id: "old" } },
+    }));
+    await env.DB.prepare("UPDATE listing_dispatch SET payload = ?")
+      .bind(JSON.stringify({ next: [], details: outdated }))
+      .run();
+
+    await interrupt(slice(58_000), t0 + 1000);
+    expect(await dispatch()).toEqual({
+      payload: JSON.stringify({ next: [], details: expected }),
+      planned: expected.length,
+      sent_at: null,
+    });
+    const claim = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0),
+      slice(58_000, 0),
+      () => t0 + HOUR_MS,
+    );
+    expect(claim.details).toEqual(expected);
+  });
 
   it("writes no price from the index and asks for product pages within the budget, Steam-linked first", async () => {
     const outcome = await refreshListingEntry(
