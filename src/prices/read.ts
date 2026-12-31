@@ -145,8 +145,15 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: string | 
   };
 }
 
-const lowJson = (low: Low | null) =>
-  low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
+// A rolling window can see a price change across the same missing start.
+const lowJson = (low: Low | null, allTime?: Low | null) =>
+  low === null
+    ? null
+    : {
+        finalMinor: low.finalMinor,
+        since: iso(low.at),
+        sinceExact: low.exact && (allTime?.at !== low.at || allTime.exact),
+      };
 
 export function parseRegion(adapter: StoreAdapter, url: URL): string | null {
   const region = url.searchParams.get("region");
@@ -186,16 +193,42 @@ function productPrice(
   const unsellableHistory = row.unsellable_history === 1;
   const lowCurrency =
     unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
+  const latest =
+    row.status === "priced" &&
+    (unsellable === "serve" || (row.api_sellable === 1 && row.source_route !== "affiliate_feed")) &&
+    isValidPriceAmounts(row.currency, row.initial_minor, row.final_minor, row.discount_percent)
+      ? row.final_minor
+      : null;
+  // A missing latest snapshot can be supplied by the current observation.
+  // Never bridge a gap at the history cap.
+  if (
+    windows &&
+    history.length < PAIR_HISTORY_LIMIT &&
+    (history.at(-1)?.observed_at ?? -Infinity) < row.changed_at &&
+    latest !== null
+  ) {
+    history.push({
+      observed_at: row.changed_at,
+      status: row.status,
+      currency: row.currency,
+      final_minor: latest,
+    });
+  }
+  const fromStart = history[0]?.observed_at === row.first_seen_at;
+  const rolling =
+    windows && lowCurrency !== null ? computeLows(history, lowCurrency, now, fromStart) : null;
   const allTime =
     lowCurrency !== null &&
     row.low_currency === lowCurrency &&
     row.cached_low !== null &&
     !unsellableHistory
-      ? cachedLow(row.cached_low, lowCurrency, row.first_seen_at)
-      : null;
-  const rolling =
-    windows && lowCurrency !== null
-      ? computeLows(history, lowCurrency, now, history[0]?.observed_at === row.first_seen_at)
+      ? cachedLow(
+          row.cached_low,
+          lowCurrency,
+          row,
+          latest,
+          fromStart && history.at(-1)?.observed_at === row.changed_at ? rolling : null,
+        )
       : null;
   const current = currentPrice(row, confirmed, now, unsellable);
   return {
@@ -209,8 +242,8 @@ function productPrice(
             trackedSince:
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime: lowJson(allTime),
-            months12: lowJson(rolling?.months12 ?? null),
-            months3: lowJson(rolling?.months3 ?? null),
+            months12: lowJson(rolling?.months12 ?? null, allTime),
+            months3: lowJson(rolling?.months3 ?? null, allTime),
           },
     provenance: provenance(adapter, row, current.fetched_at),
   };
@@ -218,11 +251,25 @@ function productPrice(
 
 // A legacy writer could carry low_since through an invalid observation at the same
 // price. Check the latest run backwards, keeping ineligible observations as breaks.
-function cachedLow(value: string, currency: string, firstSeen: number): Low | null {
+function cachedLow(
+  value: string,
+  currency: string,
+  row: StoredCurrentRow,
+  latest: number | null,
+  full: ReturnType<typeof computeLows>,
+): Low | null {
   const low = JSON.parse(value) as Replay | (Low & { period?: (number | null)[] });
-  if ("points" in low) return replayLow(low, currency, firstSeen) ?? null;
+  if ("points" in low) {
+    // Reuse the rolling query only when it covers both ends. An absent
+    // minimum inside that range still needs independent corroboration.
+    if (full !== null) {
+      if (low.missing === null) return full.allTime;
+      return full.allTime?.finalMinor === low.missing ? { ...full.allTime, exact: false } : null;
+    }
+    return replayLow(low, currency, row.first_seen_at) ?? null;
+  }
   if (!low.period) return low;
-  let start: number | null = null;
+  let start = latest === low.finalMinor ? row.changed_at : null;
   for (const at of low.period) {
     if (at !== null) start = at;
     else if (start !== null) return { finalMinor: low.finalMinor, at: start, exact: true };
@@ -262,7 +309,7 @@ const cachedPeriodSql = (serve: boolean) => `(
 // still establish eligibility. The cached amount alone cannot do so.
 const cachedLowSql = (serve: boolean) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
   CASE WHEN coalesce((
-    SELECT h.currency = c.low_currency AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
+    SELECT h.currency = c.low_currency AND h.final_minor = c.low_minor AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
       AND h.observed_at = c.low_since
   ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor

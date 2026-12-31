@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
+import { priceRows } from "../src/exports/data";
 import { currentPricesRead, readCurrentPrices } from "../src/prices/read";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -363,4 +364,108 @@ it("preserves a proven all-time low when older history is truncated", async () =
     months3: { finalMinor: 1500 },
     months12: { finalMinor: 1500 },
   });
+});
+
+async function prune(id: string, index: number) {
+  await env.DB.prepare("DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?")
+    .bind(id, at(index))
+    .run();
+}
+
+it.each([
+  ["771126", []],
+  ["771132", [malformed]],
+] as const)(
+  "does not promote a higher retained price over a pruned giveaway for %s",
+  async (id, ties) => {
+    const game = "00000000-0000-4000-8000-000000" + id;
+    await seed(
+      id,
+      [{ final: 0, discount: 100 }, ...ties, { final: 1600, discount: 20 }, publicPrice],
+      0,
+    );
+    await mapGame(id, game);
+    await prune(id, 0);
+    const { key } = await createAccount({ plan: "pro" });
+    const get = async (path: string) => (await call(path + "?region=us", { key })).json();
+    const prices = `/v1/games/${game}/prices`;
+    expect.soft(await get(prices)).toMatchObject({
+      data: { offers: [{ lows: { allTime: null } }], summary: [{ historicalLow: null }] },
+    });
+    expect.soft(await get(`/v1/prices/steam/${id}/lows`)).toMatchObject({ currencies: [] });
+    expect.soft(await get(prices + "/lows")).toMatchObject({ data: { stores: [], summary: [] } });
+  },
+);
+
+it("checks the amount at low_since and includes a missing latest recurrence proven by current", async () => {
+  const ids = ["771127", "771128", "771129"];
+  await seed(ids[0], [valid, publicPrice], 0);
+  await env.DB.prepare("UPDATE price_current SET low_minor = 500 WHERE product_id = ?")
+    .bind(ids[0])
+    .run();
+  await seed(ids[1], [valid, badDiscount, valid], 0);
+  await seed(ids[2], [malformed, valid, publicPrice, valid], 0);
+  await prune(ids[1], 2);
+  await prune(ids[2], 3);
+  for (const windows of [true, false]) {
+    const prices = await readCurrentPrices(
+      env,
+      steamAdapter,
+      ids,
+      ["us"],
+      Date.now(),
+      "omit",
+      undefined,
+      windows,
+    );
+    for (const [i, start] of [0, 2, 3].entries()) {
+      const expected = lows(1000, start);
+      expect
+        .soft(prices.get(ids[i])?.[0].lows, ids[i])
+        .toMatchObject(windows ? expected : { allTime: expected.allTime });
+    }
+  }
+});
+
+it("uses the retained amount without dating the start of a pruned run", async () => {
+  const id = "771130";
+  const game = "00000000-0000-4000-8000-000000771130";
+  await seed(id, [valid, valid, { final: 1600, discount: 20 }, publicPrice], 0);
+  await mapGame(id, game);
+  await prune(id, 0);
+  const { key } = await createAccount({ plan: "pro" });
+  const drops = [];
+  for await (const drop of priceRows(env.DB, Date.now(), { d1_rows_read: 0 })) drops.push(drop);
+  expect(drops.find((drop) => drop.store_product_id === id)).toMatchObject({
+    previous_minor: 1600,
+    final_minor: 1500,
+    observed_at: new Date(at(3)).toISOString(),
+  });
+  const allTime = { ...lows(1000, 1).allTime, sinceExact: false };
+  const expected = {
+    offers: [{ lows: { allTime } }],
+    summary: [{ historicalLow: { finalMinor: 1000, since: null } }],
+  };
+  expect
+    .soft(await (await call(`/v1/games/${game}/prices?region=us`, { key })).json())
+    .toMatchObject({ data: expected });
+  const batch = await call("/v1/games/prices", {
+    key,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: [game], region: "us" }),
+  });
+  expect.soft(await batch.json()).toMatchObject({ items: [{ prices: expected }] });
+  expect
+    .soft(await (await call(`/v1/prices/steam/${id}/lows?region=us`, { key })).json())
+    .toMatchObject({ currencies: [{ allTime: { finalMinor: 1000, observedAt: allTime.since } }] });
+});
+
+it("does not turn a later confirmation of a missing recurrence into its exact start", async () => {
+  const id = "771131";
+  await seed(id, [valid, publicPrice, valid, valid], 2);
+  await prune(id, 2);
+  const low = { ...lows(1000, 3).allTime, sinceExact: false };
+  const prices = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now());
+  expect(prices.get(id)?.[0].lows).toMatchObject({ allTime: low, months3: low, months12: low });
 });

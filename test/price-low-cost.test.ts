@@ -102,3 +102,104 @@ it("uses a later public minimum but withholds a low when a bad candidate hides t
   await snapshot.bind(productId, first + 101, 0, 99).run();
   expect(await (await call(path, { key })).json()).toMatchObject({ currencies: [] });
 });
+
+async function append(productId: string, count: number, amounts: number[]) {
+  await history([productId], count);
+  const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
+    (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', 2000, ?3, ?4, 'fixture', 'store_api', 'direct', 1, 'fixture')`);
+  await env.DB.batch([
+    ...amounts.map((amount, i) =>
+      snapshot.bind(productId, first + count + i, amount, amount ? 100 - amount / 20 : 99),
+    ),
+    env.DB.prepare(`INSERT INTO price_current
+      (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+       low_currency, low_minor, low_since)
+      SELECT store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, observed_at, source_route, fetch_step, api_sellable, source_ref, ?2, currency, 0, ?3
+      FROM game_price_snapshot WHERE store = 'steam' AND product_id = ?1 AND region = 'us'
+      ORDER BY observed_at DESC LIMIT 1`).bind(
+      productId,
+      first,
+      amounts[0] === 0 ? first + count : first,
+    ),
+  ]);
+}
+
+async function current(productId: string, windows: boolean) {
+  const read = currentPricesRead(
+    env,
+    steamAdapter,
+    [productId],
+    ["us"],
+    Date.now(),
+    "omit",
+    undefined,
+    windows,
+  );
+  const results = await env.DB.batch(read.statements);
+  console.log(
+    "current",
+    productId,
+    windows,
+    results.map((r) => r.meta.rows_read),
+  );
+  expect(results[0].meta.rows_read).toBeLessThan(100);
+  return read.parse(results).get(productId)?.[0].lows?.allTime;
+}
+
+async function dedicated(productId: string) {
+  const { db, usage } = countD1Usage(env.DB);
+  const response = await productHistoricalLows({
+    db,
+    params: { store: "steam", productId },
+    url: new URL("https://example.test/?region=us"),
+  });
+  console.log("dedicated", productId, usage());
+  expect(usage().d1_rows_read).toBeLessThan(500);
+  return response.json();
+}
+
+it.each([50, 51, 250, 2047, 3000])(
+  "checks the replay boundary with a second malformed zero at %i",
+  async (bad) => {
+    const productId = String(9200000 + bad);
+    await append(productId, bad, [0, 500, 1500]);
+    const since = new Date(first + bad + 1).toISOString();
+    const low = { finalMinor: 500, since, sinceExact: true };
+    // Only the rolling read has evidence past a bad candidate outside the prefix,
+    // and only if its existing 2050 rows cover the entire history.
+    expect.soft(await current(productId, true)).toEqual(bad <= 2047 ? low : null);
+    expect.soft(await current(productId, false)).toEqual(bad === 50 ? low : null);
+    const observed = { finalMinor: 500, observedAt: since };
+    expect(await dedicated(productId)).toMatchObject({
+      currencies: bad === 50 ? [{ allTime: observed, days90: observed }] : [],
+    });
+  },
+);
+
+it.each([5, 3000])(
+  "uses a current recurrence beyond %i snapshots without claiming an unseen start",
+  async (count) => {
+    const productId = String(9300000 + count);
+    await append(productId, count, [1000]);
+    const at = first + count;
+    await env.DB.prepare(
+      "DELETE FROM game_price_snapshot WHERE store = 'steam' AND product_id = ? AND region = 'us' AND observed_at = ?",
+    )
+      .bind(productId, at)
+      .run();
+    const since = new Date(at).toISOString();
+    for (const windows of [true, false]) {
+      expect
+        .soft(await current(productId, windows))
+        .toEqual({ finalMinor: 1000, since, sinceExact: count === 5 });
+    }
+    const low = { finalMinor: 1000, observedAt: since };
+    expect(await dedicated(productId)).toMatchObject({
+      currencies: [{ allTime: low, days90: low }],
+    });
+  },
+);

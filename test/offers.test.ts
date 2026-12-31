@@ -62,8 +62,20 @@ function price(
       `INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
          discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
          low_currency, low_minor, low_since)
-       VALUES (?1, ?2, ?3, 'priced', ?4, ?5, ?6, ?7, 'k', ?8, 'store_api', 'direct', ?9, 'test', ?8, ?4, ?10, ?8)`,
-    ).bind(store, productId, region, currency, initial, final, discount, changedAt, sellable, low),
+       VALUES (?1, ?2, ?3, 'priced', ?4, ?5, ?6, ?7, 'k', ?8, 'store_api', 'direct', ?9, 'test', ?11, ?4, ?10, ?11)`,
+    ).bind(
+      store,
+      productId,
+      region,
+      currency,
+      initial,
+      final,
+      discount,
+      changedAt,
+      sellable,
+      low,
+      low === final ? changedAt : now - 3 * HOUR_MS,
+    ),
   ];
 }
 
@@ -79,6 +91,13 @@ beforeAll(async () => {
     mapping("steam", "4100", GAME),
     mapping("gog", "4200", MERGED),
     mapping("steam", "4300", UNSELLABLE),
+    env.DB.prepare(`INSERT INTO game_price_snapshot
+      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor,
+       discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+      VALUES ('steam', '4100', 'us', ?1, 'priced', 'USD', 2000, 999, 50, 'low', 'store_api', 'direct', 1, 'test'),
+             ('steam', '4100', 'de', ?1, 'priced', 'EUR', 2000, 1800, 10, 'low', 'store_api', 'direct', 1, 'test')`).bind(
+      now - 3 * HOUR_MS,
+    ),
     ...price("steam", "4100", "us", "USD", 2000, 1500, 999),
     ...price("steam", "4100", "de", "EUR", 2000, 2000, 1800),
     ...price("gog", "4200", "us", "USD", 2000, 1000, 1000),

@@ -57,6 +57,12 @@ export function computeLows(
   let periodStart = 0;
   let final = effectiveFinal(history[0], currency);
   for (let index = 0; index < history.length; index += 1) {
+    // The current all-time cache resets on a priced currency change.
+    // The rolling windows still cover every period in the requested currency.
+    const point = history[index];
+    if (point.final_minor !== null && point.currency !== currency && point.status === "priced") {
+      lows.allTime = null;
+    }
     const next = history[index + 1];
     const nextFinal = next === undefined ? null : effectiveFinal(next, currency);
     if (nextFinal === final) continue;
