@@ -4,6 +4,7 @@ import {
   type EshopLinkPlan,
 } from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
+import { psnDetailStatements } from "../catalog/psnlinks";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
@@ -444,6 +445,8 @@ export async function refreshListingEntry(
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
+  if (psnDetail && parsed.offers.length === 1)
+    before.push(...psnDetailStatements(db, parsed.offers[0], entry, region.code, fetchedAt));
   const fullListing = message.kind === "price.listing" && message.sweep === "full";
   const omittedIds = new Set(parsed.omittedIds);
   // The Canadian eShop shares the US product IDs, and the European ones have their own.

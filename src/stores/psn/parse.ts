@@ -1,3 +1,4 @@
+import { normalizeNumericExternalId } from "../../catalog/model";
 import { discountPercent, displayPriceToMinor, isValidMinor } from "../money";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import {
@@ -597,6 +598,8 @@ export function parseProduct(
     isFree: p.isFree === true || (base === 0 && now === 0),
     url: productUrl(r, prod.id),
   };
+  const conceptId = normalizeNumericExternalId(prod.concept?.id);
+  if (conceptId) offer.psnConceptId = conceptId;
   const edition = hint.edition ?? editionFromName(prod.name, kind);
   if (edition) offer.edition = edition;
   const saleEnd = epochMs(p.endTime);

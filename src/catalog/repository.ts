@@ -12,6 +12,7 @@ import {
   type StoreGame,
   type StoreSource,
 } from "./model";
+import { derivedPsnLink, psnCatalogStatements } from "./psnlinks";
 import { retainXbox360Mappings, xbox360Mappings } from "./xbox360-mappings";
 
 interface Game {
@@ -41,6 +42,7 @@ async function readLinks(db: D1Database, ids: ExternalId[]): Promise<Map<string,
       .prepare(`
       SELECT ids.* FROM (${keyRows}) AS keys
       JOIN game_external_ids AS ids USING (provider, external_id)
+      WHERE NOT (${derivedPsnLink})
     `)
       .bind(JSON.stringify(ids.slice(offset, offset + LINK_BATCH_SIZE)))
       .all<Link>();
@@ -338,6 +340,7 @@ export async function importIgdbGames(
     SELECT * FROM game_external_ids
     WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
       AND provider NOT IN (SELECT value FROM json_each(?))
+      AND NOT (${derivedPsnLink})
       AND NOT (provider = 'eshop' AND EXISTS (
         SELECT 1 FROM reseller_link_judged AS judged
         WHERE judged.provider = 'eshop' AND judged.external_id = game_external_ids.external_id
@@ -470,6 +473,12 @@ export async function importIgdbGames(
       .bind(claimed);
     checkpoint = { ...checkpoint, progress: [forget, ...(checkpoint.progress ?? [])] };
   }
+  const recheck = metadataOnly
+    ? changes.games.flatMap(({ id }) => (existing.has(id) ? [id] : []))
+    : canonicalIds;
+  const psn = await psnCatalogStatements(db, page, recheck, metadataOnly);
+  if (psn.length)
+    checkpoint = { ...checkpoint, progress: [...psn, ...(checkpoint.progress ?? [])] };
   await writeChanges(db, changes, checkpoint, hasConflicts);
 }
 
