@@ -6,8 +6,11 @@ export function tlsPolicyError({ status, stdout }) {
   }
   for (const path of files) {
     const name = path.split("/").at(-1).toLowerCase();
-    if (["cargo.lock", "cargo.toml", "dockerfile"].includes(name) ||
-        name.startsWith("dockerfile.") || name.endsWith(".rs")) {
+    if (
+      ["cargo.lock", "cargo.toml", "dockerfile"].includes(name) ||
+      name.startsWith("dockerfile.") ||
+      name.endsWith(".rs")
+    ) {
       return "Native TLS inputs require review";
     }
   }

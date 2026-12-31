@@ -11,11 +11,18 @@ test("the release check needs a complete Git tree", () => {
     { status: 0, stdout: stdout + "truncated" },
     { status: 0, stdout: "other/" + stdout },
     { status: null, stdout: null },
-  ]) assert.ok(tlsPolicyError(tree));
+  ])
+    assert.ok(tlsPolicyError(tree));
 });
 
 test("native dependencies need separate TLS evidence", () => {
-  for (const path of ["Cargo.lock", "lib/Cargo.toml", "src/lib.rs", "Dockerfile", "kit/Dockerfile.dev"]) {
+  for (const path of [
+    "Cargo.lock",
+    "lib/Cargo.toml",
+    "src/lib.rs",
+    "Dockerfile",
+    "kit/Dockerfile.dev",
+  ]) {
     assert.ok(tlsPolicyError({ status: 0, stdout: stdout + path + "\0" }), path);
   }
 });
