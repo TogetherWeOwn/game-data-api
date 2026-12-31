@@ -193,3 +193,51 @@ it("excludes malformed saved observations from current, rolling and historical l
     ).toBe(final);
   }
 });
+
+it("does not use an affiliate-only observation to reconstruct public current lows", async () => {
+  const product = "771018";
+  const first = Date.now() - 3_600_000;
+  const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
+    (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', 2000, ?3, ?4, 'fixture', ?5, 'direct', 1, 'fixture')`);
+  await env.DB.batch([
+    snapshot.bind(product, first, 1000, 50, "affiliate_feed"),
+    snapshot.bind(product, first + 1000, 0, 99, "store_api"),
+    snapshot.bind(product, first + 2000, 1500, 25, "store_api"),
+    env.DB.prepare(`INSERT INTO price_current
+      (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+       low_currency, low_minor, low_since)
+      VALUES ('steam', ?1, 'us', 'priced', 'USD', 2000, 1500, 25, 'fixture', ?2, 'store_api',
+        'direct', 1, 'fixture', ?3, 'USD', 0, ?4)`).bind(
+      product,
+      first + 2000,
+      first,
+      first + 1000,
+    ),
+  ]);
+
+  for (const [view, amount] of [
+    ["withhold", 1500],
+    ["omit", 1500],
+    ["serve", 1000],
+  ] as const) {
+    const prices = await readCurrentPrices(env, steamAdapter, [product], ["us"], Date.now(), view);
+    expect(prices.get(product)?.[0].lows?.allTime).toMatchObject({ finalMinor: amount });
+  }
+});
+
+it("fills the requested deals page from valid offers in the bounded candidate scan", async () => {
+  const at = Date.now();
+  const current = env.DB.prepare(`INSERT INTO price_current
+    (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+    VALUES ('gog', ?1, 'us', 'priced', 'USD', 2000, ?2, ?3, 'fixture', ?4,
+      'store_api', 'direct', 1, 'fixture', ?4)`);
+  await env.DB.batch([current.bind("771019", 0, 99, at), current.bind("771020", 1500, 25, at)]);
+  const { key } = await createAccount({ plan: "pro" });
+  const response = await call("/v1/deals?store=gog&region=us&limit=1", { key });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ items: [{ productId: "771020" }] });
+});

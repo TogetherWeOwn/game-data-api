@@ -212,9 +212,14 @@ function productPrice(
   };
 }
 
+const publicLowSource = (alias: string, serve: boolean) =>
+  serve ? "" : `AND ${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
+
 // A retained cache entry can outlive the snapshot that established it. Recompute only when
 // the source observation is present and proves the cached value invalid.
-const cachedLowSql = `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT NULL THEN
+const cachedLowSql = (
+  serve: boolean,
+) => `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT NULL THEN
   CASE WHEN EXISTS (
     SELECT 1 FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
@@ -228,12 +233,13 @@ const cachedLowSql = `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT N
       WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
         AND h.currency = c.low_currency AND h.status = 'priced' AND ${validPriceAmountsSql("h")}
         AND h.observed_at <= c.changed_at
+        ${publicLowSource("h", serve)}
         AND h.observed_at > coalesce((
           SELECT max(previous.observed_at) FROM game_price_snapshot previous
           WHERE previous.store = c.store AND previous.product_id = c.product_id AND previous.region = c.region
             AND previous.status = 'priced' AND previous.currency != c.low_currency
             AND previous.observed_at < c.changed_at
-            AND ${validPriceAmountsSql("previous")}
+            AND ${validPriceAmountsSql("previous")} ${publicLowSource("previous", serve)}
         ), -1)
       ORDER BY h.final_minor, h.observed_at DESC LIMIT 1
     ) h
@@ -245,7 +251,7 @@ const cachedLowSql = `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT N
         WHERE gap.store = c.store AND gap.product_id = c.product_id AND gap.region = c.region
           AND gap.observed_at < h.observed_at
           AND NOT coalesce(gap.status = 'priced' AND gap.currency = c.low_currency
-            AND gap.final_minor = h.final_minor AND ${validPriceAmountsSql("gap")}, 0)
+            AND gap.final_minor = h.final_minor AND ${validPriceAmountsSql("gap")} ${publicLowSource("gap", serve)}, 0)
       ), -1)
     GROUP BY h.final_minor
   ) WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR}
@@ -375,7 +381,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_currency, ${cachedLowSql} AS cached_low,
+           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c

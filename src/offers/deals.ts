@@ -2,6 +2,7 @@ import { igdbGameUrl } from "../catalog/attribution";
 import type { D1Reader } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
+import { isValidPriceAmounts } from "../prices/money";
 import { earliestPriceExpiry } from "../prices/read";
 import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import { offersFor, offerView, readOffers } from "./game";
@@ -102,6 +103,7 @@ interface DealRow {
   product_id: string;
   region: string;
   currency: string;
+  initial_minor: number;
   final_minor: number;
   discount_percent: number;
   sort_value: number;
@@ -152,7 +154,8 @@ export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
         (currency === null || row.currency === currency) &&
         row.discount_percent >= minDiscount &&
         (maxPrice === null || row.final_minor <= maxPrice) &&
-        (row.sale_ends_at === null || row.sale_ends_at > now),
+        (row.sale_ends_at === null || row.sale_ends_at > now) &&
+        isValidPriceAmounts(row.currency, row.initial_minor, row.final_minor, row.discount_percent),
     )
     .slice(0, limit);
 
@@ -277,7 +280,7 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
     extra: string[],
     orderBy: string,
   ) => `SELECT * FROM (SELECT c.changed_at, c.sale_ends_at, c.store, c.product_id,
-       c.region, c.currency, c.final_minor, c.discount_percent, c.${column} AS sort_value
+       c.region, c.currency, c.initial_minor, c.final_minor, c.discount_percent, c.${column} AS sort_value
      FROM price_current AS c INDEXED BY ${index}
      WHERE ${[...where, ...extra].join(" AND ")}
      ORDER BY ${orderBy} LIMIT ${filter.scan})`;
