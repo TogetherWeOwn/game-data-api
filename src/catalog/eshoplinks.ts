@@ -33,10 +33,10 @@ const byTitle = listingQueries(`
     WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
-      AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at'
+      AND (price.changed_at IS NULL OR price.changed_at < ?2->>'at'
         OR price.source_ref GLOB 'raw/eshop/us/eshop_deals_us_*')
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
-        AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
+        AND check_key = ?2->>'checkKey' AND last_success_at >= ?2->>'at')
   ), targets AS (
     SELECT DISTINCT game_id FROM page WHERE game_id IS NOT NULL
     UNION
@@ -134,7 +134,7 @@ export async function prepareEshopLinkStatements(
   at: number,
   checkKey?: string,
   rejected: readonly Rejected[] = [],
-  useFullStatements = false,
+  previouslyConfirmed?: ReadonlySet<string>,
 ): Promise<EshopLinkPlan> {
   const offered = new Set(offers.map(({ productId }) => productId));
   const refused = rejected.filter(({ productId }) => !offered.has(productId));
@@ -143,6 +143,7 @@ export async function prepareEshopLinkStatements(
     at,
     [...offered, ...refused.map(({ productId }) => productId)],
     ESHOP_STALE_ERROR,
+    previouslyConfirmed,
   );
   const hints = new Map(
     [...offers, ...refused].flatMap(({ productId, meta }) => {
@@ -198,9 +199,9 @@ export async function prepareEshopLinkStatements(
   if (expected.length > 0) {
     guards.push(db.prepare(ESHOP_PLAN_STATE_SQL).bind("eshop", JSON.stringify(expected)));
   }
-  const fallback = useFullStatements
+  const fallback = previouslyConfirmed
     ? undefined
-    : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, true);
+    : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, newer.confirmed);
   const values = JSON.stringify({
     at,
     checkKey,
@@ -220,7 +221,7 @@ export async function prepareEshopLinkStatements(
     : [];
   // An unchanged sweep needs one read of the claims. If anything differs or a claim is new, the
   // write batch reads them again so it also sees pages that finished during this check.
-  const unchanged = useFullStatements
+  const unchanged = previouslyConfirmed
     ? null
     : await db
         .prepare(`

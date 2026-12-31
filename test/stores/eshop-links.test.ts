@@ -1131,6 +1131,93 @@ describe("eShop links through catalog refreshes", () => {
     },
   );
 
+  describe("overlapping full US pages", () => {
+    const a = nsuid(960);
+    const b = nsuid(961);
+    const original = [hit(a, "Unknown A", 29.99), hit(b, "Unknown B", 24.99)];
+    const delayed = [hit(a, "Silver Cove", 7.99), hit(b, "Ruby Cove", 14.99)];
+    const renamed = [hit(b, "Silver Cove", 12.99)];
+    const page701 = (at: number, products: typeof hits) =>
+      sweepRaw("us", t0 + at, true, products, env.DB, 701);
+    const state = async () => {
+      const { results } = await env.DB.prepare(
+        "SELECT product_id, final_minor FROM price_current WHERE store = 'eshop' AND region = 'us'",
+      ).all();
+      return {
+        links: await eshopLinks(),
+        prices: Object.fromEntries(results.map((row) => [row.product_id, row.final_minor])),
+      };
+    };
+
+    beforeEach(async () => {
+      await importIgdbGames(env.DB, [
+        igdb("1", "Silver Cove", [SWITCH]),
+        igdb("2", "Ruby Cove", [SWITCH]),
+      ]);
+      await page701(0, original);
+      await page701(1500, [original[0]]);
+    });
+
+    it("keeps both exclusions when page 701 replaces A's confirmation with B's during commit", async () => {
+      const replace = vi.fn(async () => {
+        expect(await page701(2000, [original[1]])).toMatchObject({ changes: 0 });
+        const map = await env.DB.prepare(
+          "SELECT confirmed FROM price_check WHERE store = 'eshop'",
+        ).first<string>("confirmed");
+        expect(JSON.parse(map!)).toEqual({ [b]: t0 + 2000 });
+      });
+      const late = await sweepRaw("us", t0 + 1000, true, delayed, beforePriceCommit(replace));
+      expect(replace).toHaveBeenCalledOnce();
+      expect(await state()).toEqual({ links: {}, prices: { [a]: 2999, [b]: 2499 } });
+      expect(late).toMatchObject({ storeCalls: 1, changes: 0, priceRowsWritten: 0 });
+      expect(await sweepRaw("us", t0 + 1000, true, delayed)).toMatchObject({ changes: 0 });
+      expect(await eshopLinks()).toEqual({});
+    });
+
+    it("guards a tied cross-page confirmation even when the price and link did not change", async () => {
+      const confirm = vi.fn(async () => {
+        expect(await sweepRaw("us", t0 + 1000, true, [original[1]], env.DB, 702)).toMatchObject({
+          changes: 0,
+        });
+      });
+      const retry = await sweepRaw("us", t0 + 1000, true, renamed, beforePriceCommit(confirm));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(await state()).toEqual({ links: {}, prices: { [a]: 2999, [b]: 2499 } });
+      expect(retry).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    });
+
+    it("cannot add a title for an omitted product on a tied retry of the same page", async () => {
+      await sweep("us", t0 + 1000, true, [delayed[0]]);
+      await sweep("us", t0 + 1000, true, renamed);
+      expect(await state()).toEqual({ links: {}, prices: { [a]: 2999, [b]: 2499 } });
+    });
+
+    it.each([
+      { page: 700, replaced: false },
+      { page: 702, replaced: false },
+      { page: 702, replaced: true },
+    ])(
+      "keeps the first title and price on a tied retry from page $page (map replaced: $replaced)",
+      async ({ page, replaced }) => {
+        // Only A has been reconfirmed. B can still change on the delayed page.
+        expect(await sweepRaw("us", t0 + 1000, true, delayed)).toMatchObject({ changes: 1 });
+        const first = { links: { [b]: "2" }, prices: { [a]: 2999, [b]: 1499 } };
+        expect(await state()).toEqual(first);
+        if (replaced) await sweep("us", t0 + 1200, true, [original[0]]);
+        const counter = countD1Usage(env.DB);
+        const retry = await sweepRaw("us", t0 + 1000, true, renamed, counter.db, page);
+        expect(await state()).toEqual(first);
+        expect(retry).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+        // Refresh counter, plus the page check only for a new page.
+        expect(counter.usage().d1_rows_written).toBe(page === 700 ? 1 : 2);
+        expect(await sweepRaw("us", t0 + 2000, true, renamed, env.DB, page)).toMatchObject({
+          changes: 1,
+        });
+        expect(await state()).toEqual({ links: { [b]: "1" }, prices: { [a]: 2999, [b]: 1299 } });
+      },
+    );
+  });
+
   it("cannot publish an unmatched price under a link inserted after planning", async () => {
     await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
     const now = Date.now();
