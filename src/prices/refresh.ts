@@ -121,7 +121,7 @@ export async function readStoreJson(
   url: string,
 ): Promise<string> {
   if (response.status !== 200) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const redirect = response.status >= 300 && response.status < 400;
     const blocked = isBlockStatus(response.status) || response.status >= 500 || redirect;
     const signal =
