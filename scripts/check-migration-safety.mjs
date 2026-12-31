@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 import { splitStatements } from "./rollback-safety.mjs";
 
 const name = String.raw`["'\`\[]?([A-Za-z0-9_]+)["'\`\]]?`;
@@ -66,34 +65,53 @@ export const versionRows = (files, read = readSql) =>
         "The hand-numbered row is what makes two PRs that pick the same migration number fail to apply.",
     );
 
-// splitStatements normalizes whitespace even inside quotes and discards semicolons.
-// Compare tokens instead, so a comment can separate two tokens but never join them.
-const sqlToken = new RegExp(
-  [
-    /--[^\n]*|\/\*.*?(?:\*\/|$)|[ \t\r\n\f]+/,
-    /[xX]?'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|`(?:[^`]|``)*(?:`|$)|\[[^\]]*(?:\]|$)/,
-    // Keep an invalid numeric suffix attached too: 1FROM differs from 1/**/FROM.
-    /0[xX][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?[\w$\u0080-\uFFFF]*/,
-    /\?\d+|[:@#$][\w$\u0080-\uFFFF]+(?:::[\w$\u0080-\uFFFF]+)*(?:\([^\s)]*\))?/,
-    /[\w$\u0080-\uFFFF]+|->>?|<<|>>|<=|>=|==|!=|<>|\|\||./,
-  ]
-    .map((pattern) => pattern.source)
-    .join("|"),
-  "gs",
-);
-
-function sqlTokens(sql) {
-  return (sql.match(sqlToken) ?? []).filter((token) => !/^(?:--|\/\*|[ \t\r\n\f])/.test(token));
+// SQLite can use expression text as a column name and comments in a declared
+// type can change its affinity. Preserve each statement verbatim, including
+// semicolons. Only skip documentation before the next statement.
+function historicalSql(sql) {
+  if (sql.includes("\0")) return null;
+  let result = "";
+  let start = -1;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "-" && sql[i + 1] === "-") {
+      const end = sql.indexOf("\n", i + 2);
+      i = end === -1 ? sql.length : end;
+    } else if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end === -1) return null;
+      i = end + 1;
+    } else {
+      if (start === -1) {
+        if (/[ \t\r\n\f]/.test(ch)) continue;
+        start = i;
+      }
+      if (ch === "'" || ch === '"' || ch === "`" || ch === "[") {
+        // Doubled quotes close one span and immediately open the next.
+        i = sql.indexOf(ch === "[" ? "]" : ch, i + 1);
+        if (i === -1) return null;
+      } else if (":@$#".includes(ch) && /^[:@$#][\w$:\u0080-\uffff]+\(/.test(sql.slice(i))) {
+        // SQLite allows semicolons and comment markers inside parameter suffixes.
+        return null;
+      } else if (ch === ";") {
+        // A block comment can also separate DROP TABLE from its target.
+        result += sql.slice(start, i + 1).replace(/^(DROP TABLE)\/\*.*?\*\//is, "$1 ");
+        start = -1;
+      }
+    }
+  }
+  return start === -1 ? result : result + sql.slice(start);
 }
 
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
   const git = (...args) => {
     try {
-      return execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
+      const bytes = execFileSync("git", args, { maxBuffer: 16 * 1024 * 1024, stdio: "pipe" });
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch (error) {
       console.error(
-        `::error::Cannot compare migrations against ${base}. ${error.stderr?.trim() || error.message}`,
+        `::error::Cannot compare migrations against ${base}. ${error.stderr?.toString().trim() || error.message}`,
       );
       process.exit(1);
     }
@@ -104,7 +122,7 @@ function main() {
     "--no-renames",
     "--name-status",
     "-z",
-    base,
+    `${base}^{commit}`,
     "HEAD",
     "--",
     "migrations/*.sql",
@@ -122,13 +140,19 @@ function main() {
       continue;
     }
     const sql = git("cat-file", "blob", `HEAD:${file}`);
+    const text = historicalSql(sql);
+    if (text === null) {
+      history.push(
+        `${file}: check for an unterminated comment or quote, NUL or a parameter suffix.`,
+      );
+    }
     if (status === "A") {
       added.push(file);
-    } else {
+    } else if (text !== null) {
       const before = git("cat-file", "blob", `${base}:${file}`);
-      if (isDeepStrictEqual(sqlTokens(before), sqlTokens(sql))) continue;
+      if (historicalSql(before) === text) continue;
       history.push(
-        `${file}: only comments may change in a migration on main. Restore the SQL and add a new migration.`,
+        `${file}: keep SQL intact on main, including whitespace and comments within statements. Restore the SQL and add a new migration.`,
       );
     }
     files.set(file, sql);

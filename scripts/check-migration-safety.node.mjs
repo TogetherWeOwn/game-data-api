@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -150,6 +158,96 @@ test("changed and renamed migrations still report unsafe drops", (t) => {
   assert.match(renamed.stderr, /migrations\/0003_later\.sql: drops a column of t/);
 });
 
+// Run the actual CI step against a local origin so the fetch and base selection are exercised.
+function workflow(cwd, event, before = "") {
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const job = ci.split("  migration-safety:\n")[1].split(/^  \w/m)[0];
+  assert.ok(job.includes("BEFORE_SHA: ${{ github.event.before }}"));
+  const run = job.split("run: |\n")[1];
+  mkdirSync(join(cwd, "scripts"));
+  for (const file of ["check-migration-safety.mjs", "rollback-safety.mjs"]) {
+    copyFileSync(new URL(file, import.meta.url), join(cwd, "scripts", file));
+  }
+  return spawnSync("bash", ["-e", "-c", run], {
+    cwd,
+    env: { ...withoutGitEnv(process.env), GITHUB_EVENT_NAME: event, BEFORE_SHA: before },
+    encoding: "utf8",
+  });
+}
+
+function pushFixture(t) {
+  const { repo, git, write, commit } = fixture(t);
+  write("original", "CREATE TABLE t(a);");
+  commit();
+  const before = git("rev-parse", "HEAD").toString().trim();
+  function checkPush() {
+    const shallow = join(repo, "shallow");
+    git("clone", "-q", "--no-local", "--depth=2", repo, shallow);
+    assert.throws(() => git("-C", shallow, "cat-file", "-e", before));
+    return workflow(shallow, "push", before);
+  }
+  return { repo, write, commit, checkPush };
+}
+
+test("a push checks edits before an unrelated commit", (t) => {
+  const { repo, write, commit, checkPush } = pushFixture(t);
+  write("original", "CREATE TABLE t(b);");
+  commit();
+  writeFileSync(join(repo, "README"), "unrelated");
+  commit();
+  const result = checkPush();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /original\.sql: .*new migration/);
+});
+
+test("a push may revise its own addition", (t) => {
+  const { write, commit, checkPush } = pushFixture(t);
+  write("new", "CREATE TABLE u(a);");
+  commit();
+  write("new", "CREATE TABLE u(b);");
+  commit();
+  const result = checkPush();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Checked 1 /);
+});
+
+test("a push without a usable before commit fails closed", (t) => {
+  const { repo, git, write, commit } = fixture(t);
+  write("original", "SELECT 1;");
+  commit();
+  git("commit", "-q", "--allow-empty", "-m", "unrelated");
+  for (const before of [
+    "",
+    "HEAD",
+    "0".repeat(40),
+    "f".repeat(40),
+    git("rev-parse", "HEAD^{tree}").toString().trim(),
+  ]) {
+    const shallow = join(repo, "clone-" + before);
+    git("clone", "-q", "--no-local", "--depth=2", repo, shallow);
+    assert.equal(workflow(shallow, "push", before).status, 1);
+  }
+});
+
+test("large committed blobs support additions and documentation but still detect SQL edits", (t) => {
+  const { git, write, commit, check } = fixture(t);
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  const sql = "SELECT 1;\n".repeat(108_000);
+  write("large", sql);
+  commit();
+  const added = check();
+  assert.equal(added.status, 0, added.stderr);
+  write("large", "-- header\n" + sql);
+  commit();
+  const docs = check();
+  assert.equal(docs.status, 0, docs.stderr);
+  write("large", sql + "SELECT 2;");
+  commit();
+  const changed = check();
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /large\.sql: .*new migration/);
+});
+
 test("the depth-2 merge checks committed SQL against the first parent and needs that base", (t) => {
   const { repo, git, write, commit, check } = fixture(t);
   const sql = "CREATE TABLE t(a TEXT);";
@@ -169,6 +267,9 @@ test("the depth-2 merge checks committed SQL against the first parent and needs 
   // The working copy hides the edit. Only the merge tree differs from main.
   writeFileSync(join(shallow, "migrations/original.sql"), sql);
   const result = check(shallow);
+  const pr = workflow(shallow, "pull_request");
+  assert.equal(pr.status, 1, pr.stdout);
+  assert.match(pr.stderr, /original\.sql: .*new migration/);
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /migrations\/original\.sql: .*new migration/);
   assert.equal(check(shallow, "HEAD^2").status, 0);
@@ -195,6 +296,14 @@ test("SQL edits on main are refused even with a contract note", (t) => {
   const { write, commit, check } = fixture(t);
   const note = "-- contract: release 5 stopped reading t\n";
   const cases = {
+    view: ["CREATE VIEW v AS SELECT 1+2;", "CREATE VIEW v AS SELECT 1 + 2;"],
+    ctas: ["CREATE TABLE c AS SELECT 1+2;", "CREATE TABLE c AS SELECT 1/*x*/+2;"],
+    affinity: ["CREATE TABLE t(v VARCHAR(8));", "CREATE TABLE t(v VARCHAR/*INT*/(8));"],
+    hex: ["SELECT 0x1 IS 1;", "SELECT 0x1IS 1;"],
+    unfinished: ["SELECT 1;", "SELECT 1; /*"],
+    nul: ["SELECT 1;", "-- docs\0\nSELECT 1;"],
+    suffix: ["SELECT $x(a;/**/b);", "SELECT $x(a;b);"],
+    quotedBoundary: ["SELECT 'x; -- doc';", "SELECT 'x; -- edit';"],
     empty: ["SELECT 1;", ""],
     commented: ["DELETE FROM t;", "/* DELETE FROM t; */"],
     drop: ["SELECT 1; DROP TABLE t;", "SELECT 1;"],
@@ -236,12 +345,27 @@ test("comment edits leave historical SQL alone and new files still get both chec
   commit();
   const clean = check();
   assert.equal(clean.status, 0, clean.stderr);
+  write("incomplete", "SELECT 1; /* unfinished");
   write("unsafe", "DROP TABLE u;");
   write("row", "-- contract: release 5\nINSERT INTO schema_version VALUES(2);");
   commit();
   const result = check();
   assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /incomplete\.sql: .*unterminated/);
   assert.match(result.stderr, /migrations\/unsafe\.sql: drops the table u/);
   assert.match(result.stderr, /migrations\/row\.sql: drop "INSERT INTO schema_version"/);
   assert.doesNotMatch(result.stderr, /old\.sql/);
+});
+
+test("BOM, headers and documentation between statements may change", (t) => {
+  const { write, commit, check } = fixture(t);
+  const sql = "SELECT 'a; /*', [a;b], \"x;--\";";
+  write("docs", "\ufeff-- old\n" + sql + " /* old */ SELECT 2;");
+  write("plain", sql);
+  commit();
+  write("docs", "\ufeff/* revised */\n" + sql + "\n-- new\nSELECT 2; /* end */");
+  write("plain", "\ufeff-- header\n" + sql);
+  commit();
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
 });

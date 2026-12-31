@@ -12,7 +12,11 @@ Nothing else starts `.github/workflows/deploy-production.yml` (**Deploy producti
 
 ## D1 migrations
 
-Once a migration is on `main`, keep its filename and SQL intact. Only comments may change. Put any correction in a new migration.
+Once a migration is on `main`, keep its filename and SQL intact. Put corrections in a new migration. Migration safety compares the committed trees against the first parent of a pull request merge or the commit before the entire push to `main`. A missing base fails the check. Run `node scripts/check-migration-safety.mjs <base-commit>` locally with that commit available.
+
+Edit documentation before the first statement or after an unquoted semicolon. Use `--` lines or closed `/* ... */` comments. Keep spacing and comments inside statements intact. SQLite can use expression text as a column name and comments in a type can change how values are stored. The guard also accepts a block comment in place of the space after `DROP TABLE`.
+
+Use UTF-8 with an optional leading BOM. The guard rejects NULs, unclosed quotes or block comments, and parenthesized parameter suffixes such as `$name(...)` that can hide semicolons. Each Git read is limited to 16 MiB.
 
 To replace a column or table, add the new name and keep the old one working. **Deploy the release that stops using the old name to production before merging the migration that drops it.** A deploy ships everything on `main`, so merging both changes before deploying can break the Worker still serving traffic. In the drop migration, add a `-- contract:` line naming what it removes and which deployed release stopped using it.
 
