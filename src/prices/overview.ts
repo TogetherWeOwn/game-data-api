@@ -123,10 +123,42 @@ export async function observePrices(db: D1Database, at: number) {
   return { snapshot, meta };
 }
 
+export async function regionsWithoutFreshPrices(
+  db: D1Database,
+  store: string,
+  regions: string[],
+  now: number,
+): Promise<string[]> {
+  const adapter = ADAPTERS[store];
+  const signalOnly = adapter?.mode === "listing" && adapter.listingIsSignalOnly === true;
+  const { results } = await db
+    .prepare(`
+    SELECT region.value AS region
+    FROM json_each(?2) AS region
+    WHERE NOT EXISTS (
+      SELECT 1 FROM price_check AS checks
+      WHERE checks.store = ?1 AND checks.region = region.value
+        AND checks.last_success_at > ?3 AND checks.confirmed_count > 0 AND ${confirmedCurrentPrice}
+    ) AND NOT (?4 AND EXISTS (
+      SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
+      WHERE signal.store = ?1 AND signal.region = region.value AND signal.read_at > ?3
+        AND current.store = signal.store AND current.region = signal.region
+        AND current.product_id = signal.product_id AND current.status = 'priced'
+    ))
+  `)
+    .bind(store, JSON.stringify(regions), now - DAY_MS, Number(signalOnly))
+    .all<{ region: string }>();
+  return results.map(({ region }) => region);
+}
+
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
   const { snapshot, meta } = await observePrices(env.DB, at);
-  await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
+  await writePriceFreshness(env.DATA, snapshot);
   return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+}
+
+export async function writePriceFreshness(data: R2Bucket, snapshot: PriceSnapshot): Promise<void> {
+  await data.put(FRESHNESS_KEY, JSON.stringify(snapshot));
 }
 
 export function priceFreshness(

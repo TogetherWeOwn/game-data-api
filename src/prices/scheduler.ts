@@ -24,7 +24,12 @@ import {
 } from "./heat";
 import { acquireLease } from "./lease";
 import { dueSteamOpeningMessages } from "./opening";
-import { observePrices, priceFreshness, type PriceSnapshot } from "./overview";
+import {
+  observePrices,
+  priceFreshness,
+  regionsWithoutFreshPrices,
+  type PriceSnapshot,
+} from "./overview";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, getCanaryState, releaseLeases } from "./listing";
@@ -614,14 +619,39 @@ async function scheduleStore(
         }),
       );
   }
-  if (priceFreshness(snapshot, now, adapter.store, canary?.enabled_at) === "stale") {
+  const freshness = priceFreshness(snapshot, now, adapter.store, canary?.enabled_at);
+  let stalePriceRegions: string[] | null = null;
+  if (freshness === "stale") stalePriceRegions = summary.staleRegions;
+  if (freshness === "fresh") {
+    const candidates = adapter.regions
+      .map(({ code }) => code)
+      .filter((code) => summary.staleRegions.includes(code));
+    try {
+      stalePriceRegions =
+        candidates.length > 0
+          ? await regionsWithoutFreshPrices(env.DB, adapter.store, candidates, now)
+          : [];
+    } catch (error) {
+      console.warn({
+        event: "price_stale_check_degraded",
+        store: adapter.store,
+        error_class: cronErrorClass(error),
+      });
+    }
+  }
+  if (freshness === "stale" && summary.staleRegions.length > 0) {
     console.error({
       event: "price_stale_alert",
       store: adapter.store,
       regions: summary.staleRegions,
     });
   }
-  console.log({ event: "price_schedule", ...summary });
+  console.log({
+    event: "price_schedule",
+    ...summary,
+    priceFreshness: freshness,
+    stalePriceRegions,
+  });
   if (openingDispatchFailed)
     throw new Error("Steam sale opening dispatch failed", { cause: openingDispatchError });
   return summary;

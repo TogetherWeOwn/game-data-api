@@ -677,7 +677,7 @@ function canaryFixtures(n: number) {
 }
 
 it("skips Discover's USD-only cards but fails a mostly USD page", async () => {
-  const canary = (usdCards: number, malformed = false) =>
+  const canary = (usdCards: number, malformed = false, foreignCurrency = "USD") =>
     discoverCanary(async ({ productUuid }) => {
       if (productUuid) {
         return JSON.stringify({
@@ -699,7 +699,7 @@ it("skips Discover's USD-only cards but fails a mostly USD page", async () => {
           alias: `game-${i}`,
           name: malformed && i === 119 ? "" : `Game ${i}`,
           productId: `12345678-0000-4000-8000-${String(i).padStart(12, "0")}`,
-          pricing: i < usdCards ? { currency: "USD", discount: 50 } : { currency: "EUR" },
+          pricing: i < usdCards ? { currency: foreignCurrency, discount: 50 } : { currency: "EUR" },
         })),
       });
     }, t0);
@@ -707,6 +707,7 @@ it("skips Discover's USD-only cards but fails a mostly USD page", async () => {
   expect(await canary(5)).toEqual({ failures: [], storeCalls: 4, productsChecked: 120 });
   expect((await canary(65)).failures).not.toEqual([]);
   expect((await canary(5, true)).failures).not.toEqual([]);
+  expect((await canary(5, false, "CAD")).failures).toEqual(["5 rejected: currency CAD for EUR"]);
 });
 
 describe("runCanary (GOG)", () => {
@@ -975,6 +976,37 @@ describe("price_stale_alert", () => {
       .bind(t0 - 2 * DAY_MS)
       .run();
     expect((await priceHealth(env, t0)).ea.price_freshness).toBe("fresh");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("distinguishes dead regions from leftover checks in a fresh region", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:game:us:retired/game', ?1, ?1),
+             ('ea', 'de', 'ea:list:de:0', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    expect(await schedule(t0)).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "price_schedule",
+        store: "ea",
+        priceFreshness: "fresh",
+        staleRegions: expect.arrayContaining(["de", "us"]),
+        stalePriceRegions: ["de"],
+      }),
+    );
+  });
+
+  it("does not emit a stale alert without a stale region", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('ea', ?1, ?1)",
+    )
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    expect((await priceHealth(env, t0)).ea.price_freshness).toBe("stale");
     expect(await schedule(t0)).toEqual([]);
   });
 

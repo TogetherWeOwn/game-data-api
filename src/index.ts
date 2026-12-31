@@ -17,7 +17,7 @@ import {
   observeSaleWindows,
   PACE_AFTER_ROWS,
 } from "./prices/observed-sale";
-import { snapshotPriceFreshness } from "./prices/overview";
+import { observePrices, writePriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { scheduleStagingPrices } from "./prices/staging";
 import { handleQueue } from "./queue";
@@ -39,25 +39,69 @@ function withDb(env: WorkerEnv, db: D1Database): WorkerEnv {
   });
 }
 
+const PRICE_INPUT_WAIT_MS = 5_000;
+
+async function withinPriceInputBudget<T>(pending: Promise<T>, name: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${name} timed out`)), PRICE_INPUT_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function priceScheduleInput<T>(pending: Promise<T>, name: string): Promise<T | null> {
+  try {
+    return await pending;
+  } catch (error) {
+    console.warn({
+      event: "price_schedule_input_unavailable",
+      input: name,
+      error_class: cronErrorClass(error),
+    });
+    return null;
+  }
+}
+
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const started = performance.now();
   const sample = stagingPriceSample(env);
   const saleCounter = countD1Usage(env.DB);
   const saleWindows = observeSaleWindows(saleCounter.db, scheduledTime);
   const freshnessCounter = countD1Usage(env.DB);
-  const prices = snapshotPriceFreshness(withDb(env, freshnessCounter.db), scheduledTime);
+  const prices = withinPriceInputBudget(
+    observePrices(freshnessCounter.db, scheduledTime),
+    "price_freshness",
+  );
   const jobs = [
     ["sale_windows", () => saleWindows],
     [
       "prices",
       async (env: WorkerEnv) => {
-        await saleWindows.catch(() => undefined);
+        const [, observation] = await Promise.all([
+          priceScheduleInput(withinPriceInputBudget(saleWindows, "sale_windows"), "sale_windows"),
+          sample ? null : priceScheduleInput(prices, "price_freshness"),
+        ]);
         if (sample) return scheduleStagingPrices(env, sample, scheduledTime);
-        const observation = await prices.catch(() => null);
         return runScheduler(env, scheduledTime, observation?.snapshot ?? null);
       },
     ],
-    ["price_freshness", () => prices],
+    [
+      "price_freshness",
+      async () => {
+        const { snapshot } = await prices;
+        await withinPriceInputBudget(
+          writePriceFreshness(env.DATA, snapshot),
+          "price_freshness_write",
+        );
+        return { r2_puts: 1 };
+      },
+    ],
     ["price_alerts", (env: WorkerEnv) => schedulePriceAlerts(env, scheduledTime)],
     [
       "news_takedowns",
