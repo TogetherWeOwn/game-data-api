@@ -183,7 +183,7 @@ export async function prepareEshopLinkStatements(
     "switch",
     ESHOP_STALE_ERROR,
   );
-  guards.push(newer.guard);
+  if (newer.guard) guards.push(newer.guard);
   const products: Record<string, string | null> = {};
   for (const { id, judged_at, title } of open) {
     const match = mapped.get(id);
@@ -202,6 +202,20 @@ export async function prepareEshopLinkStatements(
   const fallback = previouslyConfirmed
     ? undefined
     : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, newer.confirmed);
+  // With no claims to settle, skip expanding link confirmations. Prices still need the guards.
+  if (Object.keys(products).length === 0 && igdb.length === 0 && refused.length === 0) {
+    return {
+      newerFull: newer.confirmed,
+      statements: guards,
+      after: [],
+      fallback,
+      needsWrite: false,
+      unchangedLinked: 0,
+      openCount: open.length,
+      totalCount: states.length,
+      guardCount: guards.length,
+    };
+  }
   const values = JSON.stringify({
     at,
     checkKey,

@@ -4,7 +4,7 @@ import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
-import { newerUsEshopPriceSql } from "./eshop-confirmations";
+import { newerUsEshopPriceSql, retainUsEshopConfirmations } from "./eshop-confirmations";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections } from "./log-reasons";
@@ -770,6 +770,14 @@ export async function applyOffers(
   const hasRejections = unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
+  // Save only confirmations the page is about to drop. Refused products keep their old time.
+  if (recordCheck && adapter.store === "eshop" && input.region === "us")
+    statements.push(
+      ...retainUsEshopConfirmations(db, input.checkKey, input.fetchedAt, input.bodyHash, [
+        ...confirmedIds,
+        ...unconfirmedIds,
+      ]),
+    );
   if (recordCheck)
     statements.push(
       db
