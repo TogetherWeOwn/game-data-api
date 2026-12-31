@@ -85,7 +85,7 @@ test("the published mapping importer matches Starter batches and retains its pre
   const link = await request(exportPath, pro);
   assert.equal(link.status, 200);
   const manifest = await link.json();
-  assert.equal(manifest.rows, 249);
+  assert.equal(manifest.rows, 250);
   const url = new URL(manifest.download_url);
   const download = await request(url.pathname + url.search, pro);
   assert.equal(download.status, 200);
@@ -137,19 +137,20 @@ test("the published mapping importer matches Starter batches and retains its pre
     "SELECT game_id FROM mappings WHERE store = ? AND store_product_id = ?",
   );
   const ids = [
-    ...Array.from({ length: 247 }, (_, i) => ({
+    ...Array.from({ length: 246 }, (_, i) => ({
       provider: "steam",
       external_id: String(8000 + i),
     })),
     { provider: "gog", external_id: "8000" },
     { provider: "gamesporium", external_id: "game®" },
+    { provider: "steam", external_id: "9999" },
     { provider: "steam", external_id: "9000" },
   ];
   const local = ids.map(
     ({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null,
   );
   assert.equal(local[0], gameId(8000));
-  assert.deepEqual(local.slice(-3), [gameId(8001), gameId(8000), null]);
+  assert.deepEqual(local.slice(-4), [gameId(8001), gameId(8000), gameId(8000), null]);
 
   async function compare(inputs, expected) {
     const before = count(starter);
@@ -185,12 +186,10 @@ test("the published mapping importer matches Starter batches and retains its pre
       `<tr><th scope="row">250</th><td>${full}</td><td>${proRequests} for a fresh import</td></tr>`,
     ),
   );
-  assert.equal(local.filter(Boolean).length, 249);
-  assert.ok(page.includes(`${manifest.rows} mapped products`));
+  const matched = local.filter(Boolean).length;
+  assert.equal(matched, 249);
+  assert.ok(page.includes(`${matched} mapped products`));
   assert.ok(page.includes(`one request (${Math.round((100 * (full - proRequests)) / full)}%)`));
-
-  await compare([{ provider: "steam", external_id: "9999" }], [gameId(8000)]);
-  assert.equal(lookup.get("steam", "9999"), undefined);
 
   async function checkRejectedImport(content, overrides, error) {
     await Promise.all([
@@ -208,14 +207,14 @@ test("the published mapping importer matches Starter batches and retains its pre
   const duplicate = Buffer.concat([file, file.subarray(0, file.indexOf(10) + 1)]);
   await checkRejectedImport(
     duplicate,
-    { rows: 250, bytes: duplicate.length },
+    { rows: manifest.rows + 1, bytes: duplicate.length },
     /UNIQUE constraint failed/,
   );
   const invalid = Buffer.concat([file, Buffer.from("{}\n")]);
   await checkRejectedImport(
     invalid,
-    { rows: 250, bytes: invalid.length },
-    /Invalid mapping row 250/,
+    { rows: manifest.rows + 1, bytes: invalid.length },
+    /Invalid mapping row 251/,
   );
   await checkRejectedImport(
     file,
@@ -223,6 +222,6 @@ test("the published mapping importer matches Starter batches and retains its pre
     /Expected the ready version 1 mapping export metadata/,
   );
   console.info(
-    `Mapping proof: Starter ${small} request for 20 IDs and ${full} for 250. Pro ${proRequests} requests for 249 snapshot rows. Local lookups 0 requests.`,
+    `Mapping proof: Starter ${small} request for 20 IDs and ${full} for 250. Pro ${proRequests} requests for ${manifest.rows} snapshot rows. Local lookups 0 requests.`,
   );
 });
