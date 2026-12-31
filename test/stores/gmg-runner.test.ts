@@ -145,9 +145,9 @@ describe("gmg signal-only sweeps", () => {
     env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
 
   // Accounting runs after staging and committing signals, before claiming the dispatch.
-  async function interrupt(fetch: EntryFetcher, at = t0, adapter = gmgAdapter) {
+  async function interrupt(fetch: EntryFetcher, at = t0, adapter = gmgAdapter, sweepAt = t0) {
     await expect(
-      refreshListingEntry(env, adapter, listing(t0), fetch, () => at, {
+      refreshListingEntry(env, adapter, listing(sweepAt), fetch, () => at, {
         recordDay: async () => {
           throw new Error("interrupted");
         },
@@ -418,6 +418,81 @@ describe("gmg signal-only sweeps", () => {
       () => next,
     );
     expect(rest.details).toEqual(requests(58_412));
+  });
+
+  async function interruptWeekly() {
+    const start = t0 - 7 * DAY_MS;
+    const products = slice(58_000, 12);
+    await refreshListingEntry(env, gmgAdapter, listing(start), products, () => start);
+    await env.DB.prepare(
+      "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL",
+    )
+      .bind(start)
+      .run();
+    await interrupt(products);
+  }
+
+  it("shares the first due sweep and later sweeps with staged weekly reads", async () => {
+    await interruptWeekly();
+    const run = (at: number, from: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(at), slice(from), () => at);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const first = await run(later, 59_000);
+    expect(first.details).toHaveLength(12);
+    expect(first.details).toEqual(
+      expect.arrayContaining([...requests(58_000, 8), ...requests(59_000, 4)]),
+    );
+    const second = await run(later + gmgAdapter.sweepEveryMs, 59_100);
+    expect(second.details).toHaveLength(12);
+    expect(second.details).toEqual(
+      expect.arrayContaining([...requests(58_008, 4), ...requests(59_100, 8)]),
+    );
+  });
+
+  it("bounds expired dispatches across interruptions without losing a one-sweep arrival", async () => {
+    await interruptWeekly();
+    const restart = (i: number) => t0 + i * 31 * 60_000;
+    const counts = [];
+    for (let i = 1; i <= 8; i++) {
+      const at = restart(i);
+      await interrupt(slice(59_000 + 12 * i, 12), at, gmgAdapter, at);
+      counts.push(
+        await env.DB.prepare(
+          `SELECT count(*) AS batches, sum(json_array_length(payload, '$.details')) AS products
+         FROM listing_dispatch WHERE sent_at IS NULL`,
+        ).first(),
+      );
+    }
+    expect(counts).toEqual(Array(8).fill({ batches: 2, products: 16 }));
+    expect((await signal("game-59012"))?.attempts).toBe(0);
+    const resume = (i: number) => {
+      const at = restart(i);
+      return refreshListingEntry(
+        env,
+        gmgAdapter,
+        listing(at),
+        slice(59_000 + 12 * i, 12),
+        () => at,
+      );
+    };
+    const first = await resume(9);
+    expect(first.details).toHaveLength(12);
+    expect(first.details).toEqual(
+      expect.arrayContaining([...requests(58_000, 8), ...requests(59_012, 4)]),
+    );
+    expect((await resume(9)).details).toEqual([]);
+    expect((await signal("game-59012"))?.attempts).toBe(1);
+    const second = await resume(10);
+    expect(second.details).toHaveLength(12);
+    expect(second.details).toEqual(expect.arrayContaining(requests(58_008, 4)));
+  });
+
+  it("leaves a live batch available to its ticket until expiry", async () => {
+    await interruptWeekly();
+    const empty = slice(58_000, 0);
+    const run = (at: number) => refreshListingEntry(env, gmgAdapter, listing(at), empty, () => at);
+    expect((await run(t0 + 30 * 60_000 - 1)).details).toEqual([]);
+    expect((await run(t0 + 30 * 60_000)).details).toEqual(requests(58_000));
   });
 
   it("bounds dispatch cleanup and keeps an expired unsent batch until it drains", async () => {

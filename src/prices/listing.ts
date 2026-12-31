@@ -523,12 +523,14 @@ export async function refreshListingEntry(
                 message.sweepAt,
                 fetchedAt - PAGE_TICKET_MS,
                 scope.length + 1,
+                `listing:${scope}${entry.key}:`,
               )
-              .all<{ name: string; payload: string; created_at: number }>()
+              .all<{ name: string; payload: string; created_at: number; sweep: string | null }>()
           ).results
         : [];
     const pending = rows.find((row) => row.name === dispatchName);
-    const saved = rows.find((row) => row.name !== dispatchName);
+    const expired = rows.find((row) => row.name !== dispatchName && row.sweep !== null);
+    const saved = rows.find((row) => row.name !== dispatchName && row !== expired);
     const overflow =
       saved && (JSON.parse(saved.payload) as { sweepAt?: number; details: PlanEntry[] });
     const resume = overflow && (overflow.sweepAt ?? 0) < message.sweepAt && !signals?.superseded;
@@ -538,10 +540,11 @@ export async function refreshListingEntry(
       saved && !resume && !retry
         ? `${pageOverflow}:${message.sweepAt}`
         : (saved?.name ?? pageOverflow);
-    if (hasWork || pending || resume) {
+    if (hasWork || pending || resume || expired) {
       const older = pending ? (JSON.parse(pending.payload) as Planned) : { next: [], details: [] };
+      if (expired) older.details.push(...(JSON.parse(expired.payload) as Planned).details);
       if (overflow && (resume || retry)) older.details.push(...overflow.details);
-      const observedAt = Math.max(pending?.created_at ?? 0, saved?.created_at ?? 0);
+      const observedAt = Math.max(0, ...rows.map((row) => row.created_at));
       if (
         older.details.length &&
         observedAt < fetchedAt &&
@@ -570,12 +573,19 @@ export async function refreshListingEntry(
         );
         older.details = carry.ready;
         waiting.push(...carry.waiting);
-        // Keep the staged order within each priority. Weekly checks can only
-        // take slots left by pending confirmations and new reads.
+        // A retry keeps its slice. On a new sweep count staged first reads
+        // against the usual share. Price changes still precede weekly checks.
         if (carry.weekly.length) {
-          const priority = details.filter(
-            (detail) => !signals.weekly.has(productOfPage(detail) ?? ""),
-          );
+          let slots = pending ? 0 : Math.ceil(dispatchBudget * FIRST_READ_SHARE) - carry.firstReads;
+          const staged = new Set(older.details.map((detail) => detail.key));
+          const priority = details.filter((detail) => {
+            const id = productOfPage(detail) ?? "";
+            if (staged.has(detail.key) || signals.weekly.has(id)) return false;
+            if (!signals.firstReads.has(id)) return true;
+            if (slots <= 0) return false;
+            slots--;
+            return true;
+          });
           older.details = mergeDetails(older.details, priority, dispatchBudget);
           older.details.push(...carry.weekly);
         }
@@ -625,7 +635,7 @@ export async function refreshListingEntry(
                 MAX_PLANNED_PER_SWEEP,
               ]),
         );
-      if (overflowName && (rest.length || resume || retry)) {
+      if (overflowName && (rest.length || resume || retry || expired)) {
         splittingDispatch = true;
         // Commit the split with the gate and signals. Abort the batch if the active
         // slice did not fit. A concurrent claim leaves the overflow untouched.
@@ -653,21 +663,36 @@ export async function refreshListingEntry(
           : db
               .prepare("DELETE FROM listing_dispatch WHERE name = ?1 AND changes() > 0")
               .bind(overflowName);
-        // Retry if another sweep moved this page's overflow since we read it.
-        const unchanged = db
-          .prepare(
-            `SELECT json_extract('{}', 'stale_overflow:' || ?1)
-             WHERE (SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL) IS NOT ?2`,
-          )
-          .bind(overflowName, saved?.name === overflowName ? saved.payload : null);
+        // Retry if another sweep moved either part since we read it.
+        const unchanged = db.prepare(
+          `SELECT json_extract('{}', 'stale_overflow:' || ?1)
+           WHERE (SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL) IS NOT ?2`,
+        );
         // An unchanged batch entirely in backoff needs no dispatch or writes.
         if (
           hasWork ||
           pending ||
+          expired ||
           !resume ||
           JSON.stringify(rest) !== JSON.stringify(overflow.details)
-        )
-          before.push(unchanged, stage, guard, save);
+        ) {
+          if (expired) before.push(unchanged.bind(expired.name, expired.payload));
+          before.push(
+            unchanged.bind(overflowName, saved?.name === overflowName ? saved.payload : null),
+            stage,
+            guard,
+            save,
+          );
+          // Retire the expired ticket only if its replacement was staged in this batch.
+          if (expired) {
+            const prune = db.prepare(
+              `DELETE FROM listing_dispatch WHERE name = ?1 AND EXISTS (
+                 SELECT 1 FROM listing_dispatch WHERE name = ?2 AND sent_at IS NULL
+               )`,
+            );
+            before.push(prune.bind(expired.name, dispatchName));
+          }
+        }
       } else if (identityListing) before.push(stage);
       else if ((await stage.run()).meta.changes === 0 && relayedSweep !== null) {
         // Nothing staged means the plan was sent before, or it does not fit the budget.
@@ -911,21 +936,22 @@ export async function refreshListingEntry(
   return outcome;
 }
 
-// A slice can disappear. Prefer this page's tail, then take at most one older
-// batch in the same store, region and sweep kind. An unclaimed relay is still
-// retryable until ticket expiry. Only the details can move to another page.
+// Recover an expired active slice alongside its tail. Otherwise a restart
+// could leave another full dispatch behind every time it splits the tail.
+// Without a tail we can also rescue one batch from a retired page.
 const STAGED_DISPATCH = `
-  SELECT name, payload, created_at FROM listing_dispatch
-  WHERE sent_at IS NULL AND name IN (?1, coalesce(
-    (SELECT name FROM listing_dispatch WHERE name = ?2),
-    (SELECT name FROM listing_dispatch
-     WHERE ?3 IS NOT NULL AND sent_at IS NULL
-       AND NOT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1)
-       AND ((name GLOB ?3 AND payload ->> '$.sweepAt' < ?5)
-         OR (name GLOB ?4 AND created_at < ?6 AND json_array_length(payload, '$.details') > 0
-             AND coalesce(payload ->> '$.sweepAt', CAST(substr(sweep, ?7) AS INTEGER)) < ?5))
-     ORDER BY created_at, name LIMIT 1)
-  ))`;
+  SELECT name, payload, created_at, sweep FROM listing_dispatch
+  WHERE sent_at IS NULL AND name IN (?1, ?2, (
+    SELECT coalesce(
+      (SELECT ?8 || (payload ->> '$.sweepAt') FROM listing_dispatch WHERE name = ?2),
+      (SELECT name FROM listing_dispatch WHERE sent_at IS NULL
+         AND ((name GLOB ?3 AND payload ->> '$.sweepAt' < ?5)
+           OR (name GLOB ?4 AND created_at <= ?6 AND json_array_length(payload, '$.details') > 0
+               AND coalesce(payload ->> '$.sweepAt', CAST(substr(sweep, ?7) AS INTEGER)) < ?5))
+       ORDER BY created_at, name LIMIT 1)
+    ) WHERE ?3 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1)
+  ))
+  AND (name = ?1 OR sweep IS NULL OR (created_at <= ?6 AND CAST(substr(sweep, ?7) AS INTEGER) < ?5))`;
 
 interface Planned {
   next: PlanEntry[];
@@ -1052,6 +1078,7 @@ async function pageHadPrice(
 
 interface ListingSignals {
   weekly: Set<string>;
+  firstReads: Set<string>;
   pending: string[];
   confirmed: string[];
   superseded: boolean;
@@ -1134,21 +1161,25 @@ async function pendingDetails(
   const ready: PlanEntry[] = [];
   const waiting: PlanEntry[] = [];
   const weekly: PlanEntry[] = [];
+  let firstReads = 0;
   for (const detail of new Map(details.map((entry) => [entry.key, entry])).values()) {
     const id = productOfPage(detail);
     const row = id && known.get(id);
-    if (!row || (signals.has(row.product_id) && signals.get(row.product_id) !== row.signal_key))
+    const changed =
+      row && signals.has(row.product_id) && signals.get(row.product_id) !== row.signal_key;
+    if (row && !changed && signalWaiting(row, at)) waiting.push(detail);
+    else if (!row || row.read_at === null) {
+      firstReads++;
       ready.push(detail);
-    else if (signalWaiting(row, at)) waiting.push(detail);
-    else if (
-      row.read_at === null ||
+    } else if (
+      changed ||
       row.read_at < row.signal_since ||
       (row.sale_ends_at !== null && row.sale_ends_at <= at)
     )
       ready.push(detail);
     else if (row.read_at < stagedAt && at - row.read_at >= revalidate) weekly.push(detail);
   }
-  return { ready, weekly, waiting };
+  return { ready, weekly, waiting, firstReads };
 }
 
 async function listingSignals(
@@ -1162,9 +1193,9 @@ async function listingSignals(
   revalidateAfterMs: number,
 ): Promise<ListingSignals> {
   const weekly = new Set<string>();
-  if (await checkSuperseded(db, store, region, pageKey, at))
-    return { weekly, pending: [], confirmed: [], superseded: true };
-  if (offers.length === 0) return { weekly, pending: [], confirmed: [], superseded: false };
+  const superseded = await checkSuperseded(db, store, region, pageKey, at);
+  if (superseded || offers.length === 0)
+    return { weekly, firstReads: new Set(), pending: [], confirmed: [], superseded };
   const known = await signalRows(
     db,
     store,
@@ -1209,7 +1240,7 @@ async function listingSignals(
     : 0;
   const head = rest.slice(0, Math.max(0, budget - kept));
   const pending = [...head, ...first, ...rest.slice(head.length)].slice(0, budget);
-  return { weekly, pending, confirmed, superseded: false };
+  return { weekly, firstReads: new Set(first), pending, confirmed, superseded: false };
 }
 
 function signalsStatement(
@@ -1243,18 +1274,22 @@ function signalsStatement(
     );
 }
 
-async function recordAttempts(
+export async function recordAttempts(
   db: D1Database,
   store: string,
   region: string,
   details: readonly PlanEntry[],
   at: number,
+  { replay = false } = {},
 ): Promise<void> {
   if (details.length === 0) return;
+  // A later signal or a completed read can reset attempted_at. A cached reply
+  // must not restore the old charge after either reset.
   await db
     .prepare(
       `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
        WHERE store = ?1 AND region = ?2 AND (attempted_at IS NULL OR attempted_at < ?4)
+         AND (?5 = 0 OR (signal_since <= ?4 AND (read_at IS NULL OR read_at < ?4)))
          AND product_id IN (SELECT key FROM json_each(?3))
          AND (signal_key NOT GLOB 'uuid:*' OR (
            signal_since <= ?4 AND signal_key GLOB ('uuid:' || (?3 ->> product_id) || '|*')
@@ -1272,6 +1307,7 @@ async function recordAttempts(
         ),
       ),
       at,
+      Number(replay),
     )
     .run();
 }

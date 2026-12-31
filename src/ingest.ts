@@ -17,6 +17,7 @@ import {
   defaultEntryFetcher,
   dueListingWork,
   readEntry,
+  recordAttempts,
   refreshListingEntry,
   releaseLeases,
   runCanary,
@@ -385,11 +386,20 @@ async function livePages(
     if (ticket !== null && ticket.t !== "canary" && ticket.i >= gateOpenedAt)
       live.push({ page, nonce: ticket.n });
   }
+  return unusedPages(env.DB, live, now);
+}
+
+async function unusedPages(
+  db: D1Database,
+  live: { page: IssuedPage; nonce: string }[],
+  now: number,
+): Promise<IssuedPage[]> {
   const used = new Set(
     (
-      await env.DB.prepare(
-        "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
-      )
+      await db
+        .prepare(
+          "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
+        )
         .bind(JSON.stringify(live.map((item) => `ingest-ticket:${item.nonce}`)), now)
         .all<{ name: string }>()
     ).results.map((row) => row.name),
@@ -667,12 +677,40 @@ async function unsettledForReply(
 
 async function filterCachedReply(
   db: D1Database,
-  store: string,
+  adapter: StoreAdapter,
+  secret: string,
   sweep: SweepScope,
   cached: PageReply,
+  now: number,
 ): Promise<PageReply> {
+  const { store } = adapter;
   const listing = new Set(cached.next.filter((page) => isListingTicket(page.ticket)));
-  if (listing.size === 0) return cached;
+  let pendingDetails: Set<IssuedPage> | undefined;
+  if (
+    adapter.mode === "listing" &&
+    adapter.listingIsSignalOnly &&
+    Number.isFinite(adapter.detailsPerPage)
+  ) {
+    const details = [];
+    for (const page of cached.next) {
+      if (listing.has(page)) continue;
+      const ticket = await openTicket(secret, store, page.ticket, now);
+      if (ticket?.t === "detail") details.push({ page, nonce: ticket.n, ticket });
+    }
+    if (details.length) {
+      // The reply may have survived a failed D1 write or a lost acknowledgement.
+      // Every detail in this reply was issued at the original listing read time.
+      await recordAttempts(
+        db,
+        store,
+        sweep.region,
+        details.map(({ ticket }) => ticket.e),
+        details[0].ticket.i,
+        { replay: true },
+      );
+      pendingDetails = new Set(await unusedPages(db, details, now));
+    }
+  }
   const keep = new Set(
     (
       await unsettledForReply(
@@ -685,7 +723,9 @@ async function filterCachedReply(
   );
   return {
     ...cached,
-    next: cached.next.filter((page) => !listing.has(page) || keep.has(page.entry.key)),
+    next: cached.next.filter((page) =>
+      listing.has(page) ? keep.has(page.entry.key) : !pendingDetails || pendingDetails.has(page),
+    ),
   };
 }
 
@@ -723,9 +763,9 @@ async function handlePage(
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
     const stored = await env.DATA.get(replyKey);
-    return stored === null
-      ? fail(409, "ticket_used", "This read was already relayed")
-      : json(await filterCachedReply(env.DB, adapter.store, sweep, await stored.json<PageReply>()));
+    if (stored === null) return fail(409, "ticket_used", "This read was already relayed");
+    const cached = await stored.json<PageReply>();
+    return json(await filterCachedReply(env.DB, adapter, secret, sweep, cached, now));
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
