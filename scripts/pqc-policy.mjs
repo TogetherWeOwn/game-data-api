@@ -9,6 +9,7 @@ export function tlsPolicyError({ status, stdout }) {
     if (
       ["cargo.lock", "cargo.toml", "dockerfile"].includes(name) ||
       name.startsWith("dockerfile.") ||
+      name.endsWith(".dockerfile") ||
       name.endsWith(".rs")
     ) {
       return "Native TLS inputs require review";

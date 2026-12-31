@@ -22,6 +22,7 @@ test("native dependencies need separate TLS evidence", () => {
     "src/lib.rs",
     "Dockerfile",
     "kit/Dockerfile.dev",
+    "kit/worker.Dockerfile",
   ]) {
     assert.ok(tlsPolicyError({ status: 0, stdout: stdout + path + "\0" }), path);
   }
