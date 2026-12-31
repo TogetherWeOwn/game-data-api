@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { homedir } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { countCanaryFailures } from "../src/prices/log-reasons.ts";
 import {
@@ -118,8 +118,8 @@ if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:"
   fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:${CALLER_JOB[store]}`;
 
-// Keep the lock in the collector account's home even when a runner changes its XDG directories.
-const lockDir = join(homedir(), ".local", "state", "game-data-api");
+// Use the OS account home so runner overrides of HOME and XDG cannot split the lock.
+const lockDir = join(userInfo().homedir, ".local", "state", "game-data-api");
 mkdirSync(lockDir, { recursive: true, mode: 0o700 });
 const lockFd = openSync(join(lockDir, `gda-collector-${store}.lock`), "a", 0o600);
 // flock and this process share one open file description. The lock lasts until the collector exits.

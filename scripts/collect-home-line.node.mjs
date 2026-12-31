@@ -11,6 +11,16 @@ import { fileURLToPath } from "node:url";
 
 const collector = fileURLToPath(new URL("./collect-home-line.mjs", import.meta.url));
 
+function accountHome(home) {
+  return `--import=data:text/javascript,${encodeURIComponent(`
+    import os from "node:os";
+    import { syncBuiltinESMExports } from "node:module";
+    const user = os.userInfo();
+    os.userInfo = () => ({ ...user, homedir: ${JSON.stringify(home)} });
+    syncBuiltinESMExports();
+  `)}`;
+}
+
 async function collectCanary(t, canaryReply) {
   const temp = await mkdtemp(join(tmpdir(), "gda-collector-test-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
@@ -25,7 +35,7 @@ async function collectCanary(t, canaryReply) {
   const run = await new Promise((resolve) => {
     execFile(
       process.execPath,
-      [collector, "gmg"],
+      [accountHome(temp), collector, "gmg"],
       {
         env: {
           PATH: process.env.PATH,
@@ -105,7 +115,7 @@ test("a canary read with no store answer is logged by its fixed code", async (t)
   assert.equal(code, 1);
 });
 
-test("collectors with different temporary and XDG state directories share an aged lock until process exit", async (t) => {
+test("collectors with different HOME, TMPDIR and XDG overrides share an aged lock until process exit", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "gda-collector-lock-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const tmp = [join(root, "first"), join(root, "second")];
@@ -131,12 +141,12 @@ test("collectors with different temporary and XDG state directories share an age
     const result = new Promise((resolve) => {
       child = execFile(
         process.execPath,
-        [collector, "gmg"],
+        [accountHome(root), collector, "gmg"],
         {
           env: {
             PATH: process.env.PATH,
             TMPDIR: temp,
-            HOME: root,
+            HOME: temp,
             XDG_STATE_HOME: temp,
             GDA_INGEST_URL: `http://127.0.0.1:${server.address().port}`,
             GDA_INGEST_KEY: "fake-key",
@@ -199,7 +209,7 @@ test(
       : {});
   `)}`;
     const collect = (pageRead = reader) => {
-      const child = execFile(process.execPath, [preload, collector, "gmg"], {
+      const child = execFile(process.execPath, [accountHome(root), preload, collector, "gmg"], {
         env: {
           PATH: process.env.PATH,
           HOME: root,

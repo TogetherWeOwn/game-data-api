@@ -22,6 +22,7 @@ const PRIVATE_PAGE = "<html><body>private console</body></html>";
  */
 const preload = `--import=data:text/javascript,${encodeURIComponent(`
   import dns from "node:dns/promises";
+  import os from "node:os";
   import { appendFileSync } from "node:fs";
   import { syncBuiltinESMExports } from "node:module";
   const { TEST_ADDRESSES, TEST_LOG, TEST_REPLIES } = process.env;
@@ -29,6 +30,8 @@ const preload = `--import=data:text/javascript,${encodeURIComponent(`
     const found = JSON.parse(TEST_ADDRESSES).map((address) => ({ address }));
     return options?.all ? found : found[0];
   };
+  const user = os.userInfo();
+  os.userInfo = () => ({ ...user, homedir: process.env.HOME });
   syncBuiltinESMExports();
   const { setTimeout } = globalThis;
   globalThis.setTimeout = (run, ms) => setTimeout(run, ms / 1000);
