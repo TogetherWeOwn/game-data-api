@@ -899,6 +899,111 @@ describe("eShop links through catalog refreshes", () => {
     expect(await alerts()).toBe(0);
   });
 
+  it.each([false, true])(
+    "guards a prior same-title refusal during price commit (retry conflict: %s)",
+    async (retryConflict) => {
+      await importIgdbGames(env.DB, [
+        igdb("1", "Silver Harbor", [SWITCH]),
+        igdb("2", "Ruby Harbor", [SWITCH]),
+        igdb("3", "Indigo Harbor", [SWITCH]),
+      ]);
+      const now = Date.now();
+      const refused = nsuid(retryConflict ? 993 : 990);
+      const second = nsuid(991);
+      await linkEshopProducts(
+        env.DB,
+        [offer(refused, "Silver Harbor"), offer(nsuid(retryConflict ? 994 : 992), "Silver Harbor")],
+        now - 3000,
+      );
+      await importIgdbGames(env.DB, [igdb("1", "Silver Harbor", [])]);
+      expect(await eshopLinks()).toEqual({});
+      const target = await game("2");
+      const { key, keyId } = await createAccount({ plan: "pro" });
+      await env.DB.prepare(`INSERT INTO price_alerts
+      (id,key_id,endpoint,signing_secret,challenge,game_id,store,region,currency,target_minor,created_at,verified_at)
+      VALUES (?,?,'https://sink.test/price','test','test',?,'eshop','us','USD',1500,?4,?4)`)
+        .bind(`refusal-${retryConflict}`, keyId, target, now - 5000)
+        .run();
+      const newer = [hit(refused, "Silver Harbor", 7.99)];
+      if (retryConflict) newer.push(hit(second, "Unknown Indigo", 9.99));
+      const batchSql = new WeakMap<D1PreparedStatement, string>();
+      let attempts = 0;
+      const racingDb = {
+        prepare(sql: string) {
+          const statement = env.DB.prepare(sql);
+          const bind = statement.bind.bind(statement);
+          statement.bind = (...values: unknown[]) => {
+            const bound = bind(...values);
+            batchSql.set(bound, sql);
+            return bound;
+          };
+          return statement;
+        },
+        async batch(statements: D1PreparedStatement[]) {
+          if (
+            statements.some((statement) =>
+              batchSql.get(statement)?.includes("INSERT INTO game_price_snapshot"),
+            )
+          ) {
+            attempts += 1;
+            if (retryConflict && attempts === 1) {
+              await sweepRaw(
+                "us",
+                now - 2000,
+                true,
+                [hit(second, "Indigo Harbor", 19.99)],
+                env.DB,
+                701,
+              );
+            }
+            if (attempts === (retryConflict ? 2 : 1)) {
+              await sweepRaw(
+                "us",
+                now - 1000,
+                true,
+                [hit(refused, "Ruby Harbor", 19.99)],
+                env.DB,
+                702,
+              );
+              expect((await eshopLinks())[refused]).toBe("2");
+            }
+          }
+          return env.DB.batch(statements);
+        },
+      } as D1Database;
+      const sweep = sweepRaw("us", now, true, newer, racingDb);
+      const history = () =>
+        env.DB.prepare(`SELECT observed_at, final_minor FROM game_price_snapshot
+      WHERE store = 'eshop' AND product_id = ? ORDER BY observed_at`)
+          .bind(refused)
+          .all();
+      const older = { observed_at: now - 1000, final_minor: 1999 };
+      const alertCount = () =>
+        env.DB.prepare(`SELECT count(*) AS count FROM price_alert_drops
+      WHERE store = 'eshop' AND product_id = ?`)
+          .bind(refused)
+          .first("count");
+      if (retryConflict) {
+        await expect(sweep).rejects.toThrow("eshop_links_stale");
+        expect((await history()).results).toEqual([older]);
+        expect(await alertCount()).toBe(0);
+        await sweepRaw("us", now, true, newer);
+      } else await sweep;
+      expect(attempts).toBe(2);
+      expect(await eshopLinks()).toEqual({});
+      expect((await history()).results).toEqual([older, { observed_at: now, final_minor: 799 }]);
+      expect(await alertCount()).toBe(0);
+      const response = await call(`/v1/games/${target}/prices?region=us`, {
+        key,
+        origin: `https://refusal-${retryConflict}.test`,
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json<{ data: { offers: unknown[] } }>()).data.offers).toEqual([]);
+      expect(await sweepRaw("us", now, true, newer)).toMatchObject({ changes: 0 });
+      expect(await alertCount()).toBe(0);
+    },
+  );
+
   it("does not attach a newer unmatched product's price to an older title", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),

@@ -88,14 +88,15 @@ const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || ex
     ON judged.provider = ?1 AND judged.external_id = expect.key
   WHERE judged.judged_at IS NOT expect.value`;
 
-// Unmatched products with no judgement do not appear in observed or judged_all.
-const ESHOP_UNMATCHED_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || expect.value)
+// Products omitted from the observation CTE still need the current link and judgment checked.
+const ESHOP_OMITTED_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || (expect.value->>'id'))
   FROM json_each(?2) AS expect
   LEFT JOIN reseller_link_judged AS judged
-    ON judged.provider = ?1 AND judged.external_id = expect.value
+    ON judged.provider = ?1 AND judged.external_id = expect.value->>'id'
   LEFT JOIN game_external_ids AS link
-    ON link.provider = ?1 AND link.external_id = expect.value
-  WHERE judged.external_id IS NOT NULL OR link.external_id IS NOT NULL`;
+    ON link.provider = ?1 AND link.external_id = expect.value->>'id'
+  WHERE judged.judged_at IS NOT (expect.value->>'judgedAt')
+     OR link.game_id IS NOT (expect.value->>'gameId')`;
 
 // A product that IGDB links has no US price while the store's first price for it is refused. Without a
 // review row it would not count on another page. The row stays, as other rows of products that IGDB links do.
@@ -169,16 +170,19 @@ export async function prepareEshopLinkStatements(
     "switch",
   );
   const products: Record<string, string | null> = {};
-  const unmatched: string[] = [];
-  for (const { id, judged_at, title } of open) {
+  const omitted: { id: string; judgedAt: number | null; gameId: string | null }[] = [];
+  for (const { id, game_id, judged_at, title } of open) {
     const match = mapped.get(id);
     // Missing platform data is not evidence that a refused product changed its name.
-    if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
-    if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
-    else unmatched.push(id);
+    const keepRefusal = !match && title && isSameTitle(title, hints.get(id)!.title ?? "");
+    if (!keepRefusal && (match || judged_at !== null || title)) {
+      products[id] = match?.gameId ?? null;
+    } else {
+      omitted.push({ id, judgedAt: judged_at, gameId: game_id });
+    }
   }
-  const guards = unmatched.length
-    ? [db.prepare(ESHOP_UNMATCHED_SQL).bind("eshop", JSON.stringify(unmatched))]
+  const guards = omitted.length
+    ? [db.prepare(ESHOP_OMITTED_SQL).bind("eshop", JSON.stringify(omitted))]
     : [];
   const fallback = useFullStatements
     ? undefined
