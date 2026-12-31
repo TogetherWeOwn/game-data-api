@@ -99,6 +99,7 @@ export function catalogLinkStatements(
     values,
     Math.min(...ids.map(observedAt)),
     mayKeep ? keeping : ordinary,
+    ids.filter((id) => resolution.ambiguous.get(id)?.disputed),
   );
 }
 
@@ -108,6 +109,7 @@ export function observationStatements(
   values: string,
   oldestAt: number,
   { observations, accepted, desired }: ReturnType<typeof listingQueries>,
+  disputed: string[] = [],
 ): D1PreparedStatement[] {
   const page = [provider, values, oldestAt];
   return [
@@ -135,17 +137,25 @@ export function observationStatements(
       WHERE excluded.judged_at > reseller_link_judged.judged_at
     `)
       .bind(...page),
+    // Disputed store IDs require manual review, even when the candidate IDs
+    // are unchanged from an earlier automatic decision.
     db
       .prepare(`
       ${accepted}
-      INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
-      SELECT ?1, id, title, candidates, at FROM accepted WHERE candidates IS NOT NULL
+      INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at,
+        decision, decided_at, decided_by)
+      SELECT ?1, id, title, candidates, at, CASE WHEN held THEN 'review' END,
+        CASE WHEN held THEN at END, CASE WHEN held THEN 'disputed_pc_id' END
+      FROM (SELECT *, id IN (SELECT value FROM json_each(?4)) AS held FROM accepted)
+      WHERE candidates IS NOT NULL
       ON CONFLICT (provider, external_id) DO UPDATE SET
         title = excluded.title, candidates = excluded.candidates, observed_at = excluded.observed_at,
-        decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL, decided_by = NULL, attempts = 0
+        decision = excluded.decision, game_id = NULL, confidence = NULL,
+        decided_at = excluded.decided_at, decided_by = excluded.decided_by, attempts = 0
       WHERE catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates
+        OR (catalog_map_review.decided_by IS 'disputed_pc_id') != (excluded.decided_by IS 'disputed_pc_id')
     `)
-      .bind(...page),
+      .bind(...page, JSON.stringify(disputed)),
     db
       .prepare(`
       ${accepted}

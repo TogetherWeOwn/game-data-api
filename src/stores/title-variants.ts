@@ -63,6 +63,8 @@ const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
 const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
 const BUNDLE = /\bbundle\b/i;
 const PACK_END = /\b(?:pack|bundle|collection|trilogy)\W*$/i;
+const PACK_MARKER =
+  /\b(?:(?:multi|\d+)?packs?|bundles?|collections?|trilogy|anthology|compilation)\b/i;
 const COUNT = String.raw`(?:two|three|four|five|\d{1,2})`;
 // "Double Pack" and "2-Pack" hold games. "Season 2 Pack" and "Deluxe Pack" can be add-ons.
 const PACK_SIZE = String.raw`(?:(?:double|twin|dual|duo|triple|trio|quad|combo|franchise|${COUNT}[\s-](?:games?|in[\s-](?:one|1)))[\s-]+|${COUNT}-)`;
@@ -366,13 +368,31 @@ function respellings(title: string, edition: string | undefined): string[] {
   return [...new Set(names)].filter((name) => name.length > 1);
 }
 
-/** Try every possible subtitle break together, or none. At most twelve indexed names per title. */
-function subtitleNames(title: string): string[] {
+/** Try every break together, preserving numbers and internal apostrophes.
+ * At most three breaks, four separators and two apostrophe styles. */
+function subtitleNames(title: string, edition?: string): string[] {
   const name = searchName(title);
-  if (name.length > 300 || !/^\p{L}[\p{L}\p{M}]*(?: \p{L}[\p{L}\p{M}]*){1,3}$/u.test(name))
+  if (
+    name.length > 300 ||
+    !/\p{L}/u.test(name) ||
+    PACK_MARKER.test(name) ||
+    PACK_MARKER.test(edition ?? "") ||
+    (name.includes("'") && name.includes("’"))
+  )
     return [];
-  return [...name.matchAll(/ /g)].flatMap(({ index }) =>
-    [":", " -", " –", " —"].map((mark) => name.slice(0, index) + mark + name.slice(index)),
+  const parts = name.split(" ");
+  if (
+    parts.length < 2 ||
+    parts.length > 4 ||
+    !parts.every((part) =>
+      /^[\p{L}\d][\p{L}\p{M}\d]*(?:['’][\p{L}\d][\p{L}\p{M}\d]*)*$/u.test(part),
+    )
+  )
+    return [];
+  return spellings(name).flatMap((form) =>
+    [...form.matchAll(/ /g)].flatMap(({ index }) =>
+      [":", " -", " –", " —"].map((mark) => form.slice(0, index) + mark + form.slice(index)),
+    ),
   );
 }
 
@@ -390,7 +410,7 @@ function undatedTiers(
     { method: "cleaned", names: named("cleaned") },
     { method: "respelled", names: respellings(open, edition) },
     ...(inferSubtitle && title === open
-      ? [{ method: "platform" as const, names: subtitleNames(title) }]
+      ? [{ method: "platform" as const, names: subtitleNames(title, edition) }]
       : []),
     { method: "edition_base", names: named("edition_base") },
     {

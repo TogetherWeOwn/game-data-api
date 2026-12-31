@@ -413,6 +413,7 @@ export async function importIgdbGames(
   });
 
   let hasConflicts = false;
+  const pcConflicts: (ExternalId & { game_id: string })[] = [];
   for (const { gameId, ids } of page) {
     for (const mapping of ids) {
       const key = externalKey(mapping);
@@ -422,6 +423,8 @@ export async function importIgdbGames(
       if (current?.game_id === gameId) continue;
       if (current && !byTitle && current.game_id !== current.store_game_id) {
         hasConflicts = true;
+        if (["steam", "gog", "epic"].includes(mapping.provider))
+          pcConflicts.push({ ...mapping, game_id: gameId });
         continue;
       }
       const link = { ...mapping, game_id: gameId, store_game_id: current?.store_game_id ?? null };
@@ -441,6 +444,21 @@ export async function importIgdbGames(
     checkpoint = {
       ...checkpoint,
       progress: [
+        // Only a full import of the claimant can withdraw its claim. The owner
+        // may be on a different page, or skipped because its hash is unchanged.
+        db
+          .prepare(
+            "DELETE FROM pc_store_conflicts WHERE game_id IN (SELECT value FROM json_each(?))",
+          )
+          .bind(JSON.stringify(canonicalIds)),
+        ...(pcConflicts.length
+          ? [
+              db
+                .prepare(`INSERT OR IGNORE INTO pc_store_conflicts (game_id, provider, external_id)
+            SELECT value->>'game_id', value->>'provider', value->>'external_id' FROM json_each(?)`)
+                .bind(JSON.stringify(pcConflicts)),
+            ]
+          : []),
         db
           .prepare(`DELETE FROM app_store_game_ids WHERE game_id IN (SELECT value->>'gameId' FROM json_each(?1))
         AND (game_id, app_id) NOT IN (
