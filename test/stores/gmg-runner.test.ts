@@ -129,6 +129,65 @@ describe("gmg responses", () => {
 });
 
 describe("gmg signal-only sweeps", () => {
+  it.each(["changed", "unchanged"])(
+    "replays the staged slice once with %s candidates after an interruption",
+    async (candidates) => {
+      const slice = (from: number) => {
+        const hits = Array.from({ length: GMG_DETAILS_PER_SLICE + 1 }, (_, i) => ({
+          GameVariantId: from + i,
+          Url: `/games/game-${from + i}/`,
+          Regions: { US: { CurrencyCode: "USD", Rrp: 10, Drp: 9 } },
+        }));
+        return serve(JSON.stringify({ hits, nbHits: hits.length, exhaustiveNbHits: true }));
+      };
+      const message = listing(t0);
+      const expected = Array.from({ length: GMG_DETAILS_PER_SLICE }, (_, i) =>
+        gmgDetailEntry(`game-${58000 + i}`, region),
+      );
+      const dispatch = () =>
+        env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
+
+      // Accounting runs after staging and committing signals, before claiming the dispatch.
+      await expect(
+        refreshListingEntry(env, gmgAdapter, message, slice(58_000), () => t0, {
+          recordDay: async () => {
+            throw new Error("interrupted");
+          },
+        }),
+      ).rejects.toThrow("interrupted");
+      const staged = await dispatch();
+      expect(staged).toEqual({
+        payload: JSON.stringify({ next: [], details: expected }),
+        planned: GMG_DETAILS_PER_SLICE,
+        sent_at: null,
+      });
+
+      const retry = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        message,
+        slice(candidates === "changed" ? 59_000 : 58_000),
+        () => t0 + 1000,
+      );
+      expect(retry.details).toHaveLength(GMG_DETAILS_PER_SLICE);
+      expect(retry.details).toEqual(expected);
+      const accepted = { ...staged, sent_at: t0 + 1000 };
+      expect(await dispatch()).toEqual(accepted);
+
+      const again = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        message,
+        slice(59_000),
+        () => t0 + 2000,
+      );
+      expect(again.details).toEqual([]);
+      expect(await dispatch()).toEqual(accepted);
+      expect((await signal("game-58000"))?.attempts).toBe(1);
+      expect((await signal("game-59000"))?.attempts).toBe(0);
+    },
+  );
+
   it("writes no price from the index and asks for product pages within the budget, Steam-linked first", async () => {
     const outcome = await refreshListingEntry(
       env,

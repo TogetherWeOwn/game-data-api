@@ -501,10 +501,11 @@ export async function refreshListingEntry(
         .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
         .bind(dispatchName)
         .first<string>("payload");
-      const merged = mergePlanned(pending === null ? null : (JSON.parse(pending) as Planned), {
-        next,
-        details,
-      });
+      const merged = mergePlanned(
+        pending === null ? null : (JSON.parse(pending) as Planned),
+        { next, details },
+        signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity,
+      );
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
       const relayedSweep =
         adapter.fetchStep === "home_proxy"
@@ -789,16 +790,20 @@ interface Planned {
   details: PlanEntry[];
 }
 
-function mergePlanned(older: Planned | null, newer: Planned): Planned {
+function mergePlanned(older: Planned | null, newer: Planned, detailBudget: number): Planned {
   const union = (a: PlanEntry[], b: PlanEntry[]) => [
     ...new Map([...a, ...b].map((entry) => [entry.key, entry])).values(),
   ];
+  // A bounded signal page has one budget across retries. Staged reads get the first slots.
+  const staged = older?.details ?? [];
+  const candidates = Number.isFinite(detailBudget)
+    ? [...staged, ...newer.details]
+    : [...newer.details, ...staged];
   const details = new Map<string, PlanEntry>();
-  for (const entry of [...newer.details, ...(older?.details ?? [])])
-    if (!details.has(entry.key)) details.set(entry.key, entry);
+  for (const entry of candidates) if (!details.has(entry.key)) details.set(entry.key, entry);
   return {
     next: older === null ? newer.next : union(older.next, newer.next),
-    details: [...details.values()].slice(0, MAX_NEXT_PER_PAGE),
+    details: [...details.values()].slice(0, Math.min(detailBudget, MAX_NEXT_PER_PAGE)),
   };
 }
 
