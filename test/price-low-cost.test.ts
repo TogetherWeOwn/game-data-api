@@ -1,0 +1,104 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, expect, it } from "vitest";
+import { countD1Usage } from "../src/d1-usage";
+import { productHistoricalLows } from "../src/prices/historical";
+import { currentPricesRead } from "../src/prices/read";
+import { steamAdapter } from "../src/prices/steam";
+import { call, createAccount, migrate } from "./helpers";
+
+beforeAll(migrate);
+const first = Date.now() - 60_000;
+
+// A malformed zero masks a public low near the beginning, followed by higher prices.
+async function history(ids: string[], count: number) {
+  await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i+1 < ?3)
+    INSERT INTO game_price_snapshot
+      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, source_route, fetch_step, api_sellable, source_ref)
+    SELECT 'steam', value, 'us', ?2 + i, 'priced', 'USD', 2000,
+      CASE i WHEN 0 THEN 0 WHEN 1 THEN 1000 ELSE 1500 + i % 2 * 100 END,
+      CASE i WHEN 0 THEN 99 WHEN 1 THEN 50 ELSE 25 - i % 2 * 5 END,
+      'fixture', 'store_api', 'direct', 1, 'fixture'
+    FROM json_each(?1) CROSS JOIN seq`)
+    .bind(JSON.stringify(ids), first, count)
+    .run();
+}
+
+it("bounds malformed all-time reads for 100 IDs without rolling windows", async () => {
+  const ids = Array.from({ length: 100 }, (_, i) => String(1000 + i));
+  await history(ids, 2050);
+  await env.DB.prepare(`INSERT INTO price_current
+    (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+     low_currency, low_minor, low_since)
+    SELECT 'steam', value, 'us', 'priced', 'USD', 2000, 1600, 20, 'fixture', ?2+2049,
+      'store_api', 'direct', 1, 'fixture', ?2, 'USD', 0, ?2 FROM json_each(?1)`)
+    .bind(JSON.stringify(ids), first)
+    .run();
+  const read = currentPricesRead(
+    env,
+    steamAdapter,
+    ids,
+    ["us"],
+    Date.now(),
+    "omit",
+    undefined,
+    false,
+  );
+  const results = await env.DB.batch(read.statements);
+  const reads = results.reduce((sum, r) => sum + r.meta.rows_read, 0);
+  console.log(
+    "batch reads",
+    reads,
+    results.map((r) => r.meta.rows_read),
+  );
+  expect.soft(reads).toBeLessThan(10_000);
+  const prices = read.parse(results);
+  expect(prices.size).toBe(100);
+  for (const id of ids)
+    expect(prices.get(id)?.[0].lows).toMatchObject({
+      allTime: { finalMinor: 1000, since: new Date(first + 1).toISOString(), sinceExact: true },
+      months12: null,
+      months3: null,
+    });
+});
+
+it("bounds dedicated all-time, 90-day and sale lows over 20,000 changes", async () => {
+  const productId = "9100100";
+  await env.DB.prepare(
+    "INSERT INTO price_sale_event (id, store, starts_at, ends_at) VALUES ('cost', 'steam', ?, ?)",
+  )
+    .bind(first - 1, first + 60000)
+    .run();
+  await history([productId], 20_000);
+  const { db, usage } = countD1Usage(env.DB);
+  const response = await productHistoricalLows({
+    db,
+    params: { store: "steam", productId },
+    url: new URL("https://example.test/?region=us&event=cost"),
+  });
+  console.log("dedicated reads", usage().d1_rows_read);
+  expect.soft(usage().d1_rows_read).toBeLessThan(500);
+  const low = { finalMinor: 1000, observedAt: new Date(first + 1).toISOString() };
+  expect(await response.json()).toMatchObject({
+    currencies: [{ allTime: low, days90: low, saleEvent: { low } }],
+  });
+});
+
+it("uses a later public minimum but withholds a low when a bad candidate hides the remaining history", async () => {
+  const productId = "9100101";
+  await history([productId], 100);
+  const { key } = await createAccount({ plan: "pro" });
+  const path = `/v1/prices/steam/${productId}/lows?region=us`;
+  const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
+    (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', 2000, ?3, ?4, 'fixture', 'store_api', 'direct', 1, 'fixture')`);
+  await snapshot.bind(productId, first + 100, 500, 75).run();
+  const low = { finalMinor: 500, observedAt: new Date(first + 100).toISOString() };
+  expect(await (await call(path, { key })).json()).toMatchObject({
+    currencies: [{ allTime: low, days90: low }],
+  });
+  await snapshot.bind(productId, first + 101, 0, 99).run();
+  expect(await (await call(path, { key })).json()).toMatchObject({ currencies: [] });
+});

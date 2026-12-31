@@ -6,8 +6,16 @@ import type { BaseContext, Principal, RouteContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
+import {
+  eligibleLow,
+  lowSource,
+  PERIOD_LOOKBACK,
+  replayLow,
+  replaySql,
+  type Replay,
+} from "./low-replay";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent, isValidPriceAmounts, MAX_MINOR, validPriceAmountsSql } from "./money";
+import { currencyExponent, isValidPriceAmounts, MAX_MINOR } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -72,7 +80,6 @@ interface PairHistoryRow {
 type HistoryTuple = [number, string, string | null, number | null];
 
 const WINDOW_HISTORY_LIMIT = 2_000;
-const PERIOD_LOOKBACK = 50;
 
 const iso = (epochMs: number | null): string | null =>
   epochMs === null ? null : new Date(epochMs).toISOString();
@@ -179,112 +186,90 @@ function productPrice(
   const unsellableHistory = row.unsellable_history === 1;
   const lowCurrency =
     unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
-  const lows =
-    lowCurrency === null
-      ? null
-      : windows
-        ? computeLows(
-            history,
-            lowCurrency,
-            now,
-            history.length > 0 && history[0].observed_at === row.first_seen_at,
-          )
-        : { months12: null, months3: null };
+  const allTime =
+    lowCurrency !== null &&
+    row.low_currency === lowCurrency &&
+    row.cached_low !== null &&
+    !unsellableHistory
+      ? cachedLow(row.cached_low, lowCurrency, row.first_seen_at)
+      : null;
+  const rolling =
+    windows && lowCurrency !== null
+      ? computeLows(history, lowCurrency, now, history[0]?.observed_at === row.first_seen_at)
+      : null;
   const current = currentPrice(row, confirmed, now, unsellable);
   return {
     region: row.region,
     ...current,
     lows:
-      lows === null
+      lowCurrency === null || (windows && rolling === null && allTime === null)
         ? null
         : {
             currency: lowCurrency,
             trackedSince:
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
-            allTime:
-              row.low_currency === lowCurrency && row.cached_low !== null && !unsellableHistory
-                ? lowJson(cachedLow(row.cached_low))
-                : null,
-            months12: lowJson(lows.months12),
-            months3: lowJson(lows.months3),
+            allTime: lowJson(allTime),
+            months12: lowJson(rolling?.months12 ?? null),
+            months3: lowJson(rolling?.months3 ?? null),
           },
     provenance: provenance(adapter, row, current.fetched_at),
   };
 }
 
-const lowSource = (alias: string, serve: boolean) =>
-  serve ? "1" : `${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
-
-const eligibleLow = (alias: string, serve: boolean) =>
-  `${alias}.status = 'priced' AND ${lowSource(alias, serve)} AND ${validPriceAmountsSql(alias)}`;
-
 // A legacy writer could carry low_since through an invalid observation at the same
 // price. Check the latest run backwards, keeping ineligible observations as breaks.
-function cachedLow(value: string): Low {
-  const low = JSON.parse(value) as Low & { period?: (number | null)[] };
+function cachedLow(value: string, currency: string, firstSeen: number): Low | null {
+  const low = JSON.parse(value) as Replay | (Low & { period?: (number | null)[] });
+  if ("points" in low) return replayLow(low, currency, firstSeen) ?? null;
   if (!low.period) return low;
   let start: number | null = null;
   for (const at of low.period) {
     if (at !== null) start = at;
     else if (start !== null) return { finalMinor: low.finalMinor, at: start, exact: true };
   }
-  if (start !== null && start > low.at && low.period.length === PERIOD_LOOKBACK) {
-    return { finalMinor: low.finalMinor, at: start, exact: false };
+  if (low.period.length === PERIOD_LOOKBACK && start !== low.at) {
+    return { finalMinor: low.finalMinor, at: start ?? low.at, exact: false };
   }
   return low;
 }
 
-// If the price has since risen, the indexed public minimum can still point to a
-// later occurrence. Use it only as a lookback bound, never as proof of eligibility.
+// Seek the latest public tie within the cached run, even if an earlier
+// currency run has a lower minimum. Feed prices need the actual history.
+const periodEnd = (serve: boolean) =>
+  serve
+    ? "c.changed_at"
+    : `coalesce((
+  SELECT CASE WHEN q.final_minor = c.low_minor THEN q.observed_at END
+  FROM price_history_candidate q
+  WHERE q.store = c.store AND q.product_id = c.product_id AND q.region = c.region
+    AND q.currency = c.low_currency AND q.observed_at BETWEEN c.low_since AND c.changed_at
+    AND c.final_minor IS NOT c.low_minor
+  ORDER BY q.observed_at LIMIT 1
+), c.changed_at)`;
+
 const cachedPeriodSql = (serve: boolean) => `(
   SELECT json_group_array(point) FROM (
     SELECT CASE WHEN h.currency = c.low_currency AND h.final_minor = c.low_minor
       AND ${eligibleLow("h", serve)} THEN h.observed_at END AS point
     FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
-      AND h.observed_at >= c.low_since AND h.observed_at <= CASE
-        WHEN c.final_minor = c.low_minor THEN c.changed_at
-        ELSE (SELECT m.observed_at FROM price_history_minimum m
-          WHERE m.store = c.store AND m.product_id = c.product_id AND m.region = c.region
-            AND m.scope = 'all-time' AND m.currency = c.low_currency AND m.final_minor = c.low_minor
-            AND m.observed_at > c.low_since AND m.observed_at <= c.changed_at) END
+      AND h.observed_at BETWEEN c.low_since AND ${periodEnd(serve)}
     ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
   )
 )`;
 
-// Retained lows can outlive their snapshots. Replay only a proven bad source, and
-// never claim a partial currency history establishes an all-time minimum.
-const cachedLowSql = (
-  serve: boolean,
-) => `CASE WHEN c.low_since IS NOT NULL AND c.low_minor IS NOT NULL THEN
-  CASE WHEN EXISTS (
-    SELECT 1 FROM game_price_snapshot h
+// When the source snapshot is gone, a matching current observation can
+// still establish eligibility. The cached amount alone cannot do so.
+const cachedLowSql = (serve: boolean) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
+  CASE WHEN coalesce((
+    SELECT h.currency = c.low_currency AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
-      AND h.observed_at = c.low_since AND h.status = 'priced'
-      AND h.currency = c.low_currency AND h.final_minor = c.low_minor
-      AND NOT (${eligibleLow("h", serve)})
-  ) THEN (
-    SELECT json_object('finalMinor', amount, 'at', observed_at, 'exact', json('true'))
-    FROM (
-      SELECT observed_at, amount, lag(amount) OVER (ORDER BY observed_at) AS previous,
-        min(observed_at) OVER () AS oldest, max(reset_at) OVER () AS reset_at
-      FROM (
-        SELECT h.observed_at,
-          CASE WHEN h.currency = c.low_currency AND ${eligibleLow("h", serve)} THEN h.final_minor END AS amount,
-          CASE WHEN h.currency != c.low_currency AND ${eligibleLow("h", serve)} THEN h.observed_at END AS reset_at
-        FROM game_price_snapshot h
-        WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
-          AND h.observed_at <= c.changed_at
-        ORDER BY h.observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT}
-      )
-    )
-    WHERE amount IS NOT NULL AND amount IS NOT previous
-      AND (oldest = c.first_seen_at OR reset_at IS NOT NULL)
-      AND observed_at > coalesce(reset_at, -1)
-    ORDER BY amount, observed_at DESC LIMIT 1
-  ) WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR}
+      AND h.observed_at = c.low_since
+  ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor
+      AND ${eligibleLow("c", serve)})
     THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
       'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
+    ELSE ${replaySql("current", serve)}
   END
 END`;
 

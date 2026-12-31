@@ -62,6 +62,8 @@ Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded pu
 
 Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started sale per store and region by default. Pass an active or historical calendar ID with `event` to select that sale. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
 
+If the source of a stored low is missing or malformed, the API checks a bounded set of changes and the public price index. If that evidence cannot establish the minimum, the low is null or the store and currency are omitted from dedicated lows. A current-price low with `sinceExact: false` may have started before the reported observation.
+
 The sale calendar requires a region and accepts optional `store`, `state`, `from` and `to` filters. Events overlap a UTC date range starting 90 days ago by default and spanning at most 366 days. Narrow the date range or filters when `truncated` is true. An event with `region: null` applies to every region supported by its store. Its state is `upcoming` before the opening instant, `active` from opening until close, `historical` from close onward, or `cancelled` if withdrawn. A sale window describes store timing. The lows routes report only tracked observations in the requested region and currency.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.

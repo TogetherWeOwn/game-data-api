@@ -16,6 +16,7 @@ const valid = { final: 1000, discount: 50 };
 const badDiscount = { final: 1000, discount: 5 };
 
 interface Observation {
+  currency?: string;
   initial?: number;
   final: number;
   discount: number;
@@ -26,10 +27,11 @@ async function seed(id: string, rows: readonly Observation[], cached: number) {
   const snapshot = env.DB.prepare(`INSERT INTO game_price_snapshot
     (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
      state_key, source_route, fetch_step, api_sellable, source_ref)
-    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', ?3, ?4, ?5, 'fixture', ?6, 'direct', 1, 'fixture')`);
+    VALUES ('steam', ?1, 'us', ?2, 'priced', ?7, ?3, ?4, ?5, 'fixture', ?6, 'direct', 1, 'fixture')`);
   await env.DB.batch([
-    ...rows.map(({ initial = 2000, final, discount, route = "store_api" }, index) =>
-      snapshot.bind(id, at(index), initial, final, discount, route),
+    ...rows.map(
+      ({ currency = "USD", initial = 2000, final, discount, route = "store_api" }, index) =>
+        snapshot.bind(id, at(index), initial, final, discount, route, currency),
     ),
     env.DB.prepare(`INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
@@ -161,13 +163,7 @@ it("keeps product batches, game offers and MCP public while internal prices incl
   const id = "771111";
   const game = "00000000-0000-4000-8000-000000771111";
   await seed(id, [affiliate, publicPrice], 0);
-  await env.DB.batch([
-    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
-      VALUES (?1, ?1, 'Game', 'game', 'igdb', '{}')`).bind(game),
-    env.DB.prepare(
-      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
-    ).bind(id, game),
-  ]);
+  await mapGame(id, game);
   const { key } = await createAccount({ plan: "pro" });
   const internal = await createAccount({ plan: "internal" });
   const expected = { lows: lows(1500, 1) };
@@ -209,4 +205,162 @@ it("keeps product batches, game offers and MCP public while internal prices incl
     }),
   });
   expect.soft(await response.json()).toMatchObject({ result: { structuredContent: offers } });
+});
+
+async function mapGame(id: string, game: string) {
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
+      VALUES (?1, ?1, 'Game', 'game', 'igdb', '{}')`).bind(game),
+    env.DB.prepare(
+      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+    ).bind(id, game),
+  ]);
+}
+
+it.each([
+  [
+    "771118",
+    "omit",
+    [
+      malformed,
+      { currency: "CAD", final: 1600, discount: 20 },
+      valid,
+      badDiscount,
+      valid,
+      publicPrice,
+    ],
+    2,
+    4,
+  ],
+  ["771119", "serve", [affiliate, badDiscount, affiliate, publicPrice], 0, 2],
+] as const)(
+  "restarts the exact low for %s even when the public minimum cannot locate it",
+  async (id, view, rows, cached, start) => {
+    await seed(id, rows, cached);
+    for (const windows of [true, false]) {
+      const prices = await readCurrentPrices(
+        env,
+        steamAdapter,
+        [id],
+        ["us"],
+        Date.now(),
+        view,
+        undefined,
+        windows,
+      );
+      const expected = lows(1000, start);
+      expect
+        .soft(prices.get(id)?.[0].lows)
+        .toMatchObject(
+          windows ? expected : { allTime: expected.allTime, months3: null, months12: null },
+        );
+    }
+  },
+);
+
+it.each([
+  ["771120", malformed],
+  ["771121", badDiscount],
+] as const)(
+  "withholds an unverified retained minimum for %s on product and game routes",
+  async (id, bad) => {
+    const game = "00000000-0000-4000-8000-000000" + id;
+    await seed(id, [publicPrice, bad], 1);
+    await mapGame(id, game);
+    await env.DB.prepare("DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?")
+      .bind(id, at(1))
+      .run();
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_history_minimum WHERE product_id = ? AND scope = 'all-time'",
+      )
+        .bind(id)
+        .first("final_minor"),
+    ).toBe(bad.final);
+    const { key } = await createAccount({ plan: "pro" });
+    const product = `/v1/prices/steam/${id}`;
+    const offers = `/v1/games/${game}/prices`;
+    const get = async (path: string) => (await call(path + "?region=us", { key })).json();
+    const price = { status: "no_price", price: null, lows: lows(1500, 0) };
+    expect.soft(await get(product)).toMatchObject({ prices: [price] });
+    expect.soft(await get(offers)).toMatchObject({
+      data: { offers: [price], summary: [{ historicalLow: { finalMinor: 1500 } }] },
+    });
+    const expected = { allTime: { finalMinor: 1500 }, days90: { finalMinor: 1500 } };
+    expect.soft(await get(product + "/lows")).toMatchObject({ currencies: [expected] });
+    expect
+      .soft(await get(offers + "/lows"))
+      .toMatchObject({ data: { stores: [expected], summary: [expected] } });
+    const batch = await call("/v1/games/prices", {
+      key,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [game], region: "us" }),
+    });
+    expect.soft(await batch.json()).toMatchObject({
+      items: [
+        {
+          prices: {
+            offers: [{ lows: { allTime: price.lows.allTime } }],
+            summary: [{ historicalLow: { finalMinor: 1500 } }],
+          },
+        },
+      ],
+    });
+  },
+);
+
+it("retains a valid giveaway proven by the current row after its snapshot is gone", async () => {
+  const id = "771122";
+  await seed(id, [publicPrice, { final: 0, discount: 100 }], 1);
+  await env.DB.prepare("DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?")
+    .bind(id, at(1))
+    .run();
+  const { key } = await createAccount({ plan: "pro" });
+  const path = `/v1/prices/steam/${id}`;
+  expect(await (await call(path + "?region=us", { key })).json()).toMatchObject({
+    prices: [{ lows: { allTime: lows(0, 1).allTime } }],
+  });
+  expect(await (await call(path + "/lows?region=us", { key })).json()).toMatchObject({
+    currencies: [{ allTime: { finalMinor: 0 }, days90: { finalMinor: 0 } }],
+  });
+});
+
+it("keeps a product tracked without publishing a malformed minimum when no snapshot survives", async () => {
+  const id = "771123";
+  await seed(id, [badDiscount], 0);
+  await env.DB.prepare("DELETE FROM game_price_snapshot WHERE product_id = ?").bind(id).run();
+  const prices = await readCurrentPrices(
+    env,
+    steamAdapter,
+    [id],
+    ["us"],
+    Date.now(),
+    "omit",
+    undefined,
+    false,
+  );
+  expect(prices.get(id)?.[0].lows?.allTime).toBeNull();
+  const { key } = await createAccount({ plan: "pro" });
+  const response = await call(`/v1/prices/steam/${id}/lows?region=us`, { key });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ currencies: [] });
+});
+
+it("preserves a proven all-time low when older history is truncated", async () => {
+  const ids = ["771124", "771125"];
+  await seed(ids[0], [publicPrice, valid, publicPrice], 1);
+  await seed(ids[1], [publicPrice, badDiscount, publicPrice], 1);
+  await env.DB.prepare(
+    "DELETE FROM game_price_snapshot WHERE product_id IN (?, ?) AND observed_at = ?",
+  )
+    .bind(...ids, first)
+    .run();
+  const prices = await readCurrentPrices(env, steamAdapter, ids, ["us"], Date.now());
+  expect(prices.get(ids[0])?.[0].lows?.allTime).toEqual(lows(1000, 1).allTime);
+  expect(prices.get(ids[1])?.[0].lows).toMatchObject({
+    allTime: null,
+    months3: { finalMinor: 1500 },
+    months12: { finalMinor: 1500 },
+  });
 });
