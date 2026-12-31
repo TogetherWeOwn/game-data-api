@@ -1825,16 +1825,20 @@ describe("read path", () => {
       checkRowsWritten: 0,
       bookkeepingBatches: 1,
     };
+    // Other tests write Steam counters using the current date in this shared database.
+    const key = ["2026-12-30", "batch-304-fixture", "ca"] as const;
     const batch = collectRefreshDays(env.DB);
-    await batch.record("2026-12-30", "steam", "ca", counters);
-    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
-    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
-    await batch.record("2026-12-30", "steam", "ca", counters);
+    await batch.record(...key, counters);
+    await batch.record(...key, { ...counters, notModifiedReads: 1 });
+    await batch.record(...key, { ...counters, notModifiedReads: 1 });
+    await batch.record(...key, counters);
     await batch.flush();
     expect(
       await env.DB.prepare(
-        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = '2026-12-30' AND store = 'steam' AND region = 'ca'",
-      ).first(),
+        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = ? AND store = ? AND region = ?",
+      )
+        .bind(...key)
+        .first(),
     ).toMatchObject({ store_calls: 4, not_modified_reads: 2 });
   });
 

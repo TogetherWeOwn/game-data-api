@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
+import { tlsPolicyError } from "./pqc-policy.mjs";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,7 +8,6 @@ import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 const HYBRID = "X25519MLKEM768";
-const GUARD = "/home/ubuntu/t3-handoff/bin/t3-pqc-tls-guard";
 
 const FLAGS = new Set(["--require-worker", "--require-guard"]);
 const args = process.argv.slice(2);
@@ -19,7 +19,6 @@ if (unknown.length) {
   process.exit(2);
 }
 const requireWorker = args.includes("--require-worker");
-const requireGuard = args.includes("--require-guard");
 const hosts = args
   .filter((a) => !FLAGS.has(a))
   .map((a) => {
@@ -251,31 +250,18 @@ async function checkWorker() {
   }
 }
 
+// This Worker delegates TLS to the platform. Always check the full committed tree,
+// including when an older caller supplies --require-guard. Reject a new native
+// stack until it has its own provider and handshake checks.
 function checkGuard() {
-  if (!existsSync(GUARD)) {
-    report("guard", requireGuard ? "FAIL" : "skip", `${GUARD} not found (runs on the ops server)`);
-    return;
-  }
-  const run = spawnSync("/usr/bin/python3", ["-I", GUARD, "--json", "--product", "game-data-api"], {
-    encoding: "utf8",
+  const tree = spawnSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
     env: { ...baseEnv, PATH: "/usr/bin:/bin" },
-    timeout: 120_000,
+    encoding: "utf8",
+    timeout: 30_000,
   });
-  let result;
-  try {
-    result = JSON.parse(run.stdout)["game-data-api"];
-  } catch {}
-  // A pass needs a real scan: status ok with no findings and no coverage gaps
-  // (a missing checkout shows up as a gap, not a finding).
-  const ok =
-    run.status === 0 &&
-    result?.status === "ok" &&
-    result.findings?.length === 0 &&
-    result.gaps?.length === 0;
-  const detail = result
-    ? `status=${result.status} findings=${JSON.stringify(result.findings)} gaps=${JSON.stringify(result.gaps)}`
-    : `${run.error?.message ?? ""} ${run.stderr ?? ""}`.trim() || "no JSON result";
-  report("guard", ok ? "ok" : "FAIL", `t3-pqc-tls-guard exit ${run.status}: ${detail}`);
+  const reason = tlsPolicyError(tree);
+  report("guard", reason ? "FAIL" : "ok", reason ?? "Worker uses platform TLS");
 }
 
 for (const host of hosts) await checkEdge(host);
