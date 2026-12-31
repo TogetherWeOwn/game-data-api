@@ -359,3 +359,54 @@ it("keeps regular-price export candidates in sync with current prices and append
     .all();
   expect(results).toHaveLength(0);
 });
+
+it("retains the previous mapping export if a catalog merge changes an in-progress scan", async () => {
+  const marker = "exports/v1/latest/mappings";
+  const old = (await env.DATA.head(marker))!.customMetadata!;
+  const files = "exports/v1/files/mappings/";
+  const before = (await env.DATA.list({ prefix: files })).objects.map(({ key }) => key);
+  await env.DB.prepare(`
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 1001)
+    INSERT INTO game_external_ids (provider, external_id, game_id)
+    SELECT 'battlenet', printf('consistency-%04d', n), ?1 FROM seq
+  `)
+    .bind(MERGED)
+    .run();
+
+  let changed = false;
+  const prepare = (sql: string): D1PreparedStatement => {
+    const statement = env.DB.prepare(sql);
+    if (!sql.includes("coalesce(g.merged_into")) return statement;
+    return {
+      bind: (...args: unknown[]) => ({
+        all: async () => {
+          const page = await statement.bind(...args).all();
+          if (!changed && args[0] === "battlenet" && page.results.length === 1000) {
+            await env.DB.prepare("UPDATE games SET merged_into = NULL WHERE id = ?1")
+              .bind(MERGED)
+              .run();
+            changed = true;
+          }
+          return page;
+        },
+      }),
+    } as D1PreparedStatement;
+  };
+  const racingEnv = { ...env, DB: { prepare } } as unknown as WorkerEnv;
+  const now = Number(old.asOf) + 21 * HOUR_MS;
+  await expect(buildExport(racingEnv, "mappings", now)).rejects.toThrow(
+    "mapping_export_catalog_changed",
+  );
+  expect(changed).toBe(true);
+  expect((await env.DATA.head(marker))?.customMetadata).toEqual(old);
+  expect((await env.DATA.list({ prefix: files })).objects.map(({ key }) => key)).toEqual(before);
+
+  await expect(buildExport(env, "mappings", now)).resolves.toMatchObject({ result: "published" });
+  const published = (await env.DATA.head(marker))!.customMetadata!;
+  expect(published.id).not.toBe(old.id);
+  const object = (await env.DATA.get(`${files}${published.id}.ndjson`))!;
+  const rows = lines(await object.text()) as Array<{ game_id: string; store: string }>;
+  expect(rows.filter(({ store }) => store === "battlenet").map(({ game_id }) => game_id)).toEqual(
+    Array(1001).fill(MERGED),
+  );
+});
