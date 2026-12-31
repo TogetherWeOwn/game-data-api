@@ -1,6 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import { getGame } from "../src/catalog/repository";
 import { priceRows } from "../src/exports/data";
 import { buildExport, EXPORT_JOB } from "../src/exports/storage";
 import { router, type WorkerEnv } from "../src/index";
@@ -223,9 +224,11 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
     .bind(at, `game:${GAME}`, GAME)
     .run();
 
+  const mergedLookup = await getGame(env.DB, { provider: "steam", external_id: "700" });
+  expect(mergedLookup?.id).toBe(GAME);
   expect(await buildExport(env, "mappings", Date.now())).toMatchObject({
     result: "published",
-    rows: 6,
+    rows: 7,
   });
   const mappingLink = await link("mappings", business.key);
   const mappings = lines(
@@ -233,7 +236,7 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
   );
   expect(mappings).toEqual([
     { game_id: GAME, store: "gog", store_product_id: "100" },
-    ...["100", "200", "300", "400", "600"].map((id) => ({
+    ...["100", "200", "300", "400", "600", "700"].map((id) => ({
       game_id: GAME,
       store: "steam",
       store_product_id: id,
@@ -296,14 +299,14 @@ it("keeps an issued download intact when publishing a multipart replacement", as
     .run();
 
   const result = await buildExport(env, "mappings", Date.now() + DAY_MS);
-  expect(result).toMatchObject({ result: "published", rows: 28006 });
+  expect(result).toMatchObject({ result: "published", rows: 28007 });
   const replacement = await link("mappings");
   expect(replacement.bytes).toBeGreaterThan(split);
   const file = await get(urlPath(replacement.download_url));
   const bytes = new Uint8Array(await file.arrayBuffer());
   expect(bytes.byteLength).toBe(replacement.bytes);
   const rows = lines(new TextDecoder().decode(bytes));
-  expect(rows).toHaveLength(28006);
+  expect(rows).toHaveLength(28007);
   expect(rows[0]).toHaveProperty("store_product_id", "00001".padEnd(255, "0"));
   expect(rows[23967]).toHaveProperty("store_product_id", boundaryId);
   expect([bytes[split - 1], bytes[split]]).toEqual([0xc2, 0xae]);
