@@ -118,7 +118,7 @@ async function readEntryResponse(
 ): Promise<string | null> {
   if (adapter.classify === undefined) return readStoreJson(response, MAX_BODY_BYTES, url);
   if (isBlockStatus(response.status)) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new FetchFailure(`classified_blocked_${response.status}`, true);
   }
   const { status, headers } = response;

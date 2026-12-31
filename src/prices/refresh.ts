@@ -62,7 +62,7 @@ export const defaultFetcher: Fetcher = (url, conditional) =>
 export async function readBounded(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get("Content-Length") ?? "0");
   if (declared > limit) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new FetchFailure("body_too_large", false);
   }
   if (response.body === null) {
@@ -77,7 +77,7 @@ export async function readBounded(response: Response, limit: number): Promise<st
       break;
     }
     if (total + value.byteLength > limit) {
-      await reader.cancel();
+      await reader.cancel().catch(() => undefined);
       throw new FetchFailure("body_too_large", false);
     }
     if (total + value.byteLength > bytes.byteLength) {
@@ -121,7 +121,7 @@ export async function readStoreJson(
   url: string,
 ): Promise<string> {
   if (response.status !== 200) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const redirect = response.status >= 300 && response.status < 400;
     const blocked = isBlockStatus(response.status) || response.status >= 500 || redirect;
     const signal =
