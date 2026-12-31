@@ -93,11 +93,14 @@ export async function readBounded(response: Response, limit: number): Promise<st
   return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
+/** A local decision to postpone the request must not trigger store back-off. */
+export class ReadDeferred extends Error {}
+
 export async function fetchStoreResponse(get: () => Promise<Response>): Promise<Response> {
   try {
     return await get();
   } catch (error) {
-    if (error instanceof MissingRelayBody) {
+    if (error instanceof MissingRelayBody || error instanceof ReadDeferred) {
       throw error;
     }
     throw new FetchFailure(

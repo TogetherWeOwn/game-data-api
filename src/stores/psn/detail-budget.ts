@@ -13,7 +13,12 @@ const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
 
 export type PsnReadClaim =
-  | { status: "read"; claimId: string; startedAt: number }
+  | {
+      status: "read";
+      claimId: string;
+      validAt: (at: number) => boolean;
+      refund: (deferAt?: number) => Promise<void>;
+    }
   | { status: "covered" | "deferred" };
 
 interface Ledger {
@@ -200,10 +205,11 @@ function releaseStatement(db: D1Database, key: string, claimId: string) {
 async function releaseAndRefund(
   db: D1Database,
   day: string,
-  region: string,
-  key: string,
+  message: PriceDetailMessage,
   claimId: string,
+  deferAt?: number,
 ): Promise<void> {
+  const { region, entry } = message;
   await db.batch([
     db
       .prepare(
@@ -211,10 +217,13 @@ async function releaseAndRefund(
            payload,
            '$.total', max(0, payload ->> '$.total' - 1),
            '$.regions.' || ?2, max(0, coalesce(payload ->> ('$.regions.' || ?2), 0) - 1)
-         ) WHERE name = ?1`,
+         ) WHERE name = ?1 AND EXISTS (
+           SELECT 1 FROM listing_dispatch WHERE name = ?3 AND payload ->> '$.claimId' = ?4
+         )`,
       )
-      .bind(ledgerName(day), region),
-    releaseStatement(db, key, claimId),
+      .bind(ledgerName(day), region, readName(entry.key), claimId),
+    releaseStatement(db, entry.key, claimId),
+    ...(deferAt === undefined ? [] : deferStatements(db, message, deferAt)),
   ]);
 }
 
@@ -222,8 +231,7 @@ async function releaseAndRefund(
 const askedAt = ({ stagedAt, sweepAt }: PriceDetailMessage) => stagedAt ?? sweepAt;
 
 /**
- * Pays for one store read on the UTC day it happens under the current cap. Concurrent duplicates and
- * reads that cross midnight during the claim are deferred without issuing a store read.
+ * Reserves one store read. Recheck the day and lease at fetch time and refund unused reservations.
  */
 export async function claimPsnRead(
   db: D1Database,
@@ -241,7 +249,10 @@ export async function claimPsnRead(
     `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND sent_at > ${at})`;
   const inFlight = (name: string, at: string) =>
     `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND coalesce(payload ->> '$.claimUntil', 0) > ${at})`;
-  const [, claimed, done] = await db.batch([
+  const claimUntil = startedAt + IN_FLIGHT_LEASE_MS;
+  const validAt = (at: number) => at < claimUntil && utcDay(at) === day;
+  const refund = (deferAt?: number) => releaseAndRefund(db, day, message, claimId, deferAt);
+  const statements = [
     chargeStatement(
       db,
       { day, id: claimId, region, reads: 1, cap, now: startedAt },
@@ -254,21 +265,33 @@ export async function claimPsnRead(
          SELECT ?3, json_object('claimUntil', ?5, 'claimId', ?2), ?4 WHERE ${CHARGED}
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload`,
       )
-      .bind(ledgerName(day), claimId, read, startedAt, startedAt + IN_FLIGHT_LEASE_MS),
+      .bind(ledgerName(day), claimId, read, startedAt, claimUntil),
     db.prepare(`SELECT ${covered("?1", "?2")} AS covered`).bind(read, stagedAt),
-  ]);
-  if (claimed.meta.changes > 0) {
-    const afterClaim = now();
-    if (utcDay(afterClaim) !== day) {
-      await releaseAndRefund(db, day, region, entry.key, claimId);
-      await deferPsnRead(db, message, afterClaim);
+  ];
+  try {
+    const [, claimed, done] = await db.batch(statements);
+    if (claimed.meta.changes > 0) {
+      const afterClaim = now();
+      if (validAt(afterClaim)) return { status: "read", claimId, validAt, refund };
+      await refund(afterClaim);
       return { status: "deferred" };
     }
-    return { status: "read", claimId, startedAt };
+    if ((done.results[0] as { covered: number }).covered) return { status: "covered" };
+  } catch (error) {
+    // The batch may have committed even if the caller never received its result.
+    await refund();
+    throw error;
   }
-  if ((done.results[0] as { covered: number }).covered) return { status: "covered" };
   await deferPsnRead(db, message, now());
   return { status: "deferred" };
+}
+
+function deferStatements(db: D1Database, message: PriceDetailMessage, now: number) {
+  const { region, sweepAt, entry } = message;
+  return [
+    openLedger(db, now),
+    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
+  ];
 }
 
 export async function deferPsnRead(
@@ -276,11 +299,7 @@ export async function deferPsnRead(
   message: PriceDetailMessage,
   now: number,
 ): Promise<void> {
-  const { region, sweepAt, entry } = message;
-  await db.batch([
-    openLedger(db, now),
-    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
-  ]);
+  await db.batch(deferStatements(db, message, now));
 }
 
 export async function finishPsnRead(

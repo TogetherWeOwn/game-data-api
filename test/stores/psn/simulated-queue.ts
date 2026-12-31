@@ -251,6 +251,10 @@ export class SimulatedPsn {
     this.now = Math.max(this.now, end);
   }
 
+  clock(): number {
+    return this.now;
+  }
+
   private async consume(batch: Queued[]) {
     await handleQueue(
       {
@@ -277,7 +281,7 @@ export class SimulatedPsn {
       this.env,
       {
         fetcher: defaultFetcher,
-        now: () => this.now,
+        now: () => this.clock(),
         fetchEntry: (entry) => this.fetchEntry(entry),
       },
     );

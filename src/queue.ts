@@ -35,6 +35,7 @@ import {
 import {
   collectRefreshDays,
   defaultFetcher,
+  ReadDeferred,
   refreshBucket,
   type Fetcher,
   type RecordRefreshDay,
@@ -169,6 +170,7 @@ async function sweepEntry(
       if (claim.status !== "read") return { result: `skipped_${claim.status}` };
     }
   }
+  let startedAt: number | undefined;
   let finished = false;
   try {
     const outcome = await refreshListingEntry(
@@ -176,6 +178,12 @@ async function sweepEntry(
       adapter,
       body,
       (entry) => {
+        if (claim?.status === "read") {
+          // Keep the reservation check and the actual fetch in the same synchronous turn.
+          const at = deps.now();
+          if (!claim.validAt(at)) throw new ReadDeferred();
+          startedAt = at;
+        }
         psn.started();
         return fetchEntry(entry);
       },
@@ -184,18 +192,29 @@ async function sweepEntry(
     );
     if (
       claim?.status === "read" &&
+      startedAt !== undefined &&
       (outcome.result === "written" || outcome.result === "unchanged")
     ) {
-      await finishPsnRead(env.DB, body.entry.key, claim.startedAt, claim.claimId);
+      await finishPsnRead(env.DB, body.entry.key, startedAt, claim.claimId);
       finished = true;
     }
     return counts(outcome);
+  } catch (error) {
+    if (!(error instanceof ReadDeferred) || claim?.status !== "read" || startedAt !== undefined)
+      throw error;
+    await claim.refund(deps.now());
+    finished = true;
+    return { result: "skipped_deferred" };
   } finally {
     if (claim?.status === "read" && !finished) {
-      try {
-        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
-      } catch {
-        // Claim lease expires automatically; preserve the original read failure.
+      if (startedAt === undefined) {
+        await claim.refund();
+      } else {
+        try {
+          await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+        } catch {
+          // Claim lease expires automatically; preserve the original read failure.
+        }
       }
     }
   }
