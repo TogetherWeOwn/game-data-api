@@ -492,10 +492,17 @@ export async function resolveCatalogMatches(
       resolution.mapped.set(productId, { gameId: parents[0].gameIds[0], method: "title" });
     return fitting;
   };
+  const runsHere = (id: string) =>
+    runsOnPlatform(platform, known.get(id)!.source, known.get(id)!.platforms);
   /** Without a method, the title does not prove the game and the platform has to. */
   const settle = (productId: string, found: Set<string>, method?: MatchMethod) => {
     const game = only(found);
-    if (method && game && fits(productId, game) && !onlyRetired(known.get(game)!))
+    if (
+      method &&
+      game &&
+      fits(productId, game) &&
+      (method === "platform" ? runsHere(game) : !onlyRetired(known.get(game)!))
+    )
       resolution.mapped.set(productId, { gameId: game, method });
     else several.set(productId, found);
   };
@@ -524,11 +531,15 @@ export async function resolveCatalogMatches(
 
   const tiers = new Map(
     unmatched.map((productId) => {
-      const { titles, editions } = products.get(productId)!;
+      const { titles, editions, packs } = products.get(productId)!;
+      const inferSubtitle = titles.size === 1 && packs.length === 0;
       return [
         productId,
         [...titles].map((title) =>
-          titleTiers(title, editions?.get(title)).map((tier) => ({ ...tier, title })),
+          titleTiers(title, editions?.get(title), inferSubtitle).map((tier) => ({
+            ...tier,
+            title,
+          })),
         ),
       ];
     }),
@@ -619,8 +630,6 @@ export async function resolveCatalogMatches(
   const inPcStore = new Set(pcRows.map((row) => row.game_id));
   for (const [productId, candidates] of open) {
     const { titles, packs, noPcOffer } = products.get(productId)!;
-    const runsHere = (id: string) =>
-      runsOnPlatform(platform, known.get(id)!.source, known.get(id)!.platforms);
     const runs = [...candidates].map((id) => {
       const sold = candidates.size === 1 && inPcStore.has(id);
       return { id, runs: sold || runsHere(id) };

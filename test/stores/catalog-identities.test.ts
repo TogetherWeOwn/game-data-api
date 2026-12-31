@@ -114,8 +114,7 @@ it("links a listing to the release it sells, or to nothing when it does not say 
 });
 
 it("keeps close names apart", () => {
-  // The catalog writes "Dust: Origins", and any word could be the end of a series name.
-  expect(wrong(controls)).toEqual({ "dust-origins-plain": "missed" });
+  expect(wrong(controls)).toEqual({});
 });
 
 it("leaves a listing open for review when several games fit, or only one on retired consoles", async () => {
@@ -337,6 +336,55 @@ const addGame = (id: string, name: string, platforms: string[]) =>
       external_ids: [],
     },
   ]);
+
+it("keeps every word when inferring a missing subtitle separator", async () => {
+  const pc = ["PC (Microsoft Windows)"];
+  await addGame("9101", "Blue River: Dawn", pc);
+  await addGame("9102", "Blue River: Dawn Remastered", pc);
+  await addGame("9103", "Blue: Dawn Gold Edition", pc);
+  await addGame("9104", "星の海： 序章", pc);
+  await addGame("9105", "Blue Dawn", pc);
+  for (const [title, name] of [
+    ["Blue River Dawn", "Blue River: Dawn"],
+    ["Blue River Dawn Remastered", "Blue River: Dawn Remastered"],
+    ["Blue Dawn Gold Edition", "Blue: Dawn Gold Edition"],
+    ["星の海 序章", "星の海： 序章"],
+  ])
+    expect(await linkOf([{ own: [{ title, exactTitle: true }] }])).toBe(name);
+  for (const title of [
+    "Blue River",
+    "Dust Origins (2014)",
+    "Blue River Dawn HD",
+    "Blue River Dawn + Quillon",
+    "Blue River Dawn Bundle",
+    "Blue River Dawn+",
+    "星の海 終章",
+    "星の海序章",
+    "Мираж Blue River Dawn",
+  ])
+    expect(await linkOf([{ own: [{ title }] }]), title).toBeNull();
+});
+
+it("requires a single compatible release across all subtitle splits and spellings", async () => {
+  const pc = ["PC (Microsoft Windows)"];
+  const title = "Red Moon Rising";
+  const match = () => linkOf([{ own: [{ title }] }]);
+  await addGame("9111", "Red: Moon Rising", ["PlayStation 5"]);
+  expect(await match()).toBeNull();
+  await addGame("9112", "Red Moon: Rising", pc);
+  expect(await match()).toBe("Red Moon: Rising");
+  await addGame("9113", "Red - Moon Rising", []);
+  expect(await match()).toBeNull();
+  await addGame("9113", "Red - Moon Rising", pc);
+  expect(await match()).toBeNull();
+  await addGame("9114", title, pc);
+  expect(await match()).toBe(title);
+});
+
+it("does not pick a release when a punctuated name is reused", async () => {
+  await addGame("9121", "Dust: Origins", ["PC (Microsoft Windows)"]);
+  expect(await linkOf([{ own: [{ title: "Dust Origins" }] }])).toBeNull();
+});
 
 it("does not take the only game of a pack that is on the platform of the store", async () => {
   await addGame("9001", "Cinder Vale + Briar Saga", ["PlayStation 4"]);

@@ -9,7 +9,8 @@ export interface TitleVariant {
 
 /** Names to look up together. With a year, only a game released in that year is meant. */
 export interface TitleTier {
-  method: VariantMethod;
+  /** An inferred subtitle needs platform evidence even for a single game. */
+  method: VariantMethod | "platform";
   names: string[];
   year?: number;
 }
@@ -365,7 +366,21 @@ function respellings(title: string, edition: string | undefined): string[] {
   return [...new Set(names)].filter((name) => name.length > 1);
 }
 
-function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
+/** Try every possible subtitle break together, or none. At most twelve indexed names per title. */
+function subtitleNames(title: string): string[] {
+  const name = searchName(title);
+  if (name.length > 300 || !/^\p{L}[\p{L}\p{M}]*(?: \p{L}[\p{L}\p{M}]*){1,3}$/u.test(name))
+    return [];
+  return [...name.matchAll(/ /g)].flatMap(({ index }) =>
+    [":", " -", " –", " —"].map((mark) => name.slice(0, index) + mark + name.slice(index)),
+  );
+}
+
+function undatedTiers(
+  title: string,
+  edition: string | undefined,
+  inferSubtitle = false,
+): TitleTier[] {
   const variants = titleVariants(title, edition);
   const named = (method: VariantMethod) =>
     variants.filter((variant) => variant.method === method).map((variant) => variant.name);
@@ -374,6 +389,9 @@ function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
   return [
     { method: "cleaned", names: named("cleaned") },
     { method: "respelled", names: respellings(open, edition) },
+    ...(inferSubtitle && title === open
+      ? [{ method: "platform" as const, names: subtitleNames(title) }]
+      : []),
     { method: "edition_base", names: named("edition_base") },
     {
       method: "edition_base",
@@ -383,8 +401,8 @@ function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
 }
 
 /** Where to look for a title the catalog does not have as written, closest first. The first tier that finds a game decides. */
-export function titleTiers(title: string, edition?: string): TitleTier[] {
-  const tiers = undatedTiers(title, edition);
+export function titleTiers(title: string, edition?: string, inferSubtitle = false): TitleTier[] {
+  const tiers = undatedTiers(title, edition, inferSubtitle);
   const cleaned = withoutTags(title);
   const year = Number(YEAR_TAG.exec(cleaned)?.[1]);
   if (Number.isNaN(year)) return tiers;
