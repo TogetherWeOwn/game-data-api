@@ -147,6 +147,64 @@ describe("2game shards", () => {
     });
   });
 
+  const saleId = "01aed71a-9b81-4337-88fe-49ff20b0a269";
+
+  function zeroSale(off: unknown, compareAt: string | null = "9.99") {
+    const body = structuredClone(usShard);
+    const segments = body.prices.parents[saleId].choices[0].segments;
+    Object.assign(segments[0], { price: "0.00", off, compareAt });
+    return { body, segments };
+  }
+
+  it("keeps a zero sale with an exact stated full discount and a positive regular price", () => {
+    const offer = priced(parse(zeroSale("100.000").body, "us"), saleId);
+    expect(offer).toMatchObject({
+      initialMinor: 999,
+      finalMinor: 0,
+      discountPercent: 100,
+      saleEndsAt: SALE_ENDS,
+    });
+    expect(isValidPricedOffer(offer)).toBe(true);
+  });
+
+  it.each([undefined, null, "", "99.999999999999999999", 100, "100.001", "100%%", " 100.000"])(
+    "refuses a zero without an exact stated full discount (%s)",
+    (off) => {
+      const result = parse(zeroSale(off).body, "us");
+      expect(result.offers.some((offer) => offer.productId === saleId)).toBe(false);
+      expect(result.rejected).toContainEqual({
+        productId: saleId,
+        reason: "unconfirmed_free_price",
+      });
+    },
+  );
+
+  it("refuses a zero without a positive regular price even when the discount says 100%", () => {
+    expect(parse(zeroSale("100.000", null).body, "us").rejected).toContainEqual({
+      productId: saleId,
+      reason: "unconfirmed_free_price",
+    });
+  });
+
+  it("does not extend a confirmed giveaway into an adjacent unconfirmed zero", () => {
+    const { body, segments } = zeroSale("100.000");
+    const start = segments[0].until;
+    segments[1].from = start + 60;
+    segments.splice(1, 0, {
+      from: start,
+      until: start + 60,
+      off: "99.999",
+      price: "0.00",
+      compareAt: "9.99",
+      extra: "15",
+    });
+    expect(priced(parse(body, "us", SALE_ENDS - 1), saleId).saleEndsAt).toBe(SALE_ENDS);
+    expect(parse(body, "us", SALE_ENDS).rejected).toContainEqual({
+      productId: saleId,
+      reason: "unconfirmed_free_price",
+    });
+  });
+
   it("keeps a paid price at 99.5% off or more", () => {
     const deep = JSON.parse(
       JSON.stringify(usShard)
