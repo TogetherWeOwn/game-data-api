@@ -143,9 +143,9 @@ describe("gmg signal-only sweeps", () => {
     env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
 
   // Accounting runs after staging and committing signals, before claiming the dispatch.
-  async function interrupt(fetch: EntryFetcher, at = t0) {
+  async function interrupt(fetch: EntryFetcher, at = t0, adapter = gmgAdapter) {
     await expect(
-      refreshListingEntry(env, gmgAdapter, listing(t0), fetch, () => at, {
+      refreshListingEntry(env, adapter, listing(t0), fetch, () => at, {
         recordDay: async () => {
           throw new Error("interrupted");
         },
@@ -236,6 +236,126 @@ describe("gmg signal-only sweeps", () => {
       expect(next.details).toEqual(legacy.slice(kept.length));
     },
   );
+
+  it("drains staged details omitted from later listings once per sweep across interruptions", async () => {
+    const legacy = requests(58_000, 24);
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    expect(await dispatch()).toMatchObject({ planned: 24, sent_at: null });
+    await interrupt(slice(59_000), t0 + 1000);
+    const run = (sweep: number, at = sweep) =>
+      refreshListingEntry(env, gmgAdapter, listing(sweep), slice(59_000, 0), () => at);
+    expect((await run(t0, t0 + 2000)).details).toEqual(legacy.slice(0, 12));
+    expect((await run(t0, t0 + 3000)).details).toEqual([]);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    expect((await run(later)).details).toEqual(legacy.slice(12));
+    expect((await run(later, later + 1000)).details).toEqual([]);
+    expect((await run(later + gmgAdapter.sweepEveryMs)).details).toEqual([]);
+    const { results } = await env.DB.prepare(
+      "SELECT planned FROM listing_dispatch WHERE sent_at IS NOT NULL ORDER BY created_at",
+    ).all();
+    expect(results).toEqual([{ planned: 12 }, { planned: 12 }]);
+    expect((await signal("game-58023"))?.attempts).toBe(1);
+    expect((await signal("game-59000"))?.attempts).toBe(0);
+  });
+
+  it("replays the accepted relay reply without advancing the deferred slice", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gmg', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    const empty = slice(58_000, 0);
+    const due = await ingest({ type: "due" }, empty);
+    const { ticket } = (due.body.pages as Issued[]).find(
+      (page) => page.entry.key === sliceEntry.key,
+    )!;
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const relay = (at: number) => ingest({ type: "page", ticket }, empty, at);
+    const accepted = await relay(t0 + 1000);
+    expect((accepted.body.next as Issued[]).map((page) => page.entry)).toEqual(requests(58_000));
+    // The response was lost after acceptance. The collector repeats the same ticket.
+    expect(await relay(t0 + 2000)).toEqual(accepted);
+    expect((await signal("game-58000"))?.attempts).toBe(1);
+    expect((await signal("game-58012"))?.attempts).toBe(0);
+  });
+
+  it("honors fresh reads and backoff as a smaller budget drains the remaining keys", async () => {
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const run = async (at: number) =>
+      (
+        await refreshListingEntry(
+          env,
+          { ...gmgAdapter, detailsPerPage: 8 },
+          listing(at),
+          slice(58_000, 0),
+          () => at + 1000,
+        )
+      ).details;
+    expect(await run(t0)).toEqual(requests(58_000, 8));
+    await env.DB.batch([
+      env.DB.prepare("UPDATE listing_signal SET read_at = ? WHERE product_id = 'game-58008'").bind(
+        t0 + 2000,
+      ),
+      env.DB.prepare(
+        "UPDATE listing_signal SET attempts = 1, attempted_at = ? WHERE product_id = 'game-58009'",
+      ).bind(t0 + 2000),
+    ]);
+    expect(await run(t0 + gmgAdapter.sweepEveryMs)).toEqual(requests(58_010, 8));
+    expect(await run(t0 + 2 * gmgAdapter.sweepEveryMs)).toEqual(requests(58_018, 6));
+    expect((await signal("game-58008"))?.attempts).toBe(0);
+    expect((await signal("game-58009"))?.attempts).toBe(1);
+  });
+
+  it("refreshes a deferred request in place and ignores older observations", async () => {
+    const old = {
+      ...gmgAdapter,
+      detailsPerPage: 24,
+      detailRequest: (id: string) => ({
+        ...gmgDetailEntry(id, region),
+        url: "https://example.test/old",
+        known: { old: { id: "old" } },
+      }),
+    };
+    const empty = slice(58_000, 0);
+    await interrupt(slice(58_000, 24), t0, old);
+    await interrupt(empty, t0 + 1000);
+    await interrupt(slice(58_023, 1), t0 + 3000);
+    await interrupt(slice(58_023, 1), t0 + 2000, { ...old, detailsPerPage: 12 });
+    const run = (at: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(at), empty, () => at + 4000);
+    expect((await run(t0)).details).toHaveLength(12);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const tail = await run(later);
+    expect(tail.details).toHaveLength(12);
+    expect(tail.details.at(-1)).toEqual(gmgDetailEntry("game-58023", region));
+  });
+
+  it("keeps overflow pending through stale, gated and over-budget sweeps", async () => {
+    const empty = slice(58_000, 0);
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    await refreshListingEntry(env, gmgAdapter, listing(t0), empty, () => t0 + 1000);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const run = (sweep: number, at: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(sweep), empty, () => at, {
+        gateOpenedBy: sweep,
+      });
+    await expect(run(later, later)).rejects.toThrow("canary_gate_closed");
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gmg', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    expect((await run(later, t0)).details).toEqual([]);
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sweep, planned) VALUES ('other', '{}', ?1, ?2, 2989)",
+    )
+      .bind(later, `gmg:us:full:${later}`)
+      .run();
+    expect(await run(later, later)).toMatchObject({ result: "broken", details: [] });
+    expect((await signal("game-58012"))?.attempts).toBe(0);
+    const next = later + gmgAdapter.sweepEveryMs;
+    expect((await run(next, next)).details).toEqual(requests(58_012));
+  });
 
   it("refreshes matching staged entries in place before a delayed claim", async () => {
     await interrupt(slice(58_001));

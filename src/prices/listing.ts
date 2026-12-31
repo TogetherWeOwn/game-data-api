@@ -438,6 +438,7 @@ export async function refreshListingEntry(
     message.kind === "price.listing"
       ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`
       : null;
+  let splittingDispatch = false;
   const before: D1PreparedStatement[] =
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
@@ -498,32 +499,54 @@ export async function refreshListingEntry(
     }
     const dispatchBudget =
       signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity;
+    const bounded = Number.isFinite(dispatchBudget);
     const hasWork = next.length > 0 || details.length > 0;
-    // An empty or superseded retry can still claim a plan staged before the slice cap.
-    const pending =
-      hasWork || Number.isFinite(dispatchBudget)
-        ? await db
-            .prepare(
-              "SELECT payload, created_at FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL",
+    // Keep the overflow outside the sweep's dispatch (and its two-day cleanup).
+    const overflowName = bounded
+      ? `detail-overflow:${adapter.store}:${region.code}:${message.sweep}:${entry.key}`
+      : null;
+    const rows =
+      hasWork || bounded
+        ? (
+            await db
+              .prepare(
+                "SELECT name, payload, created_at FROM listing_dispatch WHERE name IN (?1, ?2) AND sent_at IS NULL",
+              )
+              .bind(dispatchName, overflowName)
+              .all<{ name: string; payload: string; created_at: number }>()
+          ).results
+        : [];
+    const pending = rows.find((row) => row.name === dispatchName);
+    const saved = rows.find((row) => row.name === overflowName);
+    const overflow =
+      saved && (JSON.parse(saved.payload) as { sweepAt: number; details: PlanEntry[] });
+    const resume = overflow && overflow.sweepAt < message.sweepAt && !signals?.superseded;
+    if (hasWork || pending || resume) {
+      const older = pending ? (JSON.parse(pending.payload) as Planned) : { next: [], details: [] };
+      // A retry can refresh the tail, but only a newer sweep can take another slice.
+      if (overflow && (resume || (pending && overflow.sweepAt === message.sweepAt))) {
+        const carry = resume
+          ? await pendingDetails(
+              db,
+              adapter,
+              region.code,
+              overflow.details,
+              parsed.offers,
+              fetchedAt,
             )
-            .bind(dispatchName)
-            .first<{ payload: string; created_at: number }>()
-        : null;
-    if (hasWork || pending !== null) {
-      const merged = mergePlanned(
-        pending === null ? null : (JSON.parse(pending.payload) as Planned),
-        { next, details },
-        dispatchBudget,
-      );
+          : overflow.details;
+        older.details.push(...carry);
+      }
+      const merged = mergePlanned(older, { next, details }, dispatchBudget);
+      const observedAt = Math.max(pending?.created_at ?? 0, saved?.created_at ?? 0);
       if (
-        pending &&
-        pending.created_at < fetchedAt &&
-        Number.isFinite(dispatchBudget) &&
+        older.details.length &&
+        observedAt < fetchedAt &&
+        bounded &&
         !signals?.superseded &&
         detailRequest
       ) {
-        // A staged key can fall outside this observation's top candidates. Refresh its
-        // whole request from the listing without changing its position or adding work.
+        // Refresh the whole staged request, including keys outside this sweep's slice.
         const byKey = new Map(merged.details.map((detail) => [detail.key, detail]));
         for (const { productId, meta } of parsed.offers) {
           const detail = detailRequest(productId, region, meta);
@@ -531,6 +554,7 @@ export async function refreshListingEntry(
         }
         merged.details = [...byKey.values()];
       }
+      const rest = merged.details.splice(Math.min(dispatchBudget, MAX_NEXT_PER_PAGE));
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
       const relayedSweep =
         adapter.fetchStep === "home_proxy"
@@ -573,7 +597,43 @@ export async function refreshListingEntry(
                 MAX_PLANNED_PER_SWEEP,
               ]),
         );
-      if (identityListing) before.push(stage);
+      if (overflowName && (rest.length || resume)) {
+        splittingDispatch = true;
+        // Commit the split with the gate and signals. Abort the batch if the active
+        // slice did not fit. A concurrent claim leaves the overflow untouched.
+        const guard = db
+          .prepare(
+            `SELECT json_extract('{}', 'followup_budget:' || ?1)
+             WHERE changes() = 0 AND NOT EXISTS (
+               SELECT 1 FROM listing_dispatch WHERE name = ?1 AND sent_at IS NOT NULL
+             )`,
+          )
+          .bind(dispatchName);
+        const save = rest.length
+          ? db
+              .prepare(
+                `INSERT INTO listing_dispatch (name, payload, created_at)
+                 SELECT ?1, ?2, ?3 WHERE changes() > 0
+                 ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at
+                 WHERE listing_dispatch.payload IS NOT excluded.payload OR listing_dispatch.created_at < excluded.created_at`,
+              )
+              .bind(
+                overflowName,
+                JSON.stringify({ sweepAt: message.sweepAt, details: rest }),
+                Math.max(observedAt, fetchedAt),
+              )
+          : db
+              .prepare("DELETE FROM listing_dispatch WHERE name = ?1 AND changes() > 0")
+              .bind(overflowName);
+        // Retry if another sweep moved this page's overflow since we read it.
+        const unchanged = db
+          .prepare(
+            `SELECT json_extract('{}', 'stale_overflow:' || ?1)
+             WHERE (SELECT payload FROM listing_dispatch WHERE name = ?1) IS NOT ?2`,
+          )
+          .bind(overflowName, saved?.payload ?? null);
+        before.push(unchanged, stage, guard, save);
+      } else if (identityListing) before.push(stage);
       else if ((await stage.run()).meta.changes === 0 && relayedSweep !== null) {
         // Nothing staged means the plan was sent before, or it does not fit the budget.
         const sent = await db
@@ -661,10 +721,11 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (splittingDispatch && String(error).includes("followup_budget:")) return null;
       if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
         throw error;
       // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
-      if (dispatchName !== null)
+      if (dispatchName !== null && !splittingDispatch)
         await db
           .prepare(
             "DELETE FROM listing_dispatch WHERE name = ?1 AND created_at = ?2 AND sent_at IS NULL",
@@ -673,6 +734,8 @@ export async function refreshListingEntry(
           .run();
       throw new CanaryGateClosed(adapter.store);
     });
+  if (applied === null)
+    return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
@@ -815,20 +878,22 @@ interface Planned {
   details: PlanEntry[];
 }
 
-function mergePlanned(older: Planned | null, newer: Planned, detailBudget: number): Planned {
+function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Planned {
   const union = (a: PlanEntry[], b: PlanEntry[]) => [
     ...new Map([...a, ...b].map((entry) => [entry.key, entry])).values(),
   ];
-  // A bounded signal page has one budget across retries. Staged reads get the first slots.
-  const staged = older?.details ?? [];
-  const candidates = Number.isFinite(detailBudget)
-    ? [...staged, ...newer.details]
-    : [...newer.details, ...staged];
+  const bounded = Number.isFinite(detailBudget);
   const details = new Map<string, PlanEntry>();
-  for (const entry of candidates) if (!details.has(entry.key)) details.set(entry.key, entry);
+  // Only previously staged work may overflow. A retry cannot add more than the cap.
+  for (const entry of bounded ? older.details : newer.details)
+    if (!details.has(entry.key)) details.set(entry.key, entry);
+  for (const entry of bounded ? newer.details : older.details) {
+    if (details.size >= Math.min(detailBudget, MAX_NEXT_PER_PAGE)) break;
+    if (!details.has(entry.key)) details.set(entry.key, entry);
+  }
   return {
-    next: older === null ? newer.next : union(older.next, newer.next),
-    details: [...details.values()].slice(0, Math.min(detailBudget, MAX_NEXT_PER_PAGE)),
+    next: older.next.length ? union(older.next, newer.next) : newer.next,
+    details: [...details.values()],
   };
 }
 
@@ -963,6 +1028,63 @@ async function checkSuperseded(
   return newer !== null;
 }
 
+async function signalRows(db: D1Database, store: string, region: string, ids: string[]) {
+  const stored = await db
+    .prepare(
+      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
+       FROM listing_signal s
+       LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
+       WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
+    )
+    .bind(store, region, JSON.stringify(ids))
+    .all<SignalRow>();
+  return new Map(stored.results.map((row) => [row.product_id, row]));
+}
+
+function signalWaiting(row: SignalRow, at: number): boolean {
+  return (
+    row.attempts > 0 &&
+    row.attempted_at !== null &&
+    at - row.attempted_at <
+      Math.min(row.attempts, SIGNAL_ATTEMPT_BACKOFF_MAX) * SIGNAL_ATTEMPT_BACKOFF_MS
+  );
+}
+
+// A different page may already have requested or validated a deferred product.
+async function pendingDetails(
+  db: D1Database,
+  adapter: StoreAdapter,
+  region: string,
+  details: PlanEntry[],
+  offers: Offer[],
+  at: number,
+) {
+  const known = await signalRows(
+    db,
+    adapter.store,
+    region,
+    details.map(productOfPage).filter((id) => id !== undefined),
+  );
+  const signals = new Map(offers.map((offer) => [offer.productId, listingSignalKey(offer)]));
+  const revalidate =
+    adapter.mode === "listing"
+      ? (adapter.signalRevalidateAfterMs ?? SIGNAL_REVALIDATE_AFTER_MS)
+      : SIGNAL_REVALIDATE_AFTER_MS;
+  return details.filter((detail) => {
+    const id = productOfPage(detail);
+    const row = id && known.get(id);
+    if (!row || (signals.has(row.product_id) && signals.get(row.product_id) !== row.signal_key))
+      return true;
+    if (signalWaiting(row, at)) return false;
+    return (
+      row.read_at === null ||
+      row.read_at < row.signal_since ||
+      at - row.read_at >= revalidate ||
+      (row.sale_ends_at !== null && row.sale_ends_at <= at)
+    );
+  });
+}
+
 async function listingSignals(
   db: D1Database,
   store: string,
@@ -976,16 +1098,12 @@ async function listingSignals(
   if (await checkSuperseded(db, store, region, pageKey, at))
     return { pending: [], confirmed: [], superseded: true };
   if (offers.length === 0) return { pending: [], confirmed: [], superseded: false };
-  const stored = await db
-    .prepare(
-      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
-       FROM listing_signal s
-       LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
-       WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
-    )
-    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
-    .all<SignalRow>();
-  const known = new Map(stored.results.map((row) => [row.product_id, row]));
+  const known = await signalRows(
+    db,
+    store,
+    region,
+    offers.map((offer) => offer.productId),
+  );
   const confirmed: string[] = [];
   const urgent: { id: string; rank: number; readAt?: number }[] = [];
   const firstReads: { id: string; rank: number; readAt?: number }[] = [];
@@ -996,13 +1114,7 @@ async function listingSignals(
     const saleEnded = row?.sale_ends_at != null && row.sale_ends_at <= at;
     if (validated && !saleEnded && at - row.read_at! <= SIGNAL_CONFIRM_MAX_AGE_MS)
       confirmed.push(offer.productId);
-    const waiting =
-      !changed &&
-      row.attempts > 0 &&
-      row.attempted_at !== null &&
-      at - row.attempted_at <
-        Math.min(row.attempts, SIGNAL_ATTEMPT_BACKOFF_MAX) * SIGNAL_ATTEMPT_BACKOFF_MS;
-    if (waiting) continue;
+    if (!changed && signalWaiting(row, at)) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded))
       urgent.push({ id: offer.productId, rank: 0 });
