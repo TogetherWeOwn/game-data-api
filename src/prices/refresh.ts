@@ -179,7 +179,7 @@ const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELEC
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
+const snapshotSql = (lateReadsFillRefused: boolean, exactListing: boolean) => `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -237,6 +237,14 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
         AND checks.checked_at >= ?4
         AND json_extract(checks.confirmed, '$."' || i.product_id || '"') >= ?4
     ))
+    ${
+      exactListing
+        ? `AND EXISTS (
+      SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
+        AND read_at = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
+    )`
+        : ""
+    }
     AND (?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
         AND (read_at > ?10 OR (
@@ -346,7 +354,12 @@ RETURNING confirmed`;
 // Reads of one bucket can overlap and commit in any order. `stored` has a row only if one of its confirmations is later
 // than ?4, and `fresh` then keeps the later time of each product.
 // With `keepRefused`, the page's first success keeps a refused product with the time 0, so any late read may fill it.
-const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean, keepRefused: boolean) => `
+const checkSuccessSql = (
+  hasRejections: boolean,
+  matchSignals: boolean,
+  keepRefused: boolean,
+  exactListing: boolean,
+) => `
 WITH stored(confirmed) AS MATERIALIZED (
   SELECT confirmed FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND checked_at > ?4
     AND last_success_at < ?8 AND EXISTS (SELECT 1 FROM json_each(confirmed) AS later WHERE later.value > ?4)
@@ -355,10 +368,11 @@ WITH stored(confirmed) AS MATERIALIZED (
   FROM json_each(?6) AS candidate
   ${
     matchSignals
-      ? `WHERE EXISTS (
+      ? `WHERE ${exactListing ? "(?10 ->> candidate.value) IS NULL OR " : ""}EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
       AND signal.signal_key = (?10 ->> candidate.value)
+      ${exactListing ? "AND signal.read_at = ?4" : ""}
   )`
       : ""
   }
@@ -591,6 +605,8 @@ export interface ApplyInput {
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
+  /** Only write and confirm exact cards validated by this listing in the same batch. */
+  exactListingKeys?: Record<string, string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
   observations?: D1PreparedStatement | null;
@@ -686,10 +702,11 @@ export async function applyOffers(
       });
     }
   };
+  const exactListing = input.exactListingKeys !== undefined;
   const groupStarts: number[] = [];
   if (groups.length > 0) {
     await ensureSource();
-    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined));
+    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined, exactListing));
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     // A batch can still echo the HOT discount after its published end without reporting a new end.
@@ -752,13 +769,19 @@ export async function applyOffers(
       ? refusedIds
       : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
   const hasRejections = unconfirmedIds.length > 0;
-  const matchSignals = input.confirmedSignalKeys !== undefined;
+  const signalKeys = input.exactListingKeys ?? input.confirmedSignalKeys;
+  const matchSignals = signalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
   if (recordCheck)
     statements.push(
       db
         .prepare(
-          checkSuccessSql(hasRejections, matchSignals, hasRejections && ownsProduct !== undefined),
+          checkSuccessSql(
+            hasRejections,
+            matchSignals,
+            hasRejections && ownsProduct !== undefined,
+            exactListing,
+          ),
         )
         .bind(
           adapter.store,
@@ -770,7 +793,7 @@ export async function applyOffers(
           input.readAt === undefined ? null : JSON.stringify(input.readAt),
           lastReadAt,
           ...rejectedBindings,
-          ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
+          ...(matchSignals ? [JSON.stringify(signalKeys)] : []),
         ),
     );
   const checkIndex = recordCheck ? statements.length - 1 : -1;

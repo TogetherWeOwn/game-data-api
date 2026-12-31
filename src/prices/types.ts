@@ -134,6 +134,8 @@ export type ListingParse = ParseResult & {
   omittedIds?: string[];
   confirmedEmpty?: true;
   detailIds?: string[];
+  /** On a signal-only page, cards that give an exact regular price without a detail read. */
+  exactPriceIds?: ReadonlySet<string>;
 };
 
 export interface CanaryResult {

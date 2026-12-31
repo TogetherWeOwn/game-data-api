@@ -414,6 +414,10 @@ export async function refreshListingEntry(
   if (health?.state !== "blocked") options.onReadComplete?.();
 
   const detailBudget = adapter.mode === "listing" ? (adapter.detailsPerPage ?? Infinity) : Infinity;
+  const exactIds = signalOnly && !productPage ? parsed.exactPriceIds : undefined;
+  const signalOffers = exactIds?.size
+    ? parsed.offers.filter((offer) => !exactIds.has(offer.productId))
+    : parsed.offers;
   const signals =
     signalOnly && message.kind === "price.listing"
       ? await listingSignals(
@@ -421,7 +425,7 @@ export async function refreshListingEntry(
           adapter.store,
           region.code,
           entry.key,
-          parsed.offers,
+          signalOffers,
           fetchedAt,
           detailBudget,
           adapter.signalRevalidateAfterMs ?? SIGNAL_REVALIDATE_AFTER_MS,
@@ -561,6 +565,21 @@ export async function refreshListingEntry(
   }
 
   const signalsDue = signals !== null && !signals.superseded;
+  const exactOffers =
+    signalsDue && exactIds?.size
+      ? parsed.offers.filter((offer) => exactIds.has(offer.productId))
+      : [];
+  // An ambiguous card can parse to the same amount and 0% discount. It must still
+  // request a detail, not inherit the plain card's validation.
+  const exactKeys = exactOffers.length
+    ? Object.fromEntries(exactOffers.map((offer) => [offer.productId, `exact:${stateKey(offer)}`]))
+    : undefined;
+  if (exactKeys && signals) {
+    before.push(
+      validateExactPrices(db, adapter.store, region.code, entry.key, exactKeys, fetchedAt),
+    );
+    signals.confirmed.push(...Object.keys(exactKeys));
+  }
   const readAt = readStart(message, fetchedAt);
   const signalWrite = signalsDue
     ? signalsStatement(
@@ -568,7 +587,7 @@ export async function refreshListingEntry(
         adapter.store,
         region.code,
         entry.key,
-        parsed.offers,
+        signalOffers,
         fetchedAt,
         identityListing,
       )
@@ -596,7 +615,10 @@ export async function refreshListingEntry(
       recordCheck: !productPage && !nothingJudged,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
-        signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
+        signals === null
+          ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId))
+          : exactOffers,
+      exactListingKeys: exactKeys,
       confirmedIds: signals?.confirmed,
       confirmedSignalKeys:
         confirmedSignals !== null
@@ -1000,6 +1022,34 @@ async function listingSignals(
   const head = rest.slice(0, Math.max(0, budget - kept));
   const pending = [...head, ...first, ...rest.slice(head.length)].slice(0, budget);
   return { pending, confirmed, superseded: false };
+}
+
+// Validate in the price batch, before the snapshot and check. A newer page may have
+// committed since planning, even if it left price_current.changed_at untouched.
+function validateExactPrices(
+  db: D1Database,
+  store: string,
+  region: string,
+  pageKey: string,
+  keys: Record<string, string>,
+  at: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at)
+       SELECT ?1, ?2, card.key, card.value, ?4, ?4 FROM json_each(?3) AS card
+       WHERE NOT EXISTS (
+         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at >= ?4
+       ) AND NOT EXISTS (
+         SELECT 1 FROM price_current WHERE store = ?1 AND region = ?2 AND product_id = card.key AND changed_at > ?4
+       )
+       ON CONFLICT (store, region, product_id) DO UPDATE SET
+         signal_key = excluded.signal_key,
+         signal_since = CASE WHEN signal_key = excluded.signal_key THEN signal_since ELSE ?4 END,
+         read_at = ?4, attempts = 0, attempted_at = NULL
+       WHERE signal_since <= ?4 AND COALESCE(read_at, 0) < ?4 AND COALESCE(attempted_at, 0) < ?4`,
+    )
+    .bind(store, region, JSON.stringify(keys), at, pageKey);
 }
 
 function signalsStatement(

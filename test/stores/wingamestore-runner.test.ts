@@ -77,7 +77,7 @@ const readAt = (productId: string) =>
     .first<number>("read_at");
 
 describe("wingamestore over the listing engine", () => {
-  it("writes no price from the listing and the product page's sale from the page", async () => {
+  it("writes only exact regular prices from the listing and takes a sale from its product page", async () => {
     const outcome = await refreshListingEntry(
       env,
       wingamestoreAdapter,
@@ -86,7 +86,13 @@ describe("wingamestore over the listing engine", () => {
       () => t0,
     );
     expect(await current("8093")).toBeNull();
-    expect(await current("18719")).toBeNull();
+    expect(await current("6398")).toBeNull();
+    expect(await current("18719")).toEqual({
+      status: "priced",
+      initial_minor: 1999,
+      final_minor: 1999,
+      sale_ends_at: null,
+    });
     expect(outcome.details.length).toBeGreaterThan(0);
     const page = await refreshListingEntry(
       env,
