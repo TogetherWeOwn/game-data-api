@@ -189,6 +189,7 @@ test("the published mapping importer matches Starter batches and retains its pre
   const matched = local.filter(Boolean).length;
   assert.equal(matched, 249);
   assert.ok(page.includes(`${matched} mapped products`));
+  assert.ok(page.includes("Store IDs attached to merged games use the surviving catalog ID."));
   assert.ok(page.includes(`one request (${Math.round((100 * (full - proRequests)) / full)}%)`));
 
   async function checkRejectedImport(content, overrides, error) {
