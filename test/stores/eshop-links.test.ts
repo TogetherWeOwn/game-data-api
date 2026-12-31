@@ -823,6 +823,82 @@ describe("eShop links through catalog refreshes", () => {
     ]);
   });
 
+  it("cannot publish an unmatched price under a link inserted after planning", async () => {
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    const now = Date.now();
+    const id = nsuid(987);
+    const old = { ...hits[1], nsuid: id };
+    const newer = [
+      {
+        ...old,
+        title: "Unknown",
+        eshopDetails: { ...old.eshopDetails, regularPrice: 29.99 },
+      },
+    ];
+    let injected = false;
+    const batchSql = new WeakMap<D1PreparedStatement, string>();
+    const racingDb = {
+      prepare: (sql: string) => {
+        const statement = env.DB.prepare(sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values: unknown[]) => {
+          const bound = bind(...values);
+          batchSql.set(bound, sql);
+          return bound;
+        };
+        return statement;
+      },
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (
+          !injected &&
+          statements.some((statement) =>
+            (batchSql.get(statement) ?? "").includes("INSERT INTO game_price_snapshot"),
+          )
+        ) {
+          injected = true;
+          await sweepRaw("us", now - 1000, true, [old], env.DB, 701);
+          expect(await eshopLinks()).toEqual({ [id]: "1" });
+        }
+        return env.DB.batch(statements);
+      },
+    } as D1Database;
+
+    await sweepRaw("us", now, true, newer, racingDb);
+    expect(injected).toBe(true);
+    expect(await eshopLinks()).toEqual({});
+    const { key } = await createAccount({ plan: "pro" });
+    const response = await call(`/v1/games/${await game("1")}/prices?region=us`, {
+      key,
+      origin: "https://unmatched-race.test",
+    });
+    expect(response.status).toBe(200);
+    const { data } = await response.json<{ data: { offers: unknown[] } }>();
+    expect(data.offers).toEqual([]);
+
+    const history = () =>
+      env.DB.prepare(
+        "SELECT observed_at, final_minor FROM game_price_snapshot WHERE store = 'eshop' AND product_id = ? AND region = 'us' ORDER BY observed_at",
+      )
+        .bind(id)
+        .all();
+    const alerts = () =>
+      env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM price_alert_drops WHERE store = 'eshop' AND product_id = ?",
+      )
+        .bind(id)
+        .first("count");
+    const observations = [
+      { observed_at: now - 1000, final_minor: 1999 },
+      { observed_at: now, final_minor: 2999 },
+    ];
+    expect((await history()).results).toEqual(observations);
+    expect(await alerts()).toBe(0);
+    expect(await sweepRaw("us", now, true, newer)).toMatchObject({ changes: 0 });
+    expect(await eshopLinks()).toEqual({});
+    expect((await history()).results).toEqual(observations);
+    expect(await alerts()).toBe(0);
+  });
+
   it("does not attach a newer unmatched product's price to an older title", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),

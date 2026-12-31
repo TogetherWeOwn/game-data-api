@@ -88,6 +88,15 @@ const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || ex
     ON judged.provider = ?1 AND judged.external_id = expect.key
   WHERE judged.judged_at IS NOT expect.value`;
 
+// Unmatched products with no judgement do not appear in observed or judged_all.
+const ESHOP_UNMATCHED_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || expect.value)
+  FROM json_each(?2) AS expect
+  LEFT JOIN reseller_link_judged AS judged
+    ON judged.provider = ?1 AND judged.external_id = expect.value
+  LEFT JOIN game_external_ids AS link
+    ON link.provider = ?1 AND link.external_id = expect.value
+  WHERE judged.external_id IS NOT NULL OR link.external_id IS NOT NULL`;
+
 // A product that IGDB links has no US price while the store's first price for it is refused. Without a
 // review row it would not count on another page. The row stays, as other rows of products that IGDB links do.
 const newRefusedClaims = `
@@ -105,7 +114,7 @@ export interface EshopLinkPlan {
   statements: D1PreparedStatement[];
   /** For the end of the same batch, after the links and prices. */
   after: D1PreparedStatement[];
-  fallback?: () => D1PreparedStatement[];
+  fallback?: () => Promise<EshopLinkPlan>;
   needsWrite: boolean;
   unchangedLinked: number | null;
   openCount: number;
@@ -119,6 +128,7 @@ export async function prepareEshopLinkStatements(
   at: number,
   checkKey?: string,
   rejected: readonly Rejected[] = [],
+  useFullStatements = false,
 ): Promise<EshopLinkPlan> {
   const offered = new Set(offers.map(({ productId }) => productId));
   const refused = rejected.filter(({ productId }) => !offered.has(productId));
@@ -159,12 +169,20 @@ export async function prepareEshopLinkStatements(
     "switch",
   );
   const products: Record<string, string | null> = {};
+  const unmatched: string[] = [];
   for (const { id, judged_at, title } of open) {
     const match = mapped.get(id);
     // Missing platform data is not evidence that a refused product changed its name.
     if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
     if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
+    else unmatched.push(id);
   }
+  const guards = unmatched.length
+    ? [db.prepare(ESHOP_UNMATCHED_SQL).bind("eshop", JSON.stringify(unmatched))]
+    : [];
+  const fallback = useFullStatements
+    ? undefined
+    : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, true);
   const values = JSON.stringify({
     at,
     checkKey,
@@ -184,8 +202,10 @@ export async function prepareEshopLinkStatements(
     : [];
   // An unchanged sweep needs one read of the claims. If anything differs or a claim is new, the
   // write batch reads them again so it also sees pages that finished during this check.
-  const unchanged = await db
-    .prepare(`
+  const unchanged = useFullStatements
+    ? null
+    : await db
+        .prepare(`
     WITH ${byTitle.observations}
     SELECT count(observed.game_id) AS linked,
       max(CASE WHEN judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at)
@@ -209,16 +229,16 @@ export async function prepareEshopLinkStatements(
         OR (observed.at > judged.judged_at AND observed.at < ${keptSince})
     ) = 0 AND NOT EXISTS (${newRefusedClaims})
   `)
-    .bind("eshop", values, at)
-    .first<{
-      linked: number;
-      confirmed_at: number | null;
-      first_id: string | null;
-      products: string;
-      judged_all: string;
-    }>();
+        .bind("eshop", values, at)
+        .first<{
+          linked: number;
+          confirmed_at: number | null;
+          first_id: string | null;
+          products: string;
+          judged_all: string;
+        }>();
   if (unchanged !== null) {
-    const statements: D1PreparedStatement[] = [];
+    const statements = [...guards];
     if (unchanged.judged_all !== "{}") {
       statements.push(db.prepare(ESHOP_STALE_SQL).bind("eshop", unchanged.judged_all));
     }
@@ -244,7 +264,7 @@ export async function prepareEshopLinkStatements(
     return {
       statements,
       after,
-      fallback: () => observationStatements(db, "eshop", values, at, byTitle),
+      fallback,
       needsWrite,
       unchangedLinked: unchanged.linked,
       openCount: open.length,
@@ -253,8 +273,9 @@ export async function prepareEshopLinkStatements(
     };
   }
   return {
-    statements: observationStatements(db, "eshop", values, at, byTitle),
+    statements: [...guards, ...observationStatements(db, "eshop", values, at, byTitle)],
     after,
+    fallback,
     needsWrite: true,
     unchangedLinked: null,
     openCount: open.length,
