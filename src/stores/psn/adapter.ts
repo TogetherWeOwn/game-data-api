@@ -14,6 +14,7 @@ import { parsePriceJson } from "../../prices/money";
 import { FetchFailure } from "../../prices/types";
 import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } from "./parse";
 import {
+  gridKey,
   gridRequest,
   parseKey,
   PSN_CATEGORIES,
@@ -176,9 +177,19 @@ function listingParse(
     return { offers: [], rejected: [], confirmedEmpty: true };
   }
   const { memberCheckIds, ...result } = toCore(parseGrid(entry.key, json), region, false);
+  const singlePage = info.totalCount <= info.size;
+  const complete =
+    info.offset === 0 &&
+    Array.isArray(grid?.products) &&
+    grid.products.length === Math.min(info.size, info.totalCount) &&
+    result.offers.length === grid.products.length &&
+    info.isLast === singlePage;
   return {
     ...result,
     total: info.totalCount,
+    ...(complete && {
+      listingLast: Math.max(0, Math.min(info.totalCount, PSN_GRID_MAX_OFFSET) - 1),
+    }),
     ...(withMemberChecks && memberCheckIds.length > 0 && isDealsPage(entry)
       ? { detailIds: memberCheckIds }
       : {}),
@@ -247,6 +258,15 @@ export const psnAdapter: ListingAdapter & {
   hotListingPlan: psnHotPlan,
   hotSweepEveryMs: 3 * HOUR_MS,
   canary: psnCanary,
+  listingPage(entry, region) {
+    const key = parseKey(entry.key);
+    if (key.type !== "grid" || key.region !== region.code.toUpperCase()) return;
+    const { categoryId, offset, sort } = key;
+    if (entry.key !== gridKey(key.region, categoryId, offset, sort)) return;
+    const prefix = `psn:grid:${key.region}:${categoryId}:`;
+    const suffix = entry.key.slice(prefix.length + String(offset).length);
+    return { prefix, suffix, first: 0, position: offset };
+  },
 
   /**
    * PS4 all-games is over the store's 10k offset cap, so it is read in both sort orders; a product

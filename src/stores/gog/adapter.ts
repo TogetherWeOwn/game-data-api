@@ -11,6 +11,7 @@ import {
   GOG_PARTITIONS,
   GOG_REGIONS,
   gogFollowUpPages,
+  gogListingKey,
   gogListingPlan,
   gogPricesUrl,
   type GogPartition,
@@ -99,13 +100,18 @@ export const gogAdapter: ListingAdapter = {
   sweepEveryMs: 6 * HOUR_MS,
   detailKeyPrefix: GOG_HOT_CHECK_PREFIX,
   listingPlan: gogListingPlan,
+  listingPage(entry, region) {
+    const { partition, page } = parseKey(entry.key);
+    if (page < 1 || entry.key !== gogListingKey(region, partition, page)) return;
+    return { prefix: `gog:${region.code}:${partition}:`, suffix: "", first: 1, position: page };
+  },
   parseListing: (body, region, entry) => {
     const parsed = parseGogCatalogPage(body, region);
     const { partition, page } = parseKey(entry.key);
     checkCardinality(parsed, page);
-    return page === 1
-      ? { ...parsed, next: gogFollowUpPages(region, partition, parsed.total) }
-      : parsed;
+    if (page !== 1) return parsed;
+    const next = gogFollowUpPages(region, partition, parsed.total);
+    return { ...parsed, next, listingLast: next.length + 1 };
   },
   canary: gogCanary,
 };

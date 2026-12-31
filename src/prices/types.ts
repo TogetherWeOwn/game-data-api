@@ -128,6 +128,8 @@ interface AdapterBase {
 
 export type ListingParse = ParseResult & {
   total?: number;
+  /** Inclusive upper bound, only when this page establishes the entire listing range. */
+  listingLast?: number;
   next?: PlanEntry[];
   homeFollowup?: { entry: PlanEntry; candidates: number };
   /** Products this read gives no usable price for. They keep their stored price and confirmation, even when listed in `offers`. */
@@ -168,8 +170,17 @@ export interface KnownProduct {
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";
 
+/** Canonical page keys are prefix + position + suffix, scoped to one independent listing. */
+export interface ListingPage {
+  prefix: string;
+  suffix: string;
+  first: number;
+  position: number;
+}
+
 export interface ListingAdapter extends AdapterBase {
   mode: "listing";
+  listingPage?(entry: PlanEntry, region: Region): ListingPage | undefined;
   listingPlan(region: Region): PlanEntry[];
   parseListing(body: string, region: Region, entry: PlanEntry, fetchedAt?: number): ListingParse;
   sweepEveryMs: number;

@@ -41,6 +41,7 @@ import {
   fetchStoreResponse,
   isKeyedSteamWebApi,
   MAX_BODY_BYTES,
+  OBSOLETE_PAGE,
   readBounded,
   readStoreJson,
   recordFailure,
@@ -55,6 +56,7 @@ import { subscriptionObservations } from "./subscriptions";
 import {
   FetchFailure,
   MissingRelayBody,
+  type ListingPage,
   type ListingParse,
   type Offer,
   type PlanEntry,
@@ -207,6 +209,30 @@ export async function refreshListingEntry(
   const resolveLegacyDetail =
     productPage && entry.productUuid === undefined ? adapter.resolveLegacyDetail : undefined;
   const checkKey = productPage ? null : entry.key;
+  const page =
+    message.kind === "price.listing" &&
+    message.store === adapter.store &&
+    adapter.mode === "listing" &&
+    adapter.fetchStep === "direct"
+      ? adapter.listingPage?.(entry, region)
+      : undefined;
+  // As with the gate epoch, check inside the write batch. A shrink can commit during a read,
+  // and a late failure can recreate a deleted check just as a late success can.
+  const pageGuard =
+    page &&
+    db
+      .prepare(
+        `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || check_key) FROM price_check
+         WHERE store = ?1 AND region = ?2 AND check_key = ?3
+           AND (listing_sweep_at > ?4 OR listing_last < ?5)`,
+      )
+      .bind(
+        adapter.store,
+        region.code,
+        page.prefix + page.first + page.suffix,
+        message.sweepAt,
+        page.position,
+      );
   const outcome: ListingOutcome = {
     result: "unchanged",
     storeCalls: 0,
@@ -237,6 +263,7 @@ export async function refreshListingEntry(
       at,
       error.blocked,
       options.recordDay,
+      pageGuard,
     );
     if (error.blocked) {
       if (isHeldPage(message)) await recordHeldRefusal(db, adapter.store, error.signal, at);
@@ -442,6 +469,7 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  if (pageGuard) before.push(pageGuard);
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
   const fullListing = message.kind === "price.listing" && message.sweep === "full";
@@ -547,7 +575,7 @@ export async function refreshListingEntry(
                 MAX_PLANNED_PER_SWEEP,
               ]),
         );
-      if (identityListing) before.push(stage);
+      if (identityListing || pageGuard) before.push(stage);
       else if ((await stage.run()).meta.changes === 0 && relayedSweep !== null) {
         // Nothing staged means the plan was sent before, or it does not fit the budget.
         const sent = await db
@@ -594,6 +622,10 @@ export async function refreshListingEntry(
       region: region.code,
       checkKey: checkKey ?? entry.key,
       recordCheck: !productPage && !nothingJudged,
+      checkRange:
+        page && message.kind === "price.listing"
+          ? listingRangeStatements(db, message, page, parsed)
+          : undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
         signals === null ? parsed.offers.filter((offer) => !omittedIds.has(offer.productId)) : [],
@@ -635,6 +667,7 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (pageGuard && String(error).includes(OBSOLETE_PAGE)) return null;
       if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
         throw error;
       // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
@@ -647,9 +680,9 @@ export async function refreshListingEntry(
           .run();
       throw new CanaryGateClosed(adapter.store);
     });
-  outcome.changes = applied.changes;
-  outcome.priceRowsWritten = applied.priceRowsWritten;
-  outcome.result = applied.changes > 0 ? "written" : "unchanged";
+  outcome.changes = applied?.changes ?? 0;
+  outcome.priceRowsWritten = applied?.priceRowsWritten ?? 0;
+  outcome.result = outcome.changes > 0 ? "written" : "unchanged";
   // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
@@ -660,10 +693,12 @@ export async function refreshListingEntry(
     rejected: outcome.rejected,
     failures: 0,
     priceRowsWritten: outcome.priceRowsWritten,
-    checkRowsWritten: applied.checkRowsWritten,
+    checkRowsWritten: applied?.checkRowsWritten ?? 0,
     bookkeepingBatches: 1,
     notModifiedReads,
   });
+
+  if (applied === null) return outcome;
 
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
@@ -782,6 +817,41 @@ export async function refreshListingEntry(
 
   if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
+}
+
+function listingRangeStatements(
+  db: D1Database,
+  message: PriceListingMessage,
+  page: ListingPage,
+  parsed: ListingParse,
+): D1PreparedStatement[] | undefined {
+  const { store, region, entry, sweepAt } = message;
+  const { prefix, suffix } = page;
+  const { listingLast } = parsed;
+  if (
+    !message.first ||
+    page.position !== page.first ||
+    listingLast === undefined ||
+    parsed.rejected.length ||
+    parsed.omittedIds?.length
+  )
+    return;
+
+  return [
+    // changes() ties retirement to the winning success upsert in this batch.
+    db
+      .prepare(`UPDATE price_check SET listing_sweep_at = ?4, listing_last = ?5
+                WHERE changes() > 0 AND store = ?1 AND region = ?2 AND check_key = ?3`)
+      .bind(store, region, entry.key, sweepAt, listingLast),
+    // Seek keys beginning with a digit after the prefix (':' follows '9'). Round-trip
+    // the number so a different suffix, sort order or non-page key never matches.
+    db
+      .prepare(`DELETE FROM price_check WHERE changes() > 0 AND store = ?1 AND region = ?2
+                AND check_key >= ?3 || '0' AND check_key < ?3 || ':'
+                AND check_key = ?3 || CAST(substr(check_key, length(?3) + 1) AS INTEGER) || ?4
+                AND CAST(substr(check_key, length(?3) + 1) AS INTEGER) > ?5`)
+      .bind(store, region, prefix, suffix, listingLast),
+  ];
 }
 
 interface Planned {

@@ -588,6 +588,8 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
+  /** Runs immediately after a listing check, with its rows counted as check writes. */
+  checkRange?: readonly D1PreparedStatement[];
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
@@ -774,6 +776,7 @@ export async function applyOffers(
         ),
     );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
+  if (recordCheck && input.checkRange) statements.push(...input.checkRange);
   const lateIndex = recordCheck && ownsProduct !== undefined ? statements.length : -1;
   if (lateIndex !== -1)
     statements.push(
@@ -845,6 +848,10 @@ export async function applyOffers(
     changedProductIds: [],
   };
   const offset = gated ? 1 : 0;
+  if (recordCheck && input.checkRange) {
+    for (let i = 1; i <= input.checkRange.length; i++)
+      result.checkRowsWritten += results[checkIndex + offset + i].meta.rows_written;
+  }
   for (let index = 0; index < groups.length; index += 1) {
     const written = results.slice(groupStarts[index] + offset, groupStarts[index + 1] + offset);
     for (const { meta } of written) result.priceRowsWritten += meta.rows_written ?? 0;
@@ -1075,6 +1082,8 @@ export async function refreshBucket(
   return outcome;
 }
 
+export const OBSOLETE_PAGE = "obsolete_listing_page";
+
 export async function recordFailure(
   env: WorkerEnv,
   store: string,
@@ -1085,11 +1094,18 @@ export async function recordFailure(
   at: number,
   blocked = false,
   recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
+  pageGuard?: D1PreparedStatement,
 ): Promise<void> {
-  const check =
-    checkKey === null
-      ? null
-      : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
+  let check: D1Result | undefined;
+  if (checkKey !== null) {
+    const statement = env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal);
+    try {
+      check = pageGuard ? (await env.DB.batch([pageGuard, statement]))[1] : await statement.run();
+    } catch (error) {
+      // A retired page no longer has a check, but the store request still counts.
+      if (!pageGuard || !String(error).includes(OBSOLETE_PAGE)) throw error;
+    }
+  }
   await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,
