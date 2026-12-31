@@ -101,7 +101,7 @@ test("a new migration may not insert a schema_version row", () => {
   assert.deepEqual(rest, []);
 });
 
-test("a changed or renamed migration is checked like a new one", (t) => {
+function fixture(t) {
   const repo = mkdtempSync(join(tmpdir(), "migration-safety-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const env = withoutGitEnv(process.env);
@@ -115,16 +115,22 @@ test("a changed or renamed migration is checked like a new one", (t) => {
     git("add", "-A");
     git("commit", "-qm", "change");
   };
-  const check = () =>
+  const check = (cwd = repo, ...args) =>
     spawnSync(
       process.execPath,
-      [fileURLToPath(new URL("./check-migration-safety.mjs", import.meta.url))],
-      { cwd: repo, env, encoding: "utf8" },
+      [fileURLToPath(new URL("./check-migration-safety.mjs", import.meta.url)), ...args],
+      { cwd, env, encoding: "utf8" },
     );
+  git("init", "-q", "-b", "main");
+  mkdirSync(join(repo, "migrations"));
+  const write = (name, sql) => writeFileSync(join(repo, "migrations", name + ".sql"), sql);
+  return { repo, git, commit, check, write };
+}
+
+test("changed and renamed migrations still report unsafe drops", (t) => {
+  const { repo, git, commit, check } = fixture(t);
   const pending = `-- ${"what this migration is for ".repeat(8)}\nCREATE TABLE later (a TEXT);\nINSERT INTO schema_version (version) VALUES (2);\n`;
   const unsafe = `${pending}ALTER TABLE t DROP COLUMN c;\n`;
-  git("init", "-q");
-  mkdirSync(join(repo, "migrations"));
   writeFileSync(join(repo, "migrations/0002_later.sql"), pending);
   commit();
 
@@ -142,4 +148,100 @@ test("a changed or renamed migration is checked like a new one", (t) => {
   const renamed = check();
   assert.equal(renamed.status, 1, renamed.stdout);
   assert.match(renamed.stderr, /migrations\/0003_later\.sql: drops a column of t/);
+});
+
+test("the depth-2 merge checks committed SQL against the first parent and needs that base", (t) => {
+  const { repo, git, write, commit, check } = fixture(t);
+  const sql = "CREATE TABLE t(a TEXT);";
+  write("original", sql);
+  commit();
+  const missing = check();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /HEAD\^1/);
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  git("checkout", "-qb", "feature");
+  write("original", sql + " ALTER TABLE t ADD COLUMN b TEXT;");
+  commit();
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "feature", "-m", "merge");
+  const shallow = join(repo, "shallow");
+  git("clone", "-q", "--no-local", "--depth=2", repo, shallow);
+  // The working copy hides the edit. Only the merge tree differs from main.
+  writeFileSync(join(shallow, "migrations/original.sql"), sql);
+  const result = check(shallow);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /migrations\/original\.sql: .*new migration/);
+  assert.equal(check(shallow, "HEAD^2").status, 0);
+  const unavailable = check(shallow, "HEAD^1^1");
+  assert.equal(unavailable.status, 1);
+  assert.match(unavailable.stderr, /HEAD\^1\^1/);
+});
+
+test("deleting or renaming an existing migration loses its original path", (t) => {
+  const { git, write, commit, check } = fixture(t);
+  write("gone", "CREATE TABLE t(a);");
+  write("old", "CREATE TABLE u(a);");
+  commit();
+  git("rm", "-q", "migrations/gone.sql");
+  git("mv", "migrations/old.sql", "migrations/new.sql");
+  commit();
+  const result = check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /migrations\/gone\.sql: .*new migration/);
+  assert.match(result.stderr, /migrations\/old\.sql: .*new migration/);
+});
+
+test("SQL edits on main are refused even with a contract note", (t) => {
+  const { write, commit, check } = fixture(t);
+  const note = "-- contract: release 5 stopped reading t\n";
+  const cases = {
+    empty: ["SELECT 1;", ""],
+    commented: ["DELETE FROM t;", "/* DELETE FROM t; */"],
+    drop: ["SELECT 1; DROP TABLE t;", "SELECT 1;"],
+    backfill: ["UPDATE t SET a=1; SELECT 1;", "SELECT 1;"],
+    noted: [note + "DROP TABLE t;", note + "DROP TABLE u;"],
+    literal: ["SELECT 'it''s -- a  b';", "SELECT 'it''s -- a b';"],
+    block: ["SELECT '/*a*/';", "SELECT '/*b*/';"],
+    quoted: ['SELECT "a""b  c";', 'SELECT "a""b c";'],
+    brackets: ["SELECT [a--b];", "SELECT [a--c];"],
+    backticks: ["SELECT `a``/*b*/`;", "SELECT `a``/*c*/`;"],
+    quoting: ["SELECT 'x';", 'SELECT "x";'],
+    statement: ["SELECT 1; SELECT 2;", "SELECT 1 SELECT 2;"],
+    tokens: ["SELECT a/**/b;", "SELECT ab;"],
+    number: ["SELECT 1/**/FROM t;", "SELECT 1FROM t;"],
+    blob: ["SELECT x'12';", "SELECT x '12';"],
+    parameter: ["SELECT :value;", "SELECT : value;"],
+    operator: ["SELECT a || b;", "SELECT a | | b;"],
+    minus: ["SELECT 1- -2;", "SELECT 1--2;"],
+  };
+  for (const [name, [before]] of Object.entries(cases)) write(name, before);
+  commit();
+  for (const [name, [, after]] of Object.entries(cases)) write(name, after);
+  commit();
+  const result = check();
+  assert.equal(result.status, 1, result.stdout);
+  for (const name of Object.keys(cases)) {
+    assert.ok(result.stderr.includes(`migrations/${name}.sql: `), name);
+  }
+});
+
+test("comment edits leave historical SQL alone and new files still get both checks", (t) => {
+  const { write, commit, check } = fixture(t);
+  const sql = "DROP TABLE t; INSERT INTO schema_version VALUES(1); SELECT '/*--*/;' AS [a--b];";
+  write("old", "-- old\n" + sql);
+  commit();
+  write("old", "/* new\nheader */ " + sql.replace("TABLE t", "TABLE/**/t") + "-- end");
+  write("expand", "CREATE TABLE u(a);");
+  write("contract", "-- contract: release 5 stopped reading v\nDROP TABLE v;");
+  commit();
+  const clean = check();
+  assert.equal(clean.status, 0, clean.stderr);
+  write("unsafe", "DROP TABLE u;");
+  write("row", "-- contract: release 5\nINSERT INTO schema_version VALUES(2);");
+  commit();
+  const result = check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /migrations\/unsafe\.sql: drops the table u/);
+  assert.match(result.stderr, /migrations\/row\.sql: drop "INSERT INTO schema_version"/);
+  assert.doesNotMatch(result.stderr, /old\.sql/);
 });

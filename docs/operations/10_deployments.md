@@ -10,6 +10,12 @@ gh workflow run deploy-production.yml --ref "$tag"
 
 Nothing else starts `.github/workflows/deploy-production.yml` (**Deploy production**). `.github/scripts/release-gate.sh` runs before the job reads a secret and stops the run when `main` has moved on or its `Check` has not passed. Tag the new head and start again then; a rerun keeps the old commit. The deploy runs no second round of tests. A labeled pull request gets its own preview site ([below](#pull-request-previews)); there is no shared staging deploy. `release.yml` only tags the commit production serves ([03_release.md](./03_release.md)). While one deploy runs, one more can wait, and a newer one replaces it.
 
+## D1 migrations
+
+Once a migration is on `main`, keep its filename and SQL intact. Only comments may change. Put any correction in a new migration.
+
+To replace a column or table, add the new name and keep the old one working. **Deploy the release that stops using the old name to production before merging the migration that drops it.** A deploy ships everything on `main`, so merging both changes before deploying can break the Worker still serving traffic. In the drop migration, add a `-- contract:` line naming what it removes and which deployed release stopped using it.
+
 ## Environments and secrets
 
 Each GitHub environment (`production`, and `staging` for preview sites) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets are environment secrets too: `scripts/ci-deploy.sh` names each one it uploads and fails the deploy when a required one is missing or malformed. CI uploads the ones that are set; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. The `production` environment has one protection, a deployment rule that admits only `production-*` tags and no branch. An old run of `main` that GitHub starts late cannot put an earlier version live. **Rollback** and **Stripe webhook endpoint sync** use the same environment, so for production they run on such a tag too, and for `staging` on `main`. Give each deploy token R2 object write access scoped to its bucket and `Workers R2 Storage Write` for lifecycle configuration.

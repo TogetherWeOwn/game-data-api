@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { splitStatements } from "./rollback-safety.mjs";
 
 const name = String.raw`["'\`\[]?([A-Za-z0-9_]+)["'\`\]]?`;
@@ -65,33 +66,91 @@ export const versionRows = (files, read = readSql) =>
         "The hand-numbered row is what makes two PRs that pick the same migration number fail to apply.",
     );
 
+// splitStatements normalizes whitespace even inside quotes and discards semicolons.
+// Compare tokens instead, so a comment can separate two tokens but never join them.
+const sqlToken = new RegExp(
+  [
+    /--[^\n]*|\/\*.*?(?:\*\/|$)|[ \t\r\n\f]+/,
+    /[xX]?'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|`(?:[^`]|``)*(?:`|$)|\[[^\]]*(?:\]|$)/,
+    // Keep an invalid numeric suffix attached too: 1FROM differs from 1/**/FROM.
+    /0[xX][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?[\w$\u0080-\uFFFF]*/,
+    /\?\d+|[:@#$][\w$\u0080-\uFFFF]+(?:::[\w$\u0080-\uFFFF]+)*(?:\([^\s)]*\))?/,
+    /[\w$\u0080-\uFFFF]+|->>?|<<|>>|<=|>=|==|!=|<>|\|\||./,
+  ]
+    .map((pattern) => pattern.source)
+    .join("|"),
+  "gs",
+);
+
+function sqlTokens(sql) {
+  return (sql.match(sqlToken) ?? []).filter((token) => !/^(?:--|\/\*|[ \t\r\n\f])/.test(token));
+}
+
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
-  const changed = (filter) =>
-    execFileSync(
-      "git",
-      ["diff", "--name-only", `--diff-filter=${filter}`, base, "HEAD", "--", "migrations/*.sql"],
-      { encoding: "utf8" },
-    )
-      .split("\n")
-      .filter(Boolean);
-  const files = changed("AMR");
+  const git = (...args) => {
+    try {
+      return execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
+    } catch (error) {
+      console.error(
+        `::error::Cannot compare migrations against ${base}. ${error.stderr?.trim() || error.message}`,
+      );
+      process.exit(1);
+    }
+  };
+  // A rename removes the original migration and introduces a new one, regardless of similarity.
+  const diff = git(
+    "diff",
+    "--no-renames",
+    "--name-status",
+    "-z",
+    base,
+    "HEAD",
+    "--",
+    "migrations/*.sql",
+  ).split("\0");
+  const added = [];
+  const files = new Map();
+  const history = [];
+  for (let i = 0; i < diff.length - 1; i += 2) {
+    const status = diff[i];
+    const file = diff[i + 1];
+    if (status !== "A" && status !== "M") {
+      history.push(
+        `${file}: do not remove or rename a migration on main. Restore it and add a new migration.`,
+      );
+      continue;
+    }
+    const sql = git("cat-file", "blob", `HEAD:${file}`);
+    if (status === "A") {
+      added.push(file);
+    } else {
+      const before = git("cat-file", "blob", `${base}:${file}`);
+      if (isDeepStrictEqual(sqlTokens(before), sqlTokens(sql))) continue;
+      history.push(
+        `${file}: only comments may change in a migration on main. Restore the SQL and add a new migration.`,
+      );
+    }
+    files.set(file, sql);
+  }
   // Old migrations still have the row, so only a new file is told to drop it.
-  const counted = versionRows(changed("A"));
-  const found = problems(files);
-  for (const line of [...counted, ...found]) {
+  const counted = versionRows(added, (file) => files.get(file));
+  const found = problems([...files.keys()], (file) => files.get(file));
+  const errors = [...history, ...counted, ...found];
+  for (const line of errors) {
     console.error(`::error file=${line.split(":")[0]}::${line}`);
   }
   if (found.length > 0) {
     console.error(
       "These migrations are not rollback-safe: a rollback never undoes a migration, and a deploy ships everything on main.\n" +
         "Ship the expand step now (add the new column or table, keep the old one working) and the contract step in a later release.\n" +
-        "If no live code uses what this migration removes, add a `-- contract: <what, and the release that stopped using it>` line.",
+        "In a new migration, add a `-- contract: <what, and the release that stopped using it>` line only after that release is deployed.",
     );
   }
-  if (counted.length + found.length > 0) process.exit(1);
+  if (errors.length > 0) process.exit(1);
+  const count = (diff.length - 1) / 2;
   console.log(
-    `Checked ${files.length} new or changed migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
+    `Checked ${count} new or changed migration${count === 1 ? "" : "s"}: existing SQL unchanged, new migrations expand-only or marked contract with no schema_version row.`,
   );
 }
 
