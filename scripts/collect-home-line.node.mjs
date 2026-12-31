@@ -190,7 +190,7 @@ test(
     const root = await mkdtemp(join(tmpdir(), "gda-reader-lock-test-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     const marker = join(root, "reader.pid");
-    const reader = join(root, "page-read");
+    const reader = join(root, "page-read.cjs");
     await writeFile(
       reader,
       `#!/usr/bin/env node
