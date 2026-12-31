@@ -6,7 +6,7 @@ import { ALL_REGIONS, storeName } from "../offers/stores";
 import type { RouteContext } from "../routes";
 import { adapterFor } from "./engine";
 import { WINDOWS } from "./lows";
-import { currencyExponent } from "./money";
+import { currencyExponent, MAX_MINOR, validPriceAmountsSql } from "./money";
 import { hasPublicHistory, parseRegion, productIdFor, storeAdapter } from "./read";
 
 interface LowPoint {
@@ -25,16 +25,14 @@ interface LowRow {
   product_id: string;
   currency: string;
   slug: string | null;
-  all_minor: number;
-  all_at: number;
+  all_time: string | null;
   recent: string | null;
   carry_minor: number | null;
   carry_at: number | null;
   event_id: string | null;
   event_start: number | null;
   event_end: number | null;
-  event_minor: number | null;
-  event_at: number | null;
+  event_low: string | null;
   event_carry_minor: number | null;
   event_carry_at: number | null;
 }
@@ -87,18 +85,41 @@ const boundaryJoin = (alias: string, start: string, discount: boolean) =>
        WHERE s.store = m.store AND s.product_id = m.product_id AND s.region = m.region AND s.observed_at <= ${start}
        ORDER BY s.observed_at DESC LIMIT 1
      ) AND ${alias}.currency = m.currency AND ${alias}.status = 'priced'
+       AND ${validPriceAmountsSql(alias)}
        AND ${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'
        AND (${alias}.sale_ends_at IS NULL OR ${alias}.sale_ends_at > ${start})
        ${discount ? `AND ${alias}.final_minor < ${alias}.initial_minor` : ""}`;
 
+const lowPointSql = (alias: string) =>
+  `json_object('finalMinor', ${alias}.final_minor, 'at', ${alias}.observed_at)`;
+
+// A malformed observation can prune more expensive candidates, so skipping it in the
+// candidate table is insufficient. Re-read the affected history range only in that case.
+const minimumOrReplay = (alias: string, range = "") => `CASE
+  WHEN ${alias}.observed_at IS NULL THEN NULL
+  WHEN ${alias}.final_minor BETWEEN 0 AND ${MAX_MINOR}
+    AND NOT EXISTS (
+      SELECT 1 FROM game_price_snapshot original
+      WHERE original.store = m.store AND original.product_id = m.product_id AND original.region = m.region
+        AND original.observed_at = ${alias}.observed_at
+        AND NOT coalesce(${validPriceAmountsSql("original")}, 0)
+    ) THEN ${lowPointSql(alias)}
+  ELSE (
+    SELECT ${lowPointSql("s")} FROM game_price_snapshot s
+    WHERE s.store = m.store AND s.product_id = m.product_id AND s.region = m.region AND s.currency = m.currency
+      AND s.status = 'priced' AND s.api_sellable = 1 AND s.source_route != 'affiliate_feed'
+      AND ${validPriceAmountsSql("s")} ${range}
+    ORDER BY s.final_minor, s.observed_at DESC LIMIT 1
+  ) END`;
+
 const LOWS_SQL = `SELECT m.store, m.product_id, m.currency, u.slug,
-    m.final_minor AS all_minor, m.observed_at AS all_at,
-    (SELECT json_object('finalMinor', q.final_minor, 'at', q.observed_at) FROM price_history_candidate q
+    ${minimumOrReplay("m")} AS all_time,
+    (SELECT ${minimumOrReplay("q", "AND s.observed_at >= ?3")} FROM price_history_candidate q
       WHERE q.store = m.store AND q.product_id = m.product_id AND q.region = m.region AND q.currency = m.currency
         AND q.observed_at >= ?3 ORDER BY q.observed_at LIMIT 1) AS recent,
     p.final_minor AS carry_minor, p.observed_at AS carry_at,
     e.id AS event_id, e.starts_at AS event_start, e.ends_at AS event_end,
-    l.final_minor AS event_minor, l.observed_at AS event_at,
+    ${minimumOrReplay("l", "AND s.observed_at >= e.starts_at AND s.observed_at < e.ends_at AND s.final_minor < s.initial_minor")} AS event_low,
     b.final_minor AS event_carry_minor, b.observed_at AS event_carry_at
   FROM json_each(?1) pair
   CROSS JOIN price_history_minimum m
@@ -124,7 +145,12 @@ interface Attribution {
 type AttributedLow = Attribution & { finalMinor: number; observedAt: string };
 type SaleLow = SaleEvent & { low: AttributedLow | null };
 
+const parseLow = (value: string | null): LowPoint | null =>
+  value === null ? null : (JSON.parse(value) as LowPoint);
+
 function lowView(row: LowRow, region: string) {
+  const allTime = parseLow(row.all_time);
+  if (allTime === null) return [];
   const attribution: Attribution = {
     store: row.store,
     storeName: storeName(row.store),
@@ -141,27 +167,25 @@ function lowView(row: LowRow, region: string) {
           endsAt: iso(row.event_end!),
           low: view(
             chooseLow(
-              point(row.event_minor, row.event_at),
+              parseLow(row.event_low),
               point(row.event_carry_minor, row.event_carry_at),
               (low) => low.at,
             ),
           ),
         }
       : null;
-  return {
-    ...attribution,
-    currency: row.currency,
-    exponent: currencyExponent(row.currency),
-    allTime: view({ finalMinor: row.all_minor, at: row.all_at })!,
-    days90: view(
-      chooseLow(
-        row.recent === null ? null : (JSON.parse(row.recent) as LowPoint),
-        point(row.carry_minor, row.carry_at),
-        (low) => low.at,
+  return [
+    {
+      ...attribution,
+      currency: row.currency,
+      exponent: currencyExponent(row.currency),
+      allTime: view(allTime)!,
+      days90: view(
+        chooseLow(parseLow(row.recent), point(row.carry_minor, row.carry_at), (low) => low.at),
       ),
-    ),
-    saleEvent: event,
-  };
+      saleEvent: event,
+    },
+  ];
 }
 
 async function readLows(
@@ -183,7 +207,7 @@ async function readLows(
     .prepare(LOWS_SQL)
     .bind(JSON.stringify(pairs), region, now - WINDOWS.months3, now, event)
     .all<LowRow>();
-  return rows.results.map((row) => lowView(row, region));
+  return rows.results.flatMap((row) => lowView(row, region));
 }
 
 const chooseAttributed = (left: AttributedLow | null, right: AttributedLow | null) =>

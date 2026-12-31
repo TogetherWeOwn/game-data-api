@@ -283,30 +283,58 @@ export function isValidZeroPrice(initialMinor: number, discountPercent: number |
   return discountPercent === (initialMinor === 0 ? 0 : 100);
 }
 
+export function isValidPriceAmounts(
+  currency: string | null,
+  initial: number | null,
+  final: number | null,
+  discount: number | null,
+): boolean {
+  if (
+    currency === null ||
+    currencyExponent(currency) === null ||
+    !isValidMinorAmount(initial) ||
+    !isValidMinorAmount(final) ||
+    final > initial ||
+    discount === null ||
+    !Number.isSafeInteger(discount) ||
+    discount < 0 ||
+    discount > 100
+  ) {
+    return false;
+  }
+  if (final === 0) return isValidZeroPrice(initial, discount);
+  if (final === initial) return discount === 0;
+  // Providers round or truncate their published percentages to a whole point.
+  return discount < 100 && Math.abs(discount * initial - 100 * (initial - final)) <= initial;
+}
+
+// The SQL equivalent of isValidPriceAmounts for stored observations and derived lows.
+export function validPriceAmountsSql(alias: string): string {
+  const initial = `${alias}.initial_minor`;
+  const final = `${alias}.final_minor`;
+  const discount = `${alias}.discount_percent`;
+  return `(${alias}.currency IN (${Object.keys(CURRENCY_EXPONENT)
+    .map((code) => `'${code}'`)
+    .join(",")})
+    AND ${initial} BETWEEN 0 AND ${MAX_MINOR}
+    AND ${final} BETWEEN 0 AND ${initial}
+    AND ${discount} BETWEEN 0 AND 100
+    AND CASE
+      WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
+      WHEN ${final} = ${initial} THEN ${discount} = 0
+      ELSE ${discount} < 100 AND abs(${discount} * ${initial} - 100 * (${initial} - ${final})) <= ${initial}
+    END)`;
+}
+
 export function isValidPricedOffer(offer: PricedOffer): boolean {
   if (
-    currencyExponent(offer.currency) === null ||
-    !isValidMinorAmount(offer.initialMinor) ||
-    !isValidMinorAmount(offer.finalMinor) ||
-    offer.finalMinor > offer.initialMinor ||
-    !Number.isSafeInteger(offer.discountPercent) ||
-    offer.discountPercent < 0 ||
-    offer.discountPercent > 100
+    !isValidPriceAmounts(
+      offer.currency,
+      offer.initialMinor,
+      offer.finalMinor,
+      offer.discountPercent,
+    )
   ) {
-    return false;
-  }
-  if (offer.finalMinor === 0) {
-    if (!isValidZeroPrice(offer.initialMinor, offer.discountPercent)) return false;
-  } else if (
-    offer.discountPercent === 100 ||
-    // Providers round or truncate their published percentages to a whole point.
-    Math.abs(
-      offer.discountPercent * offer.initialMinor - 100 * (offer.initialMinor - offer.finalMinor),
-    ) > offer.initialMinor
-  ) {
-    return false;
-  }
-  if (offer.finalMinor === offer.initialMinor && offer.discountPercent !== 0) {
     return false;
   }
   if (

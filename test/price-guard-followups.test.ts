@@ -4,7 +4,8 @@ import { MAX_MINOR } from "../src/prices/money";
 import { readCurrentPrices } from "../src/prices/read";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
-import { migrate } from "./helpers";
+import { call, createAccount, migrate } from "./helpers";
+import { DAY_MS } from "../src/prices/engine";
 
 beforeAll(migrate);
 
@@ -101,4 +102,94 @@ it("withholds an oversized stored all-time low while preserving a valid current 
     price: { finalMinor: 1900 },
     lows: { allTime: null },
   });
+});
+
+it("excludes malformed saved observations from current, rolling and historical lows", async () => {
+  const at = Date.now() - DAY_MS;
+  const { key } = await createAccount({ plan: "pro" });
+  await env.DB.prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at)
+    VALUES ('validation-fixture', 'steam', ?1, ?2)`)
+    .bind(at - DAY_MS, at + DAY_MS)
+    .run();
+  const snapshots = [
+    { id: "771011", initial: 2000, final: 0, discount: 99, expected: 1500 },
+    { id: "771012", initial: 2000, final: 500, discount: 5, expected: 1500 },
+    { id: "771013", initial: 0, final: 0, discount: 100, expected: 1500 },
+    { id: "771014", initial: 2000, final: 0, discount: 100, expected: 0 },
+    { id: "771015", initial: 0, final: 0, discount: 0, expected: 0 },
+    { id: "771016", initial: MAX_MINOR + 1, final: MAX_MINOR + 1, discount: 0, expected: null },
+    { id: "771017", initial: 2000, final: 0, discount: 99, expected: 1500, invalidCurrent: true },
+  ];
+
+  for (const { id, initial, final, discount, expected, invalidCurrent } of snapshots) {
+    const observation = env.DB.prepare(`INSERT INTO game_price_snapshot
+      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, source_route, fetch_step, api_sellable, source_ref)
+      VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', ?3, ?4, ?5, 'fixture', 'store_api', 'direct', 1, 'fixture')`);
+    const validAt = invalidCurrent ? at - 1000 : at + 1000;
+    const validCurrent = expected === 1500 && !invalidCurrent;
+    const changedAt = validCurrent ? validAt : at;
+    await env.DB.batch([
+      ...(invalidCurrent ? [observation.bind(id, validAt, 2000, 1500, 25)] : []),
+      observation.bind(id, at, initial, final, discount),
+      ...(validCurrent ? [observation.bind(id, validAt, 2000, 1500, 25)] : []),
+      env.DB.prepare(`INSERT INTO price_current
+        (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key,
+         changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at, low_currency, low_minor, low_since)
+        VALUES ('steam', ?1, 'us', 'priced', 'USD', ?2, ?3, ?4, 'fixture', ?5,
+          'store_api', 'direct', 1, 'fixture', ?6, 'USD', ?7, ?8)`).bind(
+        id,
+        validCurrent ? 2000 : initial,
+        validCurrent ? 1500 : final,
+        validCurrent ? 25 : discount,
+        changedAt,
+        Math.min(at, changedAt, expected === 1500 ? validAt : at),
+        final,
+        at,
+      ),
+    ]);
+    const read = (await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now())).get(
+      id,
+    )?.[0];
+    if (invalidCurrent) expect(read).toMatchObject({ status: "no_price", price: null });
+    const low = expected === null ? null : { finalMinor: expected };
+    if (invalidCurrent) expect(read?.lows?.allTime?.since).toBe(new Date(validAt).toISOString());
+    expect(read?.lows).toMatchObject({ allTime: low, months3: low, months12: low });
+
+    const path = `/v1/prices/steam/${id}`;
+    const history = await call(`${path}/history?region=us`, { key });
+    expect(history.status).toBe(200);
+    expect(await history.json()).toMatchObject({
+      changes: expect.arrayContaining([
+        expect.objectContaining({
+          observedAt: new Date(at).toISOString(),
+          status: expected === 0 ? "priced" : "no_price",
+          price:
+            expected === 0
+              ? expect.objectContaining({ finalMinor: 0, discountPercent: discount })
+              : null,
+        }),
+      ]),
+    });
+    const historical = await call(`${path}/lows?region=us&event=validation-fixture`, { key });
+    expect(historical.status).toBe(200);
+    expect(await historical.json()).toMatchObject({
+      currencies:
+        expected === null
+          ? []
+          : [
+              {
+                allTime: low,
+                days90: low,
+                saleEvent: { low: initial === 0 && expected === 0 ? null : low },
+              },
+            ],
+    });
+    expect(
+      await env.DB.prepare(`SELECT final_minor FROM game_price_snapshot
+      WHERE store = 'steam' AND product_id = ?1 AND region = 'us' AND observed_at = ?2`)
+        .bind(id, at)
+        .first("final_minor"),
+    ).toBe(final);
+  }
 });
