@@ -182,7 +182,7 @@ function listingParse(
     info.offset === 0 &&
     Array.isArray(grid?.products) &&
     grid.products.length === Math.min(info.size, info.totalCount) &&
-    result.offers.length === grid.products.length &&
+    new Set(result.offers.map((offer) => offer.productId)).size === grid.products.length &&
     info.isLast === singlePage;
   return {
     ...result,

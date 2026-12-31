@@ -49,6 +49,7 @@ import {
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
+import { isValidPricedOffer } from "./money";
 import { isObservedSaleOpen } from "./observed-sale";
 import { isHeldPage, recordHeldRefusal } from "./page-hold";
 import { isStoreSaleActive } from "./sale-calendar";
@@ -218,20 +219,30 @@ export async function refreshListingEntry(
       : undefined;
   // As with the gate epoch, check inside the write batch. A shrink can commit during a read,
   // and a late failure can recreate a deleted check just as a late success can.
-  const pageGuard =
+  // Plans follow sweep order even when price observations arrive in reverse.
+  // A legacy check without a sweep can only be superseded by a newer observation.
+  const guard = (children: string | null, observedAt: number) =>
     page &&
     db
       .prepare(
         `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || check_key) FROM price_check
-         WHERE store = ?1 AND region = ?2 AND check_key = ?3
-           AND (listing_sweep_at > ?4 OR listing_last < ?5)`,
+         WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND (
+           listing_sweep_at > ?4
+           OR (listing_sweep_at = ?4 AND ?5 IS NOT NULL AND listing_children IS NOT ?5)
+           OR (listing_sweep_at IS NULL AND last_success_at >= ?8)
+           OR (check_key <> ?6 AND CASE WHEN listing_children IS NULL THEN listing_last < ?7
+             ELSE listing_sweep_at <> ?4 OR instr(listing_children, json_quote(?6)) = 0 END)
+         )`,
       )
       .bind(
         adapter.store,
         region.code,
         page.prefix + page.first + page.suffix,
         message.sweepAt,
+        children,
+        entry.key,
         page.position,
+        children === null ? null : observedAt,
       );
   const outcome: ListingOutcome = {
     result: "unchanged",
@@ -263,7 +274,7 @@ export async function refreshListingEntry(
       at,
       error.blocked,
       options.recordDay,
-      pageGuard,
+      guard(null, at),
     );
     if (error.blocked) {
       if (isHeldPage(message)) await recordHeldRefusal(db, adapter.store, error.signal, at);
@@ -469,6 +480,11 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  // Freeze the first accepted plan for a sweep. Identical retries can still deliver a pending dispatch.
+  const firstPage =
+    page && message.kind === "price.listing" && message.first && page.position === page.first;
+  const children = firstPage ? JSON.stringify((parsed.next ?? []).map((child) => child.key)) : null;
+  const pageGuard = guard(children, fetchedAt);
   if (pageGuard) before.push(pageGuard);
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
@@ -623,8 +639,8 @@ export async function refreshListingEntry(
       checkKey: checkKey ?? entry.key,
       recordCheck: !productPage && !nothingJudged,
       checkRange:
-        page && message.kind === "price.listing"
-          ? listingRangeStatements(db, message, page, parsed)
+        page && message.kind === "price.listing" && children !== null
+          ? listingRangeStatements(db, message, page, parsed, children)
           : undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
@@ -824,33 +840,59 @@ function listingRangeStatements(
   message: PriceListingMessage,
   page: ListingPage,
   parsed: ListingParse,
-): D1PreparedStatement[] | undefined {
+  children: string,
+): D1PreparedStatement[] {
   const { store, region, entry, sweepAt } = message;
   const { prefix, suffix } = page;
-  const { listingLast } = parsed;
-  if (
-    !message.first ||
-    page.position !== page.first ||
-    listingLast === undefined ||
-    parsed.rejected.length ||
-    parsed.omittedIds?.length
-  )
-    return;
+  const complete =
+    parsed.listingLast !== undefined &&
+    !parsed.rejected.length &&
+    !parsed.omittedIds?.length &&
+    parsed.offers.every((offer) => offer.status !== "priced" || isValidPricedOffer(offer));
+  const update = db
+    .prepare(
+      `UPDATE price_check SET listing_sweep_at = ?4, listing_children = ?5, listing_last = ?6
+       WHERE store = ?1 AND region = ?2 AND check_key = ?3`,
+    )
+    .bind(store, region, entry.key, sweepAt, children, complete ? parsed.listingLast : null);
+  if (!complete) return [update];
 
+  // Seek this partition's canonical numbered keys, excluding the first page and
+  // every planned child. PSN can change its stride as well as its total.
+  // A NULL lower bound skips the index scan on unchanged plans.
+  const retired = `store = ?1 AND region = ?2
+      AND check_key < ?4 || ':'
+      AND check_key = ?4 || CAST(substr(check_key, length(?4) + 1) AS INTEGER) || ?5
+      AND CAST(substr(check_key, length(?4) + 1) AS INTEGER) > ?7
+      AND check_key NOT IN (SELECT value FROM json_each(?6))`;
+  const args = [store, region, entry.key, prefix, suffix, children, page.first];
   return [
-    // changes() ties retirement to the winning success upsert in this batch.
+    // Mark every retired key, including failed checks. A failed read on a
+    // reintroduced page cannot replace its last confirmation.
     db
-      .prepare(`UPDATE price_check SET listing_sweep_at = ?4, listing_last = ?5
-                WHERE changes() > 0 AND store = ?1 AND region = ?2 AND check_key = ?3`)
-      .bind(store, region, entry.key, sweepAt, listingLast),
-    // Seek keys beginning with a digit after the prefix (':' follows '9'). Round-trip
-    // the number so a different suffix, sort order or non-page key never matches.
+      .prepare(
+        `INSERT INTO retired_listing_check
+           (store, region, check_key, retired_sweep_at, last_success_at, confirmed)
+         SELECT store, region, check_key, ?8, last_success_at, confirmed FROM price_check
+         WHERE check_key >= (
+           SELECT ?4 || '0' FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
+             AND (listing_last IS NULL OR listing_children IS NOT ?6)
+         ) AND ${retired}
+         ON CONFLICT (store, region, check_key) DO UPDATE SET
+           retired_sweep_at = excluded.retired_sweep_at,
+           last_success_at = COALESCE(excluded.last_success_at, retired_listing_check.last_success_at),
+           confirmed = CASE WHEN excluded.last_success_at IS NULL THEN retired_listing_check.confirmed
+                            ELSE excluded.confirmed END
+         WHERE excluded.retired_sweep_at > retired_listing_check.retired_sweep_at`,
+      )
+      .bind(...args, sweepAt),
     db
-      .prepare(`DELETE FROM price_check WHERE changes() > 0 AND store = ?1 AND region = ?2
-                AND check_key >= ?3 || '0' AND check_key < ?3 || ':'
-                AND check_key = ?3 || CAST(substr(check_key, length(?3) + 1) AS INTEGER) || ?4
-                AND CAST(substr(check_key, length(?3) + 1) AS INTEGER) > ?5`)
-      .bind(store, region, prefix, suffix, listingLast),
+      .prepare(
+        `DELETE FROM price_check
+         WHERE check_key >= CASE WHEN changes() > 0 THEN ?4 || '0' END AND ${retired}`,
+      )
+      .bind(...args),
+    update,
   ];
 }
 

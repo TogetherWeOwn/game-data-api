@@ -1,8 +1,10 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
-import { DAY_MS } from "../src/prices/engine";
+import { countD1Usage } from "../src/d1-usage";
+import { DAY_MS, HOUR_MS, STALE_AFTER_MS } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
+import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import { runScheduler } from "../src/prices/scheduler";
 import type { PriceListingMessage } from "../src/prices/types";
 import { gogAdapter } from "../src/stores/gog/adapter";
@@ -21,6 +23,7 @@ beforeEach(async () => {
   await env.DB.batch(
     [
       "price_check",
+      "retired_listing_check",
       "price_current",
       "game_price_snapshot",
       "listing_dispatch",
@@ -186,12 +189,14 @@ it("requires a complete, successful first page before retiring checks", async ()
   expect(await checks()).toEqual(original);
 });
 
-async function seed(store: string, region: string, key: string) {
-  await env.DB.prepare(
+function seedStatement(store: string, region: string, key: string) {
+  return env.DB.prepare(
     "INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-  )
-    .bind(store, region, key, start)
-    .run();
+  ).bind(store, region, key, start);
+}
+
+async function seed(store: string, region: string, key: string) {
+  await seedStatement(store, region, key).run();
 }
 
 it("retires only canonical pages in the confirmed store, region and partition, including legacy checks", async () => {
@@ -251,4 +256,209 @@ it("retires direct PSN grid offsets only for the matching category and sort", as
   expect(await checks()).toEqual([...keep, desc.key, next[0].key].sort());
   await read({ ...shrink, sweepAt: later + 4 }, grid(100));
   expect(await checks()).toEqual([...keep, desc.key].sort());
+});
+
+it("keeps the original confirmation and expiry of a quote on a retired page", async () => {
+  const now = Date.now();
+  const changed = now - 4 * DAY_MS;
+  const confirmed = now - HOUR_MS;
+  const { next } = await read(first(changed), catalog(101));
+  const child = { ...first(changed), first: false, entry: next[0] };
+  await read(child, catalog(101, 2));
+  await read(first(confirmed), catalog(101));
+  expect(await read({ ...child, sweepAt: confirmed }, catalog(101, 2))).toMatchObject({
+    changes: 0,
+    priceRowsWritten: 0,
+  });
+  const quote = async (at: number) =>
+    (await readCurrentPrices(local, gogAdapter, ["1100"], ["us"], at)).get("1100")![0];
+  const before = await quote(now);
+  expect(before).toMatchObject({ status: "priced", checkedAt: new Date(confirmed).toISOString() });
+  await read(first(now), catalog(1));
+  expect(await checks()).toEqual([first(now).entry.key]);
+  expect(await quote(now)).toEqual(before);
+  // A reintroduced page that only failed has no newer confirmation to archive.
+  await read(first(now + 1), catalog(101));
+  await expect(read({ ...child, sweepAt: now + 1 }, {})).rejects.toThrow("unexpected shape");
+  await read(first(now + 2), catalog(1));
+  expect(await quote(now + 2)).toMatchObject({ status: "priced", checkedAt: before.checkedAt });
+  expect(await quote(confirmed + STALE_AFTER_MS + 1)).toMatchObject({
+    status: "stale",
+    price: null,
+  });
+  const url = new URL("https://game-data-api.test/v1/prices/gog?region=us&after=1099");
+  const response = await priceHandlers.list({
+    request: new Request(url),
+    env: local,
+    ctx: {} as ExecutionContext,
+    url,
+    params: { store: "gog" },
+    requestId: "test",
+  });
+  expect(await response.json()).toMatchObject({
+    items: [{ productId: "1100", status: "priced", checkedAt: before.checkedAt }],
+  });
+});
+
+for (const store of ["gog", "psn"]) {
+  const message = (at: number) =>
+    store === "gog" ? first(at) : { ...first(at), store, entry: psnAdapter.listingPlan(us)[2] };
+  const body = (total: number, index = 0) =>
+    store === "gog" ? catalog(total, index + 1) : grid(total, index * 100);
+
+  it(`admits both ${store} children after a partial 1 to 202 expansion`, async () => {
+    await read(message(start), body(1));
+    const partial = body(202);
+    const products =
+      "data" in partial ? partial.data.categoryGridRetrieve.products : partial.products;
+    products[0].id = "invalid";
+    const { next, rejected } = await read(message(later), partial);
+    expect(rejected).toBe(1);
+    expect(next).toHaveLength(2);
+    for (const [i, entry] of next.entries()) {
+      const child = await read(
+        { ...message(later), entry, first: false },
+        body(202, i + 1),
+        later + i + 1,
+      );
+      expect(child.changes).toBe(i === 0 ? 100 : 2);
+    }
+    expect(await checks()).toEqual([message(later).entry.key, ...next.map((p) => p.key)].sort());
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(202);
+  });
+
+  it(`bounds additional D1 rows on unchanged ${store} first and child pages`, async () => {
+    const total = 10_000;
+    const { next } = await read(message(start), body(total));
+    expect(next).toHaveLength(99);
+    await read({ ...message(start), entry: next[0], first: false }, body(total, 1));
+    await env.DB.batch(next.slice(1).map(({ key }) => seedStatement(store, "us", key)));
+    const source = store === "gog" ? gogAdapter : psnAdapter;
+    const measure = async (at: number, guarded: boolean) => {
+      const adapter = guarded ? source : { ...source, listingPage: undefined };
+      const costs = [];
+      for (const [i, job] of [
+        message(at),
+        { ...message(at), entry: next[0], first: false },
+      ].entries()) {
+        const counter = countD1Usage(env.DB);
+        const result = await refreshListingEntry(
+          { ...local, DB: counter.db },
+          adapter,
+          job,
+          async () => Response.json(body(total, i)),
+          () => at,
+        );
+        expect(result).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+        costs.push(counter.usage());
+      }
+      return costs;
+    };
+    const baseline = await measure(start + 1, false);
+    const guarded = await measure(start + 2, true);
+    console.log({ baseline, guarded });
+    for (const [i, cost] of guarded.entries()) {
+      expect(cost.d1_rows_written - baseline[i].d1_rows_written).toBeLessThanOrEqual(i ? 0 : 1);
+      expect(cost.d1_rows_read - baseline[i].d1_rows_read).toBeLessThanOrEqual(i ? 1 : 4);
+    }
+  });
+}
+
+it("orders plans by sweep even if the older sweep answers later and commits first", async () => {
+  await read(first(start), catalog(1), later + 1);
+  const { next } = await read(first(later), catalog(201), later);
+  expect(next).toHaveLength(2);
+  await read({ ...first(later), first: false, entry: next[1] }, catalog(201, 3), later + 2);
+  expect(await checks()).toEqual([first(later).entry.key, next[1].key]);
+  expect(
+    await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?")
+      .bind(first(later).entry.key)
+      .first("last_success_at"),
+  ).toBe(later + 1);
+});
+
+it("keeps a partial expansion authoritative when an older shrink finishes last", async () => {
+  const [second, third] = await threePages();
+  const partial = catalog(202);
+  partial.products[0].id = "invalid";
+  await refreshListingEntry(
+    local,
+    gogAdapter,
+    first(start + 1),
+    async () => {
+      await read(first(later), partial);
+      return Response.json(catalog(1));
+    },
+    () => later + 1,
+  );
+  expect(await checks()).toEqual([first(later).entry.key, second.entry.key, third.entry.key]);
+  const child = await read({ ...third, sweepAt: later }, catalog(202, 3), later + 2);
+  expect(child.changes).toBe(1);
+});
+
+it("does not let a later reply reopen the same sweep or dispatch its obsolete children", async () => {
+  const [second] = await threePages();
+  await read(first(later), catalog(1));
+  const duplicate = await read(first(later), catalog(201), later + 1);
+  await read({ ...second, sweepAt: later }, catalog(201, 2), later + 2);
+  expect(await checks()).toEqual([first(later).entry.key]);
+  expect(duplicate.next).toEqual([]);
+});
+
+it("retires PSN offsets outside the actual plan when the page size doubles", async () => {
+  const message = { ...first(start), store: "psn", entry: psnAdapter.listingPlan(us)[2] };
+  const { next } = await read(message, grid(401));
+  expect(next).toHaveLength(4);
+  for (const entry of next) await seed("psn", "us", entry.key);
+  const shrink = { ...message, sweepAt: later };
+  const plan = await read(shrink, grid(301, 0, 200));
+  expect(plan.next.map((p) => p.key)).toEqual([next[1].key]);
+  await read({ ...shrink, first: false, entry: next[0] }, grid(401, 100), later + 1);
+  await read(
+    { ...shrink, first: false, entry: next[2] },
+    new Response(null, { status: 503 }),
+    later + 2,
+  );
+  expect(await checks()).toEqual([message.entry.key, next[1].key]);
+});
+
+it("does not retire PSN checks on five products with only four distinct IDs", async () => {
+  const message = { ...first(start), store: "psn", entry: psnAdapter.listingPlan(us)[2] };
+  const { next } = await read(message, grid(101));
+  await seed("psn", "us", next[0].key);
+  const duplicate = grid(5);
+  const products = duplicate.data.categoryGridRetrieve.products;
+  products[4].id = products[0].id;
+  await read({ ...message, sweepAt: later }, duplicate);
+  expect(await checks()).toContain(next[0].key);
+});
+
+it("rolls back the dispatch, prices and retirement when the plan write fails", async () => {
+  const [, third] = await threePages();
+  const before = await checks();
+  await env.DB.prepare(`CREATE TRIGGER fail_retire AFTER UPDATE OF listing_sweep_at ON price_check
+    WHEN NEW.check_key = 'gog:us:game:1' BEGIN SELECT RAISE(ABORT, 'failed retirement'); END`).run();
+  try {
+    const changed = catalog(101);
+    changed.products[0].id = "5555";
+    await expect(read(first(later), changed)).rejects.toThrow("failed retirement");
+  } finally {
+    await env.DB.prepare("DROP TRIGGER fail_retire").run();
+  }
+  expect(await checks()).toEqual(before);
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM retired_listing_check").first("n")).toBe(
+    0,
+  );
+  expect(
+    await env.DB.prepare("SELECT count(*) AS n FROM listing_dispatch WHERE created_at = ?")
+      .bind(later)
+      .first("n"),
+  ).toBe(0);
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(201);
+  await read(third, catalog(201, 3), later + 1);
+  expect(
+    await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?")
+      .bind(third.entry.key)
+      .first("last_success_at"),
+  ).toBe(later + 1);
 });
