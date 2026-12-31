@@ -422,8 +422,8 @@ describe("a PlayStation product page read after its listing", () => {
 
 describe("a sale end that arrives with another change", () => {
   it.each([
-    ["lower price", 10, { finalMinor: 1500 }, [1500, 50]],
-    ["higher price", 13, { finalMinor: 4500 }, [4500, 50]],
+    ["lower price", 10, { initialMinor: 3000, finalMinor: 1500 }, [1500, 50]],
+    ["higher price", 13, { initialMinor: 9000, finalMinor: 4500 }, [4500, 50]],
     ["discount label", 11, { discountPercent: 51 }, [3000, 51]],
     ["currency", 12, { currency: "CAD" }, [3000, 50]],
   ])("moves every index for a new %s", async (_label, n, fields, [final, discount]) => {
