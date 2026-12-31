@@ -36,16 +36,17 @@ interface Row {
 }
 
 /** Keys to look up with one of the statements below. */
-type Lookup = [sql: string, keys: Iterable<string>];
+type Lookup = [sql: string | ((count: number) => string), keys: Iterable<string>];
 
 /** Runs the lookups in one D1 round trip. Without a key there is none. */
 async function lookUp<T = Row>(db: D1Database, ...lookups: Lookup[]): Promise<T[][]> {
   const parts = lookups.flatMap(([sql, keys], lookup) => {
     const all = [...new Set(keys)];
-    return Array.from({ length: Math.ceil(all.length / BATCH) }, (_, n) => ({
-      lookup,
-      statement: db.prepare(sql).bind(JSON.stringify(all.slice(n * BATCH, (n + 1) * BATCH))),
-    }));
+    return Array.from({ length: Math.ceil(all.length / BATCH) }, (_, n) => {
+      const batch = all.slice(n * BATCH, (n + 1) * BATCH);
+      const query = typeof sql === "string" ? sql : sql(batch.length);
+      return { lookup, statement: db.prepare(query).bind(JSON.stringify(batch)) };
+    });
   });
   const found: T[][] = lookups.map(() => []);
   if (parts.length === 0) return found;
@@ -63,8 +64,10 @@ const RECORD =
   "games.id, games.display_name, games.display_source, games.display_metadata, games.merged_into";
 const recordSql = (
   records: string,
-) => `WITH RECURSIVE chain(key, record, hops, id, name, source, metadata, merged_into) AS (
-    SELECT keys.value, games.display_name, 0, ${RECORD} FROM json_each(?) AS keys ${records}
+  keys = "SELECT value FROM json_each(?) AS keys",
+) => `WITH RECURSIVE keys(value) AS (${keys}),
+  chain(key, record, hops, id, name, source, metadata, merged_into) AS (
+    SELECT keys.value, games.display_name, 0, ${RECORD} FROM keys ${records}
     UNION ALL
     SELECT chain.key, chain.record, chain.hops + 1, ${RECORD}
       FROM chain CROSS JOIN games ON games.id = chain.merged_into WHERE chain.hops < ${MAX_MERGE_HOPS}
@@ -77,9 +80,15 @@ const idSql = (provider: "steam" | "igdb") =>
       CROSS JOIN games ON games.id = ids.game_id`);
 export const STEAM_SQL = idSql("steam");
 export const IGDB_SQL = idSql("igdb");
-export const NAME_SQL = recordSql(
-  "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value",
-);
+const BY_NAME =
+  "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value";
+export const NAME_SQL = recordSql(BY_NAME);
+// Most tier names miss. VALUES supplies the same indexed seeks without reading a
+// json_each row per spelling. Only the bounded offsets go into SQL, never the names.
+const tierSql = (count: number) => {
+  const values = Array.from({ length: count }, (_, i) => `(?1->>${i})`);
+  return recordSql(BY_NAME, `VALUES ${values.join(",")}`);
+};
 export const SLUG_SQL = recordSql("CROSS JOIN games ON games.slug = keys.value");
 /** For games whose id is known already. */
 export const GAME_SQL = recordSql("CROSS JOIN games ON games.id = keys.value");
@@ -544,14 +553,49 @@ export async function resolveCatalogMatches(
       ];
     }),
   );
+  const checked = new Set(names);
   const [tierRows] = await lookUp(db, [
-    NAME_SQL,
-    [...tiers.values()].flat(2).flatMap((tier) => tier.names),
+    tierSql,
+    [...tiers.values()]
+      .flat(2)
+      .flatMap((tier) => tier.names)
+      .filter((name) => !checked.has(name)),
   ]);
   const byTier = matches(tierRows, known);
+  const gamesOf = (name: string) => [...(byTier.games.get(name) ?? byName.games.get(name) ?? [])];
+  const hasGames = ({ names }: { names: string[] }) =>
+    names.some((name) => gamesOf(name).length > 0);
+  // A console platform list can be incomplete. Check PC stores for every contender
+  // when an inferred subtitle leads, but never let that evidence change a stronger tier.
+  const inferred = new Map<string, Set<string>>();
+  for (const [productId, lists] of tiers) {
+    if (lists.length !== 1) continue;
+    const first = lists[0].find(hasGames);
+    if (first?.method !== "platform") continue;
+    const games = new Set(first.names.flatMap(gamesOf));
+    if (games.size <= MAX_CANDIDATES) inferred.set(productId, games);
+  }
+  const inPcStore = new Map<string, boolean>();
+  const checkStores = async (ids: string[]) => {
+    if (platform !== "pc") return;
+    const needed = ids.filter((id) => !runsHere(id) && !inPcStore.has(id));
+    const [rows] = await lookUp<{ game_id: string }>(db, [PC_STORE_SQL, needed]);
+    for (const id of needed) inPcStore.set(id, false);
+    for (const { game_id } of rows) inPcStore.set(game_id, true);
+  };
+  await checkStores([...inferred.values()].flatMap((games) => [...games]));
   for (const [productId, lists] of tiers) {
     const { editions, exact, titles } = products.get(productId)!;
-    const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
+    const subtitle = inferred.get(productId);
+    // Drop a disproved inference before choosing both the lead and the winning tier.
+    if (
+      subtitle &&
+      [...subtitle].every((id) => runsHere(id) === false && !inPcStore.get(id)) &&
+      lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier))
+    ) {
+      lists[0] = lists[0].filter(({ method }) => method !== "platform");
+      inferred.delete(productId);
+    }
     // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
     const byTitle = lists.map(
       (list) =>
@@ -563,7 +607,7 @@ export async function resolveCatalogMatches(
         const title = [...titles][n];
         const own = titleGames(title, exact);
         if (own.length > 0) return { title, games: new Set(own), edition: false };
-        const tier = list.find(({ names }) => names.some((name) => gamesOf(name).length > 0));
+        const tier = list.find(hasGames);
         if (tier === undefined) {
           const games = slugGames(title, exact);
           return games.size > 0 ? { title, games, edition: false } : [];
@@ -622,16 +666,11 @@ export async function resolveCatalogMatches(
   }
 
   const open = [...several].filter(([, candidates]) => candidates.size <= MAX_CANDIDATES);
-  const alone = open.flatMap(([, candidates]) => only(candidates) ?? []);
-  const [pcRows] = await lookUp<{ game_id: string }>(db, [
-    PC_STORE_SQL,
-    platform === "pc" ? alone : [],
-  ]);
-  const inPcStore = new Set(pcRows.map((row) => row.game_id));
+  await checkStores(open.flatMap(([, candidates]) => only(candidates) ?? []));
   for (const [productId, candidates] of open) {
     const { titles, packs, noPcOffer } = products.get(productId)!;
     const runs = [...candidates].map((id) => {
-      const sold = candidates.size === 1 && inPcStore.has(id);
+      const sold = (candidates.size === 1 || inferred.has(productId)) && inPcStore.get(id);
       return { id, runs: sold || runsHere(id) };
     });
     const game = runs.every((candidate) => typeof candidate.runs === "boolean")
