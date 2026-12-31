@@ -621,12 +621,12 @@ async function scheduleStore(
       );
   }
   const freshness = priceFreshness(snapshot, now, adapter.store, canary?.enabled_at);
+  const candidates = summary.staleRegions.filter((code) =>
+    adapter.regions.some((region) => region.code === code),
+  );
   let stalePriceRegions: string[] | null = null;
-  if (freshness === "stale") stalePriceRegions = summary.staleRegions;
+  if (freshness === "stale") stalePriceRegions = candidates;
   if (freshness === "fresh") {
-    const candidates = adapter.regions
-      .map(({ code }) => code)
-      .filter((code) => summary.staleRegions.includes(code));
     try {
       stalePriceRegions =
         candidates.length > 0
@@ -644,11 +644,11 @@ async function scheduleStore(
       });
     }
   }
-  if (freshness === "stale" && summary.staleRegions.length > 0) {
+  if (freshness === "stale" && candidates.length > 0) {
     console.error({
       event: "price_stale_alert",
       store: adapter.store,
-      regions: summary.staleRegions,
+      regions: candidates,
     });
   }
   console.log({

@@ -1073,13 +1073,24 @@ describe("price_stale_alert", () => {
     await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
     const now = t0 + DAY_MS;
     await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
-      VALUES ('ea', 'us', 'ea:list:us:20', ?1, ?1)`)
-      .bind(now)
+      VALUES ('ea', 'us', 'ea:list:us:20', ?1, ?1),
+             ('ea', 'retired', 'ea:list:retired:0', ?2, ?2)`)
+      .bind(now, t0 - DAY_MS)
       .run();
     expect((await priceHealth(env, now)).ea.price_freshness).toBe("stale");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
     expect(await schedule(now)).toEqual([
       { event: "price_stale_alert", store: "ea", regions: ["us"] },
     ]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "price_schedule",
+        store: "ea",
+        staleRegions: expect.arrayContaining(["us", "retired"]),
+        stalePriceRegions: ["us"],
+      }),
+    );
   });
 });
 
