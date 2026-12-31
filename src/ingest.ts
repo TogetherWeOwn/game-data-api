@@ -747,6 +747,7 @@ async function handlePage(
           first: ticket.f,
         };
   let outcome;
+  let recordAttempts: (() => Promise<void>) | undefined;
   try {
     const relayed: Record<string, StoreResponse> =
       response === null ? {} : { [ticket.e.key]: response };
@@ -760,6 +761,9 @@ async function handlePage(
       () => now,
       {
         gateOpenedBy: ticket.i,
+        deferAttempts: (record) => {
+          recordAttempts = record;
+        },
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
@@ -815,6 +819,7 @@ async function handlePage(
       .run();
     throw error;
   }
+  await recordAttempts?.();
   return json(reply);
 }
 

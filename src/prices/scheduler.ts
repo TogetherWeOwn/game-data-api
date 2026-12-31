@@ -400,8 +400,22 @@ async function scheduleStore(
   const listingLeases: string[] = [];
   let slotPlanned = false;
   if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
-    await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
-      .bind(`listing:${adapter.store}:%`, now - 2 * DAY_MS)
+    // An expired relay can still own unsent details after its parent settled.
+    const retainDetails =
+      adapter.mode === "listing" &&
+      adapter.fetchStep === "home_proxy" &&
+      adapter.listingIsSignalOnly &&
+      Number.isFinite(adapter.detailsPerPage);
+    await env.DB.prepare(
+      retainDetails
+        ? `DELETE FROM listing_dispatch WHERE name IN (
+           SELECT name FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2
+             AND (sent_at IS NOT NULL OR coalesce(json_array_length(payload, '$.details'), 0) = 0)
+           LIMIT 1000
+         )`
+        : "DELETE FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2",
+    )
+      .bind(`listing:${adapter.store}:*`, now - 2 * DAY_MS)
       .run();
   }
 
