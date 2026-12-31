@@ -4,9 +4,11 @@ import { beforeAll, beforeEach, expect, it } from "vitest";
 import { countD1Usage } from "../src/d1-usage";
 import { DAY_MS, HOUR_MS, STALE_AFTER_MS } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
+import { dispatchListings } from "../src/prices/listing-dispatch";
 import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import { runScheduler } from "../src/prices/scheduler";
-import type { PriceListingMessage } from "../src/prices/types";
+import type { PriceDetailMessage, PriceListingMessage } from "../src/prices/types";
+import { handleQueue } from "../src/queue";
 import { gogAdapter } from "../src/stores/gog/adapter";
 import { psnAdapter } from "../src/stores/psn/adapter";
 
@@ -46,9 +48,9 @@ function first(sweepAt: number): PriceListingMessage {
   };
 }
 
-function catalog(productCount: number, page = 1) {
+function catalog(productCount: number, page = 1, amount = "9.99") {
   const offset = (page - 1) * 100;
-  const money = { currency: "USD", amount: "9.99" };
+  const money = { currency: "USD", amount };
   return {
     productCount,
     pages: Math.ceil(productCount / 100),
@@ -71,7 +73,7 @@ function read(message: PriceListingMessage, body: unknown, at = message.sweepAt)
 
 async function checks() {
   const { results } = await env.DB.prepare(
-    "SELECT check_key FROM price_check ORDER BY check_key",
+    "SELECT check_key FROM active_price_check ORDER BY check_key",
   ).all<{ check_key: string }>();
   return results.map((row) => row.check_key);
 }
@@ -207,7 +209,7 @@ it("retires only canonical pages in the confirmed store, region and partition, i
   await seed("other", "us", "gog:us:game:10");
   await read(first(later), catalog(0));
   const rows = await env.DB.prepare(
-    "SELECT store, region, check_key FROM price_check ORDER BY store, region, check_key",
+    "SELECT store, region, check_key FROM active_price_check ORDER BY store, region, check_key",
   ).raw();
   expect(rows).toEqual([
     ["gog", "gb", "gog:us:game:10"],
@@ -218,14 +220,55 @@ it("retires only canonical pages in the confirmed store, region and partition, i
   ]);
 });
 
-function grid(totalCount: number, offset = 0, size = 100) {
+function grid(totalCount: number, offset = 0, size = 100, price = "$9.99") {
   const products = Array.from({ length: Math.min(size, totalCount - offset) }, (_, i) => ({
     id: `UP0000-CUSA00000_00-${String(offset + i).padStart(16, "0")}`,
     name: "Synthetic",
-    price: { basePrice: "$9.99", discountedPrice: "$9.99", upsellServiceBranding: ["NONE"] },
+    price: { basePrice: price, discountedPrice: price, upsellServiceBranding: ["NONE"] },
   }));
   const pageInfo = { offset, size, totalCount, isLast: offset + size >= totalCount };
   return { data: { categoryGridRetrieve: { pageInfo, products } } };
+}
+
+async function interruptedQueue(store: string, ...acceptedBeforeFailure: number[]) {
+  await env.DB.prepare("INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES (?, ?, ?)")
+    .bind(store, start, start)
+    .run();
+  const sent: PriceListingMessage[] = [];
+  const queue = {
+    send: async () => {},
+    sendBatch: async (batch: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[]) => {
+      const pages = batch.map(({ body }) => body).filter((page) => page.kind === "price.listing");
+      if (!pages.length) return;
+      const limit = acceptedBeforeFailure.shift();
+      sent.push(...pages.slice(0, limit));
+      if (limit !== undefined) throw new Error("interrupted listing send");
+    },
+  };
+  const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+  const deliver = async (
+    body: PriceListingMessage,
+    response: unknown,
+    at: number,
+    attempts = 1,
+  ) => {
+    const actions: string[] = [];
+    const ack = () => actions.push("ack");
+    const retry = () => actions.push("retry");
+    await handleQueue(
+      { messages: [{ body, attempts, ack, retry }] } as unknown as MessageBatch<unknown>,
+      runtime,
+      {
+        now: () => at,
+        fetcher: async () => {
+          throw new Error("unexpected fetch");
+        },
+        fetchEntry: async () => Response.json(response),
+      },
+    );
+    return actions;
+  };
+  return { runtime, deliver, sent };
 }
 
 it("retires direct PSN grid offsets only for the matching category and sort", async () => {
@@ -306,13 +349,143 @@ for (const store of ["gog", "psn"]) {
   const body = (total: number, index = 0) =>
     store === "gog" ? catalog(total, index + 1) : grid(total, index * 100);
 
-  it(`admits both ${store} children after a partial 1 to 202 expansion`, async () => {
+  const source = store === "gog" ? gogAdapter : psnAdapter;
+  // Before 0071 the same price batch ran without a listing range guard.
+  const legacy = { ...source, listingPage: undefined };
+
+  it(`keeps the ${store} check that rejects a delayed legacy price after retirement`, async () => {
+    const { next } = await read(message(start), body(101));
+    const child = { ...message(start), entry: next[0], first: false };
+    await read(child, body(101, 1));
+    const id = store === "gog" ? "1100" : grid(101, 100).data.categoryGridRetrieve.products[0].id;
+    const cheap = store === "gog" ? catalog(101, 2, "2.99") : grid(101, 100, 100, "$2.99");
+    const confirmed = start + 100;
+    let paused = false;
+    const db = {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      async batch(statements: D1PreparedStatement[]) {
+        if (!paused) {
+          paused = true;
+          await read(message(confirmed), body(101));
+          const again = await read({ ...child, sweepAt: confirmed }, body(101, 1));
+          expect(again.priceRowsWritten).toBe(0);
+          await read(message(start + 110), body(1));
+        }
+        return env.DB.batch(statements);
+      },
+    } as D1Database;
+    const delayed = await refreshListingEntry(
+      { ...local, DB: db },
+      legacy,
+      child,
+      async () => Response.json(cheap),
+      () => start + 50,
+    );
+    expect(paused).toBe(true);
+    expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    expect(await checks()).toEqual([message(start).entry.key]);
+    expect(
+      await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?")
+        .bind(child.entry.key)
+        .first("last_success_at"),
+    ).toBe(confirmed);
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor, observed_at FROM game_price_snapshot WHERE product_id = ?",
+      )
+        .bind(id)
+        .raw(),
+    ).toEqual([[999, start]]);
+    const quote = async (now: number) =>
+      (await readCurrentPrices(local, source, [id], ["us"], now)).get(id)![0];
+    expect(await quote(start + 120)).toMatchObject({
+      status: "priced",
+      price: { finalMinor: 999 },
+      checkedAt: new Date(confirmed).toISOString(),
+      changedAt: new Date(start).toISOString(),
+      lows: { allTime: { finalMinor: 999 } },
+    });
+    expect(await quote(confirmed + STALE_AFTER_MS + 1)).toMatchObject({
+      status: "stale",
+      price: null,
+    });
+    // Even a later legacy read cannot by itself reopen the range for health.
+    await refreshListingEntry(
+      local,
+      legacy,
+      child,
+      async () => Response.json(body(101, 1)),
+      () => start + 130,
+    );
+    expect(await checks()).toEqual([message(start).entry.key]);
+  });
+
+  it(`admits the ${store} child of a legacy expansion and retires it again`, async () => {
+    const { next } = await read(message(start), body(101));
+    const child = { ...message(start), entry: next[0], first: false };
+    await read(child, body(101, 1));
+    await read(message(start + 1), body(1));
+    const expanded = message(start + 2);
+    await refreshListingEntry(
+      local,
+      legacy,
+      expanded,
+      async () => Response.json(body(101)),
+      () => start + 3,
+    );
+    await read(child, body(101, 1), start + 4);
+    expect(await checks()).toEqual([expanded.entry.key]);
+    await read({ ...child, sweepAt: expanded.sweepAt }, body(101, 1), start + 5);
+    expect(await checks()).toContain(child.entry.key);
+    await read(message(start + 6), body(1));
+    expect(await checks()).toEqual([expanded.entry.key]);
+  });
+
+  it(`recovers an interrupted 0071 ${store} expansion over an older exact plan`, async () => {
     await read(message(start), body(1));
+    const expanded = message(start + 1);
+    const interrupt = async () => {
+      throw new Error("interrupted");
+    };
+    await expect(
+      refreshListingEntry(
+        { ...local, REFRESH_QUEUE: { send: interrupt, sendBatch: interrupt } as unknown as Queue },
+        legacy,
+        expanded,
+        async () => Response.json(body(101)),
+        () => start + 2,
+      ),
+    ).rejects.toThrow("interrupted");
+    // 0071 writes the numeric range but knows nothing about listing_children.
+    await env.DB.prepare(
+      "UPDATE price_check SET listing_sweep_at = ?, listing_last = ? WHERE check_key = ?",
+    )
+      .bind(expanded.sweepAt, store === "gog" ? 2 : 100, expanded.entry.key)
+      .run();
+    const dispatch = () =>
+      env.DB.prepare("SELECT sent_at FROM listing_dispatch WHERE created_at = ?")
+        .bind(start + 2)
+        .first();
+    expect(await dispatch()).toEqual({ sent_at: null });
+    const { next } = await read(expanded, body(101), start + 3);
+    expect(next).toHaveLength(1);
+    expect(await dispatch()).toEqual({ sent_at: start + 3 });
+    expect((await read(expanded, body(101), start + 4)).next).toEqual([]);
+    const child = { ...expanded, entry: next[0], first: false };
+    expect((await read(child, body(101, 1), start + 5)).changes).toBe(1);
+  });
+
+  function partialExpansion() {
     const partial = body(202);
     const products =
       "data" in partial ? partial.data.categoryGridRetrieve.products : partial.products;
     products[0].id = "invalid";
-    const { next, rejected } = await read(message(later), partial);
+    return partial;
+  }
+
+  it(`admits both ${store} children after a partial 1 to 202 expansion`, async () => {
+    await read(message(start), body(1));
+    const { next, rejected } = await read(message(later), partialExpansion());
     expect(rejected).toBe(1);
     expect(next).toHaveLength(2);
     for (const [i, entry] of next.entries()) {
@@ -327,13 +500,125 @@ for (const store of ["gog", "psn"]) {
     expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(202);
   });
 
+  it.each([302, 1])(
+    `recovers the interrupted ${store} plan on retry with total %i`,
+    async (total) => {
+      const { runtime, deliver, sent } = await interruptedQueue(store, 0);
+      const parent = message(later);
+      expect(await deliver(message(start), body(1), start)).toEqual(["ack"]);
+      expect(await deliver(parent, partialExpansion(), later)).toEqual(["retry"]);
+      const plan = () =>
+        env.DB.prepare(
+          "SELECT listing_sweep_at, listing_children, listing_last, last_success_at, confirmed FROM price_check WHERE check_key = ?",
+        )
+          .bind(parent.entry.key)
+          .first<{ listing_children: string }>();
+      const accepted = await plan();
+      expect(accepted).toMatchObject({
+        listing_sweep_at: later,
+        listing_last: null,
+        last_success_at: later,
+      });
+      const children = JSON.parse(accepted!.listing_children) as string[];
+      expect(children).toHaveLength(2);
+      const pending = () =>
+        env.DB.prepare(
+          "SELECT count(*) AS n FROM listing_dispatch WHERE name GLOB 'listing:*' AND sent_at IS NULL",
+        ).first("n");
+      expect(await pending()).toBe(1);
+      // This product must not leak into prices or PSN details from the losing reply.
+      const conflict = body(total);
+      if ("data" in conflict)
+        conflict.data.categoryGridRetrieve.products[0].id = "UP0000-CUSA00000_00-9999999999999999";
+      else conflict.products[0].id = "9999";
+      expect(await deliver(parent, conflict, later + 1, 2)).toEqual(["ack"]);
+      let dispatched = 0;
+      for (let minute = 1; minute <= 7; minute++) {
+        dispatched += (await dispatchListings(runtime, later + minute * 60_000)).sent;
+      }
+      expect(await plan()).toEqual(accepted);
+      expect({ pages: sent.map((p) => p.entry.key), pending: await pending() }).toEqual({
+        pages: children,
+        pending: 0,
+      });
+      // Only the original PSN detail reads need the paced dispatcher.
+      expect(dispatched).toBe(store === "psn" ? 100 : 0);
+      expect(await deliver(parent, conflict, later + HOUR_MS, 3)).toEqual(["ack"]);
+      expect(sent).toHaveLength(2);
+      for (const [i, child] of sent.entries()) {
+        expect(child).toMatchObject({ store, sweepAt: later, first: false });
+        expect(await deliver(child, body(202, i + 1), later + HOUR_MS + i + 1)).toEqual(["ack"]);
+      }
+      expect(await checks()).toEqual([parent.entry.key, ...children].sort());
+      expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(202);
+    },
+  );
+
+  it(`replays a partial ${store} send after another failure and tolerates duplicate delivery`, async () => {
+    const { deliver, sent } = await interruptedQueue(store, 1, 0);
+    const parent = message(later);
+    expect(await deliver(message(start), body(1), start)).toEqual(["ack"]);
+    expect(await deliver(parent, partialExpansion(), later)).toEqual(["retry"]);
+    expect(sent).toHaveLength(1);
+    expect(await deliver(sent[0], body(202, 1), later + 1)).toEqual(["ack"]);
+    expect(await deliver(parent, body(302), later + 2, 2)).toEqual(["retry"]);
+    expect(await deliver(parent, body(1), later + 3, 3)).toEqual(["ack"]);
+    expect(sent).toHaveLength(3);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(await deliver(sent[1], body(202, 1), later + 4)).toEqual(["ack"]);
+    expect(await deliver(sent[2], body(202, 2), later + 5)).toEqual(["ack"]);
+    expect(await checks()).toHaveLength(3);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM game_price_snapshot").first("n")).toBe(
+      202,
+    );
+  });
+
+  it(`distinguishes duplicate ${store} sends from a repeated first page`, async () => {
+    const { deliver, sent } = await interruptedQueue(store, 2);
+    const parent = message(start);
+    expect(await deliver(parent, body(202), start)).toEqual(["retry"]);
+    expect(sent).toHaveLength(2);
+    expect(await deliver(parent, body(1), start + 1, 2)).toEqual(["ack"]);
+    expect(sent.slice(2)).toEqual(sent.slice(0, 2));
+    const last = sent[1];
+    expect(await deliver(last, body(202), start + 2)).toEqual([store === "gog" ? "retry" : "ack"]);
+    expect(
+      await env.DB.prepare(
+        "SELECT last_error, last_success_at FROM price_check WHERE check_key = ?",
+      )
+        .bind(last.entry.key)
+        .first(),
+    ).toEqual({
+      last_error: store === "gog" ? "gog catalog: short_page" : "broken_psn_page_info",
+      last_success_at: null,
+    });
+    expect(await deliver(sent[3], body(202, 2), start + 3)).toEqual(["ack"]);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(102);
+  });
+
+  it(`keeps an interrupted ${store} sweep obsolete through shrink and re-expansion`, async () => {
+    const { deliver, sent } = await interruptedQueue(store, 1);
+    expect(await deliver(message(start), partialExpansion(), start)).toEqual(["retry"]);
+    const [old] = sent;
+    expect(await deliver(old, body(202, 1), start + 1)).toEqual(["ack"]);
+    expect(await deliver(message(later), body(1), later)).toEqual(["ack"]);
+    expect(await checks()).toEqual([message(later).entry.key]);
+    expect(await deliver(message(later + 1), body(202), later + 1)).toEqual(["ack"]);
+    expect(await deliver(message(start), body(302), later + 2, 2)).toEqual(["ack"]);
+    expect(sent).toHaveLength(3);
+    expect(sent[1].entry.key).toBe(old.entry.key);
+    expect(await deliver(old, body(202, 1), later + 3)).toEqual(["ack"]);
+    expect(await checks()).toEqual([message(later).entry.key]);
+    expect(await deliver(sent[1], body(202, 1), later + 4)).toEqual(["ack"]);
+    expect(await checks()).toEqual([message(later).entry.key, old.entry.key].sort());
+  });
+
   it(`bounds additional D1 rows on unchanged ${store} first and child pages`, async () => {
     const total = 10_000;
     const { next } = await read(message(start), body(total));
     expect(next).toHaveLength(99);
     await read({ ...message(start), entry: next[0], first: false }, body(total, 1));
     await env.DB.batch(next.slice(1).map(({ key }) => seedStatement(store, "us", key)));
-    const source = store === "gog" ? gogAdapter : psnAdapter;
     const measure = async (at: number, guarded: boolean) => {
       const adapter = guarded ? source : { ...source, listingPage: undefined };
       const costs = [];

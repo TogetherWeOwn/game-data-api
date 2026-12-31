@@ -841,7 +841,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
       `SELECT store, region, COUNT(*) AS checkUnits, SUM(confirmed_count) AS productsTracked,
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
          SUM(last_error IS NOT NULL) AS checkUnitsWithError
-       FROM price_check GROUP BY store, region ORDER BY store, region`,
+       FROM active_price_check GROUP BY store, region ORDER BY store, region`,
     ),
     env.DB.prepare(
       `SELECT store, runs, passes, streak_runs AS streakRuns, last_run_at AS lastRunAt, last_pass_at AS lastPassAt,

@@ -217,33 +217,39 @@ export async function refreshListingEntry(
     adapter.fetchStep === "direct"
       ? adapter.listingPage?.(entry, region)
       : undefined;
-  // As with the gate epoch, check inside the write batch. A shrink can commit during a read,
-  // and a late failure can recreate a deleted check just as a late success can.
-  // Plans follow sweep order even when price observations arrive in reverse.
-  // A legacy check without a sweep can only be superseded by a newer observation.
-  const guard = (children: string | null, observedAt: number) =>
-    page &&
-    db
+  // Check in the write batch, including failures. A legacy first-page success
+  // can replace the observation without replacing the exact plan (even 0071
+  // only updates the range). In that case consult its own durable dispatch.
+  const guard = (children: string | null, observedAt: number) => {
+    if (!page || message.kind !== "price.listing") return;
+    const firstKey = page.prefix + page.first + page.suffix;
+    return db
       .prepare(
         `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || check_key) FROM price_check
          WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND (
-           listing_sweep_at > ?4
-           OR (listing_sweep_at = ?4 AND ?5 IS NOT NULL AND listing_children IS NOT ?5)
-           OR (listing_sweep_at IS NULL AND last_success_at >= ?8)
-           OR (check_key <> ?6 AND CASE WHEN listing_children IS NULL THEN listing_last < ?7
-             ELSE listing_sweep_at <> ?4 OR instr(listing_children, json_quote(?6)) = 0 END)
+           listing_sweep_at > ?4 OR CASE
+             WHEN last_success_at IS NOT NULL AND listing_plan_at IS NOT last_success_at THEN
+               CASE WHEN check_key = ?6 THEN ?5 IS NOT NULL AND last_success_at >= ?7
+                 ELSE NOT EXISTS (
+                   SELECT 1 FROM listing_dispatch AS d, json_each(d.payload, '$.next') AS child
+                   WHERE d.name = ?8 AND last_success_at IN (d.created_at, d.sent_at)
+                     AND child.value->>'key' = ?6
+                 ) END
+             WHEN check_key = ?6 THEN listing_sweep_at = ?4 AND ?5 IS NOT NULL AND listing_children IS NOT ?5
+             ELSE listing_sweep_at <> ?4 OR instr(listing_children, json_quote(?6)) = 0 END
          )`,
       )
       .bind(
         adapter.store,
         region.code,
-        page.prefix + page.first + page.suffix,
+        firstKey,
         message.sweepAt,
         children,
         entry.key,
-        page.position,
-        children === null ? null : observedAt,
+        observedAt,
+        `listing:${adapter.store}:${region.code}:${message.sweep}:${firstKey}:${message.sweepAt}`,
       );
+  };
   const outcome: ListingOutcome = {
     result: "unchanged",
     storeCalls: 0,
@@ -480,7 +486,7 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
-  // Freeze the first accepted plan for a sweep. Identical retries can still deliver a pending dispatch.
+  // Freeze the first accepted plan for a sweep, including partial first pages.
   const firstPage =
     page && message.kind === "price.listing" && message.first && page.position === page.first;
   const children = firstPage ? JSON.stringify((parsed.next ?? []).map((child) => child.key)) : null;
@@ -640,7 +646,7 @@ export async function refreshListingEntry(
       recordCheck: !productPage && !nothingJudged,
       checkRange:
         page && message.kind === "price.listing" && children !== null
-          ? listingRangeStatements(db, message, page, parsed, children)
+          ? listingRangeStatements(db, message, page, parsed, children, bodyHash)
           : undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
@@ -714,9 +720,9 @@ export async function refreshListingEntry(
     notModifiedReads,
   });
 
-  if (applied === null) return outcome;
+  if (applied === null && !firstPage) return outcome;
 
-  if (fullListing && isStoreLinkedProvider(adapter.store)) {
+  if (applied && fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);
     } catch (error) {
@@ -731,7 +737,7 @@ export async function refreshListingEntry(
   // Battle.net shares product IDs across locales.
   const catalogLocale = adapter.store !== "battlenet" || region.code === "us";
   const linksFromPage = catalogLocale && (adapter.store === "ea" || fullListing);
-  if (linksFromPage && isResellerLinkedProvider(adapter.store)) {
+  if (applied && linksFromPage && isResellerLinkedProvider(adapter.store)) {
     try {
       const superseded =
         signals?.superseded ??
@@ -762,16 +768,36 @@ export async function refreshListingEntry(
     const direct = adapter.fetchStep === "direct";
     const paceDetails = direct && adapter.store === "psn";
     const canPacePages = direct && !paceDetails;
-    const results = await db.batch<{ payload: string; created_at: number }>([
-      ...followups,
-      ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
-      ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
-      db
-        .prepare(
-          "UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload, created_at",
-        )
-        .bind(dispatchName, fetchedAt),
-    ]);
+    // A conflicting first page rolled back its writes, but the original send
+    // may have failed. Only stage and claim that saved payload while its sweep
+    // is still current, even if a newer sweep planned the same keys.
+    if (applied === null) {
+      followups.push(
+        db
+          .prepare(
+            `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || ?3) WHERE NOT EXISTS (
+               SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
+                 AND listing_sweep_at = ?4 AND listing_children IS NOT NULL
+             )`,
+          )
+          .bind(adapter.store, region.code, entry.key, message.sweepAt),
+      );
+    }
+    const results = await db
+      .batch<{ payload: string; created_at: number }>([
+        ...followups,
+        ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
+        ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
+        db
+          .prepare(
+            "UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload, created_at",
+          )
+          .bind(dispatchName, fetchedAt),
+      ])
+      .catch((error: unknown) => {
+        if (applied === null && String(error).includes(OBSOLETE_PAGE)) return [];
+        throw error;
+      });
     const claim = results.at(-1)?.results[0];
     if (claim !== undefined) {
       const planned = JSON.parse(claim.payload) as Planned;
@@ -831,7 +857,7 @@ export async function refreshListingEntry(
     }
   }
 
-  if (!nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
+  if (applied && !nothingJudged) await recordRecovery(db, health, observed.fetchedAt);
   return outcome;
 }
 
@@ -841,7 +867,8 @@ function listingRangeStatements(
   page: ListingPage,
   parsed: ListingParse,
   children: string,
-): D1PreparedStatement[] {
+  bodyHash: string,
+) {
   const { store, region, entry, sweepAt } = message;
   const { prefix, suffix } = page;
   const complete =
@@ -851,22 +878,26 @@ function listingRangeStatements(
     parsed.offers.every((offer) => offer.status !== "priced" || isValidPricedOffer(offer));
   const update = db
     .prepare(
-      `UPDATE price_check SET listing_sweep_at = ?4, listing_children = ?5, listing_last = ?6
+      `UPDATE price_check SET listing_sweep_at = ?4, listing_children = ?5, listing_last = ?6,
+           listing_plan_at = last_success_at
        WHERE store = ?1 AND region = ?2 AND check_key = ?3`,
     )
     .bind(store, region, entry.key, sweepAt, children, complete ? parsed.listingLast : null);
-  if (!complete) return [update];
+  if (!complete) return { retire: [], update };
 
   // Seek this partition's canonical numbered keys, excluding the first page and
   // every planned child. PSN can change its stride as well as its total.
-  // A NULL lower bound skips the index scan on unchanged plans.
+  // A NULL lower bound skips the index scan on unchanged plans. After a
+  // legacy success the saved keys alone cannot prove the plan is unchanged,
+  // but an identical first-page response still can.
   const retired = `store = ?1 AND region = ?2
       AND check_key < ?4 || ':'
       AND check_key = ?4 || CAST(substr(check_key, length(?4) + 1) AS INTEGER) || ?5
       AND CAST(substr(check_key, length(?4) + 1) AS INTEGER) > ?7
+      AND (listing_retired_at IS NULL OR checked_at > listing_retired_at)
       AND check_key NOT IN (SELECT value FROM json_each(?6))`;
   const args = [store, region, entry.key, prefix, suffix, children, page.first];
-  return [
+  const retire = [
     // Mark every retired key, including failed checks. A failed read on a
     // reintroduced page cannot replace its last confirmation.
     db
@@ -874,10 +905,11 @@ function listingRangeStatements(
         `INSERT INTO retired_listing_check
            (store, region, check_key, retired_sweep_at, last_success_at, confirmed)
          SELECT store, region, check_key, ?8, last_success_at, confirmed FROM price_check
-         WHERE check_key >= (
-           SELECT ?4 || '0' FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
-             AND (listing_last IS NULL OR listing_children IS NOT ?6)
-         ) AND ${retired}
+         WHERE check_key >= CASE WHEN NOT EXISTS (
+           SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
+             AND listing_last IS NOT NULL AND listing_children = ?6
+             AND (listing_plan_at = last_success_at OR body_hash = ?9)
+         ) THEN ?4 || '0' END AND ${retired}
          ON CONFLICT (store, region, check_key) DO UPDATE SET
            retired_sweep_at = excluded.retired_sweep_at,
            last_success_at = COALESCE(excluded.last_success_at, retired_listing_check.last_success_at),
@@ -885,15 +917,15 @@ function listingRangeStatements(
                             ELSE excluded.confirmed END
          WHERE excluded.retired_sweep_at > retired_listing_check.retired_sweep_at`,
       )
-      .bind(...args, sweepAt),
+      .bind(...args, sweepAt, bodyHash),
     db
       .prepare(
-        `DELETE FROM price_check
+        `UPDATE price_check SET listing_retired_at = MAX(checked_at, ?8), listing_parent = ?3
          WHERE check_key >= CASE WHEN changes() > 0 THEN ?4 || '0' END AND ${retired}`,
       )
-      .bind(...args),
-    update,
+      .bind(...args, sweepAt),
   ];
+  return { retire, update };
 }
 
 interface Planned {

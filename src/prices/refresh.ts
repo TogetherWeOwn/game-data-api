@@ -588,8 +588,8 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
-  /** Runs immediately after a listing check, with its rows counted as check writes. */
-  checkRange?: readonly D1PreparedStatement[];
+  /** Compare the previous plan before the success upsert, then stamp the new one. */
+  checkRange?: { retire: D1PreparedStatement[]; update: D1PreparedStatement };
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
@@ -756,6 +756,8 @@ export async function applyOffers(
   const hasRejections = unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
+  const range = recordCheck ? input.checkRange : undefined;
+  if (range) statements.push(...range.retire);
   if (recordCheck)
     statements.push(
       db
@@ -776,7 +778,7 @@ export async function applyOffers(
         ),
     );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
-  if (recordCheck && input.checkRange) statements.push(...input.checkRange);
+  if (range) statements.push(range.update);
   const lateIndex = recordCheck && ownsProduct !== undefined ? statements.length : -1;
   if (lateIndex !== -1)
     statements.push(
@@ -848,9 +850,10 @@ export async function applyOffers(
     changedProductIds: [],
   };
   const offset = gated ? 1 : 0;
-  if (recordCheck && input.checkRange) {
-    for (let i = 1; i <= input.checkRange.length; i++)
-      result.checkRowsWritten += results[checkIndex + offset + i].meta.rows_written;
+  if (range) {
+    result.checkRowsWritten += results[checkIndex + offset + 1].meta.rows_written;
+    for (let i = 1; i <= range.retire.length; i++)
+      result.checkRowsWritten += results[checkIndex + offset - i].meta.rows_written;
   }
   for (let index = 0; index < groups.length; index += 1) {
     const written = results.slice(groupStarts[index] + offset, groupStarts[index + 1] + offset);

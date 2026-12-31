@@ -98,7 +98,7 @@ interface StoreCounts {
 }
 
 const RECONFIRMED_DISCOUNTED = `WITH confirmed AS (
-    SELECT p.key AS product_id FROM price_check AS checks, json_each(checks.confirmed) AS p
+    SELECT p.key AS product_id FROM active_price_check AS checks, json_each(checks.confirmed) AS p
     WHERE checks.store = ?1 AND checks.region = ?2 AND checks.last_success_at > ?3 AND p.value > ?3
     UNION
     SELECT product_id FROM listing_signal WHERE store = ?1 AND region = ?2 AND read_at > ?3
