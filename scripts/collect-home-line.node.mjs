@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ async function collectCanary(t, canaryReply) {
         env: {
           PATH: process.env.PATH,
           TMPDIR: temp,
-          XDG_STATE_HOME: temp,
+          HOME: temp,
           GDA_INGEST_URL: `http://127.0.0.1:${server.address().port}`,
           GDA_INGEST_KEY: "fake-key",
           PAGE_READ: "/bin/false",
@@ -103,7 +103,7 @@ test("a canary read with no store answer is logged by its fixed code", async (t)
   assert.equal(code, 1);
 });
 
-test("collectors with different TMPDIR values share a store lock that survives until process exit", async (t) => {
+test("collectors with different temporary and XDG state directories share an aged lock until process exit", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "gda-collector-lock-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const tmp = [join(root, "first"), join(root, "second")];
@@ -134,7 +134,8 @@ test("collectors with different TMPDIR values share a store lock that survives u
           env: {
             PATH: process.env.PATH,
             TMPDIR: temp,
-            XDG_STATE_HOME: root,
+            HOME: root,
+            XDG_STATE_HOME: temp,
             GDA_INGEST_URL: `http://127.0.0.1:${server.address().port}`,
             GDA_INGEST_KEY: "fake-key",
             PAGE_READ: "/bin/false",
@@ -153,13 +154,19 @@ test("collectors with different TMPDIR values share a store lock that survives u
     firstRequest,
     first.result.then(({ stderr }) => assert.fail(`First collector exited early: ${stderr}`)),
   ]);
+  const file = join(root, ".local", "state", "game-data-api", "gda-collector-gmg.lock");
+  const aged = new Date(Date.now() - 4 * 3_600_000);
+  await utimes(file, aged, aged);
+  const before = await stat(file);
   const second = await collect(tmp[1]).result;
   assert.equal(second.code, 2);
   assert.match(second.stderr, /another gmg collector run is in progress/);
   assert.equal(calls, 1);
+  assert.equal((await stat(file)).ino, before.ino);
 
   first.child.kill("SIGKILL");
   assert.equal((await first.result).signal, "SIGKILL");
   assert.equal((await collect(tmp[1]).result).code, 0);
   assert.equal(calls, 2);
+  assert.equal((await stat(file)).ino, before.ino);
 });

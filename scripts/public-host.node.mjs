@@ -66,6 +66,7 @@ echo "[page-read] ok tier=home status=200 final=${final ?? "$url"}" >&2
       {
         env: {
           PATH: process.env.PATH,
+          HOME: temp,
           TMPDIR: temp,
           NODE_OPTIONS: preload,
           TEST_ADDRESSES: JSON.stringify(addresses),
