@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFile, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
@@ -230,46 +230,68 @@ async function read(entry) {
     homeReadsByDay[day] = (homeReadsByDay[day] ?? 0) + 1;
   }
   return new Promise((resolve) => {
-    execFile(
+    const child = spawn(
       pageRead,
       ["--tier", tier, "--fresh", "-f", "html", "--caller", caller, "--", entry.url],
       {
-        maxBuffer: 32 * 1024 * 1024,
+        // An in-flight reader must keep the collector lock if the collector is killed.
+        stdio: ["ignore", "pipe", "pipe", lockFd],
         timeout: 120_000,
         env: { PATH: process.env.PATH, HOME: process.env.HOME },
       },
-      (error, stdout, stderr) => {
-        let { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
-        if (
-          answer !== null &&
-          answer.status === 200 &&
-          SAME_PAGE_PRODUCTS.has(store) &&
-          String(entry.key).includes(":product:") &&
-          pageReadMoved(stderr, entry.url)
-        ) {
-          answer = { status: 404, body: "" };
-          problem = "product_moved";
-        }
-        if (
-          answer !== null &&
-          answer.status === 200 &&
-          store === "humble" &&
-          isSearchUrl(entry.url) &&
-          humbleSearchLoading(answer.body)
-        ) {
-          answer = null;
-          problem = "unrendered_page";
-        }
-        if (problem !== null) {
-          const code =
-            problem === "no_answer"
-              ? (error?.code ?? (error ? "page_read_failed" : "no_answer"))
-              : problem;
-          logReadFailure(entry, code);
-        }
-        resolve(relayed(answer));
-      },
     );
+    let readError;
+    function capture(stream) {
+      const chunks = [];
+      let bytes = 0;
+      stream.on("data", (chunk) => {
+        bytes += chunk.length;
+        if (bytes > 32 * 1024 * 1024) {
+          readError = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+          child.kill();
+        } else chunks.push(chunk);
+      });
+      return chunks;
+    }
+    const stdout = capture(child.stdout);
+    const stderr = capture(child.stderr);
+    child.once("error", (error) => {
+      readError = error.code ?? "page_read_failed";
+    });
+    child.once("close", (status, signal) => {
+      const error =
+        readError ?? (status === 0 && signal === null ? null : (status ?? "page_read_failed"));
+      const details = Buffer.concat(stderr).toString();
+      let { answer, problem } = storeAnswer(
+        error !== null,
+        Buffer.concat(stdout).toString(),
+        details,
+        READ_HOSTS[store],
+      );
+      if (
+        answer !== null &&
+        answer.status === 200 &&
+        SAME_PAGE_PRODUCTS.has(store) &&
+        String(entry.key).includes(":product:") &&
+        pageReadMoved(details, entry.url)
+      ) {
+        answer = { status: 404, body: "" };
+        problem = "product_moved";
+      }
+      if (
+        answer !== null &&
+        answer.status === 200 &&
+        store === "humble" &&
+        isSearchUrl(entry.url) &&
+        humbleSearchLoading(answer.body)
+      ) {
+        answer = null;
+        problem = "unrendered_page";
+      }
+      if (problem !== null)
+        logReadFailure(entry, problem === "no_answer" ? (error ?? problem) : problem);
+      resolve(relayed(answer));
+    });
   });
 }
 

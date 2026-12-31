@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const collector = fileURLToPath(new URL("./collect-home-line.mjs", import.meta.url));
@@ -170,3 +172,72 @@ test("collectors with different temporary and XDG state directories share an age
   assert.equal(calls, 2);
   assert.equal((await stat(file)).ino, before.ino);
 });
+
+test(
+  "a page reader still holds the store lock after the collector PID is killed",
+  { timeout: 10_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "gda-reader-lock-test-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const marker = join(root, "reader.pid");
+    const reader = join(root, "page-read");
+    await writeFile(
+      reader,
+      `#!/usr/bin/env node
+    require("node:fs").writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+    setTimeout(() => {}, 120_000);
+  `,
+      { mode: 0o700 },
+    );
+    const preload = `--import=data:text/javascript,${encodeURIComponent(`
+    import dns from "node:dns/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    dns.lookup = async () => [{ address: "93.184.216.34" }];
+    syncBuiltinESMExports();
+    globalThis.fetch = async (_, options) => Response.json(JSON.parse(options.body).type === "due" && process.env.TEST_ALLOW_PAGES === "1"
+      ? { pages: [{ ticket: "fixture", entry: { key: "gmg:hot:1", url: "https://www.greenmangaming.com/hot/" } }] }
+      : {});
+  `)}`;
+    const collect = (pageRead = reader) => {
+      const child = execFile(process.execPath, [preload, collector, "gmg"], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: root,
+          GDA_INGEST_URL: "https://ingest.test",
+          GDA_INGEST_KEY: "fake-key",
+          PAGE_READ: pageRead,
+          TEST_ALLOW_PAGES: pageRead === reader ? "1" : "0",
+        },
+      });
+      t.after(() => child.kill("SIGKILL"));
+      return child;
+    };
+    const holder = collect();
+    const holderExit = once(holder, "exit");
+    let readerPid;
+    for (let check = 0; check < 200; check += 1) {
+      const value = await readFile(marker, "utf8").catch(() => "");
+      if (value) {
+        readerPid = Number(value);
+        break;
+      }
+      await delay(10);
+    }
+    assert.ok(readerPid, "the synthetic page reader started");
+    t.after(() => {
+      try {
+        process.kill(readerPid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    });
+    holder.kill("SIGKILL");
+    assert.deepEqual(await holderExit, [null, "SIGKILL"]);
+    // Use a harmless immediate child for the contender so a failed assertion leaves no long-lived reader.
+    const contender = collect("/bin/true");
+    const [code] = await once(contender, "exit");
+    assert.equal(code, 2);
+    assert.equal(await readFile(marker, "utf8"), String(readerPid));
+    process.kill(readerPid, "SIGKILL");
+  },
+);
