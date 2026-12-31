@@ -1004,6 +1004,51 @@ describe("eShop links through catalog refreshes", () => {
     },
   );
 
+  it.each([false, true])(
+    "replans a matched title when a different link appears (judged: %s)",
+    async (judged) => {
+      await importIgdbGames(env.DB, [
+        igdb("1", "Silver Cove", [SWITCH]),
+        igdb("2", "Ruby Cove", [SWITCH]),
+      ]);
+      const id = nsuid(judged ? 996 : 995);
+      const now = Date.now();
+      const sqlOf = new WeakMap<D1PreparedStatement, string>();
+      let attempts = 0;
+      const db = {
+        prepare(sql: string) {
+          const stmt = env.DB.prepare(sql);
+          const bind = stmt.bind.bind(stmt);
+          stmt.bind = (...values: unknown[]) => {
+            const bound = bind(...values);
+            sqlOf.set(bound, sql);
+            return bound;
+          };
+          return stmt;
+        },
+        async batch(statements: D1PreparedStatement[]) {
+          if (
+            statements.some((stmt) =>
+              sqlOf.get(stmt)?.includes("INSERT INTO game_price_snapshot"),
+            ) &&
+            ++attempts === 1
+          ) {
+            await importIgdbGames(env.DB, [igdb("1", "Silver Cove", [])]);
+            if (judged)
+              await sweepRaw("us", now - 1000, true, [hit(id, "Ruby Cove", 19.99)], env.DB, 702);
+            else await importIgdbGames(env.DB, [igdb("2", "Ruby Cove", [SWITCH], [id])]);
+            expect(await eshopLinks()).toEqual({ [id]: "2" });
+          }
+          return env.DB.batch(statements);
+        },
+      } as D1Database;
+      await sweepRaw("us", now, true, [hit(id, "Silver Cove", 7.99)], db);
+      expect(attempts).toBe(2);
+      // The title no longer has a platform match. An authoritative IGDB claim still wins.
+      expect(await eshopLinks()).toEqual(judged ? {} : { [id]: "2" });
+    },
+  );
+
   it("does not attach a newer unmatched product's price to an older title", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),

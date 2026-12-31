@@ -88,8 +88,8 @@ const ESHOP_STALE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || ex
     ON judged.provider = ?1 AND judged.external_id = expect.key
   WHERE judged.judged_at IS NOT expect.value`;
 
-// Products omitted from the observation CTE still need the current link and judgment checked.
-const ESHOP_OMITTED_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || (expect.value->>'id'))
+// Replan if any planned product changes link source or judgement before prices commit.
+const ESHOP_PLAN_STATE_SQL = `SELECT json_extract('{}', '${ESHOP_STALE_ERROR}:' || (expect.value->>'id'))
   FROM json_each(?2) AS expect
   LEFT JOIN reseller_link_judged AS judged
     ON judged.provider = ?1 AND judged.external_id = expect.value->>'id'
@@ -170,19 +170,19 @@ export async function prepareEshopLinkStatements(
     "switch",
   );
   const products: Record<string, string | null> = {};
-  const omitted: { id: string; judgedAt: number | null; gameId: string | null }[] = [];
-  for (const { id, game_id, judged_at, title } of open) {
+  for (const { id, judged_at, title } of open) {
     const match = mapped.get(id);
     // Missing platform data is not evidence that a refused product changed its name.
-    const keepRefusal = !match && title && isSameTitle(title, hints.get(id)!.title ?? "");
-    if (!keepRefusal && (match || judged_at !== null || title)) {
-      products[id] = match?.gameId ?? null;
-    } else {
-      omitted.push({ id, judgedAt: judged_at, gameId: game_id });
-    }
+    if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
+    if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
   }
-  const guards = omitted.length
-    ? [db.prepare(ESHOP_OMITTED_SQL).bind("eshop", JSON.stringify(omitted))]
+  const expected = states.map(({ id, judged_at, game_id }) => ({
+    id,
+    judgedAt: judged_at,
+    gameId: game_id,
+  }));
+  const guards = expected.length
+    ? [db.prepare(ESHOP_PLAN_STATE_SQL).bind("eshop", JSON.stringify(expected))]
     : [];
   const fallback = useFullStatements
     ? undefined
