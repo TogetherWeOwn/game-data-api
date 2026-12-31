@@ -204,7 +204,7 @@ export async function readSlugRedirects(
       outcome.stopped = "network";
       break;
     }
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const status = response.status;
     if (status === 403 || status === 429 || status >= 500) {
       outcome.stopped = `http_${status}`;
