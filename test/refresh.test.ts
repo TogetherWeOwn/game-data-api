@@ -193,6 +193,44 @@ describe("refreshBucket", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it.each(["declared", "streamed"])(
+    "keeps a %s oversize Steam response retryable when cancellation rejects",
+    async (mode) => {
+      const size = MAX_BATCH_READ_BYTES + 1;
+      const cancel = vi.fn(async () => {
+        throw new Error("cleanup failed");
+      });
+      const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+        controller.enqueue(new Uint8Array(size));
+      });
+      const response = new Response(
+        new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 }),
+        { headers: mode === "declared" ? { "Content-Length": String(size) } : {} },
+      );
+      const bucket = mode === "declared" ? 952 : 953;
+      const at = t0 + 2 * DAY_MS;
+      await expect(
+        refreshBucket(
+          env,
+          steamAdapter,
+          message(ids, "us", bucket),
+          async () => response,
+          () => at,
+        ),
+      ).rejects.toMatchObject({ signal: "body_too_large", blocked: false });
+      expect(pull).toHaveBeenCalledTimes(mode === "declared" ? 0 : 1);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await getStoreHealth(env.DB, "steam")).toBeNull();
+      expect(
+        await env.DB.prepare(
+          "SELECT last_error, checked_at, last_success_at FROM price_check WHERE store = 'steam' AND region = 'us' AND check_key = ?",
+        )
+          .bind(bucketCheckKey(bucket))
+          .first(),
+      ).toEqual({ last_error: "body_too_large", checked_at: at, last_success_at: null });
+    },
+  );
+
   it("ignores a read older than the stored change", async () => {
     const outcome = await refreshBucket(
       env,
