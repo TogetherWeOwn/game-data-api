@@ -1,5 +1,6 @@
 import type { D1Reader } from "../env";
 import { isIgdbImageId } from "../images/model";
+import { invalidateMappingExport } from "./mapping-export-guard";
 import {
   externalKey,
   LISTING_LINKED_PROVIDERS,
@@ -203,16 +204,22 @@ async function writeChanges(
     else deleted.push(link);
   }
   for (let offset = 0; offset < links.length; offset += LINK_BATCH_SIZE) {
-    statements.push(writeLinks(db, links.slice(offset, offset + LINK_BATCH_SIZE), "replace"));
+    const batch = links.slice(offset, offset + LINK_BATCH_SIZE);
+    statements.push(writeLinks(db, batch, "replace"));
+    if (batch.some(({ provider }) => provider !== "igdb"))
+      statements.push(invalidateMappingExport(db));
   }
   for (let offset = 0; offset < deleted.length; offset += LINK_BATCH_SIZE) {
+    const batch = deleted.slice(offset, offset + LINK_BATCH_SIZE);
     statements.push(
       db
         .prepare(`
       DELETE FROM game_external_ids WHERE (provider, external_id) IN (${keyRows})
     `)
-        .bind(JSON.stringify(deleted.slice(offset, offset + LINK_BATCH_SIZE))),
+        .bind(JSON.stringify(batch)),
     );
+    if (batch.some(({ provider }) => provider !== "igdb"))
+      statements.push(invalidateMappingExport(db));
   }
   statements.push(...(checkpoint.progress ?? []));
   if (checkpoint.recordChanges) statements.push(checkpoint.recordChanges(changes.games.length));
@@ -302,7 +309,9 @@ export async function publishXbox360Mappings(
       });
     }
   }
-  if (additions.length > 0) await db.batch([guard, writeLinks(db, additions, "preserve")]);
+  if (additions.length > 0) {
+    await db.batch([guard, writeLinks(db, additions, "preserve"), invalidateMappingExport(db)]);
+  }
 }
 
 function sameMetadata(

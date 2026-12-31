@@ -1,6 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import { publishCatalogLinks } from "../src/catalog/listing-links";
 import { getGame } from "../src/catalog/repository";
 import { priceRows } from "../src/exports/data";
 import { buildExport, EXPORT_JOB } from "../src/exports/storage";
@@ -409,4 +410,58 @@ it("retains the previous mapping export if a catalog merge changes an in-progres
   expect(rows.filter(({ store }) => store === "battlenet").map(({ game_id }) => game_id)).toEqual(
     Array(1001).fill(MERGED),
   );
+});
+
+it("invalidates a mapping export for changed listing links and leaves no-op pages clean", async () => {
+  const product = "export-guard/export-guard";
+  const mapped = new Map([[product, { gameId: GAME, method: "title" as const }]]);
+  const dirty = () =>
+    env.DB.prepare("SELECT dirty FROM mapping_export_guard WHERE singleton = 1").first<number>(
+      "dirty",
+    );
+
+  await env.DB.prepare(
+    "INSERT INTO mapping_export_guard (singleton, token) VALUES (1, 'fixture')",
+  ).run();
+  try {
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        { mapped, ambiguous: new Map() },
+        () => start,
+      ),
+    ).toMatchObject({ written: 1 });
+    expect(await dirty()).toBe(1);
+
+    await env.DB.prepare("UPDATE mapping_export_guard SET dirty = 0 WHERE singleton = 1").run();
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        { mapped, ambiguous: new Map() },
+        () => start,
+      ),
+    ).toMatchObject({ written: 0, unlinked: 0 });
+    expect(await dirty()).toBe(0);
+
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        {
+          mapped: new Map(),
+          ambiguous: new Map(),
+        },
+        () => start + 1,
+        "gone",
+      ),
+    ).toMatchObject({ unlinked: 1 });
+    expect(await dirty()).toBe(1);
+  } finally {
+    await env.DB.prepare("DELETE FROM mapping_export_guard WHERE singleton = 1").run();
+  }
 });

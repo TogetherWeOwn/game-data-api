@@ -1,4 +1,5 @@
 import type { Resolution } from "../stores/catalog-map";
+import { invalidateMappingExport } from "./mapping-export-guard";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -162,6 +163,7 @@ export function observationStatements(
       WHERE game_external_ids.game_id != excluded.game_id
     `)
       .bind(...page),
+    invalidateMappingExport(db),
     db
       .prepare(`
       ${desired}
@@ -169,6 +171,7 @@ export function observationStatements(
       WHERE provider = ?1 AND external_id IN (SELECT id FROM desired WHERE game_id IS NULL)
     `)
       .bind(...page),
+    invalidateMappingExport(db),
     db
       .prepare(`
       WITH ${observations}
@@ -208,7 +211,7 @@ export async function publishCatalogLinks(
   observedAt: (productId: string) => number,
   evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
+  const [, , , written, , unlinked, , counts] = await db.batch<{ linked: number }>(
     catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence),
   );
   const linked = counts.results[0].linked;
@@ -228,7 +231,7 @@ export async function publishObservations(
   oldestAt: number,
   querySet: ReturnType<typeof listingQueries>,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
+  const [, , , written, , unlinked, , counts] = await db.batch<{ linked: number }>(
     observationStatements(db, provider, values, oldestAt, querySet),
   );
   const linked = counts.results[0].linked;

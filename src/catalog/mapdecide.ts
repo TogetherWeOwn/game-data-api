@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { gamePlatforms, runsOnPlatform, storePlatform, type Platform } from "../stores/catalog-map";
+import { invalidateMappingExport } from "./mapping-export-guard";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
 import { runMeasuredAi } from "../workers-ai";
 
@@ -250,6 +251,7 @@ export async function runMapDecisions(
            SELECT ?1, ?2, ?3, NULL WHERE changes() = 1
            ON CONFLICT (provider, external_id) DO NOTHING`,
         ).bind(row.provider, row.external_id, decision.gameId),
+        invalidateMappingExport(env.DB),
       );
     }
   }
