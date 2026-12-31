@@ -57,7 +57,7 @@ fi
 upper=${store^^}
 key_var="GDA_INGEST_KEY_$upper"
 # shellcheck source=/dev/null
-source "${GDA_COLLECTOR_ENV_FILE:-$HOME/t3-handoff/secrets/game-data-api/ingest-production.env}"
+source "${GDA_COLLECTOR_ENV_FILE:-$HOME/secure-drop/game-data-api-ingest-production.env}"
 configured_url=${GDA_INGEST_URL:-}
 if [[ "${configured_url%/}" != "$url" ]]; then
   echo "$store collector credentials must be configured for production" >&2

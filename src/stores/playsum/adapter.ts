@@ -6,7 +6,8 @@ import type {
   PlanEntry,
   Region,
 } from "../../prices/types";
-import { classifyHomePage, htmlAttribute } from "../home-page";
+import { classifyHomePage, htmlAttribute, ldJson } from "../home-page";
+import { selectByIdentity } from "../select";
 import {
   decodeXmlText,
   editionFromTitle,
@@ -31,15 +32,6 @@ const pageEntry = (offset = 0): PlanEntry => ({
 
 function productUrl(id: string, slug?: string | null): string {
   return `${ORIGIN}/product/${id}${slug && SLUG.test(slug) ? `/${slug}` : ""}`;
-}
-
-function ldJson(html: string, type: string): Record<string, unknown> | undefined {
-  for (const [, body] of html.matchAll(
-    /<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
-  )) {
-    const data = parseJson(body);
-    if (isRecord(data) && data["@type"] === type) return data;
-  }
 }
 
 function productPath(url: unknown): RegExpExecArray | null {
@@ -114,9 +106,13 @@ export function parsePlaysumPage(
   fetchedAt?: number,
 ): ListingParse {
   const offset = Number(entry.key.split(":").at(-1));
-  const results = ldJson(html, "SearchResultsPage")?.mainEntity;
-  const links =
-    isRecord(results) && results["@type"] === "ItemList" ? results.itemListElement : undefined;
+  const results = ldJson(html, "SearchResultsPage")
+    .map((page) => page.mainEntity)
+    .filter(isRecord);
+  const list = selectByIdentity(results, "ItemList", (data) =>
+    typeof data["@type"] === "string" ? data["@type"] : undefined,
+  );
+  const links = list.kind === "match" ? list.value.itemListElement : undefined;
   const models = readModels(html, "ProductCard");
   const fail = (reason: string): ListingParse => ({
     offers: [],
@@ -191,22 +187,27 @@ export const playsumAdapter: ListingAdapter = {
       return { failures, storeCalls: 1, productsChecked: listing.offers.length };
     const url = productUrl(sample.productId, sample.meta?.slug);
     const body = await read({ key: `playsum:us:product:${sample.productId}`, url });
-    const details = ldJson(body, "Product")?.offers;
-    const model = readModels(body, "ProductMediaGallery")[0];
+    const offers = ldJson(body, "Product")
+      .map((product) => product.offers)
+      .filter(isRecord);
+    const product = selectByIdentity(offers, url, (offer) =>
+      typeof offer.url === "string" ? offer.url : undefined,
+    );
+    const details = product.kind === "match" ? product.value : undefined;
+    const gallery = selectByIdentity(
+      readModels(body, "ProductMediaGallery"),
+      sample.productId,
+      (model) => {
+        const id = scalar(model.productId);
+        return typeof id === "string" ? id : undefined;
+      },
+    );
     const own =
-      model !== undefined && scalar(model.productId) === sample.productId && sample.meta?.slug
-        ? parseOffer(
-            model,
-            sample.productId,
-            sample.meta.slug,
-            US,
-            isRecord(details) ? details.price : undefined,
-            now,
-          )
+      gallery.kind === "match" && sample.meta?.slug
+        ? parseOffer(gallery.value, sample.productId, sample.meta.slug, US, details?.price, now)
         : null;
     if (
-      !isRecord(details) ||
-      details.url !== url ||
+      details === undefined ||
       details.priceCurrency !== US.currency ||
       details.price !== sample.finalMinor / 100 ||
       own === null ||

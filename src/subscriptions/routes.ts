@@ -1,5 +1,6 @@
 import { isGameId } from "../catalog/routes";
 import { HttpError, json } from "../http";
+import { readProvider } from "../provider";
 import type { Route, RouteContext } from "../routes";
 import {
   PLANS,
@@ -100,14 +101,17 @@ async function listService(c: RouteContext): Promise<Response> {
   if (!SERVICES.includes(service))
     throw new HttpError(404, "subscription_service_not_found", "Subscription service not found");
   const market = region(c.url);
-  const platform = c.url.searchParams.get("platform") ?? "";
-  if (platform && !PLATFORMS.includes(platform as Platform))
+  const filter = readProvider(c.url.searchParams.get("platform"), (value) =>
+    PLATFORMS.find((platform) => platform === value),
+  );
+  if (filter.kind === "unreadable")
     throw new HttpError(400, "invalid_platform", "Unknown subscription platform");
+  const platform = filter.kind === "missing" ? "" : filter.value;
   const raw = c.url.searchParams.get("cursor");
   const cursor = raw ? readCursor(raw, service, platform) : ["", "", ""];
   const { results } = await c.db
     .prepare(`
-    SELECT verified.*, ${verifiedAt} FROM verified_subscription_memberships AS verified
+    SELECT verified.*, ${verifiedAt} FROM mapped_subscription_memberships AS verified
     WHERE service = ?1 AND region = ?2 AND (platform, plan, store_id) > (?3, ?4, ?5)
       ${platform ? "AND platform = ?7" : ""}
     ORDER BY platform, plan, store_id LIMIT ?6
@@ -137,10 +141,18 @@ async function listGame(c: RouteContext): Promise<Response> {
       SELECT provider, external_id FROM game_external_ids WHERE game_id IN (SELECT id FROM identities)
       UNION ALL
       SELECT 'appstore', app_id FROM app_store_game_ids WHERE game_id IN (SELECT id FROM identities)
+    ), candidates AS (
+      SELECT service, region, platform, plan, store_id FROM keys
+      CROSS JOIN subscription_memberships AS membership USING (provider)
+      WHERE membership.store_id = keys.external_id AND membership.region = ?2
+      UNION
+      SELECT service, region, platform, plan, store_id FROM keys
+      CROSS JOIN subscription_memberships AS membership USING (provider)
+      WHERE keys.provider = 'psn' AND membership.store_concept_id = keys.external_id AND membership.region = ?2
     )
-    SELECT verified.*, ${verifiedAt} FROM keys
-    CROSS JOIN verified_subscription_memberships AS verified
-    WHERE verified.provider = keys.provider AND verified.store_id = keys.external_id AND verified.region = ?2 AND verified.game_id = ?1
+    SELECT verified.*, ${verifiedAt} FROM candidates
+    CROSS JOIN mapped_subscription_memberships AS verified USING (service, region, platform, plan, store_id)
+    WHERE verified.game_id = ?1
     ORDER BY verified.service, verified.platform, verified.plan, verified.store_id
   `)
     .bind(canonical, market)

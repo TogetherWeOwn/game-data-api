@@ -66,6 +66,19 @@ describe("Epic fetch plan", () => {
     expect(pages).toHaveLength(163);
     expect(pages[0].key).toBe("epic:us:full:addons:40");
     expect(pages.at(-1)?.key).toBe("epic:us:full:addons:6520");
+
+    const salePages = epicFollowUpPages(jp, "editions", 149, "on_sale");
+    expect(
+      salePages.map(({ key, url }) => ({
+        key,
+        start: JSON.parse(new URL(url).searchParams.get("variables")!).start,
+      })),
+    ).toEqual([
+      { key: "epic:jp:on_sale:editions:40", start: 40 },
+      { key: "epic:jp:on_sale:editions:80", start: 80 },
+      { key: "epic:jp:on_sale:editions:120", start: 120 },
+    ]);
+
     expect(() => epicFollowUpPages(us, "editions", 10_001, "full")).toThrow(/split/);
   });
 

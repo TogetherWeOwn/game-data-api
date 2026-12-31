@@ -1,5 +1,7 @@
 import { currencyExponent } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
+import { htmlAttribute } from "../home-page";
+import { selectByIdentity } from "../select";
 import { groupedNumber } from "../shared";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import {
@@ -69,6 +71,8 @@ function priceOffer(
   if (displayPrice.isSale === true && current === base)
     return { productId, reason: "sale_without_list_price" };
   if (base === 0) return { productId, status: "no_price", meta };
+  if (current === 0 && displayPrice.isSale !== true)
+    return { productId, reason: "unconfirmed_free_price" };
   const discounted = current < base;
   const until =
     typeof displayPrice.validUntil === "string" ? Date.parse(displayPrice.validUntil) : NaN;
@@ -162,6 +166,30 @@ function isPlaceholderCard(block: string): boolean {
   return link === -1 || pulse < link;
 }
 
+function cardSlug(block: string): string | undefined {
+  // The split starts inside the card's opening div and can include links after its closing div.
+  let depth = 1;
+  const links: { marked: boolean; slug?: string }[] = [];
+  for (const [tag] of block.matchAll(/<div\b|<\/div>|<a\s[^>]*>/g)) {
+    if (tag === "<div") depth += 1;
+    else if (tag === "</div>") {
+      depth -= 1;
+      if (depth === 0) break;
+    } else {
+      const slug = /\shref="\/store\/([^"?#]+)"/.exec(tag)?.[1];
+      const marked = htmlAttribute(tag, "data-testid") === "product-link";
+      if (marked || slug !== undefined) links.push({ marked, slug });
+    }
+  }
+  const selected = selectByIdentity(
+    links,
+    links.some((link) => link.marked),
+    (link) => link.marked,
+    (a, b) => a.slug === b.slug,
+  );
+  return selected.kind === "match" ? selected.value.slug : undefined;
+}
+
 export function parseSearchCards(html: string): {
   slugs: string[];
   cards: number;
@@ -176,7 +204,7 @@ export function parseSearchCards(html: string): {
       placeholders += 1;
       continue;
     }
-    const slug = /href="\/store\/([^"?#]+)"/.exec(block)?.[1];
+    const slug = cardSlug(block);
     if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug))
       slugs.push(slug);
   }

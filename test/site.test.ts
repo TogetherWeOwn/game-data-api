@@ -660,6 +660,28 @@ describe("public site pages", () => {
     expect(pricing).toContain("links to pricing for the next plan");
   });
 
+  it.each([
+    { checkout: false, upgradeHref: "/contact" },
+    { checkout: true, upgradeHref: "/dashboard" },
+  ])(
+    "discloses that Checkout collects no sales tax or VAT when checkout=$checkout",
+    async ({ checkout, upgradeHref }) => {
+      const response = pricingPage({
+        amounts: { starter: "$49 / month" },
+        selfServe: true,
+        checkout,
+      });
+      const pricing = load(await response.text());
+      expect(pricing("#upgrade-from-free a").attr("href")).toBe(upgradeHref);
+      const disclosure = pricing('p:has(a[href="/terms"])');
+      expect(disclosure).toHaveLength(1);
+      expect(disclosure.text().replace(/\s+/g, " ").trim()).toBe(
+        "Prices are in US dollars and exclude any sales tax, VAT or similar tax you may owe. " +
+          "We do not collect sales tax or VAT at Checkout. See the Terms.",
+      );
+    },
+  );
+
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();
@@ -700,7 +722,7 @@ describe("public site pages", () => {
     );
     expect(pricingBody).not.toMatch(/we add|(add|include)s? (any )?tax|tax(es)? (is|are) added/i);
     const privacy = await (await get("/privacy")).text();
-    expect(privacy).toContain("709 Stewart St, Killeen, TX 76541");
+    expect(privacy).toMatch(/TWO Gaming LLC · <a href="mailto:/);
     expect(privacy).toContain("Kept up to 3 months.");
     expect(privacy).toContain("we send Stripe your email address and account ID");
     expect(privacy).toContain("Usage counters");

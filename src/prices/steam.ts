@@ -1,4 +1,4 @@
-import { displayToMinor, hundredthsToMinor } from "./money";
+import { displayToMinor, hundredthsToMinor, parsePriceJson } from "./money";
 import type { BatchAdapter, CanaryResult, Offer, ParseResult, PlanEntry, Region } from "./types";
 
 /**
@@ -70,10 +70,14 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   if (discount === 100 && finalMinor !== 0) {
     return "inconsistent_discount";
   }
+  if (finalMinor === 0 && initialMinor > 0 && discount !== 100) {
+    return "inconsistent_discount";
+  }
   // Steam rounds the percentage (measured 2026-12-02: within 0.47 points on 2,545 discounts).
   if (
     discount > 0 &&
-    (initialMinor === 0 || Math.abs(discount - (1 - finalMinor / initialMinor) * 100) > 1)
+    (initialMinor === 0 ||
+      Math.abs(discount * initialMinor - 100 * (initialMinor - finalMinor)) > initialMinor)
   ) {
     return "inconsistent_discount";
   }
@@ -131,7 +135,7 @@ export const steamAdapter: BatchAdapter = {
 };
 
 function parseSteamBatch(body: string, productIds: readonly string[], region: Region): ParseResult {
-  const parsed: unknown = JSON.parse(body);
+  const parsed = parsePriceJson(body);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("Steam appdetails returned a non-object body");
   }

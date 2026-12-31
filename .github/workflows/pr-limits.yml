@@ -7,7 +7,7 @@ name: PR Limits
 # PR_LIMITS_ENFORCE is "true". Until then every run logs what it would do. A
 # sweep reads the variable once when it starts; to stop one, cancel the run.
 
-on:
+on: # zizmor: ignore[dangerous-triggers] checks out default branch scripts only; never runs PR code
   pull_request_target:
     types: [opened, reopened]
   schedule:
@@ -38,6 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
           sparse-checkout: .github/scripts
 
       - name: Close PRs over the limit
@@ -64,6 +65,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
           sparse-checkout: .github/scripts
 
       - name: Request rebases and close what went unanswered

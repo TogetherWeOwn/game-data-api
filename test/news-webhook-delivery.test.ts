@@ -15,7 +15,7 @@ import { ADMIN_TOKEN, BASE, admin, createAccount, migrate } from "./helpers";
 const NOW = Math.floor(Date.now() / SLOT_MS) * SLOT_MS;
 const PUBLISHED = NOW - 60_000;
 const EVENT = "715666559007196081";
-const BACKFILL = "715666559007196082";
+const API_ONLY = "715666559007196082";
 const TITLE = "Fixture update build 715";
 const BODY = "Damage: 30 to 27. Synthetic official notice stays private.";
 const SECRET = "a".repeat(64);
@@ -113,11 +113,11 @@ function feed(appid: number, title = TITLE, reservation = false, publishedAt = P
           {
             appid,
             gid: "556",
-            title: "Backfill",
+            title: "API only",
             contents: BODY,
             date: publishedAt / 1_000,
             feedname: OFFICIAL_FEED,
-            url: sourceUrl(appid, BACKFILL),
+            url: sourceUrl(appid, API_ONLY),
           },
           {
             appid,
@@ -228,7 +228,7 @@ function lane() {
   };
 }
 
-it("signs one identity-only delivery per eligible subscriber and ignores replay, edits, backfill, and press", async () => {
+it("signs one identity-only delivery per eligible subscriber and ignores replay, edits, API-only posts, and press", async () => {
   const appid = 971101;
   const game = await fixture(appid);
   const otherGame = await fixture(971199);

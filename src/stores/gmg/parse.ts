@@ -32,8 +32,9 @@ export function gmgSlugOfPath(path: unknown): string | null {
   return match !== null && GMG_PRODUCT_ID.test(match[1]) ? match[1] : null;
 }
 
+/** Storage refuses a paid price at 100% off, and both callers refuse a zero. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function metaOf(hit: Json): OfferMeta {
@@ -87,6 +88,9 @@ function offerOfHit(
   }
   if (initialMinor === 0) {
     return { productId, status: "no_price", meta };
+  }
+  if (finalMinor === 0) {
+    return { productId, reason: "unconfirmed_free_price" };
   }
   return {
     productId,
@@ -303,6 +307,9 @@ export function parseGmgProductPage(html: string, region: Region, entry: PlanEnt
   }
   if (initialMinor < finalMinor) {
     return fail(`price ${finalMinor} above was-price ${initialMinor}`);
+  }
+  if (initialMinor === 0 || finalMinor === 0) {
+    return fail("unconfirmed_free_price");
   }
   const discounted = initialMinor > finalMinor;
   return {

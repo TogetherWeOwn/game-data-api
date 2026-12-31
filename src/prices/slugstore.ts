@@ -1,11 +1,13 @@
 import type { Offer } from "./types";
 
+/** `confirm` also keeps the time of a read that found the same slug, so no older read replaces it. It costs a write each time, so listing pages leave it off. */
 export function slugUpsert(
   db: D1Database,
   store: string,
   productId: string,
   slug: string,
   observedAt: number,
+  confirm = false,
 ): D1PreparedStatement {
   return db
     .prepare(
@@ -13,9 +15,9 @@ export function slugUpsert(
        SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM store_product_slug_gone AS gone
          WHERE gone.store = ?1 AND gone.product_id = ?2 AND gone.gone_at >= ?4)
        ON CONFLICT (store, product_id) DO UPDATE SET slug = excluded.slug, observed_at = excluded.observed_at
-       WHERE store_product_slug.observed_at < excluded.observed_at AND store_product_slug.slug <> excluded.slug`,
+       WHERE store_product_slug.observed_at < excluded.observed_at AND (?5 OR store_product_slug.slug <> excluded.slug)`,
     )
-    .bind(store, productId, slug, observedAt);
+    .bind(store, productId, slug, observedAt, confirm ? 1 : 0);
 }
 
 export function forgetSlug(
@@ -39,15 +41,13 @@ export function forgetSlug(
   ];
 }
 
-export async function recordSlugs(
+export function slugStatements(
   db: D1Database,
   store: string,
   offers: readonly Offer[],
   observedAt: number,
-): Promise<void> {
-  const slugs = offers.filter((offer) => offer.meta?.slug);
-  if (slugs.length === 0) return;
-  await db.batch(
-    slugs.map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt)),
-  );
+): D1PreparedStatement[] {
+  return offers
+    .filter((offer) => offer.meta?.slug)
+    .map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt));
 }

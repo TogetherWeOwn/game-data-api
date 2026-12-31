@@ -557,7 +557,8 @@ const currentPrice = {
 const currentPriceDisplay =
   "After more than 72 hours without a successful confirmation, offers (including HOT titles) have `status: stale` and `price: null`, with their store links still provided. " +
   "The next successful confirmation makes an available price visible again. " +
-  "An offer is also stale from its recorded sale end until a read finds a price without that ended sale. Current prices come from live store observations. History and archives are never used as current prices.";
+  "An offer is also stale from its recorded sale end until a read finds a price without that ended sale. Current prices come from live store observations. History and archives are never used as current prices. " +
+  "A price we may not resell has `status: no_price` and `price: null`, with its store link still provided, and never appears as a low.";
 const managementLimit = {
   ...errorResponses["429"],
   description:
@@ -1239,7 +1240,9 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                       required: ["status", "last_verified"],
                       properties: {
                         status: {
-                          enum: ["pending", "ready", "pending_confirmation", "incomplete"],
+                          enum: ["pending", "ready", "pending_confirmation", "incomplete", "stale"],
+                          description:
+                            "`stale` means the last accepted refresh is more than two refresh intervals old.",
                         },
                         last_verified: { type: ["string", "null"], format: "date-time" },
                       },
@@ -1497,7 +1500,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       },
       "/v1/keys/{keyId}/rotate": {
         post: managementOp(
-          "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
+          "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace. Price alerts and news webhooks move to the replacement; the old key can manage them until its deadline.",
           {
             type: "object",
             required: ["key", "previousKey"],

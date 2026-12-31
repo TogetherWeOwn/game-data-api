@@ -330,6 +330,6 @@ export function privacyPage(): Response {
     <h2>Changes</h2>
     <p>We will email account holders about material changes before they take effect.</p>
     <h2>Contact</h2>
-    <p>${COMPANY}, 709 Stewart St, Killeen, TX 76541, USA · ${contactLink}</p>`,
+    <p>${COMPANY} · ${contactLink}</p>`,
   );
 }

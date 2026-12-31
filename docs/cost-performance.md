@@ -186,8 +186,9 @@ opening-day shape: one hourly Steam count falls from about 722,000 rows read to 
 | `UPDATE` writing the same `discount_percent` back                  |      5 |     6 |
 | `UPDATE` of `changed_at` only                                      |      2 |     2 |
 
-The price refresh upsert lists `discount_percent` in its `SET`, so any offer that changes writes
-one more row (the index entry); an offer that changes nothing still writes none. Only `status = 'priced'`
+The price refresh upsert lists `discount_percent` in its `SET`, so an offer whose price changes writes
+one more row (the index entry). A change of sale date alone does not (see
+[Sale date writes](#sale-date-writes-2026-12-23)), and an offer that changes nothing still writes none. Only `status = 'priced'`
 rows enter the index. That is at most one extra row per changed priced `price_current` row: +20% of the
 five rows a discounted offer writes, and +100% (1 row to 2) for a priced offer at 0%. If every one of the
 380,000–544,000 rows written on a sale day were a changed priced `price_current` write, the ceiling is
@@ -201,8 +202,8 @@ is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
-The migration is `-- d1: planned index build`. It applies in the production deploy of the merge that
-ships it; no approval step holds it.
+The migration is `-- d1: planned index build`. It applies in the production deploy that
+ships it.
 
 | Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
 | -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
@@ -226,14 +227,101 @@ nothing in `src/` names the index, and without it the count returns to the prima
 
 Fallbacks, in order:
 
-1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
+1. The deploy builds it at once, so start it away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   start **Deploy production** on `main` again (not a re-run of the old run).
+   start **Deploy production** on a new tag (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
    leaves alone, so it needs its own row. Until then the existing pacing and retry in
    `observeSaleWindows` keep the cron working on the old plan.
+
+## Sale date writes (2026-12-23)
+
+SQLite rewrites the entry of every index that has a column in an update's `SET`, even when the value is
+equal. `CURRENT_SQL` sets the status, currency, price, discount and sellability of each changed offer, so
+a store that only moved a sale's end rewrote all five `price_current` index entries of every offer.
+
+`SALE_END_SQL` now runs between the history insert and `CURRENT_SQL`. It sets no indexed column except
+`changed_at`, and takes only rows whose other indexed columns and stored low stay as they are.
+`CURRENT_SQL` handles the rest as before. It covers batches and single offers that are discounted and
+report a date or its absence. Two things keep it from slowing a page:
+
+- `changes()` holds the number of history rows the statement before it stored. At zero it looks up no offer.
+- The writer groups 1,000 offers instead of 250. Each group compiles its own statements, and a full page
+  saves more there than the new statement costs.
+
+`node scripts/benchmark-sale-end-writes.mjs <base commit>` runs both writers on local D1 with all
+migrations. It asserts the same results, stored rows, alert drops, API responses, price export and R2
+objects, and that every index matches its table, over 42 single changes and 120 random batches with late
+pages. Local counts for one read of discounted, resellable Fanatical offers, base 545b4ffe → candidate:
+
+| Read of 2,000 offers                   | Changes | Statements |       Rows read |    Rows written |
+| -------------------------------------- | ------: | ---------: | --------------: | --------------: |
+| Every end one week later               |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
+| Unchanged                              |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
+| 20% one week later, 5% new prices      |     500 |     18 → 8 | 16,801 → 23,701 |   5,801 → 4,201 |
+| 1 in 250 one week later                |       8 |     18 → 8 |  8,120 → 14,136 |         89 → 57 |
+| Date learned, or withdrawn             |   2,000 |     18 → 8 | 38,000 → 48,000 | 22,001 → 14,001 |
+| Late reading with a later date         |       0 |     18 → 8 |   8,024 → 8,010 |           1 → 1 |
+| New prices, with or without a new date |   2,000 |     18 → 8 | 64,001 → 72,003 | 28,001 → 28,001 |
+| One offer: one week later              |       1 |      4 → 5 |         19 → 24 |          12 → 8 |
+| One offer: unchanged                   |       0 |      4 → 5 |           7 → 9 |           1 → 1 |
+
+A written row costs as much as 1,000 read rows. The worst mix that saves anything, one date in 250
+offers, reads 752 more rows to save four writes. A page of new prices saves nothing and reads four or
+five more rows per offer.
+
+`--time 20` times both writers over SQLite in one process, compiling each statement every time. Median
+CPU time of the candidate against the base, with 95% intervals:
+
+| Read                              |         1 offer |      250 offers |      2,000 offers |
+| --------------------------------- | --------------: | --------------: | ----------------: |
+| Unchanged                         | 1.11 (+0.10 ms) | 1.06 (+0.17 ms) | 0.68 [0.65, 0.69] |
+| Every end one week later          | 1.07 (+0.11 ms) | 0.94 (−0.41 ms) | 0.87 [0.82, 0.91] |
+| 20% one week later, 5% new prices | 1.06 (+0.08 ms) | 1.06 (+0.22 ms) | 0.89 [0.84, 0.96] |
+| 1 in 250 one week later           | 1.06 (+0.08 ms) | 1.10 (+0.24 ms) | 0.82 [0.79, 0.83] |
+| New prices                        | 1.04 (+0.07 ms) | 1.00 (+0.15 ms) | 0.94 [0.90, 0.97] |
+
+A page that fits one group pays for the extra statement, at most a quarter of a millisecond here.
+
+The extra statement does not change when a sweep finishes. `node scripts/benchmark-sale-end-collection.mjs
+<base commit> --rounds 0 --paced "unchanged,mixed,one week later,all prices"` runs the Worker's queue
+handler from the base, the base again and the candidate, with production's queue settings, synthetic store
+responses 250 ms late and the real clock. Each version collected the same 78,346 offers in every mix, with
+no errors:
+
+| Paced sweep    | Base, base again, candidate | Price rows written |
+| -------------- | --------------------------: | -----------------: |
+| Unchanged      |    395.3, 395.3 and 395.3 s |              0 → 0 |
+| Mixed          |    395.3, 395.3 and 395.3 s |  180,320 → 161,504 |
+| One week later |    395.4, 395.4 and 395.5 s |  861,806 → 548,422 |
+| New prices     |    395.4, 395.4 and 395.4 s |  720,794 → 720,794 |
+
+The dispatcher sets that time, and consumers were busy 5 to 6% of it. All counts are local, not billed.
+
+## Global snapshot writes (2026-12-24)
+
+Each hour's Global snapshot stores 1,000 rows. `global_blend_subject (subject, at)` cost one more write per
+row, and only the lookup behind `GET /v1/games/{id}/rank` read it, for the newest hour. Migration 0058 drops
+the index. The snapshot's one `global_blend_meta` row now holds a map from subject to rank.
+
+Local D1, synthetic ranks, 192 hours stored:
+
+| Per                                    |   Before |    After |
+| -------------------------------------- | -------: | -------: |
+| Hour with no rising game: rows written |    2,001 |    1,001 |
+| Hour: rows read to build the map       |        0 |    1,000 |
+| Hour: CPU of the snapshot's inserts    |  9.69 ms |  4.46 ms |
+| Lookup: rows read                      |        2 |        4 |
+| Lookup: SQLite time                    | 0.021 ms | 0.094 ms |
+
+A full day writes 24,000 fewer rows. D1 does not count index entries for deletes, so the daily cleanup of old
+snapshots costs the same. `global_blend_rising_24h` and `_7d` stay: they hold only games that gained, and
+deployed code names them with `INDEXED BY`.
+
+The Steam sampler has no such write. It sets `peak_24h`, the only indexed column it touches, in a separate
+statement for apps whose peak moved.
 
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
@@ -567,6 +655,33 @@ recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 
 62,766 reads and 54,644 deletes. These resource totals include all workloads. The matched
 replay above isolates the archive scheduling change. Repeat the production comparison
 after the first complete daily archive cycle of the release.
+
+## Price archive in gzip (2026-12-25)
+
+`archiveDay` and `archiveConfirmation` store their R2 objects as gzip. The keys, the text inside and the number
+of R2 operations are the same as before. Completion markers stay plain, because the Worker reads them back.
+
+One synthetic year, five stores, about 216,000 price changes. Every object that `main` wrote was compared with
+the decoded object at the same key. All 220,643 objects of the three seeds matched byte for byte.
+
+| R2 bytes, keys included   |      Before |      After | After / before |
+| ------------------------- | ----------: | ---------: | -------------: |
+| Daily changes, seed 1     | 111,445,119 |  7,268,820 |           6.5% |
+| Confirmations, seed 1     | 102,230,230 | 53,834,080 |          52.7% |
+| All of `history/`, seed 1 | 214,014,613 | 61,442,164 |          28.7% |
+| All of `history/`, seed 2 | 213,656,334 | 61,582,540 |          28.8% |
+| All of `history/`, seed 3 | 214,261,726 | 61,741,524 |          28.8% |
+
+CPU of the whole local `workerd`, seed 1, six runs that alternate between the versions request by request. A second
+copy of `main` shows the noise.
+
+| Work                      | CPU, after / before | Two copies of `main` | D1 rows and R2 operations |
+| ------------------------- | ------------------: | -------------------: | ------------------------: |
+| Price write, 48 per run   | 1.01 (0.97 to 1.08) |         0.94 to 1.06 |                      same |
+| Daily job, 8 days per run | 1.00 (0.98 to 1.02) |         0.98 to 1.03 |                      same |
+
+Objects stored before this change stay plain. `gzip -dcf <file>` prints both kinds. Nothing
+rewrites the stored days, so the saving starts with new ones.
 
 ## IGDB image cache on staging (2026-12-04)
 
@@ -972,3 +1087,78 @@ Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to a
 2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
 completed day on this setting yet, and the read-only token cannot read billing. The full readout
 and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).
+
+### Link confirmations
+
+A page that agrees with the stored links and reviews writes one `reseller_link_confirmed` row for each
+chunk of up to 400 products (`src/catalog/listing-links.ts`). An older read of those products is then
+ignored. The row is deleted once the same store confirms a chunk read more than a day later. An
+unchanged chunk so costs one row when it is read and one when that row expires, two amortized.
+
+The protection lasts as long as the row, not for a fixed time. A read older than an expired row can
+still be applied if its product was neither confirmed nor changed since. The order is also only as
+good as the read times. The relay stamps every page but eShop's when it arrives, so a page held up on
+the way counts as new. Confirmations do not cover that.
+
+A 2Game link is dated by the redirect its slug came from. The redirect is read again after 30 days,
+and `store_product_slug` keeps the time of that read even when the slug is the same, so an older
+redirect cannot replace it. Once the confirmation row expires, the next sweep moves the time to the
+product's `reseller_link_judged` row, once. Sweeps between those reads write nothing.
+
+Overlapping redirect reads are ordered when they commit. A 404 drops the slug and the link in one
+transaction, and drops neither if a newer read has stored a slug. A slug changes the link only while
+it is still the stored one. The time until the next read, 30 days after a slug and 7 after anything
+else, also follows the newest read.
+
+#### Rows written for links
+
+`node scripts/benchmark-link-confirmations.mjs` runs this version, #337 and the per-product
+confirmations before it on the same synthetic reads in local Miniflare D1. It counts
+`meta.rows_written`, which includes index rows, for the link statements only. The table has the
+second day of hourly sweeps, 240 pages of one chunk each, when rows expire as fast as they are added.
+
+| 240 pages of GMG products               | Per product |  #337 | One row per chunk |
+| --------------------------------------- | ----------: | ----: | ----------------: |
+| Unchanged, 24 a page                    |       5,760 |     0 |               480 |
+| Unchanged, 96 a page                    |      23,040 |     0 |               480 |
+| Unchanged, 400 a page                   |      96,000 |     0 |               480 |
+| 96 a page, 1% changed                   |      23,516 |   716 |             1,196 |
+| 96 a page, 1% changed, 5% of pages late |      22,730 | 1,192 |             1,145 |
+
+In the last scenario 29 of all 500 pages, from both days and the first sweep, arrived late. They undid
+262 newer readings with #337, and none with the other two.
+
+#### Rows written by the whole path
+
+`node scripts/benchmark-link-paths.mjs` counts every row the real path writes: prices, checks, slugs,
+leases and links. The 2Game store lists 16 more products a day up to 480, so days 30 to 59 read each
+redirect again once and include the expiry of those reads.
+
+| Whole path                                             | Per product |  #337 | One row per chunk |
+| ------------------------------------------------------ | ----------: | ----: | ----------------: |
+| GMG, 24 unchanged refreshes of one recorded page       |         624 |    48 |                96 |
+| 2Game, 480 unchanged redirects read again, 30 days     |         960 |   960 |             1,945 |
+| 2Game, the same with 5% renamed                        |       1,056 | 1,056 |             1,994 |
+| 2Game, 200 cached pages with no redirect or expiry due |           0 |     0 |                 0 |
+
+A 2Game redirect read again so costs about four rows, two of them leases, where it cost two.
+
+#### Rows read
+
+The same two scripts count `meta.rows_read`. "Before" is the commit this change was built on, passed as
+the first argument. A written row costs as much as 1,000 read rows.
+
+| Reads                                                       |  Before | One row per chunk |
+| ----------------------------------------------------------- | ------: | ----------------: |
+| Links of one unchanged GMG page, 24 products                |     313 |               385 |
+| Links of one unchanged GMG page, 96 products                |   1,243 |             1,459 |
+| Links of one unchanged GMG page, 400 products               |   5,171 |             5,995 |
+| Links of one GMG page of 96, 1% changed, 5% of pages late   |   1,244 |             2,244 |
+| Whole path, 24 unchanged refreshes of one recorded GMG page |  10,728 |            12,384 |
+| Whole path, 480 2Game redirects read again over 30 days     | 680,970 |         1,047,060 |
+| Whole path, 28 days of cached 2Game sweeps after a burst    | 622,664 |         2,379,104 |
+
+A page reads every kept confirmation newer than its oldest read. For a 2Game page that is the oldest stored
+slug, up to 30 days back. In the last row all 480 redirects were read again within three days, and nothing
+newer let those confirmations expire. A late page also reads all confirmations since. With 4,800 of them, a
+day of a large store, a page 23 hours late read 889,347 rows in about 140 ms.

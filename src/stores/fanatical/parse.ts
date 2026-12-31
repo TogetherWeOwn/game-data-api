@@ -1,4 +1,4 @@
-import { majorToMinor } from "../../prices/money";
+import { majorToMinor, parsePriceJson } from "../../prices/money";
 import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
 import {
   FANATICAL_PRODUCT_ID,
@@ -83,6 +83,8 @@ function parseHit(hit: Hit, region: Region): Offer | { productId: string; reason
   if (initialMinor === null || finalMinor === null) return { productId, reason: "inexact_amount" };
   if (finalMinor > initialMinor) return { productId, reason: "final_above_full" };
   if (initialMinor === 0) return { productId, status: "no_price", meta };
+  if (finalMinor === 0 && hit.on_sale !== true)
+    return { productId, reason: "unconfirmed_free_price" };
 
   const discounted = finalMinor < initialMinor;
   // Each index record is one price window; a discounted record's window end is the sale end.
@@ -136,7 +138,7 @@ export function parseQueries(
   entry: PlanEntry,
 ): ParseResult & { total: number } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
-  const { results } = JSON.parse(body) as { results?: QueryResult[] };
+  const { results } = parsePriceJson(body) as { results?: QueryResult[] };
   if (
     !Array.isArray(sent.requests) ||
     !Array.isArray(results) ||

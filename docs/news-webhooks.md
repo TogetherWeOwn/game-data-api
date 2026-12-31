@@ -1,6 +1,6 @@
 # Official news webhooks
 
-Pro and Business keys can subscribe to future announcements for a catalog game. A Pro key can register up to 25 subscriptions. A Business key can register up to 100. Subscriptions, including their management routes, belong to the key that registered them.
+Pro and Business keys can subscribe to future announcements for a catalog game. A Pro key can register up to 25 subscriptions. A Business key can register up to 100. Subscriptions, including their management routes, belong to the key that registered them. Rotating or recovering a key moves them to the replacement. A rotated key can manage them until its grace period ends.
 
 1. Send `POST /v1/news-webhooks` with `gameId` and your public HTTPS `endpoint`. Use port 443 and keep credentials, queries and fragments out of the endpoint URL. Keep the returned `signingSecret` and `challenge` in your secret store.
 2. At the endpoint's HTTPS origin, serve `GET /.well-known/gda-news-webhooks/{id}` with a 2xx status and the challenge as the `X-GDA-Webhook-Challenge` response header. Call `POST /v1/news-webhooks/{id}/verify` to activate the subscription.

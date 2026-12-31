@@ -101,6 +101,7 @@ function price(item: string, currency: string, fetchedAt: number): Priced {
   const saleMinor = decimalTextToMinor(xmlChild(item, `discountPrice${currency}`) ?? "", currency);
   if (initialMinor === null || saleMinor === null) return "bad_price";
   if (saleMinor > initialMinor) return "inconsistent_discount";
+  if (initialMinor === 0) return "unconfirmed_free_price";
   if (saleMinor === initialMinor)
     return { initialMinor, finalMinor: initialMinor, saleEndsAt: null };
   const startText = xmlChild(item, "discountStart");
@@ -110,6 +111,8 @@ function price(item: string, currency: string, fetchedAt: number): Priced {
   if (start === null || end === null) return "bad_discount_window";
   const running = start <= fetchedAt && fetchedAt < end;
   if (!running) return { initialMinor, finalMinor: initialMinor, saleEndsAt: null };
+  const percent = xmlChild(item, `discountPercent${currency}`) ?? "";
+  if (saleMinor === 0 && !/^100(?:\.0+)?$/.test(percent)) return "unconfirmed_free_price";
   return { initialMinor, finalMinor: saleMinor, saleEndsAt: endText === NO_END ? null : end };
 }
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import { countCanaryFailures } from "../src/prices/log-reasons.ts";
 import {
   allowedHost as hostIn,
   humbleSearchLoading,
@@ -11,6 +13,8 @@ import {
   readSpaced,
   storeAnswer,
 } from "./collector-lib.mjs";
+import { signedHeaders } from "./ingest-signature.mjs";
+import { hostProblem } from "./public-host.mjs";
 
 const BNET_SHOP_HOSTS = [
   "us.shop.battle.net",
@@ -114,14 +118,22 @@ if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:"
   fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:${CALLER_JOB[store]}`;
 
-const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
-try {
-  mkdirSync(lockDir);
-} catch {
-  const age = Date.now() - statSync(lockDir).mtimeMs;
-  if (age < 3 * 3_600_000) fail(`another ${store} collector run is in progress`);
+// Use the OS account home so runner overrides of HOME and XDG cannot split the lock.
+const lockDir = join(userInfo().homedir, ".local", "state", "game-data-api");
+mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+const lockFd = openSync(join(lockDir, `gda-collector-${store}.lock`), "a", 0o600);
+// flock and this process share one open file description. The lock lasts until the collector exits.
+const lock = spawnSync("flock", ["-n", "-E", "73", "3"], {
+  stdio: ["ignore", "ignore", "pipe", lockFd],
+  encoding: "utf8",
+});
+if (lock.status !== 0) {
+  closeSync(lockFd);
+  if (lock.status === 73) fail(`another ${store} collector run is in progress`);
+  fail(
+    `could not lock the ${store} collector: ${lock.error?.message ?? (lock.stderr || lock.signal)}`,
+  );
 }
-process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
 
 const RATE_LIMIT_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
 const RATE_LIMIT_MAX_RETRIES = 12;
@@ -162,14 +174,9 @@ async function post(body) {
 async function postOnce(body) {
   const text = JSON.stringify(body);
   const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
-  const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-gda-timestamp": String(timestamp),
-      "x-gda-signature": signature,
-    },
+    headers: signedHeaders(key, ingestUrl, store, timestamp, text),
     body: text,
     redirect: "error",
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
@@ -194,63 +201,97 @@ async function postOnce(body) {
 
 const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
 
-function read(entry) {
+function logReadFailure(entry, code) {
+  console.error(
+    JSON.stringify({
+      event: "collector_read_failed",
+      key: String(entry.key).slice(0, 120),
+      code,
+    }),
+  );
+}
+
+const relayed = (answer) =>
+  answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer;
+
+async function read(entry) {
   const host = allowedHost(entry?.url);
-  if (host === null || entry.init) return Promise.resolve(null);
+  if (host === null || entry.init) return null;
+  const refusal = await hostProblem(host);
+  if (refusal !== null) {
+    logReadFailure(entry, refusal);
+    // Like a redirect off the store's hosts, a private address stops the store. A name that does
+    // not resolve is not the store's answer, so the read is tried again.
+    return relayed(refusal === "private_address" ? { status: 403, body: "" } : null);
+  }
   const tier = HOME_LINE_HOSTS[store].includes(host) ? "home" : "plain";
   if (tier === "home") {
     const day = new Date().toISOString().slice(0, 10);
     homeReadsByDay[day] = (homeReadsByDay[day] ?? 0) + 1;
   }
   return new Promise((resolve) => {
-    execFile(
+    const child = spawn(
       pageRead,
       ["--tier", tier, "--fresh", "-f", "html", "--caller", caller, "--", entry.url],
       {
-        maxBuffer: 32 * 1024 * 1024,
+        // An in-flight reader must keep the collector lock if the collector is killed.
+        stdio: ["ignore", "pipe", "pipe", lockFd],
         timeout: 120_000,
         env: { PATH: process.env.PATH, HOME: process.env.HOME },
       },
-      (error, stdout, stderr) => {
-        let { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
-        if (
-          answer !== null &&
-          answer.status === 200 &&
-          SAME_PAGE_PRODUCTS.has(store) &&
-          String(entry.key).includes(":product:") &&
-          pageReadMoved(stderr, entry.url)
-        ) {
-          answer = { status: 404, body: "" };
-          problem = "product_moved";
-        }
-        if (
-          answer !== null &&
-          answer.status === 200 &&
-          store === "humble" &&
-          isSearchUrl(entry.url) &&
-          humbleSearchLoading(answer.body)
-        ) {
-          answer = null;
-          problem = "unrendered_page";
-        }
-        if (problem !== null) {
-          const code =
-            problem === "no_answer"
-              ? (error?.code ?? (error ? "page_read_failed" : "no_answer"))
-              : problem;
-          console.error(
-            JSON.stringify({
-              event: "collector_read_failed",
-              key: String(entry.key).slice(0, 120),
-              code,
-            }),
-          );
-        }
-        resolve(
-          answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer,
-        );
-      },
     );
+    let readError;
+    function capture(stream) {
+      const chunks = [];
+      let bytes = 0;
+      stream.on("data", (chunk) => {
+        bytes += chunk.length;
+        if (bytes > 32 * 1024 * 1024) {
+          readError = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+          child.kill();
+        } else chunks.push(chunk);
+      });
+      return chunks;
+    }
+    const stdout = capture(child.stdout);
+    const stderr = capture(child.stderr);
+    child.once("error", (error) => {
+      readError = error.code ?? "page_read_failed";
+    });
+    child.once("close", (status, signal) => {
+      const error =
+        readError ?? (status === 0 && signal === null ? null : (status ?? "page_read_failed"));
+      const details = Buffer.concat(stderr).toString();
+      let { answer, problem } = storeAnswer(
+        error !== null,
+        Buffer.concat(stdout).toString(),
+        details,
+        READ_HOSTS[store],
+      );
+      if (
+        answer !== null &&
+        answer.status === 200 &&
+        SAME_PAGE_PRODUCTS.has(store) &&
+        String(entry.key).includes(":product:") &&
+        pageReadMoved(details, entry.url)
+      ) {
+        answer = { status: 404, body: "" };
+        problem = "product_moved";
+      }
+      if (
+        answer !== null &&
+        answer.status === 200 &&
+        store === "humble" &&
+        isSearchUrl(entry.url) &&
+        humbleSearchLoading(answer.body)
+      ) {
+        answer = null;
+        problem = "unrendered_page";
+      }
+      if (problem !== null)
+        logReadFailure(entry, problem === "no_answer" ? (error ?? problem) : problem);
+      resolve(relayed(answer));
+    });
   });
 }
 
@@ -310,7 +351,7 @@ async function collectCanary() {
       if (reply.need) {
         const answer = await readWithRetries(reply.need, CANARY_RETRY_WAITS_MS);
         if (answer === null) {
-          summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
+          summary.canary = { passed: false, failures: { no_store_answer: 1 } };
           summary.failures += 1;
           break;
         }
@@ -319,7 +360,7 @@ async function collectCanary() {
       }
       summary.canary = {
         passed: reply.passed,
-        failures: reply.failures?.slice(0, 5),
+        failures: countCanaryFailures(reply.failures ?? []),
         enabledAt: reply.enabledAt,
       };
       if (!reply.passed) summary.failures += 1;

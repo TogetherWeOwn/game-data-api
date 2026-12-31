@@ -35,6 +35,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DATA.delete(["ingest/outstanding/gmg.json", "ingest/outstanding-canary/gmg.json"]);
+  await clearPrices();
+});
+
+async function clearPrices() {
   await env.DB.batch(
     [
       "price_current",
@@ -48,7 +52,7 @@ beforeEach(async () => {
       "listing_signal",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
-});
+}
 
 function listing(sweepAt: number): PriceListingMessage {
   return {
@@ -158,6 +162,52 @@ describe("gmg signal-only sweeps", () => {
       "SELECT COUNT(*) AS n FROM listing_signal WHERE store = 'gmg' AND read_at IS NULL",
     ).first<number>("n");
     expect(signals).toBe(offers.length);
+  });
+
+  it("logs rejected hits by fixed code whatever their url quotes, and keeps the other hits' signals", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const broken = structuredClone(us);
+    broken.hits[0].Url = "/games/fake-game/?session=FAKE";
+    broken.hits[1].Url = "/games/fake-game/?region=FAKE";
+    broken.hits[2].Url = "/games/fake-game/?price=currency_mismatch";
+    broken.hits[3].Regions!.US.CurrencyCode = "FAKE region";
+    const { offers } = parseGmgSlice(sliceBody, region, sliceEntry);
+    const kept = parseGmgSlice(JSON.stringify(broken), region, sliceEntry);
+    expect(kept.offers).toEqual(offers.slice(4));
+    expect(kept.rejected.map(({ reason }) => reason)).toEqual([
+      'unusable url "/games/fake-game/?session=FAKE"',
+      'unusable url "/games/fake-game/?region=FAKE"',
+      'unusable url "/games/fake-game/?price=currency_mismatch"',
+      'currency "FAKE region"',
+    ]);
+
+    const outcome = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0),
+      serve(JSON.stringify(broken)),
+      () => t0,
+    );
+    expect(outcome).toMatchObject({ productsChecked: us.hits.length, rejected: 4 });
+    expect(warn.mock.calls).toEqual([
+      [
+        {
+          event: "price_rejected",
+          store: "gmg",
+          region: "us",
+          checkKey: sliceEntry.key,
+          rejected: { identity: 3, currency: 1 },
+          count: 4,
+        },
+      ],
+    ]);
+    const signals = await env.DB.prepare(
+      "SELECT product_id FROM listing_signal WHERE store = 'gmg' ORDER BY product_id",
+    ).all<{ product_id: string }>();
+    expect(signals.results.map((row) => row.product_id)).toEqual(
+      kept.offers.map((offer) => offer.productId).sort(),
+    );
   });
 
   it("writes the page's price, confirms it from an unchanged index, and reads the page again only on change", async () => {
@@ -541,6 +591,93 @@ describe("gmg signal-only sweeps", () => {
       () => goneAt + 12 * HOUR_MS,
     );
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(goneAt + 12 * HOUR_MS);
+  });
+
+  describe.each([
+    { product: "a validated product", validated: true },
+    { product: "a product no page has validated", validated: false },
+  ])("an unreadable page of $product asked for after a readable one", ({ validated }) => {
+    const asked = t0 + 6 * HOUR_MS;
+    const minute = 60_000;
+    const readable = (body: string, arrives: number) => () =>
+      refreshListingEntry(
+        env,
+        gmgAdapter,
+        { ...detail(CASTLEVANIA, t0), requestedAt: asked },
+        serve(body),
+        () => asked + arrives * minute,
+      );
+    const unreadable = (arrives: number) => () =>
+      refreshListingEntry(
+        env,
+        gmgAdapter,
+        { ...detail(CASTLEVANIA, t0), requestedAt: asked + 10 * minute },
+        serve(dawnwalkerPage),
+        () => asked + arrives * minute,
+      );
+    const served = async (now: number) => {
+      vi.useFakeTimers({ toFake: ["Date"], now });
+      try {
+        const url = new URL(`https://game-data-api.test/v1/prices/gmg/${CASTLEVANIA}?region=us`);
+        const response = await priceHandlers.product({
+          request: new Request(url),
+          env,
+          ctx: {} as ExecutionContext,
+          url,
+          params: { store: "gmg", productId: CASTLEVANIA },
+          requestId: "test",
+        });
+        const { prices } = await response.json<{
+          prices: { status: string; price: { finalMinor: number } | null }[];
+        }>();
+        return { status: prices[0].status, finalMinor: prices[0].price?.finalMinor ?? null };
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it.each([
+      { price: "a new price", body: castlevaniaPage.replaceAll("22.49", "19.99"), minor: 1999 },
+      { price: "the same price", body: castlevaniaPage, minor: 2249 },
+    ])(
+      "keeps $price from the readable page and stops confirming it, in either arrival order",
+      async ({ body, minor }) => {
+        for (const [order, pages] of Object.entries({
+          "readable first": [readable(body, 1), unreadable(11)],
+          "unreadable first": [unreadable(11), readable(body, 20)],
+        })) {
+          await clearPrices();
+          await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
+          if (validated)
+            await refreshListingEntry(
+              env,
+              gmgAdapter,
+              detail(CASTLEVANIA, t0),
+              serve(castlevaniaPage),
+              () => t0 + minute,
+            );
+          for (const relay of pages) await relay();
+          expect(await served(asked + 21 * minute), order).toEqual({
+            status: "priced",
+            finalMinor: minor,
+          });
+
+          const later = t0 + 4 * DAY_MS;
+          const next = await refreshListingEntry(
+            env,
+            gmgAdapter,
+            listing(later),
+            serve(sliceBody),
+            () => later,
+          );
+          expect(await served(later), order).toEqual({ status: "stale", finalMinor: null });
+          expect(
+            next.details.map((entry) => entry.key),
+            order,
+          ).toContain(gmgDetailEntry(CASTLEVANIA, region).key);
+        }
+      },
+    );
   });
 
   it("serves a discount past its stored end without an amount, on both price endpoints", async () => {

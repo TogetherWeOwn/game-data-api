@@ -16,7 +16,7 @@ const sample = {
   products: { steam: ["1091500"], xbox: ["9NJ6F163VF8C"] },
 };
 
-it("keeps hourly maintenance on staging and queues only the configured prices twice a day", async () => {
+function stagingSchedule() {
   const sent: { kind: string }[] = [];
   const target = {
     ...env,
@@ -30,6 +30,14 @@ it("keeps hourly maintenance on staging and queues only the configured prices tw
       },
     } as unknown as Queue,
   };
+  const tick = (at: number) =>
+    worker.scheduled({ cron: "7 * * * *", scheduledTime: at, noRetry() {} }, target);
+  const archives = () => sent.filter(({ kind }) => kind === "price.archive");
+  return { sent, tick, archives };
+}
+
+it("keeps hourly maintenance on staging and queues only the configured prices twice a day", async () => {
+  const { sent, tick, archives } = stagingSchedule();
   const scheduledTime = Date.parse("2026-12-02T12:07:00Z");
   for (const store of Object.keys(sample.products))
     await env.DATA.put(archiveMarkerKey(store, "2026-12-01"), "{}");
@@ -42,9 +50,6 @@ it("keeps hourly maintenance on staging and queues only the configured prices tw
       ),
     ),
   );
-  const tick = (at: number) =>
-    worker.scheduled({ cron: "7 * * * *", scheduledTime: at, noRetry() {} }, target);
-
   await tick(scheduledTime);
   expect(sent.filter(({ kind }) => kind !== "price.canary")).toEqual(
     Object.entries(sample.products).flatMap(([store, productIds]) =>
@@ -70,7 +75,6 @@ it("keeps hourly maintenance on staging and queues only the configured prices tw
   sent.length = 0;
   const archiveTime = Date.parse("2026-12-03T01:07:00Z");
   await tick(archiveTime);
-  const archives = () => sent.filter(({ kind }) => kind === "price.archive");
   expect(archives()).toMatchObject([
     { store: "steam", day: "2026-12-02" },
     { store: "xbox", day: "2026-12-02" },
@@ -369,4 +373,19 @@ it("classifies every rejected hourly job, including a failed store schedule, and
   );
   expect(logged).not.toContain("ZZ-CANARY");
   expect(logged).not.toContain("secret");
+});
+
+it("waits until after the first UTC hour to archive December 31 on staging", async () => {
+  const { sent, tick, archives } = stagingSchedule();
+  for (const [at, day] of [
+    ["2027-01-01T00:07:00Z", "2026-12-30"],
+    ["2027-01-01T01:07:00Z", "2026-12-31"],
+  ]) {
+    sent.length = 0;
+    await tick(Date.parse(at));
+    expect(archives()).toMatchObject([
+      { store: "steam", day },
+      { store: "xbox", day },
+    ]);
+  }
 });
