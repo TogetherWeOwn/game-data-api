@@ -1012,29 +1012,35 @@ async function changedCandidates(
   at: number,
 ): Promise<string[]> {
   if (offers.length === 0) return [];
-  // A pre-migration price has no detail evidence. Retry missing concepts at most
-  // daily on unchanged grids, through the same page and UTC budgets as price reads.
-  const confirmed =
+  // Retry missing or conflicting concepts at most daily through the usual detail
+  // budgets. A delayed page cannot supersede a newer grid for the same market.
+  const stored =
     store === "psn"
-      ? `AND (status <> 'priced' OR EXISTS (
-    SELECT 1 FROM psn_product_concepts AS detail
-    WHERE detail.product_id=price_current.product_id AND detail.region=?2
-      AND (detail.concept_id<>'' OR detail.observed_at>?4)
-  ))`
-      : "";
-  const stored = await db
-    .prepare(
-      `SELECT product_id, state_key FROM price_current
-       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3)) ${confirmed}`,
-    )
-    .bind(
-      store,
-      region,
-      JSON.stringify(offers.map((offer) => offer.productId)),
-      ...(confirmed ? [at - DAY_MS] : []),
-    )
-    .all<{ product_id: string; state_key: string }>();
-  const known = new Map(stored.results.map((row) => [row.product_id, row.state_key]));
+      ? db
+          .prepare(`
+        SELECT p.product_id, p.state_key
+        FROM json_each(?1) AS page CROSS JOIN price_current AS p
+        LEFT JOIN psn_product_concepts AS detail USING (product_id, region)
+        LEFT JOIN psn_product_grids AS grid USING (product_id, region)
+        WHERE p.store = 'psn' AND p.region = ?2 AND p.product_id = page.value->>0
+          AND (p.status <> 'priced' OR detail.observed_at > ?3 OR
+            (detail.concept_id <> '' AND (
+              page.value->>1 IS NULL OR detail.concept_id = page.value->>1 OR grid.observed_at > ?4
+            )))`)
+          .bind(
+            JSON.stringify(offers.map(({ productId, meta }) => [productId, meta?.psnConceptId])),
+            region,
+            at - DAY_MS,
+            at,
+          )
+      : db
+          .prepare(
+            `SELECT product_id, state_key FROM price_current
+       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))`,
+          )
+          .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)));
+  const { results } = await stored.all<{ product_id: string; state_key: string }>();
+  const known = new Map(results.map((row) => [row.product_id, row.state_key]));
   return offers
     .filter((offer) => {
       const key = known.get(offer.productId);

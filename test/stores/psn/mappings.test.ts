@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import type { IgdbGame } from "../../../src/catalog/model";
 import { importIgdbGames, resolveExternalGameId } from "../../../src/catalog/repository";
+import { DAY_MS } from "../../../src/prices/engine";
 import { refreshListingEntry } from "../../../src/prices/listing";
 import type { PlanEntry } from "../../../src/prices/types";
 import { psnAdapter } from "../../../src/stores/psn/adapter";
@@ -85,7 +86,46 @@ function fixture(n: number) {
     for (const id of expected) expect.soft(deals.get(id)).toBe(gameId);
     for (const id of unmapped) expect(deals.get(id)).toBeNull();
   }
-  return { game, detail, checkOffers, conceptId };
+  const grid = (id: string, name: string, at: number, concept = conceptId) =>
+    refreshListingEntry(
+      env,
+      psnAdapter,
+      {
+        kind: "price.listing",
+        store: "psn",
+        region: "us",
+        sweep: "full",
+        first: true,
+        sweepAt: at,
+        entry: psnAdapter.listingPlan(psnAdapter.regions[0])[0],
+      },
+      async () =>
+        Response.json({
+          data: {
+            categoryGridRetrieve: {
+              products: [
+                {
+                  id,
+                  name,
+                  concept: { id: concept },
+                  storeDisplayClassification: "FULL_GAME",
+                  price: {
+                    upsellServiceBranding: ["NONE"],
+                    upsellText: null,
+                    basePrice: "$20.00",
+                    discountedPrice: "$10.00",
+                    discountText: "-50%",
+                    isFree: false,
+                  },
+                },
+              ],
+              pageInfo: { offset: 0, size: 1000, totalCount: 1, isLast: true },
+            },
+          },
+        }),
+      () => at,
+    );
+  return { game, detail, checkOffers, conceptId, grid };
 }
 
 it("links each matching product under its own ID and keeps the links on IGDB replay", async () => {
@@ -250,56 +290,19 @@ it("withdraws missing concepts and ignores delayed evidence", async () => {
 });
 
 it("keeps the latest grid veto across standalone and delayed details", async () => {
-  const { game, detail, conceptId } = fixture(10);
+  const { game, detail, conceptId, grid } = fixture(10);
   const id = sku(21);
   await importIgdbGames(env.DB, [game]);
-  const grid = (name: string, at: number, concept = conceptId) =>
-    refreshListingEntry(
-      env,
-      psnAdapter,
-      {
-        kind: "price.listing",
-        store: "psn",
-        region: "us",
-        sweep: "full",
-        first: true,
-        sweepAt: at,
-        entry: psnAdapter.listingPlan(psnAdapter.regions[0])[0],
-      },
-      async () =>
-        Response.json({
-          data: {
-            categoryGridRetrieve: {
-              products: [
-                {
-                  id,
-                  name,
-                  concept: { id: concept },
-                  storeDisplayClassification: "FULL_GAME",
-                  price: {
-                    basePrice: "$20.00",
-                    discountedPrice: "$10.00",
-                    discountText: "-50%",
-                    isFree: false,
-                  },
-                },
-              ],
-              pageInfo: { offset: 0, size: 1000, totalCount: 1, isLast: true },
-            },
-          },
-        }),
-      () => at,
-    );
   const at = Date.now();
   await detail(id, { at });
-  await grid("Wrong", at + 2);
+  await grid(id, "Wrong", at + 2);
   expect.soft(await mapped(id)).toBeNull();
-  await grid(game.name, at + 1);
+  await grid(id, game.name, at + 1);
   await detail(id, { at: at + 3 });
   expect.soft(await mapped(id)).toBeNull();
-  await grid(game.name, at + 4, "8888888");
+  await grid(id, game.name, at + 4, "8888888");
   expect(await mapped(id)).toBeNull();
-  await grid(game.name, at + 5);
+  await grid(id, game.name, at + 5);
   expect(await mapped(id)).toBe(await mapped(conceptId));
 });
 
@@ -377,4 +380,34 @@ it("waits for a complete IGDB replay across migration, interruption and cached p
   await run();
   expect(await link()).toBe("owner");
   spy.mockRestore();
+});
+
+it("rechecks a changed grid concept until a fresh detail confirms it", async () => {
+  const { game, detail, grid, conceptId } = fixture(10);
+  const id = sku(22);
+  const start = Date.now();
+  await importIgdbGames(env.DB, [game]);
+  await detail(id, { at: start });
+  const owner = await mapped(conceptId);
+  expect(owner).toBeTruthy();
+  expect(await mapped(id)).toBe(owner);
+  const next = "8888888";
+  await importIgdbGames(env.DB, [
+    { ...game, external_ids: [{ provider: "psn", external_id: next }] },
+  ]);
+  const reads = async (at: number, concept = next) =>
+    (await grid(id, game.name, start + at, concept)).details.length;
+  expect(await reads(1)).toBe(0);
+  const scheduled = [];
+  for (const day of [1, 2, 40]) {
+    scheduled.push(await reads(day * DAY_MS));
+    expect(await mapped(id)).toBeNull();
+  }
+  expect.soft(scheduled).toEqual([1, 1, 1]);
+  await detail(id, { at: start + 40 * DAY_MS + 1, concept: { id: next } });
+  expect(await mapped(id)).toBe(owner);
+  expect(await reads(44 * DAY_MS)).toBe(0);
+  expect(await reads(43 * DAY_MS, conceptId)).toBe(0);
+  await detail(id, { at: start + 39 * DAY_MS });
+  expect(await mapped(id)).toBe(owner);
 });

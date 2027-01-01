@@ -107,6 +107,8 @@ export class SimulatedPsn {
         (table) => env.DB.prepare(`DELETE FROM ${table}`),
       ),
       env.DB.prepare("DELETE FROM listing_dispatch"),
+      env.DB.prepare("DELETE FROM psn_product_grids"),
+      env.DB.prepare("DELETE FROM psn_product_concepts"),
       env.DB.prepare(
         `INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at)
          VALUES ('psn', 0, 0, 0, 9, 9, 0)`,
@@ -185,6 +187,7 @@ export class SimulatedPsn {
             isLast: key.offset + 1000 >= total,
           },
           products: ids.map((id) => ({
+            concept: this.conceptId ? { id: this.conceptId } : null,
             id,
             name: "Synthetic",
             storeDisplayClassification: "FULL_GAME",

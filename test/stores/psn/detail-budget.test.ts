@@ -462,3 +462,31 @@ it("backfills unchanged priced products once through the daily cap", async () =>
     await db.prepare("SELECT count(*) AS n FROM game_external_ids WHERE psn_derived=1").first("n"),
   ).toBe(5);
 });
+
+it.each([false, true])(
+  "paces changed concept checks and stops after confirmation (interrupted=%s)",
+  async (interrupted) => {
+    const psn = new SimulatedPsn(noon, { us: 2 }, 1);
+    psn.conceptId = "8800010";
+    psn.startSweep();
+    await psn.runUntil(midnight + 2 * DAY_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 2, waiting: 0 });
+    psn.conceptId = "8888888";
+    if (interrupted) psn.faults = { lostRead: 1 };
+    psn.startSweep();
+    await psn.runUntil(midnight + 2 * DAY_MS + HOUR_MS);
+    expect
+      .soft(await psn.report())
+      .toMatchObject({ storeReads: 3, lostReads: Number(interrupted) });
+    psn.faults = {};
+    psn.startSweep();
+    await psn.runUntil(midnight + 4 * DAY_MS + HOUR_MS);
+    psn.startSweep();
+    await psn.runUntil(midnight + 6 * DAY_MS);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 4 + Number(interrupted),
+      waiting: 0,
+      maxReadsInADay: 1,
+    });
+  },
+);
