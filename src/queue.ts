@@ -199,7 +199,6 @@ async function sweepEntry(
     );
     if (body.kind === "price.detail" && claim?.status === "read" && deferredAt !== undefined) {
       await deferChargedPsnRead(env.DB, body, claim, deferredAt);
-      finished = true;
     }
     if (
       claim?.status === "read" &&
@@ -210,7 +209,8 @@ async function sweepEntry(
     }
     return counts(outcome);
   } finally {
-    if (claim?.status === "read" && !finished) {
+    // A read blocked before it starts still needs its receipt if the refund fails.
+    if (claim?.status === "read" && !finished && deferredAt === undefined) {
       try {
         await releasePsnRead(env.DB, body.entry.key, claim);
       } catch {

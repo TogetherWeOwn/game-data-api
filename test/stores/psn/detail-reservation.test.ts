@@ -3,11 +3,13 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { PriceDetailMessage } from "../../../src/prices/types";
 import { psnAdapter, PSN_ADAPTER_REGIONS } from "../../../src/stores/psn/adapter";
+import * as detailBudget from "../../../src/stores/psn/detail-budget";
 import {
   claimPsnRead,
   deferChargedPsnRead,
   finishPsnRead,
 } from "../../../src/stores/psn/detail-budget";
+import { SimulatedPsn } from "./simulated-queue";
 
 const midnight = Date.parse("2026-12-03T00:00:00Z");
 const noon = midnight - 12 * 60 * 60 * 1000;
@@ -106,6 +108,59 @@ it("retains the charge after a read may have been issued even if its lease expir
     status: "deferred",
   });
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+});
+
+it.each([
+  { failures: 1, total: 0, receipts: 0 },
+  { failures: 2, total: 1, receipts: 1 },
+])("settles an expired unsent read after $failures pre-commit refund failure(s)", async (test) => {
+  await SimulatedPsn.reset();
+  const psn = new SimulatedPsn(noon, { us: 2 }, 1);
+  const first = detail(1);
+  const charge = detailBudget.claimPsnRead;
+  const claimSpy = vi
+    .spyOn(detailBudget, "claimPsnRead")
+    .mockImplementationOnce(async (...args) => {
+      const claim = await charge(...args);
+      if (claim.status !== "read") throw new Error("expected a charged read");
+      psn.now = claim.claimUntil;
+      return claim;
+    });
+  const batch = env.DB.batch.bind(env.DB);
+  let failures = 0;
+  const refundSpy = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+    // The refund batch also releases the lease, opens the ledger and defers the detail.
+    if (psn.now === noon + leaseMs && statements.length === 4 && failures < test.failures) {
+      failures += 1;
+      throw new Error("refund batch failed before commit");
+    }
+    return batch(statements);
+  });
+  try {
+    psn.deliver(first);
+    await psn.runUntil(noon);
+  } finally {
+    refundSpy.mockRestore();
+    claimSpy.mockRestore();
+  }
+
+  expect(psn.reads).toHaveLength(0);
+  const ledger = await env.DB.prepare(
+    `SELECT payload ->> '$.total' AS total, payload ->> '$.regions.us' AS us,
+            (SELECT count(*) FROM json_each(payload, '$.charges')) AS receipts
+     FROM listing_dispatch WHERE name = 'psn-budget:2026-12-02'`,
+  ).first();
+  expect(ledger).toEqual({ total: test.total, us: test.total, receipts: test.receipts });
+  expect(failures).toBe(test.failures);
+
+  if (test.total === 0) {
+    expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
+    const second = detail(2);
+    psn.deliver(second);
+    await psn.runUntil(psn.now);
+    expect(psn.reads).toMatchObject([{ key: second.entry.key, saved: true }]);
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+  }
 });
 
 it.each([1, 2])(

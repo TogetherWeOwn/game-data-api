@@ -188,12 +188,14 @@ export async function deferChargedPsnRead(
   now: number,
 ): Promise<void> {
   const { entry, region, sweepAt } = message;
-  await db.batch([
+  const statements = [
     settleCharge(db, claim.startedAt, claim.claimId, true),
     releaseStatement(db, entry.key, claim.claimId),
     openLedger(db, now),
     deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
-  ]);
+  ];
+  // The receipt makes the debit reversal safe to retry even if D1 committed the first batch.
+  await db.batch(statements).catch(() => db.batch(statements));
 }
 
 /** Messages queued before any cap carry no `stagedAt`. Every recorded read is newer than those, so their sweep will do. */
