@@ -55,6 +55,28 @@ CREATE TABLE price_point (
   PRIMARY KEY (store, product_id, region, observed_at, check_key, state_key)
 ) STRICT, WITHOUT ROWID;
 
+-- A move can shrink a published day or leave its count unchanged. Keep it pending until
+-- publication finishes, even if the writer stops immediately after committing the move.
+CREATE TABLE price_archive_move (
+  store TEXT NOT NULL,
+  day TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  PRIMARY KEY (store, day)
+) STRICT, WITHOUT ROWID;
+
+-- Match offer() and validStoredAmountsSql in refresh.ts and money.ts. Non-priced
+-- snapshots still break a run of equal prices.
+CREATE VIEW public_low_history AS
+SELECT * FROM game_price_snapshot
+WHERE api_sellable = 1 AND source_route != 'affiliate_feed'
+  AND (status != 'priced' OR (
+    initial_minor BETWEEN 0 AND 10000000000 AND final_minor BETWEEN 0 AND initial_minor
+    AND discount_percent BETWEEN 0 AND 100 AND CASE
+      WHEN final_minor = 0 THEN discount_percent = CASE WHEN initial_minor = 0 THEN 0 ELSE 100 END
+      WHEN final_minor = initial_minor THEN discount_percent = 0
+      ELSE discount_percent < 100 AND ABS(discount_percent * initial_minor - 100 * (initial_minor - final_minor)) <= initial_minor
+    END));
+
 -- Before this migration a private or affiliate-feed reading set the current price and dated its first sighting
 -- and low, and the next public price was dated against it: a public row could show a private low or date, or
 -- restart a public low that a private reading only interrupted. Such a row is dated from public snapshots alone,
@@ -70,19 +92,19 @@ BEGIN
   UPDATE price_current SET
   first_seen_at = (SELECT MIN(g.observed_at) FROM game_price_snapshot g WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'),
   (low_currency, low_minor, low_since) = (SELECT s.currency, s.final_minor, (
-      SELECT MAX(g.observed_at) FROM game_price_snapshot g
-      WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced'
+      SELECT MAX(g.observed_at) FROM public_low_history g
+      WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.status = 'priced'
         AND g.currency = s.currency AND g.final_minor = s.final_minor AND g.observed_at > s.after
         AND (SELECT p.status = 'priced' AND p.currency = g.currency AND p.final_minor = g.final_minor
-          FROM game_price_snapshot p WHERE p.store = g.store AND p.region = g.region AND p.product_id = g.product_id
-            AND p.api_sellable = 1 AND p.source_route != 'affiliate_feed' AND p.observed_at < g.observed_at
+          FROM public_low_history p WHERE p.store = g.store AND p.region = g.region AND p.product_id = g.product_id
+            AND p.observed_at < g.observed_at
           ORDER BY p.observed_at DESC LIMIT 1) IS NOT 1)
-    FROM (SELECT n.currency, n.after, (SELECT MIN(g.final_minor) FROM game_price_snapshot g
-        WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced' AND g.currency = n.currency AND g.observed_at > n.after) AS final_minor
-      FROM (SELECT g.currency, COALESCE((SELECT MAX(h.observed_at) FROM game_price_snapshot h
+    FROM (SELECT n.currency, n.after, (SELECT MIN(g.final_minor) FROM public_low_history g
+        WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.status = 'priced' AND g.currency = n.currency AND g.observed_at > n.after) AS final_minor
+      FROM (SELECT g.currency, COALESCE((SELECT MAX(h.observed_at) FROM public_low_history h
           WHERE h.store = g.store AND h.region = g.region AND h.product_id = g.product_id
-            AND h.api_sellable = 1 AND h.source_route != 'affiliate_feed' AND h.status = 'priced' AND h.currency != g.currency), -1) AS after
-        FROM game_price_snapshot g WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced'
+            AND h.status = 'priced' AND h.currency != g.currency), -1) AS after
+        FROM public_low_history g WHERE g.store = NEW.store AND g.region = NEW.region AND g.product_id = NEW.product_id AND g.status = 'priced'
         ORDER BY g.observed_at DESC LIMIT 1) AS n) AS s)
   WHERE store = NEW.store AND region = NEW.region AND product_id = NEW.product_id;
 END;
@@ -90,19 +112,19 @@ END;
 UPDATE price_current SET
   first_seen_at = (SELECT MIN(g.observed_at) FROM game_price_snapshot g WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'),
   (low_currency, low_minor, low_since) = (SELECT s.currency, s.final_minor, (
-      SELECT MAX(g.observed_at) FROM game_price_snapshot g
-      WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced'
+      SELECT MAX(g.observed_at) FROM public_low_history g
+      WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.status = 'priced'
         AND g.currency = s.currency AND g.final_minor = s.final_minor AND g.observed_at > s.after
         AND (SELECT p.status = 'priced' AND p.currency = g.currency AND p.final_minor = g.final_minor
-          FROM game_price_snapshot p WHERE p.store = g.store AND p.region = g.region AND p.product_id = g.product_id
-            AND p.api_sellable = 1 AND p.source_route != 'affiliate_feed' AND p.observed_at < g.observed_at
+          FROM public_low_history p WHERE p.store = g.store AND p.region = g.region AND p.product_id = g.product_id
+            AND p.observed_at < g.observed_at
           ORDER BY p.observed_at DESC LIMIT 1) IS NOT 1)
-    FROM (SELECT n.currency, n.after, (SELECT MIN(g.final_minor) FROM game_price_snapshot g
-        WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced' AND g.currency = n.currency AND g.observed_at > n.after) AS final_minor
-      FROM (SELECT g.currency, COALESCE((SELECT MAX(h.observed_at) FROM game_price_snapshot h
+    FROM (SELECT n.currency, n.after, (SELECT MIN(g.final_minor) FROM public_low_history g
+        WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.status = 'priced' AND g.currency = n.currency AND g.observed_at > n.after) AS final_minor
+      FROM (SELECT g.currency, COALESCE((SELECT MAX(h.observed_at) FROM public_low_history h
           WHERE h.store = g.store AND h.region = g.region AND h.product_id = g.product_id
-            AND h.api_sellable = 1 AND h.source_route != 'affiliate_feed' AND h.status = 'priced' AND h.currency != g.currency), -1) AS after
-        FROM game_price_snapshot g WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed' AND g.status = 'priced'
+            AND h.status = 'priced' AND h.currency != g.currency), -1) AS after
+        FROM public_low_history g WHERE g.store = price_current.store AND g.region = price_current.region AND g.product_id = price_current.product_id AND g.status = 'priced'
         ORDER BY g.observed_at DESC LIMIT 1) AS n) AS s)
 WHERE price_current.api_sellable = 1 AND price_current.source_route != 'affiliate_feed'
   AND EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = price_current.store

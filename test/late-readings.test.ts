@@ -1303,6 +1303,37 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
       ]);
     }
 
+    it("ignores invalid discounts in the low backfill and rollback trigger", async () => {
+      const started = start();
+      await started.apply({ reader: "bucket", at: 0, final: 1800 });
+      await oldWrite(started, HOUR_MS, 2200, "restricted");
+      await oldWrite(started, 2 * HOUR_MS, 2000, null);
+      await env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency,
+           initial_minor, final_minor, discount_percent, state_key, source_route, fetch_step,
+           api_sellable, source_ref)
+         VALUES (?1, ?2, 'us', ?3, 'priced', 'USD', 2400, 600, 0, 'invalid', 'store_api',
+           'direct', 1, 'raw/invalid')`,
+      )
+        .bind(store, started.product, started.base + 1)
+        .run();
+      const low = () =>
+        env.DB.prepare(
+          "SELECT low_minor, low_since FROM price_current WHERE store = ?1 AND product_id = ?2",
+        )
+          .bind(store, started.product)
+          .first();
+      const expected = { low_minor: 1800, low_since: started.base };
+      expect(await low()).toEqual(expected);
+      const { queries } = env.TEST_MIGRATIONS.find(({ name }) => name.startsWith("0052"))!;
+      const update = queries.find((query) => query.startsWith("UPDATE price_current SET"))!;
+      await env.DB.prepare(update).run();
+      expect(await low()).toEqual(expected);
+      await oldWrite(started, 3 * HOUR_MS, 2200, "restricted");
+      await oldWrite(started, 4 * HOUR_MS, 2000, null);
+      expect(await low()).toEqual(expected);
+    });
+
     // Public 24.00 at 0 and 18.00 at 2h with a private 9.99 at 1h between them, all written by the code before
     // 0052, which leaves a public current row with the private low. Stored before the upgrade, the migration
     // dates it again; written during a rollback, the trigger does as the public price is written. Either way

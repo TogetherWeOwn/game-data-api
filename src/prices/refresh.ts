@@ -1410,6 +1410,7 @@ export async function applyOffers(
     const statements: D1PreparedStatement[] = [...before];
     if (late.size > 0)
       statements.push(db.prepare(LATER_READS_GUARD_SQL).bind(...laterReads, readsTotal));
+    const movedDays = new Set<string>();
     const placed = new Set<string>();
     const groupIndex: { group: Offer[]; start: number; snapshot: number; end: number }[] = [];
     if (!publicReader) {
@@ -1443,6 +1444,10 @@ export async function applyOffers(
           // A response can list a product twice, in two groups.
           if (placed.has(reading.row.product_id)) continue;
           placed.add(reading.row.product_id);
+          if (reading.kind === "earlier") {
+            movedDays.add(utcDay(reading.nextAt));
+            movedDays.add(utcDay(observedAt));
+          }
           statements.push(...lateStatements(reading, observedAt));
         }
         const snapshot = statements.length;
@@ -1509,11 +1514,21 @@ export async function applyOffers(
           ...new Set(prepared.map(({ observedAt }) => observedAt)),
         ]),
       );
+    for (const day of movedDays)
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO price_archive_move (store, day, revision) VALUES (?1, ?2, 1)
+             ON CONFLICT (store, day) DO UPDATE SET revision = revision + 1`,
+          )
+          .bind(adapter.store, day),
+      );
     const offset = gated ? 1 : 0;
     if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
     const shift = (index: number) => (index === -1 ? -1 : index + offset);
     return {
       statements,
+      movedDays,
       checkIndex: shift(checkIndex),
       alertIndex: shift(alertIndex),
       groupIndex: groupIndex.map(({ group, start, snapshot, end }) => ({
@@ -1625,6 +1640,7 @@ export async function applyOffers(
   // including retries interrupted after committing snapshots but before clearing markers.
   const today = utcDay(Date.now());
   const days = new Set(groups.map(([offer]) => utcDay(readAt(offer.productId))));
+  for (const day of built.movedDays) days.add(day);
   for (const day of days) {
     if (day <= today) await checkArchiveCoverage(env, adapter.store, day, "refresh");
   }
