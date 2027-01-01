@@ -183,20 +183,39 @@ function snapshotCount(db: D1Database, store: string, start: number) {
     .first<number>("n");
 }
 
+async function withPublicationLease<T>(
+  env: WorkerEnv,
+  store: string,
+  day: string,
+  work: () => Promise<T>,
+): Promise<T | null> {
+  // The scheduler lease limits enqueues. Duplicate deliveries still share the same R2 part keys.
+  const lease = `archive:publish:${store}:${day}`;
+  const now = Date.now();
+  if (!(await acquireLease(env.DB, lease, now, PUBLICATION_LEASE_MS))) return null;
+  try {
+    return await work();
+  } finally {
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
+      .bind(lease, now + PUBLICATION_LEASE_MS)
+      .run();
+  }
+}
+
 // Snapshots are append-only. A later insert can sort anywhere in the day, even at
 // an already exported timestamp. Never replace a larger archive from a shorter D1 history.
 export async function checkArchiveCoverage(
   env: WorkerEnv,
   store: string,
   day: string,
-  operation: "refresh" | "archive",
+  operation: "refresh" | "archive" | "publication",
 ): Promise<ArchiveTotals | null> {
   const indexed = archiveMarkerKey(store, day);
   const legacy = legacyArchiveMarkerKey(store, day);
   const published = await env.DATA.get(indexed);
   const marker = published ?? (await env.DATA.get(legacy));
   if (!marker) return null;
-  const promote = !published && operation === "archive";
+  const promote = !published && operation !== "refresh";
   const body = await marker.text();
   const { parts, rows } = JSON.parse(body) as ArchiveTotals;
   const start = Date.parse(`${day}T00:00:00Z`);
@@ -208,10 +227,19 @@ export async function checkArchiveCoverage(
     if (!promote) throw error;
   }
   if (count !== null && count > rows) {
+    // The archive job rechecks coverage under the publication lease before changing markers.
+    if (operation === "archive") return null;
     // Persist the repair before invalidation, even if the day is about to leave the lookback.
     await env.DATA.put(`${REPAIR_PREFIX}${day}/${store}/${count}`, "");
-    // Neither the scheduler nor a retry may promote the stale marker. Keep all parts.
-    await env.DATA.delete([legacy, indexed]);
+    if (operation === "publication") {
+      await env.DATA.delete([legacy, indexed]);
+    } else {
+      await withPublicationLease(env, store, day, async () => {
+        // A publisher may have replaced the markers while the refresh wrote the repair request.
+        const current = (await env.DATA.head(indexed)) ?? (await env.DATA.head(legacy));
+        if (current?.version === marker.version) await env.DATA.delete([legacy, indexed]);
+      });
+    }
     return null;
   }
   if (promote) await env.DATA.put(indexed, body, JSON_METADATA);
@@ -230,21 +258,12 @@ export async function archiveDay(
   const completed = await checkArchiveCoverage(env, store, day, "archive");
   if (completed) return completed;
 
-  // The scheduler lease limits enqueues. Duplicate deliveries still share the same R2 part keys.
-  const lease = `archive:publish:${store}:${day}`;
-  const now = Date.now();
-  if (!(await acquireLease(env.DB, lease, now, PUBLICATION_LEASE_MS))) {
-    throw new Error(`Archive publication in progress for ${store} ${day}`);
-  }
-  try {
-    const published = await checkArchiveCoverage(env, store, day, "archive");
-    if (published) return published;
-    return await publishArchiveDay(env, store, day, start);
-  } finally {
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
-      .bind(lease, now + PUBLICATION_LEASE_MS)
-      .run();
-  }
+  const published = await withPublicationLease(env, store, day, async () => {
+    const covered = await checkArchiveCoverage(env, store, day, "publication");
+    return covered ?? publishArchiveDay(env, store, day, start);
+  });
+  if (!published) throw new Error(`Archive publication in progress for ${store} ${day}`);
+  return published;
 }
 
 async function publishArchiveDay(

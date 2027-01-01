@@ -234,6 +234,50 @@ function beforePut(intercept: (key: string) => Promise<void>) {
   });
 }
 
+it("keeps replacement markers when a refresh resumes after the scheduler retires its repair", async () => {
+  const store = "steam";
+  const now = at + 10 * DAY_MS;
+  const { part, markers } = keys(store);
+  const repair = `prices/archive-repairs/${day}/${store}/2`;
+  const replacement = { store, day, parts: 1, rows: 2 };
+  const markerVersions = () =>
+    Promise.all(markers.map(async (key) => (await env.DATA.head(key))?.version ?? null));
+  setToday(now);
+  expect((await refresh(at, 1999)).changes).toBe(1);
+  expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 1 });
+
+  const put = env.DATA.put.bind(env.DATA);
+  let publishedVersions: (string | null)[] = [];
+  const pause = vi.spyOn(env.DATA, "put").mockImplementation((async (key, value, options) => {
+    const written = await put(key, value, options);
+    if (key !== repair) return written;
+    pause.mockRestore();
+    // Let the archive job and the next scheduler tick finish before the refresh sees the PUT finish.
+    expect(await scheduleOlderDays(now)).toEqual([{ kind: "price.archive", store, day }]);
+    expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 2 });
+    expect(await scheduleOlderDays(now + HOUR_MS)).toEqual([]);
+    expect(await env.DATA.head(repair)).toBeNull();
+    for (const marker of markers) {
+      expect(await (await env.DATA.get(marker))?.json()).toEqual(replacement);
+    }
+    publishedVersions = await markerVersions();
+    return written;
+  }) as R2Bucket["put"]);
+  try {
+    expect((await refresh(at + 60_000, 999)).changes).toBe(1);
+  } finally {
+    pause.mockRestore();
+  }
+
+  expect(publishedVersions).toHaveLength(markers.length);
+  expect(await markerVersions()).toEqual(publishedVersions);
+  expect(await env.DATA.head(repair)).toBeNull();
+  expect(await archivedRows(part)).toMatchObject([
+    { observed_at: at, final_minor: 1999 },
+    { observed_at: at + 60_000, final_minor: 999 },
+  ]);
+});
+
 it("keeps a stale publisher from overwriting the parts of a complete archive", async () => {
   const store = "steam";
   const { part, markers } = keys(store);
