@@ -17,11 +17,11 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   const insertHistory = env.DB.prepare(`INSERT INTO game_price_snapshot
     (store, product_id, region, observed_at, status, currency, initial_minor, final_minor,
      discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
-    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', 2000, ?3, 0, ?4, 'store_api', 'direct', 1, 'fixture')`);
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', 2000, ?3, ?4, ?5, 'store_api', 'direct', 1, 'fixture')`);
   const insertCurrent = env.DB.prepare(`INSERT INTO price_current
     (store, product_id, region, changed_at, first_seen_at, status, currency, initial_minor, final_minor,
      discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
-    VALUES ('steam', ?1, 'us', ?2, ?3, 'priced', 'USD', 2000, ?4, 0, 'latest', 'store_api', 'direct', 1, 'fixture')`);
+    VALUES ('steam', ?1, 'us', ?2, ?3, 'priced', 'USD', 2000, ?4, ?5, 'latest', 'store_api', 'direct', 1, 'fixture')`);
   const map = env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)");
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
@@ -30,8 +30,10 @@ it("matches the documented watchlist and request counts on an isolated Starter a
       const previous = now - 8 * DAY_MS;
       const latest = now - DAY_MS;
       const final = ["100", "101", "999"].includes(id) ? 1000 : 2000;
-      return [map.bind(id, game), insertCurrent.bind(id, latest, previous, final),
-        insertHistory.bind(id, previous, 1500, "previous"), insertHistory.bind(id, latest, final, "latest")];
+      const discount = final < 2000 ? 50 : 0;
+      return [map.bind(id, game), insertCurrent.bind(id, latest, previous, final, discount),
+        insertHistory.bind(id, previous, 1500, 25, "previous"),
+        insertHistory.bind(id, latest, final, discount, "latest")];
     }),
   ]);
 
