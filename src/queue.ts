@@ -403,7 +403,7 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   try {
     const outcome = await handler(message.body as never, env, deps);
     const heldSeconds = isSkippedPage(message.body, outcome)
-      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now())
+      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now)
       : null;
     if (
       opening ||
