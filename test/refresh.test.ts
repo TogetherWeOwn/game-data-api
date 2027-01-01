@@ -10,10 +10,11 @@ import {
   DAY_MS,
   HOUR_MS,
   sha256Hex,
+  stateKey,
 } from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
-import { priceHandlers } from "../src/prices/read";
+import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import {
   addRefreshDay,
   applyOffers,
@@ -1233,6 +1234,57 @@ describe("sale end inheritance", () => {
 });
 
 describe("stored all-time low", () => {
+  it("replaces an invalid cached low when a valid discount reaches the same price", async () => {
+    const offer: PricedOffer = {
+      productId: "8200002",
+      status: "priced",
+      currency: "USD",
+      initialMinor: 2000,
+      finalMinor: 1900,
+      discountPercent: 5,
+    };
+    const replacementAt = t0 + HOUR_MS;
+    const observe = (fetchedAt: number) =>
+      applyOffers(env, steamAdapter, {
+        region: "us",
+        checkKey: "bucket:lows",
+        offers: [offer],
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: String(fetchedAt),
+        fetchedAt,
+      });
+    const read = async (now: number) => {
+      const prices = await readCurrentPrices(env, steamAdapter, [offer.productId], ["us"], now);
+      return prices.get(offer.productId)?.[0];
+    };
+
+    await observe(t0);
+    // Simulate an observation stored before discount validation was enforced.
+    await env.DB.batch(
+      ["price_current", "game_price_snapshot"].map((table) =>
+        env.DB.prepare(`UPDATE ${table} SET discount_percent = 90, state_key = ?
+          WHERE store = 'steam' AND product_id = ? AND region = 'us'`).bind(
+          stateKey({ ...offer, discountPercent: 90 }),
+          offer.productId,
+        ),
+      ),
+    );
+    expect(await read(t0)).toMatchObject({ price: null, lows: { allTime: null } });
+
+    expect(await observe(replacementAt)).toMatchObject({ changes: 1 });
+    expect(await read(replacementAt)).toMatchObject({
+      price: { finalMinor: 1900, discountPercent: 5 },
+      lows: {
+        allTime: {
+          finalMinor: 1900,
+          since: new Date(replacementAt).toISOString(),
+          sinceExact: true,
+        },
+      },
+    });
+  });
+
   it("keeps the start of a low across a list-price-only change and moves it for a new lower price", async () => {
     const offer = (initialMinor: number, finalMinor: number): PricedOffer => ({
       productId: "8200001",

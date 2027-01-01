@@ -7,7 +7,7 @@ import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { countRejections, reportPriceRejections } from "./log-reasons";
-import { isValidPricedOffer } from "./money";
+import { isValidPricedOffer, validStoredAmountsSql } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -273,6 +273,13 @@ const LOW_RESET =
   "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
+const VALID_CACHED_LOW = `EXISTS (
+  SELECT 1 FROM game_price_snapshot low
+  WHERE low.store = price_current.store AND low.product_id = price_current.product_id
+    AND low.region = price_current.region AND low.observed_at = price_current.low_since
+    AND low.status = 'priced' AND low.currency = price_current.low_currency
+    AND low.final_minor = price_current.low_minor AND ${validStoredAmountsSql("low")}
+)`;
 
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -297,7 +304,7 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
   low_minor = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
     THEN excluded.final_minor ELSE price_current.low_minor END,
   low_since = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor
-      OR (excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE}))
+      OR (excluded.final_minor = price_current.low_minor AND (NOT ${SAME_FINAL_BEFORE} OR NOT ${VALID_CACHED_LOW})))
     THEN excluded.changed_at ELSE price_current.low_since END
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
@@ -305,9 +312,11 @@ WHERE price_current.state_key != excluded.state_key AND price_current.changed_at
 // the price as it was, this sets no indexed column but changed_at, and CURRENT_SQL then finds the row already current.
 // changes() counts what SNAPSHOT_SQL just stored in the same batch, so a group without changes looks nothing up.
 const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_ends_at, state_key, source_route,
-  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at) = (
+  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at, low_since) = (
     SELECT s.observed_at, s.initial_minor, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.source_ref,
-      s.member_program, s.member_price_minor, s.member_price_ends_at
+      s.member_program, s.member_price_minor, s.member_price_ends_at,
+      CASE WHEN s.final_minor = price_current.low_minor AND NOT ${VALID_CACHED_LOW}
+        THEN s.observed_at ELSE price_current.low_since END
     FROM game_price_snapshot s
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
 WHERE store = ?2 AND region = ?3

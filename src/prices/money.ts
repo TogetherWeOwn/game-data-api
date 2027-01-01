@@ -302,6 +302,19 @@ export function isValidDiscount(
   );
 }
 
+// SQL equivalent of the amount and discount checks above for STRICT price tables.
+export function validStoredAmountsSql(row: string): string {
+  const initial = `${row}.initial_minor`;
+  const final = `${row}.final_minor`;
+  const discount = `${row}.discount_percent`;
+  return `(${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
+    AND ${discount} BETWEEN 0 AND 100 AND CASE
+      WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
+      WHEN ${final} = ${initial} THEN ${discount} = 0
+      ELSE ${discount} < 100 AND ABS(${discount} * ${initial} - 100 * (${initial} - ${final})) <= ${initial}
+    END)`;
+}
+
 export function isValidPricedOffer(offer: PricedOffer): boolean {
   if (
     currencyExponent(offer.currency) === null ||

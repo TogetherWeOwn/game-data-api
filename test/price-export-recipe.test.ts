@@ -34,12 +34,18 @@ it("matches the documented watchlist and request counts on an isolated Starter a
     ...[...watchlist, "999"].flatMap((id) => {
       const previous = now - 8 * DAY_MS;
       const latest = now - DAY_MS;
-      const final = ["100", "101", "999"].includes(id) ? 1000 : 2000;
-      const discount = final < 2000 ? 50 : 0;
+      const final = ["100", "101", "102", "999"].includes(id) ? 1000 : 2000;
+      const discount = id === "102" ? 99 : final < 2000 ? 50 : 0;
       return [
         map.bind(id, game),
         insertCurrent.bind(id, latest, previous, final, discount),
-        insertHistory.bind(id, previous, 1500, 25, "previous"),
+        insertHistory.bind(
+          id,
+          previous,
+          id === "102" ? 2000 : 1500,
+          id === "102" ? 0 : 25,
+          "previous",
+        ),
         insertHistory.bind(id, latest, final, discount, "latest"),
       ];
     }),
@@ -111,7 +117,6 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   const ready = await download();
   expect(statuses.splice(0)).toEqual([200, 200]);
   expect(ready).toEqual(cold);
-  expect(ready.rows).toHaveLength(3);
   const changes = ready.rows
     .filter(
       (row) =>
@@ -147,6 +152,7 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   expect(observations).toBe(24);
   expect(poll).toHaveLength(2);
   expect(changes).toEqual(poll);
+  expect(ready.rows).toHaveLength(3);
 });
 
 it("links pricing and the current upgrade path to the downloadable server sample", async () => {
