@@ -176,10 +176,21 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
+// Both US listing scopes can confirm an unchanged price without moving price_current.changed_at.
+export function eshopUsPriceConfirmations(at: string): string {
+  return `SELECT DISTINCT confirmed.key AS id
+    FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS confirmed
+    WHERE checks.store = 'eshop' AND checks.region = 'us'
+      AND (checks.check_key GLOB 'eshop:all:us:*' OR checks.check_key GLOB 'eshop:deals:us:*')
+      AND checks.checked_at >= ${at} AND confirmed.value >= ${at}`;
+}
+
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
+const snapshotSql = (lateReadsFillRefused: boolean, usEshopListing: boolean) => `WITH ${
+  usEshopListing ? `newer_prices AS MATERIALIZED (${eshopUsPriceConfirmations("?4")}), ` : ""
+}incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -209,7 +220,8 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
       AND c.member_price_minor < i.final_minor AS inherit_member
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-  WHERE c.changed_at IS NULL OR c.changed_at < ?4
+  WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
+    ${usEshopListing ? "AND i.product_id NOT IN (SELECT id FROM newer_prices)" : ""}
 ), resolved AS (
   SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
     check_keys,
@@ -689,7 +701,9 @@ export async function applyOffers(
   const groupStarts: number[] = [];
   if (groups.length > 0) {
     await ensureSource();
-    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined));
+    const usEshopListing =
+      adapter.store === "eshop" && /^eshop:(all|deals):us:/.test(input.checkKey);
+    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined, usEshopListing));
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     // A unit's last success dates its first answer. Its product confirmations can be newer.
