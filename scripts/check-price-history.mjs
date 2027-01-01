@@ -32,7 +32,8 @@ function readHistoryJson(path, amountKeys) {
       const [mantissa, exponent = "0"] = source.split(/e/i);
       const [whole, fraction = ""] = mantissa.split(".");
       const places = fraction.length - Number(exponent);
-      if (places <= 0 || !/[1-9]/.test((whole + fraction).slice(-places))) return value;
+      if (places <= 0 || !/[1-9]/.test((whole + fraction).slice(-places)))
+        return value === 0 ? 0 : value;
     }
     // Keep the original token in mismatch reports without comparing it as a rounded number.
     return JSON.rawJSON(source);
@@ -83,11 +84,17 @@ function readDay(file, product, start, gap) {
   }
 
   const rows = [];
+  function missingPage(before) {
+    gap("missing_page", floor, before);
+    // Keep only rows from an unambiguous chain rooted at the end of the day.
+    return pages.size ? [] : rows.reverse();
+  }
+
   let cursor = end;
   let lastRead = exported;
   while (cursor > floor) {
     const entry = pages.get(cursor);
-    if (!entry) return gap("missing_page", floor, cursor);
+    if (!entry) return missingPage(cursor);
     pages.delete(cursor);
     const { history: page, readAt } = entry;
     if (readAt !== undefined) {
@@ -111,8 +118,12 @@ function readDay(file, product, start, gap) {
       // cursor for an empty page) bounds how far the rolling floor could hide rows.
       const latest = readAt === undefined ? arrived : lastRead;
       const boundary = days === null ? start : Math.min(previous, latest - days * DAY);
-      if (rows.length && boundary > floor) gap("plan_window", floor, boundary);
-      else if (cursor !== end && !page.changes.length) return gap("missing_page", floor, cursor);
+      if (boundary > floor && (rows.length || !pages.size)) {
+        gap("plan_window", floor, boundary);
+        if (!rows.length) return boundary < end ? gap("unknown", boundary, end) : [];
+      } else if (cursor !== end && !page.changes.length) {
+        return missingPage(cursor);
+      }
       break;
     }
     // The extra row behind next must be strictly older and still inside the plan window.

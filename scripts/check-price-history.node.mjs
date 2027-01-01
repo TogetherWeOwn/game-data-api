@@ -82,6 +82,45 @@ test("the CLI accepts exact whole minor units including exponents, the public li
   });
 });
 
+test("the CLI compares signed zero equally on either side after exact validation", (t) => {
+  for (const [exportToken, labelToken] of [
+    ["-0", "0"],
+    ["0", "-0"],
+    ["-0.0e-400", "0"],
+    ["0", "-0e+10"],
+  ]) {
+    const files = exports();
+    const expected = labels();
+    const price = files[1].pages[1].history.changes[0].price;
+    price.initialMinor = price.finalMinor = JSON.rawJSON(exportToken);
+    expected.series.D[2][3] = expected.series.D[2][4] = JSON.rawJSON(labelToken);
+    assert.deepEqual(JSON.parse(replay(t, files, expected, 0)), {
+      state: "pass",
+      compared: 6,
+      mismatches: [],
+    });
+  }
+});
+
+test("the CLI still rejects signed nonzero underflow, fractions and negative money", (t) => {
+  for (const token of ["-1e-400", "1e-400", "-0.1", "0.1", "-1"]) {
+    const files = exports();
+    files[1].pages[1].history.changes[0].price.finalMinor = JSON.rawJSON(token);
+    const report = JSON.parse(replay(t, files, labels(), 3));
+    assert.equal(report.state, "incomplete");
+    assert.equal(report.compared, 3);
+    assert.equal(report.uncovered[0].reason, "invalid_amount");
+
+    const expected = labels();
+    expected.series.D[2][4] = JSON.rawJSON(token);
+    assert.deepEqual(JSON.parse(replay(t, exports(), expected, 2)), {
+      state: "invalid",
+      compared: 0,
+      error: "Invalid label for D",
+    });
+  }
+});
+
 function incomplete(files, expected, reason, from = start, until = midnight, cases = ["B"]) {
   const covered = Object.keys(expected.series).filter((name) => !cases.includes(name));
   assert.deepEqual(checkHistory(files, expected), {
@@ -328,6 +367,53 @@ test("a missing continuation leaves the prefix up to the exclusive cursor uncove
   incomplete(files, labels(), "invalid_cursor");
 });
 
+test("rebuild retains validated rows when the older continuation is missing", () => {
+  const [file] = exports();
+  const [first, second, other] = file.pages;
+  const morning = "2026-12-01T09:00:00.000Z";
+  const noon = "2026-12-01T12:00:00.000Z";
+  const afternoon = "2026-12-01T14:00:00.000Z";
+  first.history.changes[0].observedAt = afternoon;
+  first.history.changes[0].saleEndsAt = null;
+  second.before = first.history.next = Date.parse(afternoon);
+  const older = structuredClone(second);
+  older.before = second.history.next = Date.parse(noon);
+  older.history.changes[0].observedAt = morning;
+
+  const expected = labels();
+  expected.until = "2026-12-02";
+  expected.series.B = [
+    [morning, "priced", "USD", 2400, 2400, "2026-12-01T13:00:00.000Z"],
+    expected.series.B[0],
+    [afternoon, "priced", "USD", 2400, 1800, null],
+  ];
+  expected.series.D.pop();
+  const empty = { ...older, history: { ...older.history, changes: [] } };
+
+  for (const [pages, rows, reason, until] of [
+    [[second, first], expected.series.B.slice(1), "missing_page", noon],
+    [[empty, second, first], expected.series.B.slice(1), "missing_page", noon],
+    [[first], expected.series.B.slice(2), "missing_page", afternoon],
+    [[second, older], [], "missing_page", midnight],
+    [[first, second, second], [], "duplicate_page", midnight],
+    [[first, second, { ...older, before: older.before - 1 }], [], "missing_page", noon],
+  ]) {
+    file.pages = [...pages, other];
+    assert.deepEqual(rebuild([file], expected, "B"), {
+      rows,
+      uncovered: [{ case: "B", from: start, until, reason }],
+    });
+    incomplete([file], expected, reason, start, until);
+  }
+
+  file.pages = [older, second, other, first];
+  expected.asOf = "2026-12-03T01:59:59.999Z";
+  incomplete([file], expected, "missing_day", start, midnight, ["B", "D"]);
+  expected.asOf = file.arrivedAt;
+  assert.deepEqual(rebuild([file], expected, "B"), { rows: expected.series.B, uncovered: [] });
+  assert.deepEqual(checkHistory([file], expected), { state: "pass", compared: 5, mismatches: [] });
+});
+
 test("a continuation must start strictly before the previous page's last observation", () => {
   const files = exports();
   const [first, second] = files[0].pages;
@@ -376,6 +462,88 @@ test("an empty first page with no next cursor is an unknown day", () => {
   history.changes = [];
   history.next = null;
   incomplete(files, labels(), "unknown", midnight, end);
+});
+
+const freeBoundary = "2026-12-08T00:00:00.000Z";
+const beforeFreeBoundary = "2026-12-07T23:59:59.999Z";
+const afterFreeBoundary = "2026-12-08T00:00:00.001Z";
+const agedOut = "2026-12-09T00:00:00.000Z";
+const clippedPrefix = "2026-12-01T00:00:00.001Z";
+
+function freeBoundaryFixture() {
+  const [file] = exports();
+  file.plan = "free";
+  file.exportedAt = beforeFreeBoundary;
+  file.arrivedAt = agedOut;
+  return {
+    file,
+    expected: { from: file.day, until: "2026-12-02", asOf: agedOut, series: { B: [] } },
+  };
+}
+
+for (const [when, readAt, intervals] of [
+  ["before the boundary", beforeFreeBoundary, [["unknown", start, midnight]]],
+  ["at the boundary", freeBoundary, [["unknown", start, midnight]]],
+  [
+    "just after the boundary",
+    afterFreeBoundary,
+    [
+      ["plan_window", start, clippedPrefix],
+      ["unknown", clippedPrefix, midnight],
+    ],
+  ],
+  ["after the full day ages out", agedOut, [["plan_window", start, midnight]]],
+  ["with only a late arrival time", undefined, [["plan_window", start, midnight]]],
+]) {
+  test(`CLI diagnoses a terminal empty page ${when}`, (t) => {
+    const { file, expected } = freeBoundaryFixture();
+    const [page] = file.pages;
+    page.history.changes = [];
+    page.history.next = null;
+    page.readAt = readAt;
+    file.pages = [page];
+    assert.deepEqual(JSON.parse(replay(t, [file], expected, 3)), {
+      state: "incomplete",
+      compared: 0,
+      uncovered: intervals.map(([reason, from, until]) => ({ case: "B", from, until, reason })),
+    });
+  });
+}
+
+test("the rolling cutoff preserves interrupted empty and partial page diagnoses", () => {
+  for (const readAt of [beforeFreeBoundary, freeBoundary, afterFreeBoundary]) {
+    const { file, expected } = freeBoundaryFixture();
+    const [first, continuation] = file.pages;
+    file.arrivedAt = readAt;
+    first.readAt = continuation.readAt = readAt;
+
+    file.pages = [];
+    incomplete([file], expected, "missing_page");
+
+    file.pages = [first];
+    const cursor = first.history.changes[0].observedAt;
+    incomplete([file], expected, "missing_page", start, cursor);
+
+    file.pages.push(continuation);
+    continuation.history.changes = [];
+    if (readAt === afterFreeBoundary)
+      incomplete([file], expected, "plan_window", start, clippedPrefix);
+    else incomplete([file], expected, "missing_page", start, cursor);
+
+    first.history.changes = [];
+    file.pages = [first];
+    incomplete([file], expected, "invalid_cursor");
+  }
+});
+
+test("late empty pages with an unlinked page remain uncovered", () => {
+  const { file, expected } = freeBoundaryFixture();
+  const [first, continuation] = file.pages;
+  first.history.changes = [];
+  first.history.next = null;
+  first.readAt = agedOut;
+  file.pages = [first, continuation];
+  incomplete([file], expected, "unlinked_page");
 });
 
 test("never borrows a different title, store, edition or region", () => {
