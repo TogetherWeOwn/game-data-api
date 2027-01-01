@@ -540,9 +540,11 @@ it.each([
   { before: "indexed", fault: null },
   { before: "legacy", fault: "index" },
   { before: "legacy", fault: "count" },
+  { before: "legacy", fault: "repair" },
 ])("retries a late insert before the $before PUT with fault $fault", async ({ before, fault }) => {
   const { part, markers } = keys("ea");
   const [legacy, indexed] = markers;
+  const repair = `prices/archive-repairs/${day}/ea/6`;
   await seedRefusal();
   const pauseAt = before === "legacy" ? legacy : indexed;
   const DATA = beforePut(async (name) => {
@@ -553,6 +555,7 @@ it.each([
       expect((await late()).changes).toBe(1);
     }
     if (name === indexed && fault === "index") throw new Error("index unavailable");
+    if (name === repair && fault === "repair") throw new Error("repair unavailable");
   });
   const DB = {
     prepare(sql: string) {
@@ -567,7 +570,57 @@ it.each([
   const partial = await archivedRows(part);
   expect(partial).toHaveLength(5);
   expect(partial).not.toContainEqual(expect.objectContaining({ observed_at: at + 60_000 }));
+  if (fault === "repair") {
+    for (const key of markers) {
+      expect(await (await env.DATA.get(key))?.json()).toMatchObject({ rows: 5 });
+    }
+    expect(await env.DATA.head(repair)).toBeNull();
+    expect(await archiveDay(local, "ea", day)).toEqual({ parts: 1, rows: 6 });
+    return;
+  }
   await expectReopenedArchive();
+});
+
+it("reschedules a sixth snapshot after a lost archive retry on the last eligible day", async () => {
+  const now = Date.parse("2026-12-31T23:07:00Z");
+  const job = { kind: "price.archive", store: "ea", day };
+  const { part, markers } = keys(job.store);
+  const repair = `prices/archive-repairs/${day}/${job.store}/6`;
+  await seedRefusal(now);
+
+  const sendBatch = vi.fn<(batch: { body: unknown }[]) => Promise<void>>(async () => {});
+  await runScheduler({ ...local, REFRESH_QUEUE: { ...queue, sendBatch } as unknown as Queue }, now);
+  expect(sendBatch.mock.calls.flatMap(([batch]) => batch.map(({ body }) => body))).toContainEqual(
+    job,
+  );
+
+  const DATA = beforePut(async (name) => {
+    if (name !== markers[0]) return;
+    expect(await archivedRows(part)).toHaveLength(5);
+    for (const key of markers) expect(await env.DATA.head(key)).toBeNull();
+    expect((await late()).changes).toBe(1);
+  });
+  await expect(archiveDay({ ...local, DATA }, job.store, job.day)).rejects.toThrow(
+    "Archive changed",
+  );
+  for (const key of markers) expect(await env.DATA.head(key)).toBeNull();
+  expect(await archivedRows(part)).toHaveLength(5);
+
+  // Drop the failed job's retry. Two hours later its enqueue lease and the lookback have expired.
+  const scheduled = await scheduleOlderDays(now + 2 * HOUR_MS);
+  expect(scheduled).toEqual([job]);
+  expect(await env.DATA.head(repair)).not.toBeNull();
+  expect(await archiveDay(local, scheduled[0].store, scheduled[0].day)).toEqual({
+    parts: 1,
+    rows: 6,
+  });
+  for (const key of markers)
+    expect(await (await env.DATA.get(key))?.json()).toMatchObject({ rows: 6 });
+  const rows = await archivedRows(part);
+  expect(rows).toHaveLength(6);
+  expect(rows).toContainEqual(
+    expect.objectContaining({ observed_at: at + 60_000, final_minor: 499 }),
+  );
 });
 
 it.each([1, 10])(

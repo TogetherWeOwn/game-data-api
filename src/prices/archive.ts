@@ -337,7 +337,7 @@ async function publishArchiveDay(
   const marker = JSON.stringify({ store, day, parts, rows });
   const legacy = legacyArchiveMarkerKey(store, day);
   const indexed = archiveMarkerKey(store, day);
-  let covered = false;
+  let count: number | null = null;
   try {
     await env.DATA.put(legacy, marker, JSON_METADATA);
     try {
@@ -345,12 +345,16 @@ async function publishArchiveDay(
     } finally {
       // A refresh can miss both markers or remove the first while the second is in flight.
       // Even a failed index PUT leaves a legacy marker that a retry could promote.
-      covered = (await snapshotCount(env.DB, store, start)) === rows;
+      count = await snapshotCount(env.DB, store, start);
     }
   } finally {
-    if (!covered) await env.DATA.delete([legacy, indexed]);
+    if (count !== rows) {
+      // The scheduler still needs to find this day after it leaves the lookback.
+      if (count !== null && count > rows) await requestArchiveRepair(env, store, day, count);
+      await env.DATA.delete([legacy, indexed]);
+    }
   }
-  if (!covered) throw new Error(`Archive changed during publication for ${store} ${day}`);
+  if (count !== rows) throw new Error(`Archive changed during publication for ${store} ${day}`);
   console.log({ event: "price_archive_done", store, day, parts, rows });
   return { parts, rows };
 }
