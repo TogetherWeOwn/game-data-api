@@ -151,6 +151,41 @@ const STORED_CHANGES_SQL = `INSERT INTO price_refresh_day (day, store, region, s
   ON CONFLICT (day, store, region) DO UPDATE SET stored_changes = excluded.stored_changes
   WHERE price_refresh_day.stored_changes IS NOT excluded.stored_changes`;
 
+// Snapshots are append-only. A later insert can sort anywhere in the day, even at
+// an already exported timestamp. Never replace a larger archive from a shorter D1 history.
+export async function checkArchiveCoverage(
+  env: WorkerEnv,
+  store: string,
+  day: string,
+  operation: "refresh" | "archive",
+): Promise<ArchiveTotals | null> {
+  const indexed = archiveMarkerKey(store, day);
+  const legacy = legacyArchiveMarkerKey(store, day);
+  const published = await env.DATA.get(indexed);
+  if (!published && operation === "archive") {
+    // Interrupted between the two marker PUTs. Finish publication without rereading D1.
+    const body = await promoteArchiveMarker(env.DATA, store, day);
+    if (body === null) return null;
+    const { parts, rows } = JSON.parse(body) as ArchiveTotals;
+    return { parts, rows };
+  }
+  const marker = published ?? (await env.DATA.get(legacy));
+  if (!marker) return null;
+  const { parts, rows } = await marker.json<ArchiveTotals>();
+  const start = Date.parse(`${day}T00:00:00Z`);
+  const count = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = ?1 AND observed_at >= ?2 AND observed_at < ?3",
+  )
+    .bind(store, start, start + DAY_MS)
+    .first<number>("n");
+  if (count !== null && count > rows) {
+    // Neither the scheduler nor a retry may promote the stale marker. Keep all parts.
+    await env.DATA.delete([legacy, indexed]);
+    return null;
+  }
+  return { parts, rows };
+}
+
 export async function archiveDay(
   env: WorkerEnv,
   store: string,
@@ -160,11 +195,8 @@ export async function archiveDay(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(start) || utcDay(start) !== day) {
     throw new Error(`Invalid archive day ${day}`);
   }
-  const completed = await promoteArchiveMarker(env.DATA, store, day);
-  if (completed !== null) {
-    const { parts, rows } = JSON.parse(completed) as ArchiveTotals;
-    return { parts, rows };
-  }
+  const completed = await checkArchiveCoverage(env, store, day, "archive");
+  if (completed) return completed;
 
   const prefix = archivePrefix(store, day);
   let cursor: [string, string, number] = ["", "", 0];
