@@ -10,6 +10,10 @@ const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
 
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
+// Legacy messages lack stagedAt, so use their sweep time to identify the request.
+const askedAt = ({ stagedAt, sweepAt }: PriceDetailMessage) => stagedAt ?? sweepAt;
+const unissuedPrefix = (message: PriceDetailMessage) =>
+  `psn-unissued:${askedAt(message)}:${encodeURIComponent(message.entry.key)}`;
 const UNSTARTED_READ = `EXISTS (
   SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> '$.claimId' = ?
     AND payload ->> '$.pendingStart' = 1
@@ -147,7 +151,6 @@ export async function dispatchWithinCap(
   cap: number | null,
   send: (messages: PriceDetailMessage[]) => Promise<void>,
 ): Promise<{ sent: number; waitedMs?: number; more: boolean }> {
-  await drainPendingPsnRefunds(db, now);
   if (cap !== null) await openLedger(db, now).run();
   if (isBackingOff(await getStoreHealth(db, "psn"), now)) return { sent: 0, more: false };
   const day = utcDay(now);
@@ -238,6 +241,7 @@ export async function deferChargedPsnRead(
   claim: ChargedRead,
   now: number,
   unstarted = false,
+  proof?: string,
 ): Promise<void> {
   const { entry, region, sweepAt } = message;
   const statements = [
@@ -248,29 +252,60 @@ export async function deferChargedPsnRead(
     settleCharge(db, claim.startedAt, claim.claimId, true, unstarted ? entry.key : undefined),
     releaseStatement(db, entry.key, claim.claimId, unstarted),
     openLedger(db, now),
+    ...(proof ? [db.prepare("DELETE FROM listing_dispatch WHERE name = ?").bind(proof)] : []),
   ];
   // The receipt makes the debit reversal safe to retry even if D1 committed the first batch.
   await db.batch(statements).catch(() => db.batch(statements));
 }
 
-/** Reclaim an expired charge only while its lease still proves it never authorized a read. */
+/** Only the delivery that failed authorization before calling the store can record this proof. */
+export async function recordUnissuedPsnRead(
+  db: D1Database,
+  message: PriceDetailMessage,
+  claim: ChargedRead,
+  now: number,
+): Promise<void> {
+  const write = db
+    .prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT (name) DO NOTHING`,
+    )
+    .bind(`${unissuedPrefix(message)}:${claim.claimId}`, JSON.stringify(claim), now);
+  await write.run().catch(() => write.run());
+}
+
+/** Reclaim an expired unstarted lease or a charge with explicit proof that no read was issued. */
 export async function recoverPsnRead(
   db: D1Database,
   message: PriceDetailMessage,
   now: number,
 ): Promise<boolean> {
-  const lease = await db
+  const prefix = unissuedPrefix(message);
+  // The range covers this request's claim IDs using the listing_dispatch primary key.
+  const recovery = await db
     .prepare(
-      `SELECT payload ->> '$.claimId' AS claimId,
-              unixepoch(payload ->> '$.reservationDay') * 1000 AS startedAt,
-              payload ->> '$.claimUntil' AS claimUntil
+      `SELECT name AS proof, payload FROM listing_dispatch WHERE name >= ?4 AND name < ?5
+       UNION ALL
+       SELECT NULL AS proof, json_object(
+         'status', 'read', 'claimId', payload ->> '$.claimId',
+         'startedAt', unixepoch(payload ->> '$.reservationDay') * 1000,
+         'claimUntil', payload ->> '$.claimUntil'
+       ) AS payload
        FROM listing_dispatch WHERE name = ?1 AND payload ->> '$.pendingStart' = 1
-         AND payload ->> '$.claimUntil' <= ?2 AND payload ->> '$.askedAt' = ?3`,
+         AND payload ->> '$.claimUntil' <= ?2 AND payload ->> '$.askedAt' = ?3
+       LIMIT 1`,
     )
-    .bind(readName(message.entry.key), now, askedAt(message))
-    .first<Omit<ChargedRead, "status">>();
-  if (!lease) return false;
-  await deferChargedPsnRead(db, message, { status: "read", ...lease }, now, true);
+    .bind(readName(message.entry.key), now, askedAt(message), `${prefix}:`, `${prefix};`)
+    .first<{ proof: string | null; payload: string }>();
+  if (!recovery) return false;
+  await deferChargedPsnRead(
+    db,
+    message,
+    JSON.parse(recovery.payload) as ChargedRead,
+    now,
+    recovery.proof === null,
+    recovery.proof ?? undefined,
+  );
   return true;
 }
 
@@ -293,7 +328,7 @@ export async function startPsnRead(
 /**
  * Fallback for simultaneous D1 + queue outages where neither store accepted the refund.
  * Retry locally on the next delivery or dispatch tick. After a cold start, original
- * redelivery can recover an expired lease only if D1 still shows no read authorization.
+ * redelivery requires an unstarted lease or durable evidence that the read was unissued.
  */
 export function rememberPendingPsnRefund(
   db: D1Database,
@@ -330,9 +365,6 @@ export async function drainPendingPsnRefunds(db: D1Database, now: number): Promi
 export function clearPendingPsnRefunds(db: D1Database): void {
   pendingPsnRefunds.delete(db);
 }
-
-/** Messages queued before any cap carry no `stagedAt`. Every recorded read is newer than those, so their sweep will do. */
-const askedAt = ({ stagedAt, sweepAt }: PriceDetailMessage) => stagedAt ?? sweepAt;
 
 /**
  * Take the product lease before charging so an abandoned reservation only holds the lease.
@@ -477,7 +509,7 @@ export async function prunePsnReads(db: D1Database, now: number): Promise<void> 
   await db
     .prepare(
       `DELETE FROM listing_dispatch
-       WHERE (name GLOB 'psn-budget:*' OR name GLOB 'psn-read:*')
+       WHERE (name GLOB 'psn-budget:*' OR name GLOB 'psn-read:*' OR name GLOB 'psn-unissued:*')
          AND created_at < min(?1, coalesce((SELECT min(created_at) - ?2 FROM listing_dispatch WHERE ${PENDING}), ?1))`,
     )
     .bind(now - 2 * DAY_MS, DAY_MS)

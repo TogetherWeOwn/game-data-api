@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { dispatchListings } from "../../../src/prices/listing-dispatch";
 import type { PriceDetailMessage } from "../../../src/prices/types";
 import { psnAdapter, PSN_ADAPTER_REGIONS } from "../../../src/stores/psn/adapter";
 import * as detailBudget from "../../../src/stores/psn/detail-budget";
@@ -227,9 +228,13 @@ it.each([false, true])(
         .first("region");
       expect(receipt).toBe("us");
       const deferrals = await env.DB.prepare(
-        "SELECT coalesce(payload ->> '$.deferrals', 0) AS count FROM listing_dispatch WHERE name GLOB 'psn-detail:*'",
-      ).first("count");
-      expect(deferrals).toBe(0);
+        "SELECT payload ->> '$.deferrals' AS count FROM listing_dispatch WHERE name = ?",
+      )
+        .bind(`psn-detail:${first.sweepAt}:deferred:${first.entry.key}`)
+        .first("count");
+      // Two automatic retries and one explicit duplicate defer while the gate is closed.
+      // None of the stale refund messages can re-defer the settled receipt.
+      expect(deferrals).toBe(3);
     } finally {
       refundSpy.mockRestore();
       claimSpy.mockRestore();
@@ -439,3 +444,181 @@ it("cannot refund a replacement charge by repeating a stale refund", async () =>
   await deferChargedPsnRead(env.DB, first, claim, now);
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });
+
+const setGate = (open: boolean) =>
+  env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'psn'")
+    .bind(open ? 0 : null)
+    .run();
+
+it.each([false, true])(
+  "keeps deferred details when the canary closes after dispatch: %s",
+  async (closeAfterSend) => {
+    await SimulatedPsn.reset();
+    const psn = new SimulatedPsn(noon + leaseMs, { us: 2 }, 1);
+    const recovered = detail(1);
+    const ordinary = detail(2);
+    expect(await claimPsnRead(env.DB, recovered, () => noon, 1)).toMatchObject({ status: "read" });
+    expect(await claimPsnRead(env.DB, ordinary, () => noon + 1, 1)).toEqual({ status: "deferred" });
+    expect(await recoverPsnRead(env.DB, recovered, psn.now)).toBe(true);
+    if (!closeAfterSend) await setGate(false);
+    expect((await dispatchListings(psn.env, psn.now)).sent).toBe(closeAfterSend ? 1 : 0);
+    await setGate(false);
+    await psn.runUntil(psn.now);
+    expect(await psn.deferred()).toEqual(new Set([recovered.entry.key, ordinary.entry.key]));
+    expect(psn.reads).toHaveLength(0);
+
+    psn.deliver(recovered);
+    psn.deliver(ordinary);
+    const defer = detailBudget.deferPsnRead;
+    const retry = vi.spyOn(detailBudget, "deferPsnRead").mockImplementationOnce(async (...args) => {
+      await defer(...args);
+      throw new Error("closed-gate deferral response lost");
+    });
+    try {
+      await psn.runUntil(noon + 5 * leaseMs);
+      expect(retry.mock.calls.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      retry.mockRestore();
+    }
+    expect((await dispatchListings(psn.env, noon + 5 * leaseMs)).sent).toBe(0);
+    expect(await psn.deferred()).toEqual(new Set([recovered.entry.key, ordinary.entry.key]));
+
+    await setGate(true);
+    psn.faults = { duplicate: 1 };
+    await psn.runUntil(midnight + 10 * leaseMs);
+    expect(psn.reads).toHaveLength(2);
+    expect(psn.reads).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: recovered.entry.key, saved: true }),
+        expect.objectContaining({ key: ordinary.entry.key, saved: true }),
+      ]),
+    );
+    expect(await psn.deferred()).toEqual(new Set());
+    expect((await totals()).map(({ total }) => total)).toEqual([1, 1]);
+  },
+);
+
+it.each([
+  { proof: "committed", newer: false },
+  { proof: "response lost", newer: true },
+  { proof: "unavailable", newer: false },
+])(
+  "handles failed authorization refund with proof $proof and newer lease $newer",
+  async ({ proof, newer }) => {
+    await SimulatedPsn.reset();
+    const start = newer ? midnight - leaseMs : noon;
+    const psn = new SimulatedPsn(start, { us: 1 }, 1);
+    const first = detail(1);
+    const authorize = startPsnRead;
+    let replacementId: string | undefined;
+    const spy = vi.spyOn(detailBudget, "startPsnRead").mockImplementationOnce(async (...args) => {
+      expect(await authorize(...args)).toBe(true);
+      if (newer) {
+        const replacement = await claimPsnRead(env.DB, first, () => midnight, 1);
+        if (replacement.status !== "read") throw new Error("expected a replacement charge");
+        replacementId = replacement.claimId;
+        expect(await authorize(env.DB, first.entry.key, replacement)).toBe(true);
+      }
+      throw new Error("authorization committed but the response was lost");
+    });
+    const batch = env.DB.batch.bind(env.DB);
+    let refundFailures = 0;
+    const refund = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.length === 4 && refundFailures < 2) {
+        refundFailures++;
+        throw new Error("refund failed before commit");
+      }
+      return batch(statements);
+    });
+    const prepare = env.DB.prepare.bind(env.DB);
+    let proofWrites = 0;
+    const proofSpy = vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (
+        proof !== "committed" &&
+        sql.includes("ON CONFLICT (name) DO NOTHING") &&
+        sql.includes("VALUES (?1, ?2, ?3)")
+      ) {
+        const bind = statement.bind.bind(statement);
+        vi.spyOn(statement, "bind").mockImplementation((...values) => {
+          const bound = bind(...values);
+          if (typeof values[0] === "string" && values[0].startsWith("psn-unissued:")) {
+            const run = bound.run.bind(bound);
+            vi.spyOn(bound, "run").mockImplementation(async () => {
+              proofWrites++;
+              if (proof === "response lost") await run();
+              throw new Error("proof write failed");
+            });
+          }
+          return bound;
+        });
+      }
+      return statement;
+    });
+    const send = psn.env.REFRESH_QUEUE.send;
+    let queueFailures = 0;
+    psn.env.REFRESH_QUEUE.send = async () => {
+      queueFailures++;
+      throw new Error("refund send failed before acceptance");
+    };
+    try {
+      psn.deliver(first);
+      await psn.runUntil(start);
+      expect(psn.reads).toHaveLength(0);
+      expect(refundFailures).toBe(2);
+      expect(queueFailures).toBe(2);
+      expect(proofWrites).toBe(proof === "committed" ? 0 : 2);
+      expect((await totals()).map(({ total }) => total)).toEqual(newer ? [1, 1] : [1]);
+    } finally {
+      refund.mockRestore();
+      spy.mockRestore();
+      proofSpy.mockRestore();
+      psn.env.REFRESH_QUEUE.send = send;
+    }
+
+    // A fresh binding to the same database cannot see the previous delivery's WeakMap.
+    let lostRefundResponse = false;
+    psn.env.DB = {
+      prepare,
+      batch: async (statements: D1PreparedStatement[]) => {
+        const result = await batch(statements);
+        if (newer && statements.length === 5 && !lostRefundResponse) {
+          lostRefundResponse = true;
+          throw new Error("recovery refund committed but the response was lost");
+        }
+        return result;
+      },
+    } as D1Database;
+    await setGate(false);
+    psn.deliver(first, start + leaseMs);
+    await psn.runUntil(start + leaseMs);
+    expect(psn.reads).toHaveLength(0);
+    expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
+    const used = proof === "unavailable" ? 1 : 0;
+    expect(await totals()).toEqual([
+      { name: "psn-budget:2026-12-02", total: used, us: used },
+      ...(newer ? [{ name: "psn-budget:2026-12-03", total: 1, us: 1 }] : []),
+    ]);
+    if (newer) {
+      expect(lostRefundResponse).toBe(true);
+      expect(
+        await prepare("SELECT payload ->> '$.claimId' AS id FROM listing_dispatch WHERE name = ?")
+          .bind(`psn-read:${first.entry.key}`)
+          .first("id"),
+      ).toBe(replacementId);
+      expect(
+        await prepare(
+          "SELECT payload ->> ? AS region FROM listing_dispatch WHERE name = 'psn-budget:2026-12-03'",
+        )
+          .bind(`$.charges.${replacementId}`)
+          .first("region"),
+      ).toBe("us");
+    }
+
+    await setGate(true);
+    await psn.runUntil(start + 10 * leaseMs);
+    const canRead = !newer && proof !== "unavailable";
+    expect(psn.reads).toHaveLength(canRead ? 1 : 0);
+    if (canRead) expect(psn.reads[0]).toMatchObject({ key: first.entry.key, saved: true });
+  },
+);

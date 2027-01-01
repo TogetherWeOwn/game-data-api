@@ -68,6 +68,7 @@ import {
   finishPsnRead,
   psnDetailDailyCap,
   PsnRefundPendingError,
+  recordUnissuedPsnRead,
   recoverPsnRead,
   releasePsnRead,
   rememberPendingPsnRefund,
@@ -203,7 +204,10 @@ async function sweepEntry(
     readPsnGuard(env.DB),
   ]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
-  if (!gateOpen) return { result: "skipped_canary_gate" };
+  if (!gateOpen) {
+    if (body.kind === "price.detail") await deferPsnRead(env.DB, body, deps.now());
+    return { result: "skipped_canary_gate" };
+  }
   const cap = psnDetailDailyCap(env);
   let claim: PsnReadClaim | undefined;
   if (body.kind === "price.detail" && (cap !== null || body.stagedAt !== undefined)) {
@@ -229,6 +233,7 @@ async function sweepEntry(
   }
   let finished = false;
   let authorized = false;
+  let authorizationLost = false;
   let deferredAt: number | undefined;
   const mayStartRead = () => {
     if (claim?.status !== "read") return true;
@@ -260,6 +265,7 @@ async function sweepEntry(
                   authorized = await startPsnRead(env.DB, body.entry.key, claim);
                 } catch {
                   // This delivery never called the store, even if D1 committed the authorization.
+                  authorizationLost = true;
                   deferredAt = deps.now();
                 }
                 return authorized;
@@ -274,6 +280,10 @@ async function sweepEntry(
       } catch (error) {
         if (await enqueuePsnRefund(env, body, claim)) {
           return { result: "skipped_deferred" };
+        }
+        if (authorizationLost) {
+          // A separate write can succeed even when neither the refund batch nor queue can.
+          await recordUnissuedPsnRead(env.DB, body, claim, deferredAt).catch(() => {});
         }
         throw error;
       }

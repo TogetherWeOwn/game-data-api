@@ -1,5 +1,6 @@
 import {
   dispatchWithinCap,
+  drainPendingPsnRefunds,
   hasPsnLedger,
   prunePsnReads,
   psnDetailDailyCap,
@@ -7,6 +8,7 @@ import {
 import type { WorkerEnv } from "../env";
 import { DAY_MS } from "./engine";
 import { acquireLease } from "./lease";
+import { getCanaryState } from "./listing";
 import type { PlanEntry, PriceDetailMessage, PriceListingMessage, SweepKind } from "./types";
 
 export const LISTING_DISPATCH = "price.psn_dispatch";
@@ -101,6 +103,8 @@ export async function dispatchListings(
   ).first<StagedBatch>();
   if (first === null) return { sent: 0 };
   if (first.name.startsWith("psn-detail:")) {
+    await drainPendingPsnRefunds(env.DB, now);
+    if ((await getCanaryState(env.DB, "psn"))?.enabled_at == null) return { sent: 0 };
     const cap = psnDetailDailyCap(env);
     if (cap !== null || (await hasPsnLedger(env.DB))) {
       const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, (messages) =>
