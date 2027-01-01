@@ -1,0 +1,126 @@
+[
+  {
+    "day": "2026-12-01",
+    "plan": "pro",
+    "exportedAt": "2026-12-02T00:00:00.000Z",
+    "arrivedAt": "2026-12-03T02:00:00.000Z",
+    "pages": [
+      {
+        "gameId": "a1000000-0000-4000-8000-000000000001",
+        "before": 1796169600000,
+        "history": {
+          "store": "xbox",
+          "productId": "9NDRIFTVALEB",
+          "region": "us",
+          "changes": [
+            {
+              "observedAt": "2026-12-01T12:15:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 2400, "finalMinor": 1800 },
+              "saleEndsAt": "2026-12-01T13:00:00.000Z"
+            }
+          ],
+          "next": 1796127300000
+        }
+      },
+      {
+        "gameId": "a1000000-0000-4000-8000-000000000001",
+        "before": 1796127300000,
+        "history": {
+          "store": "xbox",
+          "productId": "9NDRIFTVALEB",
+          "region": "us",
+          "changes": [
+            {
+              "observedAt": "2026-12-01T12:00:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 2400, "finalMinor": 2400 },
+              "saleEndsAt": "2026-12-01T13:00:00.000Z"
+            }
+          ],
+          "next": null
+        }
+      },
+      {
+        "gameId": "a1000000-0000-4000-8000-000000000001",
+        "before": 1796169600000,
+        "history": {
+          "store": "xbox",
+          "productId": "9NDRIFTVALED",
+          "region": "us",
+          "changes": [
+            {
+              "observedAt": "2026-12-01T12:20:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 1500, "finalMinor": 1200 },
+              "saleEndsAt": "2026-12-01T13:00:00.000Z"
+            },
+            {
+              "observedAt": "2026-12-01T11:00:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 1500, "finalMinor": 1500 },
+              "saleEndsAt": "2026-12-01T11:59:00.000Z"
+            }
+          ],
+          "next": null
+        }
+      }
+    ]
+  },
+  {
+    "day": "2026-12-02",
+    "plan": "pro",
+    "exportedAt": "2026-12-03T00:00:00.000Z",
+    "arrivedAt": "2026-12-03T00:01:00.000Z",
+    "pages": [
+      {
+        "gameId": "a1000000-0000-4000-8000-000000000001",
+        "before": 1796256000000,
+        "history": {
+          "store": "xbox",
+          "productId": "9NDRIFTVALEB",
+          "region": "us",
+          "changes": [
+            {
+              "observedAt": "2026-12-02T12:00:00.000Z",
+              "status": "no_price",
+              "price": null,
+              "saleEndsAt": null
+            },
+            {
+              "observedAt": "2026-12-01T12:15:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 2400, "finalMinor": 1800 },
+              "saleEndsAt": "2026-12-01T13:00:00.000Z"
+            }
+          ],
+          "next": 1796127300000
+        }
+      },
+      {
+        "gameId": "a1000000-0000-4000-8000-000000000001",
+        "before": 1796256000000,
+        "history": {
+          "store": "xbox",
+          "productId": "9NDRIFTVALED",
+          "region": "us",
+          "changes": [
+            {
+              "observedAt": "2026-12-02T12:00:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 0, "finalMinor": 0 },
+              "saleEndsAt": null
+            },
+            {
+              "observedAt": "2026-12-01T12:20:00.000Z",
+              "status": "priced",
+              "price": { "currency": "USD", "initialMinor": 1500, "finalMinor": 1200 },
+              "saleEndsAt": "2026-12-01T13:00:00.000Z"
+            }
+          ],
+          "next": 1796127600000
+        }
+      }
+    ]
+  }
+]

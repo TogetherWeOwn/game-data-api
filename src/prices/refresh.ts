@@ -186,7 +186,7 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
     value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
-    COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
+    COALESCE(value->'checkKeys', ?11) AS check_keys
   ${
     lateReadsFillRefused
       ? `FROM json_each(?1) AS offer WHERE NOT EXISTS (
@@ -212,7 +212,7 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
   WHERE c.changed_at IS NULL OR c.changed_at < ?4
 ), resolved AS (
   SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
-    other_check_keys,
+    check_keys,
     CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
     CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
     CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
@@ -231,7 +231,7 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
         AND checks.checked_at >= ?4
     ) OR NOT EXISTS (
-      SELECT 1 FROM json_each(i.other_check_keys) AS key
+      SELECT 1 FROM json_each(i.check_keys) AS key
       CROSS JOIN price_check AS checks
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
         AND checks.checked_at >= ?4
@@ -508,7 +508,7 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
+function snapshotOffer(offer: Offer, checkKeys?: string[]) {
   const priced = offer.status === "priced" ? offer : null;
   return {
     productId: offer.productId,
@@ -525,7 +525,7 @@ function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
     memberMinor: priced?.member?.priceMinor,
     memberEnds: priced?.member?.endsAt,
     keepMember: priced !== null && priced.member === undefined,
-    otherCheckKeys,
+    checkKeys,
   };
 }
 
@@ -692,6 +692,9 @@ export async function applyOffers(
     const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined));
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
+    // A unit's last success dates its first answer. Its product confirmations can be newer.
+    const withOwnCheckKey = (keys: string[] = []) =>
+      keys.includes(input.checkKey) ? keys : [input.checkKey, ...keys];
     // A batch can still echo the HOT discount after its published end without reporting a new end.
     const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
     for (const group of groups) {
@@ -700,11 +703,11 @@ export async function applyOffers(
       // Offers that share one list send it once, as ?11. A full eShop page would repeat it 5,000 times.
       const shared = new Set(lists).size === 1;
       const incoming = group.map((offer, index) =>
-        snapshotOffer(offer, shared ? undefined : lists[index]),
+        snapshotOffer(offer, shared ? undefined : withOwnCheckKey(lists[index])),
       );
-      const otherCheckKeys = shared
-        ? (lists[0] ?? [])
-        : [...new Set(lists.flatMap((keys) => keys ?? []))];
+      const checkKeys = shared
+        ? withOwnCheckKey(lists[0])
+        : [...new Set([input.checkKey, ...lists.flatMap((keys) => keys ?? [])])];
       groupStarts.push(statements.length);
       statements.push(
         snapshot.bind(
@@ -718,7 +721,7 @@ export async function applyOffers(
           sourceRef,
           input.checkKey,
           input.pageReadAt ?? null,
-          JSON.stringify(otherCheckKeys),
+          JSON.stringify(checkKeys),
           input.pageProductUuid ?? null,
           keepExpiredSaleEnd ? 1 : 0,
           lastReadAt,
@@ -1034,8 +1037,6 @@ export async function refreshBucket(
     });
   }
 
-  // This includes the bucket's own check, whose later answers can be newer than its last_success_at.
-  const ownCheckKeys = [checkKey];
   const readAt = Object.fromEntries(
     chunks.flatMap((productIds, index) => productIds.map((id) => [id, fetchedAts[index]])),
   );
@@ -1051,7 +1052,7 @@ export async function refreshBucket(
     requireOpenGate: options.requireOpenGate,
     fetchedAt: fetchedAts[0] ?? fetchedAt,
     ...(fetched.length > 1 && { readAt }),
-    crossCheckKeys: adapter.store === "steam" ? steamCheckKeys : () => ownCheckKeys,
+    crossCheckKeys: adapter.store === "steam" ? steamCheckKeys : undefined,
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
