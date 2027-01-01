@@ -68,13 +68,15 @@ it("checks seven completed days for every store with one LIST and queues a day w
   const [day, legacyDay] = days;
   await env.DATA.delete([archiveMarkerKey("steam", day), archiveMarkerKey("steam", legacyDay)]);
   await env.DATA.put(`${archivePrefix("steam", day)}part-00000.ndjson`, "partial\n");
+  const legacy = `${archivePrefix("steam", legacyDay)}_complete.json`;
   const marker = "legacy marker with unreadable metadata";
-  await env.DATA.put(`${archivePrefix("steam", legacyDay)}_complete.json`, marker);
+  await env.DATA.put(legacy, marker);
 
   const archive = { kind: "price.archive", store: "steam", day };
   await runScheduler(scheduledEnv, now + HOUR_MS);
   expect(archives).toEqual([archive]);
-  expect(await (await env.DATA.get(archiveMarkerKey("steam", legacyDay)))?.text()).toBe(marker);
+  expect(await env.DATA.head(archiveMarkerKey("steam", legacyDay))).toBeNull();
+  expect(await (await env.DATA.get(legacy))?.text()).toBe(marker);
   await runScheduler(scheduledEnv, now + 2 * HOUR_MS);
   expect(archives).toEqual([archive]);
   await runScheduler(scheduledEnv, now + 3 * HOUR_MS);
@@ -124,12 +126,14 @@ it.each([
   if (late) await add(at + 60_000);
   if (history === "unavailable") {
     const DB = {
-      prepare: () => {
-        throw new Error("D1 unavailable");
+      prepare(sql: string) {
+        if (sql.includes("SELECT COUNT(*)")) throw new Error("D1 unavailable");
+        return env.DB.prepare(sql);
       },
-    } as unknown as D1Database;
-    expect(await archiveDay({ ...env, DB }, store, day)).toEqual({ parts: 1, rows: 1 });
-    expect(await (await env.DATA.get(indexed))!.text()).toBe(body);
+    } as D1Database;
+    await expect(archiveDay({ ...env, DB }, store, day)).rejects.toThrow("D1 unavailable");
+    expect(await env.DATA.head(indexed)).toBeNull();
+    expect(await (await env.DATA.get(legacy))!.text()).toBe(body);
     expect((await env.DATA.head(part))!.version).toBe(original);
   }
 
@@ -189,10 +193,12 @@ it("publishes markers after the parts and resumes publication after an interrupt
   expect(stored!.size).toBeLessThan(text.length / 10);
 
   const db = {
-    prepare: () => {
-      throw new Error("archive rows already exported");
+    prepare(sql: string) {
+      if (sql.includes("SELECT * FROM game_price_snapshot"))
+        throw new Error("archive rows already exported");
+      return env.DB.prepare(sql);
     },
-  } as unknown as D1Database;
+  } as D1Database;
   await expect(archiveDay({ ...env, DB: db }, store, day)).resolves.toEqual({
     parts: 2,
     rows: 5_001,
@@ -228,12 +234,12 @@ it("bounds promotion of legacy-only archives and visits every store before copyi
   expect(first.map(({ store }) => store)).toEqual(stores);
   expect(first.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
   expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(
-    stores.length * days.length,
+    stores.length * days.length + 8,
   );
-  expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(8);
+  expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(16);
   const archivePuts = () => put.mock.calls.filter(([key]) => key.startsWith("history/"));
   expect(archivePuts()).toHaveLength(8);
-  expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(
+  expect(head.mock.invocationCallOrder[stores.length * days.length - 1]).toBeLessThan(
     put.mock.invocationCallOrder[put.mock.calls.findIndex(([key]) => key.startsWith("history/"))],
   );
 

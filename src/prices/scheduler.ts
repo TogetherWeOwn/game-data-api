@@ -226,7 +226,7 @@ export async function runScheduler(
   }
   for (const { store, day } of promotions) {
     try {
-      await promoteArchiveMarker(env.DATA, store, day);
+      await promoteArchiveMarker(env, store, day);
     } catch (error) {
       console.error({
         event: "price_archive_promotion_failed",

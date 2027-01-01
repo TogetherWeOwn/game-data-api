@@ -108,14 +108,13 @@ function rememberConfirmation(bucket: R2Bucket, key: string): void {
 }
 
 export async function promoteArchiveMarker(
-  bucket: R2Bucket,
+  env: WorkerEnv,
   store: string,
   day: string,
-): Promise<string | null> {
-  const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
-  if (marker === null) return null;
-  const body = await marker.text();
-  return (await putArchiveIndexIfMissing(bucket, archiveMarkerKey(store, day), body)) ? body : null;
+): Promise<void> {
+  await withPublicationLease(env, store, day, () =>
+    checkArchiveCoverage(env, store, day, "publication"),
+  );
 }
 
 export async function checkArchiveMarker(
@@ -196,6 +195,10 @@ function snapshotCount(db: D1Database, store: string, start: number) {
     .first<number>("n");
 }
 
+function requestArchiveRepair(env: WorkerEnv, store: string, day: string, count: number) {
+  return env.DATA.put(`${REPAIR_PREFIX}${day}/${store}/${count}`, "");
+}
+
 async function withPublicationLease<T>(
   env: WorkerEnv,
   store: string,
@@ -226,24 +229,23 @@ export async function checkArchiveCoverage(
   const indexed = archiveMarkerKey(store, day);
   const legacy = legacyArchiveMarkerKey(store, day);
   const published = await env.DATA.get(indexed);
-  const marker = published ?? (await env.DATA.get(legacy));
+  // Only an indexed archive can finish the job without taking the publication lease.
+  const marker = published ?? (operation === "archive" ? null : await env.DATA.get(legacy));
   if (!marker) return null;
-  const promote = !published && operation !== "refresh";
+  const promote = !published && operation === "publication";
   const body = await marker.text();
   const { parts, rows } = JSON.parse(body) as ArchiveTotals;
   const start = Date.parse(`${day}T00:00:00Z`);
-  let count: number | null = null;
-  try {
-    count = await snapshotCount(env.DB, store, start);
-  } catch (error) {
-    // An interrupted publication can still finish during an outage. A retry checks the index.
-    if (!promote) throw error;
+  if (promote && (await env.DATA.head(legacy))?.version !== marker.version) return null;
+  const count = await snapshotCount(env.DB, store, start);
+  if (promote && (count === null || !Number.isSafeInteger(rows) || rows < 0)) {
+    throw new Error(`Cannot verify archive coverage for ${store} ${day}`);
   }
   if (count !== null && count > rows) {
     // The archive job rechecks coverage under the publication lease before changing markers.
     if (operation === "archive") return null;
     // Persist the repair before invalidation, even if the day is about to leave the lookback.
-    await env.DATA.put(`${REPAIR_PREFIX}${day}/${store}/${count}`, "");
+    await requestArchiveRepair(env, store, day, count);
     if (operation === "publication") {
       await env.DATA.delete([legacy, indexed]);
     } else {
@@ -256,9 +258,21 @@ export async function checkArchiveCoverage(
     return null;
   }
   if (promote) {
-    const copied = await putArchiveIndexIfMissing(env.DATA, indexed, body);
-    // Recheck the winner under the lease. A job already holding it has checked the legacy marker.
-    if (!copied && operation === "archive") return null;
+    if (!(await putArchiveIndexIfMissing(env.DATA, indexed, body))) {
+      throw new Error(`Archive index appeared during promotion for ${store} ${day}`);
+    }
+    try {
+      // Refresh can append rows while promotion holds the lease and then defer invalidation.
+      const current = await snapshotCount(env.DB, store, start);
+      if (current === null) throw new Error(`Cannot verify archive coverage for ${store} ${day}`);
+      if (current <= rows) return { parts, rows };
+      await requestArchiveRepair(env, store, day, current);
+    } catch (error) {
+      await env.DATA.delete(indexed);
+      throw error;
+    }
+    await env.DATA.delete([legacy, indexed]);
+    return null;
   }
   return { parts, rows };
 }
