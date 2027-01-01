@@ -1,13 +1,13 @@
 import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
-import { archiveConfirmation } from "./archive";
+import { archiveConfirmation, checkArchiveCoverage } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
-import { countRejections } from "./log-reasons";
-import { isValidPricedOffer } from "./money";
+import { countRejections, reportPriceRejections } from "./log-reasons";
+import { isValidPricedOffer, validStoredAmountsSql } from "./money";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -93,11 +93,14 @@ export async function readBounded(response: Response, limit: number): Promise<st
   return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
+/** A local decision to postpone the request must not trigger store back-off. */
+export class ReadDeferred extends Error {}
+
 export async function fetchStoreResponse(get: () => Promise<Response>): Promise<Response> {
   try {
     return await get();
   } catch (error) {
-    if (error instanceof MissingRelayBody) {
+    if (error instanceof MissingRelayBody || error instanceof ReadDeferred) {
       throw error;
     }
     throw new FetchFailure(
@@ -176,17 +179,36 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
+// Both US listing scopes can confirm an unchanged price without moving price_current.changed_at.
+// A rotating deals slice may omit a product it confirmed while another read was in flight.
+export function eshopUsPriceConfirmations(at: string): string {
+  return `SELECT DISTINCT confirmed.key AS id
+    FROM price_check AS checks CROSS JOIN json_each(
+      CASE WHEN checks.omitted_confirmed = '{}' THEN checks.confirmed
+        ELSE json_patch(checks.omitted_confirmed, checks.confirmed) END
+    ) AS confirmed
+    WHERE checks.store = 'eshop' AND checks.region = 'us'
+      AND (checks.check_key GLOB 'eshop:all:us:*' OR checks.check_key GLOB 'eshop:deals:us:*')
+      AND checks.checked_at >= ${at} AND confirmed.value >= ${at}`;
+}
+
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean, exactListing: boolean) => `WITH incoming AS (
+const snapshotSql = (
+  lateReadsFillRefused: boolean,
+  usEshopListing: boolean,
+  exactListing: boolean,
+) => `WITH ${
+  usEshopListing ? `newer_prices AS MATERIALIZED (${eshopUsPriceConfirmations("?4")}), ` : ""
+}incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
     value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
-    COALESCE(value->'otherCheckKeys', ?11) AS other_check_keys
+    COALESCE(value->'checkKeys', ?11) AS check_keys
   ${
     lateReadsFillRefused
       ? `FROM json_each(?1) AS offer WHERE NOT EXISTS (
@@ -209,10 +231,11 @@ const snapshotSql = (lateReadsFillRefused: boolean, exactListing: boolean) => `W
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
       AND c.member_price_minor < i.final_minor AS inherit_member
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-  WHERE c.changed_at IS NULL OR c.changed_at < ?4
+  WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
+    ${usEshopListing ? "AND i.product_id NOT IN (SELECT id FROM newer_prices)" : ""}
 ), resolved AS (
   SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
-    other_check_keys,
+    check_keys,
     CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
     CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
     CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
@@ -231,7 +254,7 @@ const snapshotSql = (lateReadsFillRefused: boolean, exactListing: boolean) => `W
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
         AND checks.checked_at >= ?4
     ) OR NOT EXISTS (
-      SELECT 1 FROM json_each(i.other_check_keys) AS key
+      SELECT 1 FROM json_each(i.check_keys) AS key
       CROSS JOIN price_check AS checks
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
         AND checks.checked_at >= ?4
@@ -241,7 +264,7 @@ const snapshotSql = (lateReadsFillRefused: boolean, exactListing: boolean) => `W
       exactListing
         ? `AND EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
-        AND read_at = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
+        AND last_listed_at = ?4 AND read_at = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
     )`
         : ""
     }
@@ -265,6 +288,32 @@ const LOW_RESET =
   "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
+const VALID_CACHED_LOW = `EXISTS (
+  SELECT 1 FROM game_price_snapshot low
+  WHERE low.store = price_current.store AND low.product_id = price_current.product_id
+    AND low.region = price_current.region AND low.observed_at = price_current.low_since
+    AND low.status = 'priced' AND low.currency = price_current.low_currency
+    AND low.final_minor = price_current.low_minor AND ${validStoredAmountsSql("low")}
+)`;
+
+// Only repair a same-currency cache whose backing observation fails validation.
+const repairedLowJoin = (
+  currency: string,
+  at: string,
+  eligible: string,
+) => `LEFT JOIN game_price_snapshot repaired
+  ON repaired.store = price_current.store AND repaired.product_id = price_current.product_id
+  AND repaired.region = price_current.region AND repaired.observed_at = CASE
+    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW} THEN (
+      SELECT h.observed_at FROM game_price_snapshot h
+      WHERE h.store = price_current.store AND h.product_id = price_current.product_id
+        AND h.region = price_current.region AND h.observed_at <= ${at}
+        AND h.status = 'priced' AND h.currency = ${currency} AND ${validStoredAmountsSql("h")}
+      ORDER BY h.final_minor, h.observed_at DESC LIMIT 1
+    )
+  END`;
+
+const NEW_LOW = `${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)`;
 
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -284,23 +333,29 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
   api_sellable = excluded.api_sellable, source_ref = excluded.source_ref,
   member_program = excluded.member_program, member_price_minor = excluded.member_price_minor,
   member_price_ends_at = excluded.member_price_ends_at,
-  low_currency = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
-    THEN excluded.currency ELSE price_current.low_currency END,
-  low_minor = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
-    THEN excluded.final_minor ELSE price_current.low_minor END,
-  low_since = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor
-      OR (excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE}))
-    THEN excluded.changed_at ELSE price_current.low_since END
+  low_currency = CASE WHEN ${NEW_LOW} THEN excluded.currency ELSE price_current.low_currency END,
+  (low_minor, low_since) = (
+    SELECT
+      COALESCE(repaired.final_minor, CASE WHEN ${NEW_LOW} THEN excluded.final_minor ELSE price_current.low_minor END),
+      COALESCE(repaired.observed_at, CASE WHEN ${NEW_LOW}
+        OR (${NEW_PRICED} AND excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE})
+        THEN excluded.changed_at ELSE price_current.low_since END)
+    FROM (SELECT 1)
+    ${repairedLowJoin("excluded.currency", "excluded.changed_at", `${NEW_PRICED} AND NOT ${LOW_RESET}`)}
+  )
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
 // SQLite rewrites the entry of every index with a column in SET, even when the value is equal. For a change that leaves
 // the price as it was, this sets no indexed column but changed_at, and CURRENT_SQL then finds the row already current.
 // changes() counts what SNAPSHOT_SQL just stored in the same batch, so a group without changes looks nothing up.
 const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_ends_at, state_key, source_route,
-  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at) = (
+  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at, low_minor, low_since) = (
     SELECT s.observed_at, s.initial_minor, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.source_ref,
-      s.member_program, s.member_price_minor, s.member_price_ends_at
+      s.member_program, s.member_price_minor, s.member_price_ends_at,
+      COALESCE(repaired.final_minor, price_current.low_minor),
+      COALESCE(repaired.observed_at, price_current.low_since)
     FROM game_price_snapshot s
+    ${repairedLowJoin("s.currency", "s.observed_at", "1")}
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
 WHERE store = ?2 AND region = ?3
   AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
@@ -358,6 +413,7 @@ const checkSuccessSql = (
   hasRejections: boolean,
   matchSignals: boolean,
   keepRefused: boolean,
+  keepOmitted: boolean,
   exactListing: boolean,
 ) => `
 WITH stored(confirmed) AS MATERIALIZED (
@@ -372,7 +428,7 @@ WITH stored(confirmed) AS MATERIALIZED (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
       AND signal.signal_key = (?10 ->> candidate.value)
-      ${exactListing ? "AND signal.read_at = ?4" : ""}
+      ${exactListing ? "AND signal.last_listed_at = ?4 AND signal.read_at = ?4" : ""}
   )`
       : ""
   }
@@ -389,6 +445,15 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?8),
   last_success_at = MAX(COALESCE(price_check.last_success_at, ?4), ?4), body_hash = ?5,
   ${hasRejections ? mergeRejectedConfirmations(keepRefused) : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
+  ${
+    keepOmitted
+      ? `omitted_confirmed = (
+    SELECT json_group_object(prior.key, prior.value)
+    FROM json_each(json_patch(price_check.omitted_confirmed, price_check.confirmed)) AS prior
+    WHERE prior.value > 0 AND prior.key NOT IN (SELECT id FROM fresh)
+  ),`
+      : ""
+  }
   last_error = CASE WHEN price_check.checked_at > ?8 THEN price_check.last_error ELSE NULL END
 WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?8
 ${matchSignals ? "RETURNING confirmed" : ""}`;
@@ -522,7 +587,7 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
+function snapshotOffer(offer: Offer, checkKeys?: string[]) {
   const priced = offer.status === "priced" ? offer : null;
   return {
     productId: offer.productId,
@@ -539,7 +604,7 @@ function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
     memberMinor: priced?.member?.priceMinor,
     memberEnds: priced?.member?.endsAt,
     keepMember: priced !== null && priced.member === undefined,
-    otherCheckKeys,
+    checkKeys,
   };
 }
 
@@ -633,6 +698,7 @@ export interface ApplyResult {
   priceRowsWritten: number;
   checkRowsWritten: number;
   changedProductIds: string[];
+  rejected: Rejected[];
 }
 
 export type ConfirmedMap = Record<string, number>;
@@ -666,14 +732,15 @@ export async function applyOffers(
   }
   const db = env.DB;
   const offers: Offer[] = [];
-  const invalidIds: string[] = [];
+  const rejected: Rejected[] = [];
   for (const offer of input.offers) {
     if (offer.status === "priced" && !isValidPricedOffer(offer)) {
-      invalidIds.push(offer.productId);
+      rejected.push({ productId: offer.productId, reason: "price_offer_validation_failed" });
     } else {
       offers.push(offer);
     }
   }
+  const invalidIds = rejected.map(({ productId }) => productId);
   const invalidSet = invalidIds.length > 0 ? new Set(invalidIds) : null;
   const refusedIds =
     invalidIds.length > 0
@@ -704,11 +771,20 @@ export async function applyOffers(
   };
   const exactListing = input.exactListingKeys !== undefined;
   const groupStarts: number[] = [];
+  const usEshopListing =
+    adapter.store === "eshop" &&
+    input.region === "us" &&
+    /^eshop:(all|deals):us:/.test(input.checkKey);
   if (groups.length > 0) {
     await ensureSource();
-    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined, exactListing));
+    const snapshot = db.prepare(
+      snapshotSql(input.ownsProduct !== undefined, usEshopListing, exactListing),
+    );
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
+    // A unit's last success dates its first answer. Its product confirmations can be newer.
+    const withOwnCheckKey = (keys: string[] = []) =>
+      keys.includes(input.checkKey) ? keys : [input.checkKey, ...keys];
     // A batch can still echo the HOT discount after its published end without reporting a new end.
     const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
     for (const group of groups) {
@@ -717,11 +793,11 @@ export async function applyOffers(
       // Offers that share one list send it once, as ?11. A full eShop page would repeat it 5,000 times.
       const shared = new Set(lists).size === 1;
       const incoming = group.map((offer, index) =>
-        snapshotOffer(offer, shared ? undefined : lists[index]),
+        snapshotOffer(offer, shared ? undefined : withOwnCheckKey(lists[index])),
       );
-      const otherCheckKeys = shared
-        ? (lists[0] ?? [])
-        : [...new Set(lists.flatMap((keys) => keys ?? []))];
+      const checkKeys = shared
+        ? withOwnCheckKey(lists[0])
+        : [...new Set([input.checkKey, ...lists.flatMap((keys) => keys ?? [])])];
       groupStarts.push(statements.length);
       statements.push(
         snapshot.bind(
@@ -735,7 +811,7 @@ export async function applyOffers(
           sourceRef,
           input.checkKey,
           input.pageReadAt ?? null,
-          JSON.stringify(otherCheckKeys),
+          JSON.stringify(checkKeys),
           input.pageProductUuid ?? null,
           keepExpiredSaleEnd ? 1 : 0,
           lastReadAt,
@@ -780,6 +856,7 @@ export async function applyOffers(
             hasRejections,
             matchSignals,
             hasRejections && ownsProduct !== undefined,
+            usEshopListing && input.checkKey.startsWith("eshop:deals:"),
             exactListing,
           ),
         )
@@ -840,6 +917,7 @@ export async function applyOffers(
       priceRowsWritten: 0,
       checkRowsWritten: 0,
       changedProductIds: [],
+      rejected,
     };
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
@@ -866,6 +944,7 @@ export async function applyOffers(
     priceRowsWritten: 0,
     checkRowsWritten: (check?.meta.rows_written ?? 0) + (late?.meta.rows_written ?? 0),
     changedProductIds: [],
+    rejected,
   };
   const offset = gated ? 1 : 0;
   for (let index = 0; index < groups.length; index += 1) {
@@ -879,6 +958,13 @@ export async function applyOffers(
   }
   if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0)
     await notifyPriceDrop(env);
+  // Even today can have a completed archive. Check once per observed UTC day,
+  // including retries interrupted after committing snapshots but before clearing markers.
+  const today = utcDay(Date.now());
+  const days = new Set(groups.map(([offer]) => utcDay(readAt(offer.productId))));
+  for (const day of days) {
+    if (day <= today) await checkArchiveCoverage(env, adapter.store, day, "refresh");
+  }
   const committed =
     matchSignals || filled !== undefined
       ? parseConfirmed(filled ?? check?.results[0]?.confirmed)
@@ -1046,19 +1132,8 @@ export async function refreshBucket(
       rejected: countRejections(rejected),
     });
   }
-  if (rejected.length > 0) {
-    console.warn({
-      event: "price_rejected",
-      store: adapter.store,
-      region: region.code,
-      checkKey,
-      rejected: countRejections(rejected),
-      count: rejected.length,
-    });
-  }
+  reportPriceRejections(adapter.store, region.code, checkKey, rejected);
 
-  // This includes the bucket's own check, whose later answers can be newer than its last_success_at.
-  const ownCheckKeys = [checkKey];
   const readAt = Object.fromEntries(
     chunks.flatMap((productIds, index) => productIds.map((id) => [id, fetchedAts[index]])),
   );
@@ -1074,10 +1149,12 @@ export async function refreshBucket(
     requireOpenGate: options.requireOpenGate,
     fetchedAt: fetchedAts[0] ?? fetchedAt,
     ...(fetched.length > 1 && { readAt }),
-    crossCheckKeys: adapter.store === "steam" ? steamCheckKeys : () => ownCheckKeys,
+    crossCheckKeys: adapter.store === "steam" ? steamCheckKeys : undefined,
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
+  outcome.rejected += applied.rejected.length;
+  reportPriceRejections(adapter.store, region.code, checkKey, applied.rejected);
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);

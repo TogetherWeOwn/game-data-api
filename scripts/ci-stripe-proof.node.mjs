@@ -74,7 +74,7 @@ if (health) {
   const drifted = w.driftAt !== undefined && t >= w.driftAt;
   const live = stale || drifted ? { commit: "d".repeat(40), deploy: "other.1", ...stale?.[2] } : w.worker;
   const webhook = live.webhook ?? (w.verified || w.sessions.some(delivered) ? "verified" : "unverified");
-  reply(200, { commit: live.commit, billing: w.billingOffAt <= t ? { mode: "off" } : { mode: "live", deploy: live.deploy, webhook } });
+  reply(200, { commit: live.commit, billing: w.billingOffAt <= t ? { mode: "off", deploy: w.legacyOff ? undefined : live.deploy } : { mode: "live", deploy: live.deploy, webhook } });
 }
 const path = url.pathname.replace(/^\\/v1/, "");
 if (path === "/webhook_endpoints")
@@ -151,6 +151,7 @@ printf %s "\${world/\\"clock\\":$now/\\"clock\\":$((now + $1))}" > "$FAKE_WORLD"
       opened: end.sessions.map((s) => s.created),
       sessions: end.sessions,
       creates: creates.length,
+      requests: end.log.length,
       seconds: end.clock - START,
       // seconds from sending the first create, where the five minutes start, to each create and to the end
       starts: creates.map((r) => r.sent - creates[0].sent),
@@ -174,6 +175,35 @@ test("an already verified deployment opens no session", () => {
   assert.equal(r.code, 0, r.out);
   assert.equal(r.creates, 0);
   assert.match(r.out, /already verified/);
+});
+
+test("billing-off proof waits for the intended attempt of the same commit", () => {
+  const r = prove(
+    {
+      billingOffAt: 0,
+      stale: [[0, 5, { commit: COMMIT, deploy: "900.0" }]],
+    },
+    { STRIPE_SECRET_KEY: "" },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.seconds, 5);
+  assert.equal(r.requests, 2);
+  assert.equal(r.creates, 0);
+});
+
+test("billing-off proof requires an attempt for deploys and accepts legacy rollback health", () => {
+  const legacy = { billingOffAt: 0, legacyOff: true };
+  const env = { STRIPE_SECRET_KEY: "" };
+  const deploy = prove(legacy, env);
+  assert.equal(deploy.code, 1, deploy.out);
+  assert.equal(deploy.requests, 12);
+  assert.match(deploy.out, /reports billing "stale"/);
+  const rollback = prove(legacy, { ...env, PROOF_DEPLOY_ID: "800.2" });
+  assert.equal(rollback.code, 0, rollback.out);
+  assert.equal(rollback.requests, 1);
+  const wrongAttempt = prove({ billingOffAt: 0 }, { ...env, PROOF_DEPLOY_ID: "800.2" });
+  assert.equal(wrongAttempt.code, 1, wrongAttempt.out);
+  assert.equal(wrongAttempt.requests, 12);
 });
 
 test("an event that arrives at once ends the proof after one session", () => {

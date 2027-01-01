@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS } from "../../src/prices/engine";
 import { refreshListingEntry } from "../../src/prices/listing";
 import { readCurrentPrices } from "../../src/prices/read";
@@ -10,6 +10,21 @@ import { wingamestoreAdapter } from "../../src/stores/wingamestore/adapter";
 const start = Date.parse("2026-12-01T00:00:00Z");
 const end = start + DAY_MS;
 const ids = ["101", "102", "103", "104", "105", "106"];
+const queue = { send: vi.fn(async () => {}), sendBatch: vi.fn(async () => {}) } as unknown as Queue;
+const fixtureCalls = { listing: 0, detail: 0 };
+const testEnv = () => ({
+  ...env,
+  REFRESH_QUEUE: queue,
+  PRICE_ALERT_QUEUE: queue,
+  STEAM_NEWS_QUEUE: queue,
+});
+
+afterAll(() => {
+  console.log("Synthetic storefront responses", fixtureCalls, "mock queue calls", {
+    send: vi.mocked(queue.send).mock.calls.length,
+    sendBatch: vi.mocked(queue.sendBatch).mock.calls.length,
+  });
+});
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -53,7 +68,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     };
     const listing = (cards: string[], at: number, DB = env.DB, sweep: "full" | "hot" = "full") =>
       refreshListingEntry(
-        { ...env, DB },
+        { ...testEnv(), DB },
         adapter,
         {
           kind: "price.listing",
@@ -64,17 +79,25 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
           sweepAt: at,
           first: true,
         },
-        async () =>
-          new Response(
+        async () => {
+          fixtureCalls.listing++;
+          return new Response(
             (win
               ? `<span id="list-results-total">${cards.length} MATCHING GAMES</span>`
               : '<div class="total-pages">1 / 1</div>') + cards.join(""),
-          ),
+          );
+        },
         () => at,
       );
-    const salePage = (id: string, requestedAt: number, arrives = requestedAt, DB = env.DB) =>
+    const salePage = (
+      id: string,
+      requestedAt: number,
+      arrives = requestedAt,
+      DB = env.DB,
+      activation = "US",
+    ) =>
       refreshListingEntry(
-        { ...env, DB },
+        { ...testEnv(), DB },
         adapter,
         {
           kind: "price.detail",
@@ -84,22 +107,25 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
           sweepAt: start,
           requestedAt,
         },
-        async () =>
-          new Response(
+        async () => {
+          fixtureCalls.detail++;
+          return new Response(
             win
               ? `<script type="application/ld+json">{"@type":"Product","sku":"${id}","name":"Sample",
            "offers":{"availability":"InStock","priceCurrency":"USD","price":"10.00"}}</script>
            <div id="price-bar"><span class="price"><span class="was"><i>$</i>20.00</span><em><i>$</i>10.00</em></span></div>
            <div id="time-bar"><span class="countdown-timer" data-ets="${end / 1000}"></span></div>`
-              : `<title>Sample</title><span class="activate-product">ACTIVATES IN US</span>
+              : `<title>Sample</title><span class="activate-product">ACTIVATES IN ${activation}</span>
            <div class="buy-block"><a id="add-to-cart-button-${id}">Add to cart <ins>-50%</ins></a>
            <span>$10.00</span><del>$20.00</del><span class="countdown-timer"></span>
            <script>ConvertUTCTimeToLocalTime('12/02/2026 00:00:00 UTC')</script></div>`,
-          ),
+          );
+        },
         () => arrives,
       );
-    const prices = async (now: number) =>
-      [...(await readCurrentPrices(env, adapter, ids, ["us"], now)).values()].flat();
+    const pricesByProduct = (now: number) =>
+      readCurrentPrices(testEnv(), adapter, ids, ["us"], now);
+    const prices = async (now: number) => [...(await pricesByProduct(now)).values()].flat();
     const confirmed = async () =>
       JSON.parse(
         (await env.DB.prepare("SELECT confirmed FROM price_check WHERE store = ? AND check_key = ?")
@@ -173,6 +199,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     }
 
     it("blocks an older product read even when the exact listing lands after its preflight", async () => {
+      if (!win) await salePage("101", start - 1);
       await listing([card("101", true)], start);
       const db = beforeCommit(async () => {
         expect((await listing([card("101")], end)).changes).toBe(1);
@@ -183,6 +210,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     });
 
     it("keeps a newer unchanged product validation when the older listing commits last", async () => {
+      if (!win) await salePage("102", start - 1);
       await listing([card("101", true)], start);
       await salePage("101", start + 1);
       const db = beforeCommit(async () => {
@@ -198,6 +226,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     });
 
     it("keeps a newer exact confirmation on another page without writing an intervening price", async () => {
+      if (!win) await salePage("101", start - 1);
       await listing([card("101")], start);
       const db = beforeCommit(async () => {
         expect((await listing([card("101")], start + 2, env.DB, "hot")).changes).toBe(0);
@@ -213,6 +242,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     it.each(["full", "hot"] as const)(
       "preserves pending attempts and backoff after a newer %s page",
       async (sweep) => {
+        if (!win) await salePage("101", start - 1);
         const sale = card("101", true);
         await listing([sale], start);
         const at = sweep === "full" ? start : end;
@@ -232,7 +262,81 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       },
     );
 
+    it("keeps backoff when a newer hot listing repeats the sale before a delayed regular listing commits", async () => {
+      if (!win) await salePage("101", start - 1);
+      const sale = card("101", true);
+      expect((await listing([sale], start)).details).toEqual([adapter.detailRequest!("101", us)]);
+      const db = beforeCommit(async () => {
+        expect((await listing([sale], start + 2, env.DB, "hot")).details).toEqual([]);
+      });
+      const result = await listing([card("101")], start + 1, db);
+      expect({
+        changes: result.changes,
+        confirmed: await confirmed(),
+        signal: await signal(),
+      }).toMatchObject({
+        changes: 0,
+        confirmed: {},
+        signal: { signal_since: start, read_at: null, attempts: 1, attempted_at: start },
+      });
+      expect(await confirmed()).not.toHaveProperty("101");
+      if (win) expect(await prices(start + 3)).toEqual([]);
+      else expect(await prices(start + 3)).toMatchObject([{ price: { finalMinor: 1000 } }]);
+    });
+
+    if (store === "gamebillet") {
+      it("preserves a non-US activation result until a detail read confirms US activation", async () => {
+        const regular = card("101");
+        const detail = adapter.detailRequest!("101", us);
+        expect((await salePage("101", start, start, env.DB, "EU")).changes).toBe(1);
+        expect(await prices(start)).toMatchObject([{ status: "unavailable", price: null }]);
+
+        const result = await listing([regular], start + 1);
+        expect({
+          changes: result.changes,
+          details: result.details,
+          confirmed: await confirmed(),
+          prices: (await prices(start + 1)).map(({ status, price }) => [
+            status,
+            price?.finalMinor ?? null,
+          ]),
+        }).toEqual({
+          changes: 0,
+          details: [detail],
+          confirmed: {},
+          prices: [["unavailable", null]],
+        });
+
+        expect((await salePage("101", start + 2)).changes).toBe(1);
+        expect((await listing([regular], end)).changes).toBe(1);
+        expect(await prices(end)).toMatchObject([
+          { status: "priced", price: { finalMinor: 2000 } },
+        ]);
+      });
+
+      it("rechecks activation at commit when a detail result arrives after listing planning", async () => {
+        if (!win) await salePage("101", start - 1);
+        if (!win) await salePage("102", start - 1);
+        const regular = card("101");
+        const db = beforeCommit(async () => {
+          expect((await salePage("101", start, start, env.DB, "EU")).changes).toBe(1);
+        });
+        expect((await listing([regular, card("102")], start + 1, db)).changes).toBe(1);
+        expect(await confirmed()).toEqual({ "102": start + 1 });
+        const current = await pricesByProduct(start + 1);
+        expect(current.get("101")).toMatchObject([{ status: "unavailable", price: null }]);
+        expect(current.get("102")).toMatchObject([
+          { status: "priced", price: { finalMinor: 2000 } },
+        ]);
+
+        expect((await listing([regular], start + 2)).details).toEqual([
+          adapter.detailRequest!("101", us),
+        ]);
+      });
+    }
+
     it("keeps a validated sale in a mixed check and does not confirm a newly ambiguous amount", async () => {
+      if (!win) await salePage("101", start - 1);
       const regular = card("101");
       const sale = card("102", true);
       await listing([regular, sale], start);
@@ -252,6 +356,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
     });
 
     it("leaves ambiguous cards and discounts to the existing detail budget", async () => {
+      if (!win) await salePage("105", start - 1);
       const regular = card("101");
       const ambiguous = win
         ? regular.replace('class="cost"', 'class="cost onsale"')

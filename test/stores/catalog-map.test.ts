@@ -36,6 +36,19 @@ beforeAll(async () => {
     { external_id: "20012", name: "Fern Hollow Complete" },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
+
+  await env.DB.prepare(
+    "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('igdb', '4231820', ?)",
+  )
+    .bind(await steam("3751260"))
+    .run();
+
+  const [a, b, c] = [await steam("20002"), await steam("20003"), await steam("20004")];
+  await merge(a, b);
+  await merge(b, c);
+  const [x, y] = [await steam("20005"), await steam("20006")];
+  await merge(x, y);
+  await merge(y, x);
 });
 
 describe("reseller products to catalog games", () => {
@@ -67,11 +80,6 @@ describe("reseller products to catalog games", () => {
 
   it("maps by IGDB id like a Steam id: decisive over titles, never confused with a Steam id", async () => {
     const dawnwalker = await steam("3751260");
-    await env.DB.prepare(
-      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('igdb', '4231820', ?)",
-    )
-      .bind(dawnwalker)
-      .run();
     const mapped = await resolveCatalogGames(env.DB, [
       { productId: "igdb-only", igdbId: "4231820", title: "Absolum" },
       { productId: "igdb-and-steam-agree", igdbId: "4231820", steamAppId: "3751260" },
@@ -99,12 +107,7 @@ describe("reseller products to catalog games", () => {
   });
 
   it("follows a merge chain to its end and leaves a merge cycle unmapped", async () => {
-    const [a, b, c] = [await steam("20002"), await steam("20003"), await steam("20004")];
-    await merge(a, b);
-    await merge(b, c);
-    const [x, y] = [await steam("20005"), await steam("20006")];
-    await merge(x, y);
-    await merge(y, x);
+    const c = await steam("20004");
     const mapped = await resolveCatalogGames(env.DB, [
       { productId: "chain", steamAppId: "20002" },
       { productId: "loop", steamAppId: "20005" },

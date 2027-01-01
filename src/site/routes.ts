@@ -1,5 +1,6 @@
 import { listingSource, signupSource } from "../signup-source";
-import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
+import { billingConfig, planAmounts } from "../billing";
+import { checkoutAdvertised } from "../billing-proof";
 import { billingManagementAvailable } from "../billing-portal";
 import { cachedPriceHealth } from "../prices/overview";
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled } from "../env";
@@ -42,7 +43,7 @@ import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
 
 async function pricing(c: BaseContext): Promise<PricingOptions> {
   const config = billingConfig(c.env);
-  const checkout = checkoutEnabled(config);
+  const checkout = await checkoutAdvertised(c.env, config);
   return {
     amounts: checkout ? await planAmounts(config) : {},
     selfServe: signupDelivery(c.env) !== null,
@@ -124,11 +125,11 @@ export const siteRoutes: Route[] = [
     );
     return response;
   }),
-  get(WINTER_SALE_PATH, (c) => {
+  get(WINTER_SALE_PATH, async (c) => {
     const config = billingConfig(c.env);
     return winterSalePage(c.url.origin, {
       selfServe: signupDelivery(c.env) !== null,
-      checkout: checkoutEnabled(config) && Boolean(config.prices.starter),
+      checkout: Boolean(config.prices.starter) && (await checkoutAdvertised(c.env, config)),
       live: c.env.KEY_ENV === "live",
     });
   }),
