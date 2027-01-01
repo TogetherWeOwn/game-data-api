@@ -277,7 +277,7 @@ const examples: Record<string, Example> = {
       catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } },
       igdbDump: { status: "disabled: no credentials" },
       prices: {},
-      billing: { mode: "off" },
+      billing: { mode: "off", deploy: "12345.1" },
       battlenetIngestEnabled: false,
       ingestStores: [],
     },

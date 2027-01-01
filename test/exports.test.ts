@@ -377,7 +377,7 @@ it("retains the previous mapping export if a catalog merge changes an in-progres
   let changed = false;
   const prepare = (sql: string): D1PreparedStatement => {
     const statement = env.DB.prepare(sql);
-    if (!sql.includes("coalesce(g.merged_into")) return statement;
+    if (!sql.includes("FROM game_external_ids ids")) return statement;
     return {
       bind: (...args: unknown[]) => ({
         all: async () => {

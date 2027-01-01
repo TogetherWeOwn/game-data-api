@@ -2,7 +2,8 @@ import { PROVIDERS } from "../catalog/model";
 import { BLEND_SIZE, blendTop, snapshots } from "../global/blend";
 import { storeName } from "../offers/stores";
 import { ADAPTERS, DAY_MS } from "../prices/engine";
-import { currencyExponent } from "../prices/money";
+import { currencyExponent, validStoredAmountsSql } from "../prices/money";
+import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 
 const PAGE = 1_000;
 const RECENT_DROP_LIMIT = 4 * PAGE;
@@ -19,11 +20,12 @@ interface PriceDropRow {
   changed_at: number;
 }
 
-const DIRECT_PRICE =
-  "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
+const DIRECT_PRICE = `p.status = 'priced' AND p.api_sellable = 1
+  AND p.source_route IN ('store_api', 'scrape') AND ${validStoredAmountsSql("p")}`;
 const previousPrice = (amount: string) => `
   SELECT CASE WHEN h.status = 'priced' AND h.api_sellable = 1 AND h.currency = p.currency
     AND h.source_route IN ('store_api', 'scrape') AND h.final_minor > p.final_minor
+    AND ${validStoredAmountsSql("h")}
     THEN ${amount} END
   FROM game_price_snapshot h
   WHERE h.store = p.store AND h.product_id = p.product_id AND h.region = p.region AND h.observed_at < p.changed_at
@@ -110,6 +112,8 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
   const name = storeName(store);
   const adapter = ADAPTERS[store];
   for await (const row of priceDropRows(db, now, usage)) {
+    const exponent = currencyExponent(row.currency);
+    if (exponent === null) continue;
     yield {
       game_id: row.game_id,
       store,
@@ -118,7 +122,7 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
       store_url: adapter.productUrl(row.product_id, row.region, null),
       region: row.region,
       currency: row.currency,
-      exponent: currencyExponent(row.currency),
+      exponent,
       previous_minor: row.previous_minor,
       final_minor: row.final_minor,
       drop_minor: row.previous_minor - row.final_minor,
@@ -128,9 +132,18 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
 }
 
 export async function* mappingRows(db: D1Database) {
+  // UNION stops a cycle when it revisits a game. The seed counts toward the chain's row limit.
   const page = db.prepare(`
-    SELECT coalesce(g.merged_into, ids.game_id) AS game_id,
-      ids.provider AS store, ids.external_id AS store_product_id
+    SELECT CASE WHEN g.merged_into IS NULL THEN g.id ELSE (
+      WITH RECURSIVE chain(id, merged_into) AS (
+        SELECT g.id, g.merged_into
+        UNION
+        SELECT target.id, target.merged_into
+        FROM chain CROSS JOIN games target ON target.id = chain.merged_into
+        LIMIT ${MAX_MERGE_HOPS + 1}
+      )
+      SELECT id FROM chain WHERE merged_into IS NULL
+    ) END AS game_id, ids.provider AS store, ids.external_id AS store_product_id
     FROM game_external_ids ids
     CROSS JOIN games g ON g.id = ids.game_id
     WHERE ids.provider = ?1 AND ids.external_id > ?2
@@ -141,8 +154,11 @@ export async function* mappingRows(db: D1Database) {
     for (;;) {
       const { results } = await page
         .bind(store, after, PAGE)
-        .all<{ game_id: string; store: string; store_product_id: string }>();
-      yield* results;
+        .all<{ game_id: string | null; store: string; store_product_id: string }>();
+      for (const { game_id, ...row } of results) {
+        if (game_id !== null) yield { game_id, ...row };
+      }
+      // Advance by the last key read, even when its merge chain had no terminal.
       if (results.length < PAGE) break;
       after = results[results.length - 1].store_product_id;
     }

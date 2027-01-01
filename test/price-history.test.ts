@@ -34,6 +34,7 @@ function snapshot(
     store?: string;
     currency?: string;
     initial?: number;
+    discount?: number;
     sellable?: number;
     source?: string;
     ends?: number;
@@ -44,6 +45,7 @@ function snapshot(
     store = "steam",
     currency = "USD",
     initial = 1_000,
+    discount,
     sellable = 1,
     source = "store_api",
     ends,
@@ -62,7 +64,9 @@ function snapshot(
       finalMinor === null ? null : currency,
       finalMinor === null ? null : initial,
       finalMinor,
-      finalMinor === null ? null : Math.floor((100 * (initial - finalMinor)) / initial),
+      finalMinor === null
+        ? null
+        : (discount ?? Math.floor((100 * (initial - finalMinor)) / initial)),
       ends ?? null,
       source,
       sellable,
@@ -286,6 +290,44 @@ it("looks up rolling and sale carry-in prices and lets unavailable or private st
       })
     ).status,
   ).toBe(404);
+});
+
+it("attributes paid lows only to valid snapshots even when legacy prices dominate the indexes", async () => {
+  const gameId = "00000000-0000-4000-8000-000000000103";
+  const productId = "1234813";
+  const invalid = { discount: 90 };
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
+      VALUES (?, 'legacy-price-game', 'Legacy Price Game', 'legacy price game', 'igdb', '{}')`).bind(
+      gameId,
+    ),
+    env.DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
+      VALUES ('steam', ?, ?)`).bind(productId, gameId),
+    snapshot(productId, 200, 250),
+    snapshot(productId, 100, 50, invalid),
+    snapshot(productId, 30, 450),
+    snapshot(productId, 16, 70, invalid),
+    snapshot(productId, 12, 25, invalid),
+    snapshot(productId, 10, 500),
+    snapshot(productId, 9, 100, { currency: "ZZZ" }),
+    snapshot(productId, 8, 100, { currency: "CAD", initial: 10_000_000_001 }),
+  ]);
+  const attributed = (finalMinor: number, days: number) => ({
+    store: "steam",
+    productId,
+    finalMinor,
+    observedAt: occurred(days),
+  });
+  const allTime = attributed(250, 200);
+  const days90 = attributed(450, 30);
+  const event = { id: "history-test", low: attributed(500, 10) };
+  const store = { currency: "USD", allTime, days90, saleEvent: event };
+  expect.soft(await get(`${productPath(productId)}&event=history-test`)).toMatchObject({
+    currencies: [store],
+  });
+  expect(await get(`/v1/games/${gameId}/prices/lows?region=us&event=history-test`)).toMatchObject({
+    data: { stores: [store], summary: [{ currency: "USD", allTime, days90, saleEvents: [event] }] },
+  });
 });
 
 it("bootstraps existing snapshots, including ties and private inputs, and maintains candidates in the price transaction", async () => {

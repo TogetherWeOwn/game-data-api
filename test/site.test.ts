@@ -4,7 +4,7 @@ import { load } from "cheerio/slim";
 import { decodeHTML } from "entities";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { version as clientVersion } from "../packages/client/package.json";
-import { stripeHttp } from "../src/billing";
+import { billingConfig, stripeHttp, webhookProofId } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
 import { migrate } from "./helpers";
@@ -389,7 +389,16 @@ describe("public site pages", () => {
 
   it("links the Winter Sale guide, its sample and the Starter entry points", async () => {
     const path = "/steam-winter-sale";
-    const response = await get(path);
+    const DEPLOY_ID = "winter-sale-guide";
+    const bindings = { ...env, DEPLOY_ID };
+    await env.DB.prepare(
+      "INSERT INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)",
+    )
+      .bind(await webhookProofId(billingConfig(bindings), DEPLOY_ID), new Date().toISOString())
+      .run();
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(new Request(origin + path), bindings, ctx);
+    await waitOnExecutionContext(ctx);
     expect(response.headers.get("X-Robots-Tag")).toBe("noindex");
     const body = await response.text();
     expect(body).toContain('href="/signup?source=steam-winter-sale-2026">Get a free API key');
@@ -611,7 +620,7 @@ describe("public site pages", () => {
       "Price history</a></th><td>7 days</td><td>90 days</td><td>365 days</td><td>All recorded history</td>",
     );
     expect(body).toContain("$0 / month");
-    expect(body).toContain("Monthly price shown at checkout");
+    expect(body).toContain("Contact us for pricing");
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain(
       "Try prices, price history, ranks and store ID lookups with 10,000 requests a month",
