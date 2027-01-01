@@ -108,7 +108,7 @@ export const gameTools = [
   ),
   tool(
     "price_history",
-    "Get sellable observed price changes for one store product and region, newest first. Pass next as before to continue.",
+    "Get sellable observed price changes for one store product and region, newest first, plus points: readings that hold only at their own time. Pass next as before to continue.",
     z.strictObject({
       store,
       product_id: productId,
@@ -130,6 +130,7 @@ export const gameTools = [
         game_id: game?.id,
         igdb_url: igdbGameUrl(game ? readGameMetadata(game)?.igdb_game_url : undefined),
         changes: data.changes.map(publicOffer),
+        points: data.points.map(publicOffer),
         next: data.next,
       };
     },

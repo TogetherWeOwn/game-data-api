@@ -3,8 +3,8 @@ import { errorResponse, HttpError, json } from "../http";
 import { PLANS } from "../plans";
 import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext, Principal, RouteContext } from "../routes";
-import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
-import { steamCheckKeys } from "./heat";
+import { adapterFor, DAY_MS, STALE_AFTER_MS } from "./engine";
+import { productCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import {
   eligibleLow,
@@ -64,6 +64,8 @@ type DisplayPriceRow = Pick<
 >;
 
 interface StoredCurrentRow extends CurrentRow {
+  /** The lowest price we may not resell as [final_minor, observed_at], read only where it may be served. */
+  unsellable_low: string | null;
   first_seen_at: number;
   low_currency: string | null;
   cached_low: string | null;
@@ -76,6 +78,29 @@ interface StoredCurrentRow extends CurrentRow {
 
 interface SnapshotRow extends CurrentRow {
   observed_at: number;
+}
+
+// Listing and check reads exclude sellable-marked affiliate rows.
+const CURRENT_READABLE = "(c.api_sellable = 0 OR c.source_route != 'affiliate_feed')";
+const CHECK_READABLE = "(api_sellable IS 0 OR source_route IS NOT 'affiliate_feed')";
+// Internal history includes private points and legacy feed snapshots moved by 0052.
+// An ordinary late public point can never establish a low.
+const unsellablePoints = (pair: string) =>
+  `price_point p WHERE p.store = ?1 AND p.product_id = ${pair}.product_id AND p.region = ${pair}.region AND (p.api_sellable = 0 OR (p.check_key = '' AND p.source_route = 'affiliate_feed'))`;
+
+// A point without a recorded sellability or route is only stored for a price already public.
+const POINT_PUBLIC = "g.api_sellable IS NOT 0 AND g.source_route IS NOT 'affiliate_feed'";
+
+/** A point keeps NULL where its read recorded no source, route, fetch step or sellability. */
+interface PointRow extends Omit<
+  SnapshotRow,
+  "source_ref" | "source_route" | "fetch_step" | "api_sellable"
+> {
+  source_ref: string | null;
+  source_route: SnapshotRow["source_route"] | null;
+  fetch_step: SnapshotRow["fetch_step"] | null;
+  api_sellable: number | null;
+  conflict: number;
 }
 
 interface PairHistoryRow {
@@ -246,7 +271,9 @@ function productPrice(
   }
   const fromStart = history[0]?.observed_at === row.first_seen_at;
   const rolling =
-    windows && lowCurrency !== null ? computeLows(history, lowCurrency, now, fromStart) : null;
+    windows && !(unsellable === "withhold" && row.api_sellable === 0) && lowCurrency !== null
+      ? computeLows(history, lowCurrency, now, fromStart)
+      : null;
   if (truncated && rolling) {
     if (rolling.trackedSince > now - WINDOWS.months12) rolling.months12 = null;
     if (rolling.trackedSince > now - WINDOWS.months3) rolling.months3 = null;
@@ -255,7 +282,8 @@ function productPrice(
   const reset = history.findLast(
     (point) => point.final_minor !== null && point.currency !== lowCurrency,
   );
-  const allTime = check(
+  const resetAt = reset?.observed_at ?? row.reset_at ?? -Infinity;
+  let allTime = check(
     lowCurrency !== null &&
       row.low_currency === lowCurrency &&
       row.cached_low !== null &&
@@ -268,10 +296,18 @@ function productPrice(
           fromStart && history.at(-1)?.observed_at === row.changed_at ? rolling : null,
         )
       : null,
-    reset?.observed_at ?? row.reset_at ?? -Infinity,
+    resetAt,
     Infinity,
     "current",
   );
+  if (row.unsellable_low !== null) {
+    const [finalMinor, at] = JSON.parse(row.unsellable_low) as [number, number];
+    if (
+      at >= (row.low_replay_from ?? -Infinity) &&
+      (allTime === null || finalMinor < allTime.finalMinor)
+    )
+      allTime = check({ finalMinor, at, exact: true }, resetAt, Infinity, "current");
+  }
   const current = currentPrice(adapter.store, row, confirmed, now, unsellable);
   // A concurrent refresh may already have written changes after this request began.
   if (windows && row.changed_at > now) {
@@ -289,7 +325,11 @@ function productPrice(
     lows:
       lowCurrency === null ||
       currencyExponent(lowCurrency) === null ||
-      (windows && rolling === null && allTime === null)
+      (windows &&
+        rolling === null &&
+        allTime === null &&
+        !unsellableHistory &&
+        row.source_route !== "affiliate_feed")
         ? null
         : {
             currency: lowCurrency,
@@ -355,7 +395,7 @@ const cachedPeriodSql = (serve: boolean) => `(
       AND ${eligibleLow("h", serve)} THEN h.observed_at END AS point
     FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
-      AND h.observed_at BETWEEN c.low_since AND ${periodEnd(serve)}
+      AND h.observed_at BETWEEN c.low_since AND ${periodEnd(serve)} AND ${lowSource("h", serve)}
     ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
   )
 )`;
@@ -407,7 +447,13 @@ const cachedLowSql = (
       AND h.observed_at = c.low_since
   ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor
       AND ${eligibleLow("c", serve)})
-    ${serve ? "" : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1) AND NOT ${hiddenResetSql(windows)}`}
+    ${
+      serve
+        ? `AND NOT EXISTS (SELECT 1 FROM ${unsellablePoints("c")}
+      AND p.check_key = '' AND p.observed_at BETWEEN c.low_since AND c.changed_at
+      AND p.currency != c.low_currency AND ${eligibleLow("p", true)})`
+        : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1) AND NOT ${hiddenResetSql(windows)}`
+    }
     THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
       'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
     ELSE ${replaySql("current", serve)}
@@ -421,12 +467,6 @@ function bucketChecks(adapter: StoreAdapter): string {
   return adapter.hotListingPlan === undefined
     ? buckets
     : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
-}
-
-function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
-  return adapter.store === "steam"
-    ? steamCheckKeys(productId)
-    : [bucketCheckKey(bucketOf(productId))];
 }
 
 function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
@@ -477,27 +517,32 @@ export function currentPricesRead(
     const wanted = new Set(ids);
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
-  const sellable = unsellable === "omit" ? "AND c.api_sellable = 1" : "";
+  // Private observations do not interrupt a public price period.
   const serve = unsellable === "serve";
-  const firstUnsellable = serve
-    ? "0"
-    : `COALESCE((SELECT NOT (${lowSource("h", serve)}) FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`;
-  const unsellableHistory = serve
-    ? "0"
-    : `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`;
+  const omit = unsellable === "omit";
+  const readable = omit ? "c.api_sellable = 1" : "1";
+  const firstUnsellable = !serve
+    ? `COALESCE((SELECT NOT (${lowSource("h", serve)}) FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
+    : "0";
+  const unsellableHistory = omit
+    ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
+    : serve
+      ? "0"
+      : "1 - c.api_sellable";
   const histories: D1PreparedStatement[] = [];
   if (windows) {
     const windowStart = now - WINDOWS.months12;
     const history = env.DB.prepare(
       `WITH bounds AS MATERIALIZED (
-         SELECT c.product_id, c.region, COALESCE((
+         SELECT c.product_id, c.region, c.first_seen_at, COALESCE((
            SELECT h.observed_at FROM game_price_snapshot h
            WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
+             AND h.api_sellable = 1 AND h.source_route != 'affiliate_feed'
            ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
          FROM price_current c
-         WHERE c.store = ?1 AND ${scope("?2", "?3", "?6")} ${sellable})
+         WHERE c.store = ?1 AND ${scope("?2", "?3", "?6")} AND ${readable})
        SELECT b.product_id, b.region, (
          SELECT json_group_array(json_array(observed_at, status, currency, final_minor, sale_ends_at))
          FROM (
@@ -506,7 +551,15 @@ export function currentPricesRead(
            FROM game_price_snapshot g
            WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region
              AND g.observed_at BETWEEN b.since AND ?5
-           ORDER BY g.observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT + 1}
+             AND (g.observed_at = b.first_seen_at OR (${lowSource("g", serve)}))
+           ${
+             serve
+               ? `UNION ALL SELECT p.observed_at, p.status, p.currency, p.sale_ends_at,
+             CASE WHEN ${eligibleLow("p", true)} THEN p.final_minor END
+           FROM ${unsellablePoints("b")} AND p.observed_at BETWEEN b.since AND ?5`
+               : ""
+           }
+           ORDER BY observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT + 1}
          )
        ) AS points
        FROM bounds b`,
@@ -535,13 +588,21 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, ${replayFloorSql(serve, windows)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           ${serve ? `COALESCE(MIN(c.first_seen_at, (SELECT MIN(p.observed_at) FROM ${unsellablePoints("c")})), c.first_seen_at)` : "c.first_seen_at"} AS first_seen_at,
+           ${replayFloorSql(serve, windows)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
+           ${
+             serve
+               ? `(SELECT json_array(p.final_minor, p.observed_at) FROM ${unsellablePoints("c")}
+             AND p.currency = c.currency AND ${eligibleLow("p", true)}
+             ORDER BY p.final_minor, p.observed_at DESC LIMIT 1)`
+               : "NULL"
+           } AS unsellable_low,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
-           WHERE c.store = ?1 AND ${currentScope} ${sellable}
+           WHERE c.store = ?1 AND ${currentScope} AND ${readable}
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
     ).bind(
       adapter.store,
@@ -551,16 +612,17 @@ export function currentPricesRead(
     ),
     adapter.mode === "batch"
       ? env.DB.prepare(
-          `SELECT region, check_key, confirmed FROM price_check
+          `SELECT region, check_key, confirmed, api_sellable FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
-             AND ${bucketChecks(adapter)}`,
+             AND ${bucketChecks(adapter)} AND ${CHECK_READABLE}`,
         ).bind(
           adapter.store,
           regionList,
           JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
         )
       : env.DB.prepare(
-          "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
+          `SELECT region, check_key, confirmed, api_sellable FROM price_check
+             WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2)) AND ${CHECK_READABLE}`,
         ).bind(adapter.store, regionList),
     ...histories,
   ];
@@ -596,8 +658,18 @@ function parseCurrentPrices(
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
   }
+  const rows = current.results as StoredCurrentRow[];
+  // A check of prices we may not resell confirms no public price.
+  const unsellablePairs = new Set(
+    rows.filter((row) => row.api_sellable === 0).map((row) => pairKey(row.product_id, row.region)),
+  );
   const confirmedByPair = new Map<string, number>();
-  for (const row of checks.results as { region: string; check_key: string; confirmed: string }[]) {
+  for (const row of checks.results as {
+    region: string;
+    check_key: string;
+    confirmed: string;
+    api_sellable: number | null;
+  }[]) {
     const confirmed = parseConfirmed(row.confirmed);
     for (const id of productIds) {
       const at = confirmed[id];
@@ -605,11 +677,12 @@ function parseCurrentPrices(
         continue;
       }
       const key = pairKey(id, row.region);
+      if (row.api_sellable === 0 && !unsellablePairs.has(key)) continue;
       confirmedByPair.set(key, Math.max(confirmedByPair.get(key) ?? 0, at));
     }
   }
   const pricesById = new Map<string, ProductPrice[]>();
-  for (const row of current.results as StoredCurrentRow[]) {
+  for (const row of rows) {
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);
@@ -742,18 +815,34 @@ async function getProductHistory(
   }
   const days = PLANS[principal.plan].priceHistoryDays;
   const earliest = days === null ? 0 : now - days * DAY_MS;
+  const publicRows = (from: string, isPublic: string, order: string) =>
+    `SELECT g.*, s.slug AS product_slug FROM ${from}
+       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
+       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at >= ?4 AND g.observed_at < ?5
+         AND ${isPublic}
+       ORDER BY ${order}`;
   const result = await db
     .prepare(
-      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g INDEXED BY game_price_snapshot_public_history
-       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
-       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3
-         AND g.observed_at >= ?4 AND g.observed_at < ?5 AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
-       ORDER BY g.observed_at DESC LIMIT ?6`,
+      `${publicRows(
+        "game_price_snapshot g INDEXED BY game_price_snapshot_public_history",
+        "g.api_sellable = 1 AND g.source_route != 'affiliate_feed'",
+        "g.observed_at DESC",
+      )} LIMIT ?6`,
     )
     .bind(adapter.store, productId, region, earliest, before, limit + 1)
     .all<SnapshotRow>();
+  const page = result.results.slice(0, limit);
+  const next = result.results.length > limit ? page[limit - 1].observed_at : null;
+  // Each page carries the points inside the period its changes cover, so pages never repeat one.
+  const pointRows = await db
+    .prepare(
+      publicRows("price_point g", POINT_PUBLIC, "g.observed_at DESC, g.check_key, g.state_key"),
+    )
+    .bind(adapter.store, productId, region, next ?? earliest, before)
+    .all<PointRow>();
   if (
     result.results.length === 0 &&
+    pointRows.results.length === 0 &&
     beforeParam === null &&
     !(await hasPublicHistory(db, adapter.store, productId, region))
   ) {
@@ -763,29 +852,54 @@ async function getProductHistory(
       `No ${adapter.store} prices are tracked for ${productId} in ${region}`,
     );
   }
-  const page = result.results.slice(0, limit);
-  const oldest = result.results.at(-1)?.observed_at;
+  // The response changes when its oldest snapshot (the lookahead row included) or point leaves the window.
+  const oldest = Math.min(
+    result.results.at(-1)?.observed_at ?? Infinity,
+    pointRows.results.at(-1)?.observed_at ?? Infinity,
+  );
+  const observation = (row: SnapshotRow | PointRow) => {
+    const price = money(row);
+    return {
+      observedAt: iso(row.observed_at),
+      status: row.status === "priced" && price === null ? "no_price" : row.status,
+      price,
+      saleEndsAt: iso(row.sale_ends_at),
+    };
+  };
   return {
     body: {
       store: adapter.store,
       productId,
       region,
       changes: page.map((row) => {
-        const observedAt = iso(row.observed_at);
-        const price = money(row);
+        const { observedAt, ...rest } = observation(row);
         return {
           observedAt,
           fetched_at: observedAt,
           checked_ago_seconds: checkedAgoSeconds(row.observed_at, now),
-          status: row.status === "priced" && price === null ? "no_price" : row.status,
-          price,
-          saleEndsAt: iso(row.sale_ends_at),
+          ...rest,
           provenance: provenance(adapter, row, observedAt),
         };
       }),
-      next: result.results.length > limit ? page[limit - 1].observed_at : null,
+      points: pointRows.results.map((row) => {
+        const point = observation(row);
+        return {
+          ...point,
+          conflict: row.conflict === 1,
+          provenance: {
+            store: adapter.store,
+            storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
+            route: row.source_route,
+            fetchStep: row.fetch_step,
+            fetchedAt: point.observedAt,
+            apiSellable: row.api_sellable === null ? null : row.api_sellable === 1,
+            sourceRef: row.source_ref,
+          },
+        };
+      }),
+      next,
     },
-    expiresAt: days === null || oldest === undefined ? undefined : oldest + days * DAY_MS + 1,
+    expiresAt: days === null || oldest === Infinity ? undefined : oldest + days * DAY_MS + 1,
   };
 }
 
@@ -930,8 +1044,8 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
   }
   const page = await db
     .prepare(
-      `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
-       ORDER BY product_id LIMIT ?4`,
+      `SELECT product_id FROM price_current c WHERE c.store = ?1 AND c.region = ?2 AND c.product_id > ?3
+       AND ${CURRENT_READABLE} ORDER BY c.product_id LIMIT ?4`,
     )
     .bind(adapter.store, region, after, limit)
     .all<{ product_id: string }>();
@@ -948,16 +1062,16 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
            c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, c.source_route, s.slug AS product_slug
            FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
-           WHERE c.store = ?1 AND c.region = ?2
+           WHERE c.store = ?1 AND c.region = ?2 AND ${CURRENT_READABLE}
            AND c.product_id IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id`,
       )
       .bind(adapter.store, region, idList),
     group === null
       ? db
           .prepare(
-            `SELECT check_key, confirmed FROM price_check
+            `SELECT check_key, confirmed, api_sellable FROM price_check
              WHERE store = ?1 AND region = ?2
-             AND ${bucketChecks(adapter)}`,
+             AND ${bucketChecks(adapter)} AND ${CHECK_READABLE}`,
           )
           .bind(
             adapter.store,
@@ -966,25 +1080,32 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
           )
       : listingCheckStatement(db, adapter.store, region, group),
   ]);
+  const listed = rows.results as (DisplayPriceRow &
+    Pick<CurrentRow, "product_id" | "product_slug">)[];
+  const sellableById = new Map(listed.map((row) => [row.product_id, row.api_sellable]));
   const confirmedById = new Map<string, number>();
-  const wanted = new Set(pageIds);
-  for (const row of checks.results as { check_key: string; confirmed: string | null }[]) {
+  for (const row of checks.results as {
+    check_key: string;
+    confirmed: string | null;
+    api_sellable: number | null;
+  }[]) {
     if (group !== null) {
       if (row.confirmed !== null)
         collectListingConfirmations(JSON.parse(row.confirmed), group, confirmedById);
       continue;
     }
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
-      if (wanted.has(id) && canConfirmProduct(adapter, row.check_key, id)) {
+      // A check of prices we may not resell confirms no public price.
+      const sellable = sellableById.get(id);
+      if (sellable === undefined || (row.api_sellable === 0 && sellable === 1)) continue;
+      if (canConfirmProduct(adapter, row.check_key, id)) {
         confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
       }
     }
   }
   const unsellable = unsellableFor(c);
   let expiresAt = Infinity;
-  const items = (
-    rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]
-  ).map((row) => {
+  const items = listed.map((row) => {
     const price = currentPrice(
       adapter.store,
       row,

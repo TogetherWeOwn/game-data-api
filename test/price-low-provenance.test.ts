@@ -98,7 +98,6 @@ it("replays each product independently, including a giveaway and a history with 
 it.each([
   ["771108", [valid, badDiscount, valid]],
   ["771112", [valid, badDiscount, valid, publicPrice]],
-  ["771113", [valid, affiliate, valid]],
 ] as const)(
   "restarts the low after an ineligible observation at the same final price for %s",
   async (id, rows) => {
@@ -107,6 +106,13 @@ it.each([
     expect(prices.get(id)?.[0].lows).toMatchObject(lows(1000, 2));
   },
 );
+
+it("keeps a public price period continuous across a private affiliate reading", async () => {
+  const id = "771113";
+  await seed(id, [valid, affiliate, valid], 0);
+  const prices = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now());
+  expect(prices.get(id)?.[0].lows).toMatchObject(lows(1000, 0));
+});
 
 it("bounds all-time checks even for long histories without rolling windows", async () => {
   const id = "771114";
@@ -822,7 +828,16 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
         .bind(id, at(2))
         .run();
   }
-  const laterIds = [...resetIds, ...cadIds];
+  // The cheaper malformed CAD row displaced both records of the genuine reset.
+  const overwritten = "771507";
+  await seed(overwritten, [valid, reset, invalid, usd, publicPrice], 4, db);
+  await db
+    .prepare("DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?")
+    .bind(overwritten, at(1))
+    .run();
+  const mixed = "771508";
+  await seed(mixed, [valid, unsupported, invalid, usd, publicPrice], 4, db);
+  const laterIds = [...resetIds, ...cadIds, overwritten, mixed];
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
 
   for (const days of [0, 400])
@@ -841,7 +856,7 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
         const amounts = laterIds.map((id) => prices.get(id)?.[0].lows?.allTime?.finalMinor);
         expect
           .soft(amounts, [days, view, windows].join(" "))
-          .toEqual([1000, 1000, 1500, 1500, 1500, 1500]);
+          .toEqual([1000, 1500, 1500, 1500, 1500, 1500, 1500, 1500]);
       }
 
   async function check() {
@@ -860,7 +875,8 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
         for (const id of ids) {
           const low = lows(1000, 0).allTime;
           expect.soft(prices.get(id)?.[0].lows, id + " " + view + " " + windows).toMatchObject({
-            allTime: id === ids[0] && view === "serve" ? lows(1500, 2).allTime : low,
+            allTime:
+              id === ids[2] || (id === ids[0] && view === "serve") ? lows(1500, 2).allTime : low,
             months3: windows ? low : null,
             months12: windows ? low : null,
           });

@@ -70,7 +70,16 @@ export function replaySql(scope: "current" | "all" | "recent" | "sale", serve = 
           CASE WHEN ${eligible("h")} THEN h.final_minor END amount
         FROM game_price_snapshot h
         WHERE ${match("h")} ${range("h.observed_at")}
-        ORDER BY h.observed_at LIMIT ${PERIOD_LOOKBACK + 1}
+        ${
+          current && serve
+            ? `UNION ALL
+        SELECT p.observed_at, p.currency, CASE WHEN ${eligible("p")} THEN p.final_minor END
+        FROM price_point p
+        WHERE ${match("p")} AND p.check_key = '' AND (p.api_sellable = 0 OR p.source_route = 'affiliate_feed')
+          AND p.observed_at <= c.changed_at`
+            : ""
+        }
+        ORDER BY observed_at LIMIT ${PERIOD_LOOKBACK + 1}
       )
     )
   )`;
