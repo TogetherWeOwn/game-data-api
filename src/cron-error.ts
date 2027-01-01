@@ -53,3 +53,26 @@ export function cronErrorPhrase(errorClass: CronErrorClass): string {
       return "scheduler operation failed";
   }
 }
+
+export async function withinCronBudget<T>(
+  pending: Promise<T>,
+  name: string,
+  budgetMs: number,
+  controller?: AbortController,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`${name} timed out`);
+          reject(error);
+          controller?.abort(error);
+        }, budgetMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

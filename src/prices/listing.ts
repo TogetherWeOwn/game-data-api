@@ -457,6 +457,19 @@ export async function refreshListingEntry(
         )
         .bind(region.code, shard, manifest, generatedAt, revision),
     );
+    // A changed release must commit with its prices. If a concurrent read
+    // would suppress them, abort the batch and retry with a fresh observation.
+    if (parsed.offers.length > 0) {
+      before.push(
+        db
+          .prepare(
+            `SELECT json('2game_shard_read_too_early') FROM price_check
+             WHERE store = '2game' AND region = ?1 AND check_key = ?2
+               AND last_success_at >= ?3 AND changes() > 0`,
+          )
+          .bind(region.code, entry.key, fetchedAt),
+      );
+    }
   }
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));

@@ -1,4 +1,4 @@
-import { readDecimalPrice } from "../../prices/money";
+import { isValidMinorAmount, readDecimalPrice } from "../../prices/money";
 import type { ListingParse, PricedOffer, PlanEntry, Region } from "../../prices/types";
 import { parseJson } from "../shared";
 import { TWOGAME_PRODUCT_ID, TWOGAME_SHARDS, twoGameShardEntry, twoGameShardOf } from "./plan";
@@ -82,7 +82,7 @@ interface Segment {
   until: number;
   priceMinor: number;
   initialMinor: number;
-  confirmsFree: boolean;
+  unconfirmedZero: boolean;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -102,16 +102,21 @@ function readSegment(value: unknown, currency: string): Segment | string {
     return `unreadable price ${JSON.stringify(segment.price)}`;
   }
   const compareAt = readDecimalPrice(segment.compareAt, currency);
-  if (compareAt.kind === "unreadable") {
+  if (
+    compareAt.kind === "unreadable" ||
+    (compareAt.kind === "reported" && !isValidMinorAmount(compareAt.value))
+  ) {
     return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
   }
+  const initialMinor = compareAt.kind === "missing" ? price.value : compareAt.value;
+  // The price book states its discount as decimal text in `off`.
+  const fullDiscount = typeof segment.off === "string" && /^100(?:\.0+)?$/.test(segment.off);
   return {
     from: segment.from as number,
     until: segment.until as number,
     priceMinor: price.value,
-    initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
-    // Sale shards state `off` as decimal text. Check the original text so a near-100 value cannot round up.
-    confirmsFree: typeof segment.off === "string" && /^100(?:\.0+)?$/.test(segment.off),
+    initialMinor,
+    unconfirmedZero: price.value === 0 && (initialMinor === 0 || !fullDiscount),
   };
 }
 
@@ -155,7 +160,7 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  if (current.priceMinor === 0 && (initialMinor === 0 || !current.confirmsFree)) {
+  if (current.unconfirmedZero) {
     return "unconfirmed_free_price";
   }
   let saleEndsAt: number | null | undefined = null;
@@ -166,7 +171,7 @@ function currentOfChoice(
       segments[last + 1].from === segments[last].until &&
       segments[last + 1].priceMinor === current.priceMinor &&
       segments[last + 1].initialMinor === initialMinor &&
-      (current.priceMinor !== 0 || segments[last + 1].confirmsFree)
+      !segments[last + 1].unconfirmedZero
     ) {
       last += 1;
     }
@@ -178,10 +183,11 @@ function currentOfChoice(
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
-// A paid price must stay below 100% even when its computed discount rounds up.
+/** Storage reserves 100% off for giveaways. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  if (finalMinor === 0) return 100;
-  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
+  return finalMinor === 0
+    ? 100
+    : Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function cheaper(a: Current, b: Current): boolean {

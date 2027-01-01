@@ -224,3 +224,19 @@ it("orders paid books by generation even with the same revision and sweep", asyn
   });
   expect(await history(id)).toEqual([300, 210]);
 });
+
+it("protects a paid price written before release tracking until a fresh book arrives", async () => {
+  const id = "ztorm-12009";
+  vi.setSystemTime(t);
+  await read(id, current, [paid]);
+  // The previous Worker stored the price and its check, without recording a release.
+  await env.DB.prepare("DELETE FROM twogame_shard_release WHERE region = 'us' AND shard = ?")
+    .bind(twoGameShardOf(id))
+    .run();
+  vi.setSystemTime(t + 1000);
+  await read(id, old, [free]);
+  expect(await history(id)).toEqual([210]);
+  vi.setSystemTime(t + 2000);
+  await read(id, { ...current, generatedAt: t / 1000 + 1, release: "d".repeat(64) }, [free]);
+  expect(await history(id)).toEqual([210, 0]);
+});
