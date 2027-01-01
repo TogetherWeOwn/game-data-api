@@ -1088,17 +1088,29 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       comparison: null,
       reason: "the chart disagrees with the rank export",
     });
-    // A negative score_change_24h must be rejected even when rounded scores match.
-    expect(
-      explain([exported, firstRanks], {
+    // Negative or null score_change_24h must be rejected even when export and chart agree on tied rounded scores.
+    const ternPrior = firstRanks.rows.find((row) => row.game_id === tern.gameId)!;
+    for (const badDelta of [-0.01, null] as const) {
+      const tiedExport = {
+        ...exported,
+        rows: exported.rows.map((row) =>
+          row.game_id === tern.gameId
+            ? { ...row, score: ternPrior.score, score_change_24h: badDelta }
+            : row,
+        ),
+      };
+      const tiedChart = {
         ...chart,
         entries: chart.entries.map((entry) =>
-          entry.game_id === tern.gameId ? { ...entry, score_change_24h: -0.01 } : entry,
+          entry.game_id === tern.gameId
+            ? { ...entry, score: ternPrior.score, score_change_24h: badDelta }
+            : entry,
         ),
-      }),
-    ).toEqual({
-      comparison: null,
-      reason: "the chart disagrees with the rank export",
-    });
+      };
+      expect(explain([tiedExport, firstRanks], tiedChart)).toEqual({
+        comparison: null,
+        reason: "the chart disagrees with the rank export",
+      });
+    }
   });
 });
