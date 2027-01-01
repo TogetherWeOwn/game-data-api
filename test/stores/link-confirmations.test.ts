@@ -20,6 +20,7 @@ import { GMG_REGIONS, gmgSliceEntry } from "../../src/stores/gmg/plan";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
 import gmgSlice from "../fixtures/gmg/algolia-us-58000-60000.json";
 import { migrate } from "../helpers";
+import { chooseCatalogGame } from "./catalog-review-fixture";
 import { onWrites } from "./write-batches";
 
 const HOUR = 3_600_000;
@@ -77,6 +78,9 @@ beforeAll(async () => {
     { external_id: "9100005", name: "Marrow" },
     { external_id: "9100006", name: "Marrow: Definitive Edition" },
     { external_id: "9100007", name: "Rift Runner" },
+    // Both titles can produce the same 2Game redirect slug.
+    { external_id: "9100008", name: "Copperlight+" },
+    { external_id: "9100009", name: "Copperlight" },
   ]);
   const igdb = (external_id: string, name: string, platform: string) => ({
     external_id,
@@ -105,13 +109,15 @@ beforeEach(async () => {
 });
 
 describe.each(providers)("a delayed %s read between a change and its confirmation", (store) => {
+  const reviewTitle = store === "2game" ? "Copperlight" : "Emberfall";
   it.each([
     ["removes no confirmed link", "Ashen Causeway", "Pine Moss"],
-    ["erases no confirmed review", "Emberfall", "Pine Moss"],
+    ["erases no confirmed review", reviewTitle, "Pine Moss"],
     ["adds no link after a confirmed miss", "Pine Moss", "Ashen Causeway"],
   ])("%s", async (_, title, late) => {
     await observe(store, title, 0);
     const before = await state(store, product[store]);
+    if (title === reviewTitle) expect(before.review).toMatchObject({ decision: null });
     await observe(store, title, 2);
     await observe(store, late, 1);
     expect(await state(store, product[store])).toEqual(before);
@@ -120,21 +126,18 @@ describe.each(providers)("a delayed %s read between a change and its confirmatio
   });
 
   it("keeps an applied review and its link, and a valid later change still wins", async () => {
-    await observe(store, "Emberfall", 0);
-    const ai = {
-      run: async () => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } }),
-    } as unknown as Ai;
+    await observe(store, reviewTitle, 0);
     const decided = await runMapDecisions(
-      { ...(env as unknown as WorkerEnv), AI: ai },
+      { ...(env as unknown as WorkerEnv), AI: chooseCatalogGame(reviewTitle) },
       t0 + HOUR / 2,
     );
     expect(decided).toMatchObject({ applied: 1 });
     const before = await state(store, product[store]);
     expect(before).toMatchObject({
-      link: { name: "Emberfall" },
+      link: { name: reviewTitle },
       review: { decision: "applied" },
     });
-    await observe(store, "Emberfall", 2);
+    await observe(store, reviewTitle, 2);
     await observe(store, "Pine Moss", 1);
     expect(await state(store, product[store])).toEqual(before);
 
@@ -143,7 +146,7 @@ describe.each(providers)("a delayed %s read between a change and its confirmatio
       link: { name: "Quiet Harbor" },
       review: null,
     });
-    await observe(store, "Emberfall", 2.5);
+    await observe(store, reviewTitle, 2.5);
     expect(await state(store, product[store])).toMatchObject({
       link: { name: "Quiet Harbor" },
       review: null,

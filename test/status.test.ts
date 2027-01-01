@@ -110,7 +110,7 @@ it("shows the staging PSN back-off alongside fresh prices and a passing canary",
     ...env,
     DATA: {
       get: async (key: string) =>
-        key === "store-health/price-freshness.json"
+        key === "store-health/price-freshness-v2.json"
           ? Response.json({
               at: snapshotAt,
               stores: ["psn", "steam"],

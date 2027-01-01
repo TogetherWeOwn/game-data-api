@@ -7,7 +7,7 @@ import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent, isValidMinorAmount } from "./money";
+import { currencyExponent, isValidDiscount, isValidMinorAmount } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -56,6 +56,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   low_minor: number | null;
   low_since: number | null;
+  low_initial_minor: number | null;
+  low_discount_percent: number | null;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -70,7 +72,14 @@ interface PairHistoryRow {
   points: string;
 }
 
-type HistoryTuple = [number, string, string | null, number | null];
+type HistoryTuple = [
+  observedAt: number,
+  status: string,
+  currency: string | null,
+  finalMinor: number | null,
+  initialMinor: number | null,
+  discountPercent: number | null,
+];
 
 const WINDOW_HISTORY_LIMIT = 2_000;
 const PERIOD_LOOKBACK = 50;
@@ -89,7 +98,7 @@ function money(
     exponent === null ||
     !isValidMinorAmount(row.initial_minor) ||
     !isValidMinorAmount(row.final_minor) ||
-    row.final_minor > row.initial_minor
+    !isValidDiscount(row.initial_minor, row.final_minor, row.discount_percent)
   ) {
     return null;
   }
@@ -188,7 +197,7 @@ function productPrice(
   const lowCurrency =
     unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
   const lows =
-    lowCurrency === null
+    lowCurrency === null || currencyExponent(lowCurrency) === null
       ? null
       : windows
         ? computeLows(
@@ -211,7 +220,9 @@ function productPrice(
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime:
               row.low_currency === lowCurrency &&
-              row.low_minor !== null &&
+              isValidMinorAmount(row.low_minor) &&
+              isValidMinorAmount(row.low_initial_minor) &&
+              isValidDiscount(row.low_initial_minor, row.low_minor, row.low_discount_percent) &&
               row.low_since !== null &&
               !unsellableHistory
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
@@ -311,9 +322,9 @@ export function currentPricesRead(
          FROM price_current c
          WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
        SELECT b.product_id, b.region, (
-         SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
+         SELECT json_group_array(json_array(observed_at, status, currency, final_minor, initial_minor, discount_percent))
          FROM (
-           SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor
+           SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor, g.initial_minor, g.discount_percent
            FROM game_price_snapshot g
            WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
            ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
@@ -340,14 +351,19 @@ export function currentPricesRead(
   const currentScope = singleRegionBatch
     ? "c.product_id = wanted.value AND c.region = ?3"
     : scope("?2", "?3", "?4");
+  // The cached low has only a final amount. Look up its observation by the snapshot primary key.
   const statements = [
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
            c.first_seen_at, c.low_currency, c.low_minor, c.low_since,
+           low.initial_minor AS low_initial_minor, low.discount_percent AS low_discount_percent,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
+           LEFT JOIN game_price_snapshot low ON low.store = c.store AND low.product_id = c.product_id
+             AND low.region = c.region AND low.observed_at = c.low_since AND low.status = 'priced'
+             AND low.currency = c.low_currency AND low.final_minor = c.low_minor
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
            WHERE c.store = ?1 AND ${currentScope} ${sellable}
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
@@ -394,11 +410,15 @@ function parseCurrentPrices(
     for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
-        .map(([observed_at, status, currency, final_minor]) => ({
+        .map(([observed_at, status, currency, final_minor, initial_minor, discount_percent]) => ({
           observed_at,
           status,
           currency,
-          final_minor,
+          final_minor:
+            status === "priced"
+              ? (money({ currency, final_minor, initial_minor, discount_percent })?.finalMinor ??
+                null)
+              : null,
         }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
@@ -579,12 +599,13 @@ async function getProductHistory(
       region,
       changes: page.map((row) => {
         const observedAt = iso(row.observed_at);
+        const price = money(row);
         return {
           observedAt,
           fetched_at: observedAt,
           checked_ago_seconds: checkedAgoSeconds(row.observed_at, now),
-          status: row.status,
-          price: money(row),
+          status: row.status === "priced" && price === null ? "no_price" : row.status,
+          price,
           saleEndsAt: iso(row.sale_ends_at),
           provenance: provenance(adapter, row, observedAt),
         };

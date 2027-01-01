@@ -27,8 +27,13 @@ export const OVERLOAD_RETRIES = 2;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function retryOverloaded<T>(read: () => Promise<T>, waitMs: number): Promise<T> {
+async function retryOverloaded<T>(
+  read: () => Promise<T>,
+  waitMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
   for (let retried = 0; ; retried += 1) {
+    signal?.throwIfAborted();
     try {
       return await read();
     } catch (error) {
@@ -123,7 +128,12 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
 export async function observeSaleWindows(
   db: D1Reader,
   now: number,
-  { confirmOnly = false, pauseMs = STORE_READ_PAUSE_MS, retryWaitMs = OVERLOAD_RETRY_WAIT_MS } = {},
+  {
+    confirmOnly = false,
+    pauseMs = STORE_READ_PAUSE_MS,
+    retryWaitMs = OVERLOAD_RETRY_WAIT_MS,
+    signal,
+  }: { confirmOnly?: boolean; pauseMs?: number; retryWaitMs?: number; signal?: AbortSignal } = {},
 ): Promise<ObservationSummary> {
   const [recent, open] = await retryOverloaded(
     () =>
@@ -135,6 +145,7 @@ export async function observeSaleWindows(
         db.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL"),
       ]),
     retryWaitMs,
+    signal,
   );
   const samplesBy = new Map<string, Sample[]>();
   for (const sample of recent.results as Sample[]) {
@@ -179,6 +190,7 @@ export async function observeSaleWindows(
           .bind(store, region)
           .all<StoreCounts>(),
       retryWaitMs,
+      signal,
     );
     reads.push(result);
     lastRead = result.meta.rows_read ?? 0;
@@ -211,6 +223,7 @@ export async function observeSaleWindows(
               .bind(store, region, since)
               .all<{ reconfirmed: number }>(),
           retryWaitMs,
+          signal,
         );
         reads.push(confirmed);
         lastRead += confirmed.meta.rows_read ?? 0;
@@ -238,6 +251,7 @@ export async function observeSaleWindows(
   writes.push(
     db.prepare("DELETE FROM store_discount_sample WHERE sampled_at < ?1").bind(now - KEEP_MS),
   );
+  signal?.throwIfAborted();
   const results = await db.batch(writes);
   for (const { meta } of [...reads, ...results]) {
     summary.d1_rows_read += meta.rows_read ?? 0;

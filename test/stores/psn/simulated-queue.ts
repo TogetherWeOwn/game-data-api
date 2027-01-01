@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { WorkerEnv } from "../../../src/env";
 import { HOUR_MS, utcDay } from "../../../src/prices/engine";
-import { defaultFetcher } from "../../../src/prices/refresh";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import {
   MissingRelayBody,
@@ -10,6 +9,7 @@ import {
 } from "../../../src/prices/types";
 import { handleQueue } from "../../../src/queue";
 import { PSN_ADAPTER_REGIONS, psnAdapter } from "../../../src/stores/psn/adapter";
+import { clearPendingPsnRefunds } from "../../../src/stores/psn/detail-budget";
 import { parseKey } from "../../../src/stores/psn/plan";
 
 const CONSUMER_BATCH = 40;
@@ -100,6 +100,7 @@ export class SimulatedPsn {
   }
 
   static async reset(): Promise<void> {
+    clearPendingPsnRefunds(env.DB);
     await env.DB.batch([
       ...["price_current", "game_price_snapshot", "price_check", "store_health", "job_lease"].map(
         (table) => env.DB.prepare(`DELETE FROM ${table}`),
@@ -252,6 +253,12 @@ export class SimulatedPsn {
   }
 
   private async consume(batch: Queued[]) {
+    for (const { body } of batch) {
+      const kind = (body as { kind?: string }).kind;
+      if (kind !== "price.detail" && kind !== "price.listing" && kind !== "price.psn_dispatch") {
+        throw new Error(`Unexpected synthetic PSN message: ${kind}`);
+      }
+    }
     await handleQueue(
       {
         queue: "refresh",
@@ -276,9 +283,12 @@ export class SimulatedPsn {
       } as unknown as MessageBatch<unknown>,
       this.env,
       {
-        fetcher: defaultFetcher,
+        fetcher: async () => {
+          throw new Error("Unexpected network read in synthetic PSN queue");
+        },
         now: () => this.now,
         fetchEntry: (entry) => this.fetchEntry(entry),
+        fetchSlug: async () => new Response(null, { status: 404 }),
       },
     );
   }

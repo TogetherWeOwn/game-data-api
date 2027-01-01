@@ -2,7 +2,7 @@ import { Admission, type AdmissionResult } from "./admission";
 import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { recordAuthGateDenial } from "./auth-gate-log";
-import { billingConfig, checkoutEnabled } from "./billing";
+import { checkoutAdvertised } from "./billing-proof";
 import { isD1BusyError } from "./d1-errors";
 import { logD1Serve, observeD1Serves, sampleD1Serve, type D1ServeObserver } from "./d1-serve";
 import { statusEnabled, type D1Reader, type WorkerEnv } from "./env";
@@ -127,11 +127,11 @@ export interface SelfService {
   checkout: boolean;
 }
 
-export function selfServiceFor(env: WorkerEnv, origin: string): SelfService {
+export function selfServiceFor(env: WorkerEnv, origin: string, checkout = false): SelfService {
   return {
     origin,
     emailSignIn: signupDelivery(env) === "email",
-    checkout: checkoutEnabled(billingConfig(env)),
+    checkout,
   };
 }
 
@@ -579,11 +579,15 @@ export class Router {
       trackQuotaUpgrade(base, principal, period, nudge);
     }
     if (admission && deny) {
+      const checkout =
+        principal.plan === "free" &&
+        (deny.code === "rate_limited" || deny.code === "quota_exceeded") &&
+        (await checkoutAdvertised(env));
       const { status, code, message, help } = denyError(
         deny,
         principal.plan,
         admission,
-        selfServiceFor(env, base.url.origin),
+        selfServiceFor(env, base.url.origin, checkout),
         nudge,
       );
       if (status === 429)

@@ -420,6 +420,46 @@ for (const store of ["gog", "psn"]) {
     expect(await checks()).toEqual([message(start).entry.key]);
   });
 
+  it(`keeps an unseen ${store} rollback page out of health under an unchanged plan`, async () => {
+    const { next } = await read(message(start), body(101));
+    expect(next).toHaveLength(1);
+    const child = { ...message(start), entry: next[0], first: false };
+    const childRow = () =>
+      env.DB.prepare(
+        "SELECT last_success_at FROM price_check WHERE store = ? AND region = ? AND check_key = ?",
+      )
+        .bind(store, "us", child.entry.key)
+        .first();
+    const compact = body(1);
+    const rollback = await refreshListingEntry(
+      local,
+      legacy,
+      child,
+      async () => {
+        await read(message(start + 1), compact);
+        expect(await childRow()).toBeNull();
+        return Response.json(body(101, 1));
+      },
+      () => start + 2,
+    );
+    expect(rollback.storeCalls).toBe(1);
+    expect(await childRow()).toEqual({ last_success_at: start + 2 });
+
+    const active = [await checks()];
+    for (const at of [start + 3, start + 4]) {
+      expect(await read(message(at), compact)).toMatchObject({ storeCalls: 1, next: [] });
+      active.push(await checks());
+    }
+    const parentKey = message(start).entry.key;
+    expect(active).toEqual([[parentKey], [parentKey], [parentKey]]);
+
+    const reopened = message(start + 5);
+    const expansion = await read(reopened, body(101));
+    expect(expansion.next.map(({ key }) => key)).toEqual([child.entry.key]);
+    await read({ ...child, sweepAt: reopened.sweepAt }, body(101, 1), start + 6);
+    expect(await checks()).toEqual([parentKey, child.entry.key].sort());
+  });
+
   it(`admits the ${store} child of a legacy expansion and retires it again`, async () => {
     const { next } = await read(message(start), body(101));
     const child = { ...message(start), entry: next[0], first: false };
@@ -482,6 +522,24 @@ for (const store of ["gog", "psn"]) {
     products[0].id = "invalid";
     return partial;
   }
+
+  it(`keeps a retired ${store} page outside a partial expansion after a legacy read`, async () => {
+    const { next } = await read(message(start), body(301));
+    const child = { ...message(start), entry: next[2], first: false };
+    await read(child, body(301, 3));
+    await read(message(start + 1), body(1));
+    await refreshListingEntry(
+      local,
+      legacy,
+      child,
+      async () => Response.json(body(301, 3)),
+      () => start + 2,
+    );
+    expect(await checks()).toEqual([message(start).entry.key]);
+    const expansion = await read(message(later), partialExpansion());
+    expect(expansion.next).toHaveLength(2);
+    expect(await checks()).toEqual([message(start).entry.key]);
+  });
 
   it(`admits both ${store} children after a partial 1 to 202 expansion`, async () => {
     await read(message(start), body(1));
@@ -688,6 +746,17 @@ it("does not let a later reply reopen the same sweep or dispatch its obsolete ch
   await read({ ...second, sweepAt: later }, catalog(201, 2), later + 2);
   expect(await checks()).toEqual([first(later).entry.key]);
   expect(duplicate.next).toEqual([]);
+});
+
+it("keeps the newer PSN boundary when delayed replies plan identical offsets", async () => {
+  const parent = { ...first(start), store: "psn", entry: psnAdapter.listingPlan(us)[2] };
+  await read(parent, grid(199), start + 2);
+  await read(parent, grid(101), start + 1);
+  expect(
+    await env.DB.prepare("SELECT listing_last FROM price_check WHERE check_key = ?")
+      .bind(parent.entry.key)
+      .first("listing_last"),
+  ).toBe(198);
 });
 
 it("retires PSN offsets outside the actual plan when the page size doubles", async () => {
