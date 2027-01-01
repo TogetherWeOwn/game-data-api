@@ -82,6 +82,7 @@ interface Segment {
   until: number;
   priceMinor: number;
   initialMinor: number;
+  unconfirmedZero: boolean;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -104,11 +105,15 @@ function readSegment(value: unknown, currency: string): Segment | string {
   if (compareAt.kind === "unreadable") {
     return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
   }
+  const initialMinor = compareAt.kind === "missing" ? price.value : compareAt.value;
+  // The price book states its discount as decimal text in `off`.
+  const fullDiscount = typeof segment.off === "string" && /^100(?:\.0+)?$/.test(segment.off);
   return {
     from: segment.from as number,
     until: segment.until as number,
     priceMinor: price.value,
-    initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
+    initialMinor,
+    unconfirmedZero: price.value === 0 && (initialMinor === 0 || !fullDiscount),
   };
 }
 
@@ -152,8 +157,7 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  // `compareAt` is null for every product without a sale, so it does not confirm a zero.
-  if (current.priceMinor === 0) {
+  if (current.unconfirmedZero) {
     return "unconfirmed_free_price";
   }
   let saleEndsAt: number | null | undefined = null;
@@ -163,7 +167,8 @@ function currentOfChoice(
       last + 1 < segments.length &&
       segments[last + 1].from === segments[last].until &&
       segments[last + 1].priceMinor === current.priceMinor &&
-      segments[last + 1].initialMinor === initialMinor
+      segments[last + 1].initialMinor === initialMinor &&
+      !segments[last + 1].unconfirmedZero
     ) {
       last += 1;
     }
@@ -172,9 +177,11 @@ function currentOfChoice(
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
-/** Storage refuses a paid price at 100% off, and `currentOfChoice` refuses a zero. */
+/** Storage reserves 100% off for giveaways. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
+  return finalMinor === 0
+    ? 100
+    : Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function cheaper(a: Current, b: Current): boolean {
