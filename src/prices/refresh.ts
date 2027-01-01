@@ -176,10 +176,25 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
+// Both US listing scopes can confirm an unchanged price without moving price_current.changed_at.
+// A rotating deals slice may omit a product it confirmed while another read was in flight.
+export function eshopUsPriceConfirmations(at: string): string {
+  return `SELECT DISTINCT confirmed.key AS id
+    FROM price_check AS checks CROSS JOIN json_each(
+      CASE WHEN checks.omitted_confirmed = '{}' THEN checks.confirmed
+        ELSE json_patch(checks.omitted_confirmed, checks.confirmed) END
+    ) AS confirmed
+    WHERE checks.store = 'eshop' AND checks.region = 'us'
+      AND (checks.check_key GLOB 'eshop:all:us:*' OR checks.check_key GLOB 'eshop:deals:us:*')
+      AND checks.checked_at >= ${at} AND confirmed.value >= ${at}`;
+}
+
 // A page read that is older than the page's last success supplies nothing, except, where late reads may fill them, the
 // products that success refused. `confirmed` holds each of those with the time a late read must be newer than. It is
 // negative, or 0, for a product the page has not confirmed: see mergeRejectedConfirmations.
-const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
+const snapshotSql = (lateReadsFillRefused: boolean, usEshopListing: boolean) => `WITH ${
+  usEshopListing ? `newer_prices AS MATERIALIZED (${eshopUsPriceConfirmations("?4")}), ` : ""
+}incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
@@ -209,7 +224,8 @@ const snapshotSql = (lateReadsFillRefused: boolean) => `WITH incoming AS (
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
       AND c.member_price_minor < i.final_minor AS inherit_member
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-  WHERE c.changed_at IS NULL OR c.changed_at < ?4
+  WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
+    ${usEshopListing ? "AND i.product_id NOT IN (SELECT id FROM newer_prices)" : ""}
 ), resolved AS (
   SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
     check_keys,
@@ -346,7 +362,12 @@ RETURNING confirmed`;
 // Reads of one bucket can overlap and commit in any order. `stored` has a row only if one of its confirmations is later
 // than ?4, and `fresh` then keeps the later time of each product.
 // With `keepRefused`, the page's first success keeps a refused product with the time 0, so any late read may fill it.
-const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean, keepRefused: boolean) => `
+const checkSuccessSql = (
+  hasRejections: boolean,
+  matchSignals: boolean,
+  keepRefused: boolean,
+  keepOmitted: boolean,
+) => `
 WITH stored(confirmed) AS MATERIALIZED (
   SELECT confirmed FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND checked_at > ?4
     AND last_success_at < ?8 AND EXISTS (SELECT 1 FROM json_each(confirmed) AS later WHERE later.value > ?4)
@@ -375,6 +396,15 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?8),
   last_success_at = MAX(COALESCE(price_check.last_success_at, ?4), ?4), body_hash = ?5,
   ${hasRejections ? mergeRejectedConfirmations(keepRefused) : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
+  ${
+    keepOmitted
+      ? `omitted_confirmed = (
+    SELECT json_group_object(prior.key, prior.value)
+    FROM json_each(json_patch(price_check.omitted_confirmed, price_check.confirmed)) AS prior
+    WHERE prior.value > 0 AND prior.key NOT IN (SELECT id FROM fresh)
+  ),`
+      : ""
+  }
   last_error = CASE WHEN price_check.checked_at > ?8 THEN price_check.last_error ELSE NULL END
 WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?8
 ${matchSignals ? "RETURNING confirmed" : ""}`;
@@ -687,9 +717,13 @@ export async function applyOffers(
     }
   };
   const groupStarts: number[] = [];
+  const usEshopListing =
+    adapter.store === "eshop" &&
+    input.region === "us" &&
+    /^eshop:(all|deals):us:/.test(input.checkKey);
   if (groups.length > 0) {
     await ensureSource();
-    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined));
+    const snapshot = db.prepare(snapshotSql(input.ownsProduct !== undefined, usEshopListing));
     const saleEnd = db.prepare(SALE_END_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     // A unit's last success dates its first answer. Its product confirmations can be newer.
@@ -761,7 +795,12 @@ export async function applyOffers(
     statements.push(
       db
         .prepare(
-          checkSuccessSql(hasRejections, matchSignals, hasRejections && ownsProduct !== undefined),
+          checkSuccessSql(
+            hasRejections,
+            matchSignals,
+            hasRejections && ownsProduct !== undefined,
+            usEshopListing && input.checkKey.startsWith("eshop:deals:"),
+          ),
         )
         .bind(
           adapter.store,
