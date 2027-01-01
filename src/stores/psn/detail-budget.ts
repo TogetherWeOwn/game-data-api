@@ -7,6 +7,7 @@ const MAX_COVERED_BATCHES_PER_TICK = 25;
 const MAX_PENDING_REFUNDS = 256;
 const RECOVERIES_PER_TICK = 16;
 const IN_FLIGHT_LEASE_MS = 60_000;
+const READ_RETENTION_MS = 2 * DAY_MS;
 const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
 const RECOVER_AT = "payload ->> '$.recoverAt'";
 const RECOVERABLE = `${RECOVER_AT} IS NOT NULL AND
@@ -113,13 +114,18 @@ function deferStatement(
   db: D1Database,
   batch: DetailBatch,
   stagedAt: number,
-  receipt?: { claim: ChargedRead; unstarted: boolean },
+  receipt?: { claim: ChargedRead; unstarted: boolean; mayBePruned: boolean },
 ) {
   const keys = batch.details.map(({ key }) => key).join(",");
   const eligible = receipt?.unstarted
     ? UNSTARTED_READ
-    : `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> ? IS NOT NULL)
-       OR EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> '$.claimId' = ?)`;
+    : `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?4 AND payload ->> ?5 IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?6 AND payload ->> '$.claimId' = ?7)`;
+  // An accepted refund can be the last proof that the detail still needs a read.
+  const prunedLedgerFallback = receipt?.mayBePruned
+    ? `OR (NOT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?4)
+           AND NOT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?6 AND sent_at > ?3))`
+    : "";
   const read = readName(keys);
   const args = receipt
     ? [
@@ -133,14 +139,15 @@ function deferStatement(
   return db
     .prepare(
       `INSERT INTO listing_dispatch (name, payload, created_at) SELECT ?1, ?2, ?3
-       WHERE (${receipt ? eligible : "true"})
+       WHERE (${receipt ? eligible + prunedLedgerFallback : "true"})
          ${
            batch.details.length === 1
              ? `AND NOT ${CONFIRMED_DETAIL("?2 ->> '$.region'", "?2 ->> '$.details[0].key'", "?3")}`
              : ""
          }
        ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL,
-         payload = json_set(excluded.payload, '$.deferrals', coalesce(payload ->> '$.deferrals', 0) + 1)`,
+         payload = json_set(excluded.payload, '$.deferrals', coalesce(payload ->> '$.deferrals', 0) + 1)
+       ${prunedLedgerFallback ? `WHERE (${eligible}) OR excluded.created_at > listing_dispatch.created_at` : ""}`,
     )
     .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt, ...args);
 }
@@ -278,10 +285,16 @@ export async function deferChargedPsnRead(
   proof?: string,
 ): Promise<void> {
   const { entry, region, sweepAt } = message;
+  // The ledger may have been opened as early as midnight on the charge's original day.
+  const mayBePruned =
+    message.refund !== undefined &&
+    !unstarted &&
+    Date.parse(utcDay(claim.startedAt)) < now - READ_RETENTION_MS;
   const statements = [
     deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message), {
       claim,
       unstarted,
+      mayBePruned,
     }),
     settleCharge(db, claim.startedAt, claim.claimId, true, unstarted ? entry.key : undefined),
     releaseStatement(db, entry.key, claim.claimId, unstarted),
@@ -590,6 +603,6 @@ export async function prunePsnReads(db: D1Database, now: number): Promise<void> 
                      WHERE ${RECOVERABLE} ORDER BY ${RECOVER_AT} LIMIT 1), ?1)
          )`,
     )
-    .bind(now - 2 * DAY_MS, DAY_MS, DAY_MS + IN_FLIGHT_LEASE_MS)
+    .bind(now - READ_RETENTION_MS, DAY_MS, DAY_MS + IN_FLIGHT_LEASE_MS)
     .run();
 }

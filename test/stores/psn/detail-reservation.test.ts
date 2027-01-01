@@ -814,3 +814,218 @@ it.each([
     if (canRead) expect(psn.reads[0]).toMatchObject({ key: first.entry.key, saved: true });
   },
 );
+
+async function delayedRefundsAfterPruning() {
+  await SimulatedPsn.reset();
+  const start = midnight - 1;
+  const first = { ...detail(0), stagedAt: start - 1 };
+  const old = new SimulatedPsn(start, { us: 1 }, 1);
+  const startPsnReadBeforeFault = detailBudget.startPsnRead;
+  const authorization = vi
+    .spyOn(detailBudget, "startPsnRead")
+    .mockImplementationOnce(async (...args) => {
+      expect(await startPsnReadBeforeFault(...args)).toBe(true);
+      throw new Error("authorization response lost after commit");
+    });
+  const batch = env.DB.batch.bind(env.DB);
+  const prepare = env.DB.prepare.bind(env.DB);
+  let refundFailures = 0;
+  let proofFailures = 0;
+  old.env.DB = {
+    batch: async (statements) => {
+      if (statements.length === 4) {
+        refundFailures++;
+        throw new Error("refund rejected before commit");
+      }
+      return batch(statements);
+    },
+    prepare: (sql) => {
+      const statement = prepare(sql);
+      const bind = statement.bind.bind(statement);
+      vi.spyOn(statement, "bind").mockImplementation((...values) => {
+        const bound = bind(...values);
+        if (
+          sql.includes("INSERT INTO listing_dispatch") &&
+          String(values[0]).startsWith("psn-unissued:")
+        ) {
+          vi.spyOn(bound, "run").mockImplementation(async () => {
+            proofFailures++;
+            throw new Error("proof rejected before commit");
+          });
+        }
+        return bound;
+      });
+      return statement;
+    },
+  } as D1Database;
+
+  const accepted: unknown[] = [];
+  old.env.REFRESH_QUEUE.send = async (body) => {
+    accepted.push(structuredClone(body));
+    throw new Error("refund queue response lost after acceptance");
+  };
+  try {
+    old.deliver(first);
+    await old.runUntil(start);
+    expect([
+      authorization.mock.calls.length,
+      refundFailures,
+      proofFailures,
+      accepted.length,
+      old.reads.length,
+    ]).toEqual([1, 2, 2, 2, 0]);
+  } finally {
+    authorization.mockRestore();
+  }
+  expect(accepted[0]).toMatchObject({
+    ...first,
+    refund: { claimId: expect.any(String), startedAt: start, claimUntil: start + leaseMs },
+  });
+  expect(accepted[1]).toEqual(accepted[0]);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+  const records = () =>
+    prepare("SELECT name FROM listing_dispatch ORDER BY name").all<{ name: string }>();
+  expect((await records()).results.map(({ name }) => name)).toEqual([
+    "psn-budget:2026-12-02",
+    `psn-read:${first.entry.key}`,
+  ]);
+
+  const now = midnight + 4 * DAY_MS;
+  const fresh = new SimulatedPsn(now, { us: 1 }, 1);
+  await setGate(false);
+  await wakeListingDispatch(fresh.env, now);
+  expect((await records()).results).toEqual([]);
+
+  return { first, accepted, fresh };
+}
+
+function deferredRow(message: PriceDetailMessage) {
+  return env.DB.prepare("SELECT created_at, sent_at, payload FROM listing_dispatch WHERE name = ?")
+    .bind(`psn-detail:${message.sweepAt}:deferred:${message.entry.key}`)
+    .first<{ created_at: number; sent_at: number | null; payload: string }>();
+}
+
+it.each([
+  { open: false, failure: "none" },
+  { open: true, failure: "after commit" },
+  { open: true, failure: "before commit" },
+])(
+  "restages late refund deliveries after pruning with gate open $open and failure $failure",
+  async ({ open, failure }) => {
+    const { first, accepted, fresh } = await delayedRefundsAfterPruning();
+    await setGate(open);
+    const batch = env.DB.batch.bind(env.DB);
+    let responseFailures = 0;
+    fresh.env.DB = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements) => {
+        if (failure !== "none" && responseFailures < 2) {
+          responseFailures++;
+          if (failure === "after commit") await batch(statements);
+          throw new Error(`late refund failed ${failure}`);
+        }
+        return batch(statements);
+      },
+    } as D1Database;
+
+    const errors = vi.spyOn(console, "error");
+    try {
+      fresh.deliver(accepted[0]);
+      await fresh.runUntil(fresh.now);
+      const stagedBeforeRetry = await deferredRow(first);
+      if (failure === "none") {
+        expect(responseFailures).toBe(0);
+      } else {
+        expect(responseFailures).toBe(2);
+        expect(errors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: "queue_failed",
+            error: `late refund failed ${failure}`,
+          }),
+        );
+        if (failure === "before commit") expect(stagedBeforeRetry).toBeNull();
+        else expect(stagedBeforeRetry).toMatchObject({ created_at: first.stagedAt, sent_at: null });
+        await fresh.runUntil(fresh.now + 4 * leaseMs);
+        if (failure === "after commit") expect(await deferredRow(first)).toEqual(stagedBeforeRetry);
+      }
+    } finally {
+      errors.mockRestore();
+    }
+
+    const pending = await deferredRow(first);
+    expect(pending).toMatchObject({ created_at: first.stagedAt, sent_at: null });
+    fresh.deliver(accepted[1]);
+    await fresh.runUntil(fresh.now);
+    expect(await deferredRow(first)).toEqual(pending);
+    expect(await fresh.deferred()).toEqual(new Set([first.entry.key]));
+    expect(fresh.reads).toHaveLength(0);
+
+    if (!open) {
+      expect(await dispatchListings(fresh.env, fresh.now)).toEqual({ sent: 0 });
+      await setGate(true);
+      await fresh.runUntil(fresh.now + leaseMs);
+    }
+    const dispatched: unknown[] = [];
+    const sendBatch = fresh.env.REFRESH_QUEUE.sendBatch;
+    fresh.env.REFRESH_QUEUE.sendBatch = async (messages) => {
+      for (const { body } of messages) dispatched.push(body);
+      return { metadata: { metrics: { backlogCount: dispatched.length, backlogBytes: 0 } } };
+    };
+    expect(await dispatchListings(fresh.env, fresh.now)).toMatchObject({ sent: 1 });
+    fresh.env.REFRESH_QUEUE.sendBatch = sendBatch;
+    const sent = await deferredRow(first);
+    expect(sent).toMatchObject({ sent_at: fresh.now });
+    fresh.deliver(accepted[0]);
+    await fresh.runUntil(fresh.now);
+    expect(await deferredRow(first)).toEqual(sent);
+    expect(await fresh.deferred()).toEqual(new Set());
+
+    for (const body of dispatched) fresh.deliver(body);
+    await fresh.runUntil(fresh.now);
+    fresh.deliver(accepted[1]);
+    await fresh.runUntil(fresh.now + 2 * leaseMs);
+    expect(await deferredRow(first)).toEqual(sent);
+    expect(fresh.reads).toMatchObject([{ key: first.entry.key, saved: true }]);
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-07", total: 1, us: 1 }]);
+  },
+);
+
+it("preserves newer pending work and a started replacement when an old refund arrives after pruning", async () => {
+  const { first, accepted, fresh } = await delayedRefundsAfterPruning();
+  const newer = { ...first, stagedAt: fresh.now - 1 };
+  await detailBudget.deferPsnRead(env.DB, newer, fresh.now);
+  const pending = await deferredRow(newer);
+  expect(pending).toMatchObject({ created_at: newer.stagedAt, sent_at: null });
+  const replacement = await claimPsnRead(env.DB, newer, () => fresh.now, 1);
+  if (replacement.status !== "read") throw new Error("expected a replacement charge");
+  expect(await startPsnRead(env.DB, newer.entry.key, replacement)).toBe(true);
+  const lease = () =>
+    env.DB.prepare("SELECT payload FROM listing_dispatch WHERE name = ?")
+      .bind(`psn-read:${newer.entry.key}`)
+      .first("payload");
+  const started = await lease();
+  for (const body of accepted) fresh.deliver(body);
+  await fresh.runUntil(fresh.now);
+  expect(await deferredRow(newer)).toEqual(pending);
+  expect(await lease()).toEqual(started);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-07", total: 1, us: 1 }]);
+  expect(
+    await env.DB.prepare("SELECT payload ->> ? AS region FROM listing_dispatch WHERE name = ?")
+      .bind(`$.charges.${replacement.claimId}`, "psn-budget:2026-12-07")
+      .first("region"),
+  ).toBe("us");
+  expect(fresh.reads).toHaveLength(0);
+});
+
+it("skips a pruned refund when a later successful sweep has satisfied the detail", async () => {
+  const { first, accepted, fresh } = await delayedRefundsAfterPruning();
+  await setGate(true);
+  fresh.startSweep();
+  await fresh.runUntil(fresh.now + 3 * leaseMs);
+  for (const body of accepted) fresh.deliver(body);
+  await fresh.runUntil(fresh.now);
+  expect(await deferredRow(first)).toBeNull();
+  expect(await fresh.deferred()).toEqual(new Set());
+  expect(fresh.reads).toMatchObject([{ key: first.entry.key, saved: true }]);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-07", total: 1, us: 1 }]);
+});
