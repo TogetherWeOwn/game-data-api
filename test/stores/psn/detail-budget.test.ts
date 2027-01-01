@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { importIgdbGames } from "../../../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../../../src/prices/engine";
 import { recordBlock } from "../../../src/prices/health";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
@@ -412,3 +413,86 @@ describe("PSN daily cap on product reads", () => {
     expect(await psn.report()).toMatchObject({ storeReads: 0, waiting: 0, missed: 60 });
   });
 });
+
+it("backfills unchanged priced products once through the daily cap", async () => {
+  const psn = new SimulatedPsn(noon, { us: 5 }, 2);
+  psn.conceptId = "8812345";
+  const db = env.UNMIGRATED_DB;
+  psn.env.DB = db;
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => !m.name.includes("psn_product_concepts")),
+  );
+  await db.batch(
+    Array.from({ length: 5 }, (_, i) =>
+      db
+        .prepare(`
+ INSERT INTO price_current(store,product_id,region,status,currency,initial_minor,final_minor,discount_percent,state_key,changed_at,source_route,fetch_step,api_sellable,source_ref,first_seen_at)
+ VALUES ('psn',?,'us','priced','USD',5999,5999,0,'priced|USD|5999|5999|0|',1,'store_api','direct',1,'fixture',1)`)
+        .bind("UP0000-PPSA00001_00-SIM" + String(i).padStart(13, "0")),
+    ),
+  );
+  await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  await db
+    .prepare(
+      "INSERT INTO store_canary (store, streak_started_at,last_run_at,last_pass_at,runs,passes,enabled_at) VALUES ('psn',0,0,0,9,9,0)",
+    )
+    .run();
+  await importIgdbGames(db, [
+    {
+      external_id: "76123",
+      name: "Synthetic",
+      metadata: { first_release_date: null, genres: [], platforms: ["PlayStation 5"] },
+      external_ids: [{ provider: "psn", external_id: psn.conceptId }],
+    },
+  ]);
+  psn.startSweep();
+  await psn.runUntil(midnight - 1);
+  expect(await psn.report()).toMatchObject({ storeReads: 2, waiting: 3 });
+  await psn.runUntil(midnight + 2 * DAY_MS);
+  psn.startSweep();
+  await psn.runUntil(midnight + 3 * DAY_MS);
+  expect(await psn.report()).toMatchObject({
+    storeReads: 5,
+    distinctRead: 5,
+    maxReadsInADay: 2,
+    waiting: 0,
+  });
+  expect(
+    await db.prepare("SELECT count(*) AS n FROM game_external_ids WHERE psn_derived=1").first("n"),
+  ).toBe(5);
+});
+
+it.each([
+  ["concept", false],
+  ["concept", true],
+  ["title", false],
+  ["title", true],
+] as const)(
+  "paces changed %s checks and stops after confirmation (interrupted=%s)",
+  async (field, interrupted) => {
+    const psn = new SimulatedPsn(noon, { us: 2 }, 1);
+    psn.conceptId = "8800010";
+    psn.startSweep();
+    await psn.runUntil(midnight + 2 * DAY_MS);
+    expect(await psn.report()).toMatchObject({ storeReads: 2, waiting: 0 });
+    if (field === "concept") psn.conceptId = "8888888";
+    else psn.title = "Replacement";
+    if (interrupted) psn.faults = { lostRead: 1 };
+    psn.startSweep();
+    await psn.runUntil(midnight + 2 * DAY_MS + HOUR_MS);
+    expect
+      .soft(await psn.report())
+      .toMatchObject({ storeReads: 3, lostReads: Number(interrupted) });
+    psn.faults = {};
+    psn.startSweep();
+    await psn.runUntil(midnight + 4 * DAY_MS + HOUR_MS);
+    psn.startSweep();
+    await psn.runUntil(midnight + 6 * DAY_MS);
+    expect(await psn.report()).toMatchObject({
+      storeReads: 4 + Number(interrupted),
+      waiting: 0,
+      maxReadsInADay: 1,
+    });
+  },
+);
