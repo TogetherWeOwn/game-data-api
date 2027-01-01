@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildExport } from "../src/exports/storage";
 import type { WorkerEnv } from "../src/index";
-import { snapshotBlend } from "../src/global/blend";
+import { snapshotBlend, type BlendView } from "../src/global/blend";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { call, createAccount, migrate } from "./helpers";
 import examples from "./fixtures/two/examples.json";
@@ -227,13 +227,30 @@ describe("Drift Vale price history rebuilt from an export", () => {
 
 describe("Global ranks rebuilt from an export over two equal periods", () => {
   const [tern, ash] = players.titles;
-  const [first, second] = players.periods.map((p) => ({
+  const [first, second] = players.periods.map((p, index) => ({
     start: ms(p.start),
     end: ms(p.end),
+    cutoff: ms(p.end) + (index === 0 ? 1 : 5) * 60_000,
   }));
   type Period = typeof first;
-  const inPeriod = (period: Period) =>
-    players.rows.filter((r) => ms(r.at) >= period.start && ms(r.at) < period.end);
+  // Five first-day sightings arrive in the next export. Using the newest
+  // file for both periods would reverse the first day's result.
+  const lateSightings = Array.from({ length: 5 }, (_, i) => ({
+    at: iso(first.end - 1),
+    title: ash.slug,
+    player: `late-${i}`,
+  }));
+  const sightingExports = [
+    { availableAt: first.end, rows: players.rows.filter((r) => ms(r.at) <= first.end) },
+    { availableAt: second.end, rows: [...players.rows, ...lateSightings] },
+  ];
+  const inPeriod = (period: Period) => {
+    const file = sightingExports.findLast(
+      (f) => period.end <= f.availableAt && f.availableAt <= period.cutoff,
+    );
+    if (!file) throw new Error("Missing sightings export");
+    return file.rows.filter((r) => ms(r.at) >= period.start && ms(r.at) < period.end);
+  };
   const sightings = (period: Period) =>
     players.titles.map((title) =>
       inPeriod(period)
@@ -241,17 +258,6 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
         .map((row) => row.player),
     );
   const distinctPlayers = (period: Period) => sightings(period).map((ids) => new Set(ids).size);
-
-  interface RankRow {
-    rank: number;
-    game_id: string | null;
-    steam_appid: number | null;
-    score: number;
-    rank_change_24h: number | null;
-    rank_change_7d: number | null;
-    score_change_24h: number | null;
-    score_change_7d: number | null;
-  }
 
   // Only this test supplies distinct player counts as the ranking input.
   async function observePeriod(period: Period) {
@@ -268,9 +274,16 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     await snapshotBlend(env.DB, () => period.end + 60_000, period.end, {});
   }
 
-  async function exportRanks() {
+  interface RankExport {
+    status: number;
+    as_of?: string;
+    capturedAt?: number;
+    rows: BlendView[];
+  }
+
+  async function exportRanks(): Promise<RankExport> {
     const response = await call("/v1/exports/ranks", { key });
-    if (response.status !== 200) return { status: response.status, rows: [] as RankRow[] };
+    if (response.status !== 200) return { status: response.status, rows: [] };
     const link = await response.json<{ as_of: string; download_url: string }>();
     const url = new URL(link.download_url);
     const file = new TextDecoder().decode(
@@ -279,37 +292,66 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     return {
       status: 200,
       as_of: link.as_of,
+      capturedAt: Date.now(),
       rows: file
         .trimEnd()
         .split("\n")
-        .map((line) => JSON.parse(line) as RankRow),
+        .map((line) => JSON.parse(line) as BlendView),
     };
   }
 
-  // The export supplies ranks and changes. The chart dates the earlier snapshot.
-  // Only the fixture tells us what the counts represent.
-  function explain(exported: Awaited<ReturnType<typeof exportRanks>>, comparedTo: string | null) {
-    const rows = exported.rows.filter((r) => players.titles.some((t) => t.gameId === r.game_id));
-    const now = rows.find((r) => r.rank === Math.min(...rows.map((r) => r.rank)));
-    if (exported.status !== 200 || !now || comparedTo === null) {
+  type Chart = { as_of: string; compared_to: string | null };
+
+  // as_of dates the chart. Only a copy captured by the fixture's cutoff
+  // establishes what the reader could see then.
+  function snapshot(archive: RankExport[], period: Period) {
+    const files = archive.filter(
+      (f) =>
+        f.status === 200 &&
+        f.as_of === iso(period.end) &&
+        f.capturedAt !== undefined &&
+        f.capturedAt >= period.end &&
+        f.capturedAt <= period.cutoff,
+    );
+    if (files.length !== 1) return null;
+    const rows = files[0].rows.toSorted((a, b) => a.rank - b.rank);
+    if (
+      rows.length !== players.titles.length ||
+      rows.some((r, i) => r.rank !== i + 1) ||
+      !players.titles.every((t) => rows.some((r) => r.game_id === t.gameId))
+    )
+      return null;
+    return rows;
+  }
+
+  function explain(archive: RankExport[], chart: Chart | null) {
+    const earlier = snapshot(archive, first);
+    const later = snapshot(archive, second);
+    if (
+      !earlier ||
+      !later ||
+      chart?.compared_to !== iso(first.end) ||
+      chart.as_of !== iso(second.end)
+    ) {
       return { comparison: null, reason: "the period to compare is not observed" };
     }
-    const before = rows.find((r) => r.rank + r.rank_change_24h! === 1);
-    if (!before || rows.some((r) => r.rank_change_24h === null)) {
-      return { comparison: null, reason: "a title has no rank in the earlier period" };
+    const priorRank = (row: BlendView) => earlier.find((r) => r.game_id === row.game_id)!.rank;
+    if (later.some((r) => r.rank_change_24h !== priorRank(r) - r.rank)) {
+      return { comparison: null, reason: "the rank changes do not match the earlier export" };
     }
+    const now = later[0];
     return {
       comparison: {
         leader: now.game_id,
-        previousLeader: before.game_id,
-        period: { from: comparedTo, to: exported.as_of },
+        previousLeader: earlier[0].game_id,
+        period: { from: chart.compared_to, to: chart.as_of },
       },
-      reason: `Global rank ${now.rank + now.rank_change_24h!} to ${now.rank}`,
+      reason: `Global rank ${priorRank(now)} to ${now.rank}`,
       basis: "distinct players in synthetic sightings",
     };
   }
 
-  let firstRanks: Awaited<ReturnType<typeof exportRanks>>;
+  let firstRanks: RankExport;
 
   beforeAll(async () => {
     await env.DB.batch([
@@ -326,9 +368,9 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       ),
     ]);
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(first.end + 60_000);
+    vi.setSystemTime(first.cutoff);
     await observePeriod(first);
-    expect(await buildExport(env as WorkerEnv, "ranks", first.end + 60_000)).toMatchObject({
+    expect(await buildExport(env as WorkerEnv, "ranks", first.cutoff)).toMatchObject({
       result: "published",
     });
     firstRanks = await exportRanks();
@@ -355,8 +397,16 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(distinctPlayers(second)).toEqual([7, 9]);
   });
 
+  it("distinguishes a later recount from the first day's ranking inputs", () => {
+    expect(distinctPlayers({ ...first, cutoff: second.cutoff })).toEqual([12, 13]);
+    expect(distinctPlayers(first)).toEqual([12, 8]);
+    expect(() => distinctPlayers({ ...second, cutoff: first.cutoff })).toThrow(
+      "Missing sightings export",
+    );
+  });
+
   it("suppresses the comparison while the second period is missing", async () => {
-    vi.setSystemTime(second.end + 5 * 60_000);
+    vi.setSystemTime(second.cutoff);
     expect(await buildExport(env as WorkerEnv, "ranks", Date.now())).toEqual({
       result: "no_new_ranks",
     });
@@ -364,7 +414,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(exported).toEqual({ status: 202, rows: [] });
     const trending = await read<{ error: { code: string } }>("/v1/charts/global-trending");
     expect(trending).toMatchObject({ status: 404, body: { error: { code: "chart_not_found" } } });
-    expect(explain(exported, null)).toEqual({
+    expect(explain([firstRanks, exported], null)).toEqual({
       comparison: null,
       reason: "the period to compare is not observed",
     });
@@ -378,7 +428,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     ]);
     vi.setSystemTime(second.end + 60_000);
     await observePeriod(second);
-    vi.setSystemTime(second.end + 5 * 60_000);
+    vi.setSystemTime(second.cutoff);
     expect(await buildExport(env as WorkerEnv, "ranks", Date.now())).toMatchObject({
       result: "published",
     });
@@ -390,15 +440,17 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       [ash.gameId, 1, 1, null],
       [tern.gameId, 2, -1, null],
     ]);
-    const trending = await read<{ data: { as_of: string; compared_to: string | null } }>(
-      "/v1/charts/global-trending",
-    );
+    const trending = await read<{ data: Chart }>("/v1/charts/global-trending");
     expect(trending.body.data).toMatchObject({
       as_of: iso(second.end),
       compared_to: iso(first.end),
     });
 
-    const explanation = explain(exported, trending.body.data.compared_to);
+    const chart = trending.body.data;
+    const archive = [exported, firstRanks]; // newest first
+    expect(snapshot(archive, first)).toEqual(firstRanks.rows);
+    expect(snapshot(archive, second)).toEqual(exported.rows);
+    const explanation = explain(archive, chart);
     expect(explanation).toEqual({
       comparison: {
         leader: ash.gameId,
@@ -421,5 +473,18 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       ]);
     }
     expect(JSON.stringify(explanation)).not.toMatch(/group|opening|edition|platform|product/i);
+
+    expect(explain(archive, null).comparison).toBeNull();
+    expect(explain(archive, { ...chart, compared_to: iso(second.end) }).comparison).toBeNull();
+    expect(explain(archive, { ...chart, as_of: iso(first.end) }).comparison).toBeNull();
+    expect(explain([exported], chart).comparison).toBeNull();
+    const late = { ...firstRanks, capturedAt: first.cutoff + 1 };
+    expect(explain([exported, late], chart).comparison).toBeNull();
+    const partial = { ...firstRanks, rows: firstRanks.rows.slice(0, 1) };
+    expect(explain([exported, partial], chart).comparison).toBeNull();
+    for (const change of [null, 0]) {
+      const rows = exported.rows.map((r) => ({ ...r, rank_change_24h: change }));
+      expect(explain([{ ...exported, rows }, firstRanks], chart).comparison).toBeNull();
+    }
   });
 });
