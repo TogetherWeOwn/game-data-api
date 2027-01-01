@@ -50,16 +50,26 @@ interface ArchiveTotals {
 }
 
 // Read one bounded page of outstanding work, never the history of completed days.
-// Only publication retires a request. A later reopen has a higher count and its own key.
-export async function listArchiveRepairs(bucket: R2Bucket): Promise<Map<string, Set<string>>> {
+// A later reopen has a higher count and its own key.
+export async function listArchiveRepairs(env: WorkerEnv): Promise<Map<string, Set<string>>> {
   const repairs = new Map<string, Set<string>>();
+  const bucket = env.DATA;
   const page = await bucket.list({ prefix: REPAIR_PREFIX, limit: REPAIRS_PER_TICK });
   for (const { key } of page.objects) {
-    const [day, store, rows] = key.slice(REPAIR_PREFIX.length).split("/");
-    const marker = await bucket.get(archiveMarkerKey(store, day));
-    if (marker && (await marker.json<ArchiveTotals>()).rows >= Number(rows)) {
-      await bucket.delete(key);
-      continue;
+    const [day, store, requestedRows] = key.slice(REPAIR_PREFIX.length).split("/");
+    const indexed = archiveMarkerKey(store, day);
+    const marker = await bucket.get(indexed);
+    const totals = await marker?.json<ArchiveTotals>();
+    if (marker && totals && totals.rows >= Number(requestedRows)) {
+      const retired = await withPublicationLease(env, store, day, async () => {
+        // A publisher can still withdraw the marker, or have stopped before its final count.
+        if ((await bucket.head(indexed))?.version !== marker.version) return false;
+        const count = await snapshotCount(env.DB, store, Date.parse(`${day}T00:00:00Z`));
+        if (count === null || count > totals.rows) return false;
+        await bucket.delete(key);
+        return true;
+      });
+      if (retired === null || retired) continue;
     }
     const days = repairs.get(store) ?? new Set<string>();
     days.add(day);
@@ -69,6 +79,10 @@ export async function listArchiveRepairs(bucket: R2Bucket): Promise<Map<string, 
 }
 
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
+
+function putArchiveIndexIfMissing(bucket: R2Bucket, indexed: string, body: string) {
+  return bucket.put(indexed, body, { ...JSON_METADATA, onlyIf: { etagDoesNotMatch: "*" } });
+}
 
 /** Older objects hold plain text under the same keys, so a reader has to accept both. */
 function gzip(text: string): Promise<ArrayBuffer> {
@@ -101,8 +115,7 @@ export async function promoteArchiveMarker(
   const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
   if (marker === null) return null;
   const body = await marker.text();
-  await bucket.put(archiveMarkerKey(store, day), body, JSON_METADATA);
-  return body;
+  return (await putArchiveIndexIfMissing(bucket, archiveMarkerKey(store, day), body)) ? body : null;
 }
 
 export async function checkArchiveMarker(
@@ -242,7 +255,11 @@ export async function checkArchiveCoverage(
     }
     return null;
   }
-  if (promote) await env.DATA.put(indexed, body, JSON_METADATA);
+  if (promote) {
+    const copied = await putArchiveIndexIfMissing(env.DATA, indexed, body);
+    // Recheck the winner under the lease. A job already holding it has checked the legacy marker.
+    if (!copied && operation === "archive") return null;
+  }
   return { parts, rows };
 }
 

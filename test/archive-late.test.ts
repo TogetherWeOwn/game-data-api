@@ -234,6 +234,94 @@ function beforePut(intercept: (key: string) => Promise<void>) {
   });
 }
 
+it.each(["archive job", "scheduler"])(
+  "keeps the repaired index when a legacy promotion from the %s resumes",
+  async (source) => {
+    const store = "steam";
+    const now = at + 2 * DAY_MS;
+    const { markers, part } = keys(store);
+    const [, indexed] = markers;
+    const repair = `prices/archive-repairs/${day}/${store}/2`;
+    const repaired = { store, day, parts: 1, rows: 2 };
+    setToday(now);
+    expect((await refresh(at, 1999)).changes).toBe(1);
+    expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 1 });
+    await env.DATA.delete(indexed);
+
+    let repairedVersion: string | undefined;
+    const DATA = beforePut(async (key) => {
+      if (key !== indexed) return;
+      expect((await refresh(at + 60_000, 999)).changes).toBe(1);
+      expect(await env.DATA.head(repair)).not.toBeNull();
+      expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 2 });
+      await scheduleOlderDays(now + HOUR_MS);
+      expect(await env.DATA.head(repair)).toBeNull();
+      repairedVersion = (await env.DATA.head(indexed))?.version;
+    });
+
+    if (source === "scheduler") {
+      await runScheduler({ ...local, DATA }, now);
+    } else {
+      expect.soft(await archiveDay({ ...local, DATA }, store, day)).toEqual({ parts: 1, rows: 2 });
+    }
+
+    expect(repairedVersion).toBeDefined();
+    expect.soft(await (await env.DATA.get(indexed))?.json()).toEqual(repaired);
+    expect(await env.DATA.head(indexed)).toMatchObject({ version: repairedVersion });
+    expect(await archivedRows(part)).toMatchObject([{ final_minor: 1999 }, { final_minor: 999 }]);
+  },
+);
+
+it("preserves an older repair when the scheduler sees a marker before final validation", async () => {
+  const store = "steam";
+  const now = at + 10 * DAY_MS;
+  const { markers, part } = keys(store);
+  const [legacy, indexed] = markers;
+  const repair = `prices/archive-repairs/${day}/${store}/2`;
+  const nextRepair = `prices/archive-repairs/${day}/${store}/3`;
+  const message = { kind: "price.archive", store, day };
+  setToday(now);
+  expect((await refresh(at, 1999)).changes).toBe(1);
+  expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 1 });
+  expect((await refresh(at + 60_000, 999)).changes).toBe(1);
+  expect(await env.DATA.head(repair)).not.toBeNull();
+
+  const put = env.DATA.put.bind(env.DATA);
+  let sawIndexed = false;
+  const pause = vi.spyOn(env.DATA, "put").mockImplementation((async (key, value, options) => {
+    if (key === legacy) {
+      for (const marker of markers) expect(await env.DATA.head(marker)).toBeNull();
+      expect((await refresh(at + 120_000, 499)).changes).toBe(1);
+      expect(await env.DATA.head(nextRepair)).toBeNull();
+    }
+    const written = await put(key, value, options);
+    if (key === indexed) {
+      sawIndexed = true;
+      expect(await (await env.DATA.get(indexed))?.json()).toMatchObject({ rows: 2 });
+      await scheduleOlderDays(now);
+    }
+    return written;
+  }) as R2Bucket["put"]);
+  try {
+    await expect(archiveDay(local, store, day)).rejects.toThrow("Archive changed");
+  } finally {
+    pause.mockRestore();
+  }
+
+  expect(sawIndexed).toBe(true);
+  for (const marker of markers) expect(await env.DATA.head(marker)).toBeNull();
+  expect.soft(await env.DATA.head(repair)).not.toBeNull();
+  expect(await scheduleOlderDays(now + 2 * HOUR_MS)).toEqual([message]);
+  expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 3 });
+  expect(await archivedRows(part)).toMatchObject([
+    { final_minor: 1999 },
+    { final_minor: 999 },
+    { final_minor: 499 },
+  ]);
+  expect(await scheduleOlderDays(now + 4 * HOUR_MS)).toEqual([]);
+  expect(await env.DATA.head(repair)).toBeNull();
+});
+
 it("keeps replacement markers when a refresh resumes after the scheduler retires its repair", async () => {
   const store = "steam";
   const now = at + 10 * DAY_MS;

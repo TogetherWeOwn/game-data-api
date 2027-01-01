@@ -193,7 +193,7 @@ export async function runScheduler(
     console.error({ event: "price_archive_list_failed" });
     return null;
   });
-  const repairs = await listArchiveRepairs(env.DATA).catch(() => {
+  const repairs = await listArchiveRepairs(env).catch(() => {
     console.error({ event: "price_archive_repair_list_failed" });
     return null;
   });
