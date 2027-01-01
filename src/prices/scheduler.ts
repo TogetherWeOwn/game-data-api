@@ -1,4 +1,4 @@
-import { cronErrorClass, cronErrorPhrase } from "../cron-error";
+import { cronErrorClass, cronErrorPhrase, withinCronBudget } from "../cron-error";
 import type { WorkerEnv } from "../env";
 import { planGogPilot } from "../stores/gog/pilot";
 import {
@@ -24,7 +24,12 @@ import {
 } from "./heat";
 import { acquireLease } from "./lease";
 import { dueSteamOpeningMessages } from "./opening";
-import { observePrices, priceFreshness, type PriceSnapshot } from "./overview";
+import {
+  observePrices,
+  priceFreshness,
+  regionsWithoutFreshPrices,
+  type PriceSnapshot,
+} from "./overview";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, getCanaryState, releaseLeases } from "./listing";
@@ -41,6 +46,7 @@ import type {
 const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
 const SEED_LEASE_MS = 2 * HOUR_MS;
 const STALE_ALERT_MS = DAY_MS;
+const REGIONAL_FRESHNESS_WAIT_MS = 500;
 const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
@@ -614,14 +620,43 @@ async function scheduleStore(
         }),
       );
   }
-  if (priceFreshness(snapshot, now, adapter.store, canary?.enabled_at) === "stale") {
+  const freshness = priceFreshness(snapshot, now, adapter.store, canary?.enabled_at);
+  const candidates = summary.staleRegions.filter((code) =>
+    adapter.regions.some((region) => region.code === code),
+  );
+  let stalePriceRegions: string[] | null = null;
+  if (freshness === "stale") stalePriceRegions = candidates;
+  if (freshness === "fresh") {
+    try {
+      stalePriceRegions =
+        candidates.length > 0
+          ? await withinCronBudget(
+              regionsWithoutFreshPrices(env.DB, adapter.store, candidates, now),
+              "regional price freshness",
+              REGIONAL_FRESHNESS_WAIT_MS,
+            )
+          : [];
+    } catch (error) {
+      console.warn({
+        event: "price_stale_check_degraded",
+        store: adapter.store,
+        error_class: cronErrorClass(error),
+      });
+    }
+  }
+  if (freshness === "stale" && candidates.length > 0) {
     console.error({
       event: "price_stale_alert",
       store: adapter.store,
-      regions: summary.staleRegions,
+      regions: candidates,
     });
   }
-  console.log({ event: "price_schedule", ...summary });
+  console.log({
+    event: "price_schedule",
+    ...summary,
+    priceFreshness: freshness,
+    stalePriceRegions,
+  });
   if (openingDispatchFailed)
     throw new Error("Steam sale opening dispatch failed", { cause: openingDispatchError });
   return summary;
