@@ -15,19 +15,15 @@ WHERE currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF'
   END;
 
 -- A legacy writer reset the shared minimum even on invalid foreign prices.
--- If the last priced row before the cached run proves such a reset, replay
--- from first_seen_at instead of trusting the shortened cache. Keep the floor
+-- A later same-currency price can precede the cached low, so check the
+-- entire prefix. Replay honors genuine currency changes. Keep the floor
 -- when a foreign lifetime minimum could represent a deleted public reset.
 UPDATE price_current AS c SET low_replay_from = first_seen_at
 WHERE low_replay_from IS NOT NULL AND EXISTS (
   SELECT 1 FROM game_price_snapshot h
   WHERE h.store=c.store AND h.product_id=c.product_id AND h.region=c.region
-    AND h.observed_at=(
-      SELECT p.observed_at FROM game_price_snapshot p
-      WHERE p.store=c.store AND p.product_id=c.product_id AND p.region=c.region
-        AND p.status='priced' AND p.observed_at<c.low_since
-      ORDER BY p.observed_at DESC LIMIT 1
-    ) AND h.currency != c.low_currency AND NOT EXISTS (
+    AND h.status='priced' AND h.observed_at<c.low_since
+    AND h.currency != c.low_currency AND NOT EXISTS (
       SELECT 1 FROM price_low_observation o
       WHERE o.store=h.store AND o.product_id=h.product_id AND o.region=h.region
         AND o.observed_at=h.observed_at

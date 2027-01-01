@@ -799,7 +799,29 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
   const ids = ["771200", "771201", "771202"];
   for (const [index, reset] of [feed, unsupported, invalid].entries())
     await seed(ids[index], [valid, reset, publicPrice], 2, db);
+
+  const laterIds = ["771501", "771502", "771503"];
+  const resets = [unsupported, invalid, { ...publicPrice, currency: "CAD" }];
+  for (const [index, reset] of resets.entries())
+    await seed(laterIds[index], [valid, reset, { final: 1800, discount: 10 }, publicPrice], 3, db);
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
+
+  for (const days of [0, 400])
+    for (const view of ["omit", "serve"] as const)
+      for (const windows of [false, true]) {
+        const prices = await readCurrentPrices(
+          { DB: db },
+          steamAdapter,
+          laterIds,
+          ["us"],
+          at(10) + days * 86400000,
+          view,
+          undefined,
+          windows,
+        );
+        const amounts = laterIds.map((id) => prices.get(id)?.[0].lows?.allTime?.finalMinor);
+        expect.soft(amounts, [days, view, windows].join(" ")).toEqual([1000, 1000, 1500]);
+      }
 
   async function check() {
     for (const windows of [false, true])
