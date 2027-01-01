@@ -94,10 +94,12 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       "price_freshness",
       async () => {
         const { snapshot } = await prices;
+        const writeAbort = new AbortController();
         return withinCronBudget(
-          writePriceFreshness(env.DATA, snapshot),
+          writePriceFreshness(env.DATA, snapshot, writeAbort.signal),
           "price_freshness_write",
           PRICE_INPUT_WAIT_MS,
+          writeAbort,
         );
       },
     ],

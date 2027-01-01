@@ -160,12 +160,20 @@ export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">
   return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, ...usage };
 }
 
-export async function writePriceFreshness(data: R2Bucket, snapshot: PriceSnapshot) {
+export async function writePriceFreshness(
+  data: R2Bucket,
+  snapshot: PriceSnapshot,
+  signal?: AbortSignal,
+) {
   // An older write can finish after the next tick. The ETag condition fences the write itself.
+  // After the deadline, let in-flight R2 operations settle without starting more.
   const body = JSON.stringify(snapshot);
   for (let reads = 1; reads <= 3; reads += 1) {
+    signal?.throwIfAborted();
     const current = await data.get(FRESHNESS_KEY);
+    signal?.throwIfAborted();
     const previous = await current?.json<PriceSnapshot>();
+    signal?.throwIfAborted();
     if (current !== null && !Number.isSafeInteger(previous?.at)) {
       throw new Error("R2 price freshness object has no valid scheduled timestamp");
     }

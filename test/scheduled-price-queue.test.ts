@@ -5,6 +5,7 @@ import {
   ADAPTERS,
   bucketOf,
   DAY_MS,
+  HOUR_MS,
   manifestKey,
   type ProductManifest,
   utcDay,
@@ -115,6 +116,79 @@ it("queues all due price work once with a missing snapshot", async () => {
   await runScheduler({ ...env, REFRESH_QUEUE: queue }, at, null);
   expectDueWork(sent);
 });
+
+it.each(["read", "conditional put"] as const)(
+  "starts no further freshness I/O when a write times out during its %s",
+  async (blocked) => {
+    const { queue, sent, firstPrice } = await priceQueue();
+    const legacyKey = "store-health/price-freshness.json";
+    const otherSnapshot = { at: at - HOUR_MS, stores: ["ea"] };
+    if (blocked === "conditional put") {
+      await env.DATA.put(freshnessKey, JSON.stringify({ at: at - 2 * HOUR_MS, stores: [] }));
+    }
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const write = vi.spyOn(overview, "writePriceFreshness");
+    const get = env.DATA.get.bind(env.DATA);
+    const put = env.DATA.put.bind(env.DATA);
+    let reads = 0;
+    let puts = 0;
+    vi.spyOn(env.DATA, "get").mockImplementation(async (key, options) => {
+      if (key === freshnessKey && ++reads === 1 && blocked === "read") {
+        started.resolve();
+        await release.promise;
+      }
+      return get(key, options);
+    });
+    vi.spyOn(env.DATA, "put").mockImplementation(async (key, value, options) => {
+      if (key === freshnessKey && ++puts === 1 && blocked === "conditional put") {
+        started.resolve();
+        await release.promise;
+      }
+      return put(key, value, options);
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const run = runScheduled(
+      { ...env, REFRESH_QUEUE: queue, PRICE_ALERT_QUEUE: queue, STEAM_NEWS_QUEUE: queue },
+      at,
+    ).catch((error: unknown) => error);
+    try {
+      await Promise.all([started.promise, firstPrice.promise]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await run).toEqual(
+        expect.objectContaining({ message: "scheduled jobs failed: price_freshness" }),
+      );
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "cron_summary",
+          jobs: expect.arrayContaining([
+            expect.objectContaining({ name: "prices", outcome: "fulfilled" }),
+            expect.objectContaining({ name: "price_freshness", error_class: "timeout" }),
+          ]),
+        }),
+      );
+      expectDueWork(sent);
+      // The old deployment can still publish to the legacy key. In the CAS
+      // case, another new invocation also replaces the ETag we originally read.
+      await put(legacyKey, JSON.stringify(otherSnapshot));
+      if (blocked === "conditional put") await put(freshnessKey, JSON.stringify(otherSnapshot));
+    } finally {
+      release.resolve();
+      await run;
+      await write.mock.results[0]?.value.catch(() => undefined);
+    }
+    try {
+      const current = await get(freshnessKey);
+      if (blocked === "read") expect(current).toBeNull();
+      else expect(await current?.json()).toEqual(otherSnapshot);
+      expect({ reads, puts }).toEqual({ reads: 1, puts: blocked === "read" ? 0 : 1 });
+      expect((await overview.cachedPriceHealth(env, at)).ea.price_freshness).toBe("fresh");
+    } finally {
+      await env.DATA.delete([legacyKey, freshnessKey]);
+    }
+  },
+);
 
 it.each([
   ["resolved", null],
