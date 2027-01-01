@@ -113,7 +113,7 @@ it("keeps a corrected or cancelled ID in scope and rebuilds its lows from public
     env.DB.prepare(`INSERT INTO game_price_snapshot
       (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
        state_key, source_route, fetch_step, api_sellable, source_ref)
-      VALUES ('steam', ?1, ?2, ?3, 'priced', 'USD', 1000, ?4, (1000 - ?4) / 10, 'test', ?5, 'direct', 1, 'fixture')`).bind(
+      VALUES ('steam', ?1, ?2, ?3, 'priced', 'USD', 1000, ?4, 100 - ?4 / 10, 'test', ?5, 'direct', 1, 'fixture')`).bind(
       product,
       region,
       at,

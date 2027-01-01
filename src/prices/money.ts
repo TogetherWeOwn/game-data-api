@@ -231,9 +231,9 @@ export function displayToMinor(
   const match = /^([^\d]*)(\d(?:[\d.,\s\u00a0\u202f']*\d)?(?:[.,]--)?)([^\d]*)$/.exec(formatted);
   if (
     match === null ||
+    (requireCurrencyMark && match[1].trim() === "" && match[3].trim() === "") ||
     /[-+\u2212()]/.test(match[1]) ||
     /[-+\u2212()]/.test(match[3]) ||
-    (requireCurrencyMark && match[1].trim() === "" && match[3].trim() === "") ||
     !isCurrencyAffix(match[1], currency) ||
     !isCurrencyAffix(match[3], currency)
   ) {
@@ -279,8 +279,40 @@ export function isValidMinorAmount(value: unknown): value is number {
   );
 }
 
-export function isValidZeroPrice(initialMinor: number, discountPercent: number | null): boolean {
-  return discountPercent === (initialMinor === 0 ? 0 : 100);
+export function isValidDiscount(
+  initialMinor: number,
+  finalMinor: number,
+  discountPercent: number | null,
+): boolean {
+  if (
+    discountPercent === null ||
+    !Number.isSafeInteger(discountPercent) ||
+    discountPercent < 0 ||
+    discountPercent > 100 ||
+    finalMinor > initialMinor
+  ) {
+    return false;
+  }
+  if (finalMinor === 0) return discountPercent === (initialMinor === 0 ? 0 : 100);
+  if (finalMinor === initialMinor) return discountPercent === 0;
+  // Stores round or truncate their published percentages.
+  return (
+    discountPercent < 100 &&
+    Math.abs(discountPercent * initialMinor - 100 * (initialMinor - finalMinor)) <= initialMinor
+  );
+}
+
+// SQL equivalent of the amount and discount checks above for STRICT price tables.
+export function validStoredAmountsSql(row: string): string {
+  const initial = `${row}.initial_minor`;
+  const final = `${row}.final_minor`;
+  const discount = `${row}.discount_percent`;
+  return `(${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
+    AND ${discount} BETWEEN 0 AND 100 AND CASE
+      WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
+      WHEN ${final} = ${initial} THEN ${discount} = 0
+      ELSE ${discount} < 100 AND ABS(${discount} * ${initial} - 100 * (${initial} - ${final})) <= ${initial}
+    END)`;
 }
 
 export function isValidPriceAmounts(
@@ -288,42 +320,14 @@ export function isValidPriceAmounts(
   initial: number | null,
   final: number | null,
   discount: number | null,
-): boolean {
-  if (
-    currency === null ||
-    currencyExponent(currency) === null ||
-    !isValidMinorAmount(initial) ||
-    !isValidMinorAmount(final) ||
-    final > initial ||
-    discount === null ||
-    !Number.isSafeInteger(discount) ||
-    discount < 0 ||
-    discount > 100
-  ) {
-    return false;
-  }
-  if (final === 0) return isValidZeroPrice(initial, discount);
-  if (final === initial) return discount === 0;
-  // Providers round or truncate their published percentages to a whole point.
-  return discount < 100 && Math.abs(discount * initial - 100 * (initial - final)) <= initial;
-}
-
-// The SQL equivalent of isValidPriceAmounts for stored observations and derived lows.
-export function validPriceAmountsSql(alias: string): string {
-  const initial = `${alias}.initial_minor`;
-  const final = `${alias}.final_minor`;
-  const discount = `${alias}.discount_percent`;
-  return `(${alias}.currency IN (${Object.keys(CURRENCY_EXPONENT)
-    .map((code) => `'${code}'`)
-    .join(",")})
-    AND ${initial} BETWEEN 0 AND ${MAX_MINOR}
-    AND ${final} BETWEEN 0 AND ${initial}
-    AND ${discount} BETWEEN 0 AND 100
-    AND CASE
-      WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
-      WHEN ${final} = ${initial} THEN ${discount} = 0
-      ELSE ${discount} < 100 AND abs(${discount} * ${initial} - 100 * (${initial} - ${final})) <= ${initial}
-    END)`;
+) {
+  return (
+    currency !== null &&
+    currencyExponent(currency) !== null &&
+    isValidMinorAmount(initial) &&
+    isValidMinorAmount(final) &&
+    isValidDiscount(initial, final, discount)
+  );
 }
 
 export function isValidPricedOffer(offer: PricedOffer): boolean {
@@ -334,9 +338,8 @@ export function isValidPricedOffer(offer: PricedOffer): boolean {
       offer.finalMinor,
       offer.discountPercent,
     )
-  ) {
+  )
     return false;
-  }
   if (
     offer.saleEndsAt !== undefined &&
     offer.saleEndsAt !== null &&

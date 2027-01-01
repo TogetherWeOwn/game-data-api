@@ -58,6 +58,7 @@ type DisplayPriceRow = Pick<
   | "discount_percent"
   | "changed_at"
   | "sale_ends_at"
+  | "source_route"
   | "api_sellable"
 >;
 
@@ -66,6 +67,7 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   cached_low: string | null;
   bounds: string;
+  reset_at: number | null;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -117,7 +119,10 @@ function currentPrice(
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const expiresAt = Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
   const stale = expiresAt <= now;
-  const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
+  const withheld =
+    unsellable !== "serve" &&
+    (row.api_sellable !== 1 || row.source_route === "affiliate_feed") &&
+    row.status === "priced";
   const changedAt = iso(row.changed_at);
   const amount = stale || withheld ? null : money(row);
   const status = stale
@@ -239,6 +244,9 @@ function productPrice(
     if (rolling.trackedSince > now - WINDOWS.months3) rolling.months3 = null;
   }
   const check = lowBounds(row.bounds);
+  const reset = history.findLast(
+    (point) => point.final_minor !== null && point.currency !== lowCurrency,
+  );
   const allTime = check(
     lowCurrency !== null &&
       row.low_currency === lowCurrency &&
@@ -252,6 +260,9 @@ function productPrice(
           fromStart && history.at(-1)?.observed_at === row.changed_at ? rolling : null,
         )
       : null,
+    reset?.observed_at ?? row.reset_at ?? -Infinity,
+    Infinity,
+    "current",
   );
   const current = currentPrice(row, confirmed, now, unsellable);
   // A concurrent refresh may already have written changes after this request began.
@@ -268,7 +279,9 @@ function productPrice(
     region: row.region,
     ...current,
     lows:
-      lowCurrency === null || (windows && rolling === null && allTime === null)
+      lowCurrency === null ||
+      currencyExponent(lowCurrency) === null ||
+      (windows && rolling === null && allTime === null)
         ? null
         : {
             currency: lowCurrency,
@@ -337,6 +350,22 @@ const cachedPeriodSql = (serve: boolean) => `(
     ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
   )
 )`;
+
+// A deleted USD low before a switch to CAD cannot constrain a new USD run.
+// Seek only a bounded suffix when gaps exist. Without a witnessed reset,
+// keep the conservative bound. Rolling and dedicated lows span all runs.
+// Leave room for the 51-row replay and point lookups in the same statement.
+const RESET_LOOKBACK = 25;
+const lastResetSql = (serve: boolean) => `CASE WHEN EXISTS (
+  SELECT 1 FROM price_history_gap g WHERE g.store=c.store AND g.product_id=c.product_id AND g.region=c.region
+) THEN (
+  SELECT h.observed_at FROM (
+    SELECT * FROM game_price_snapshot s WHERE s.store=c.store AND s.product_id=c.product_id
+      AND s.region=c.region AND s.observed_at <= c.changed_at
+    ORDER BY s.observed_at DESC LIMIT ${RESET_LOOKBACK}
+  ) h WHERE h.currency != c.low_currency AND ${eligibleLow("h", serve)}
+  ORDER BY h.observed_at DESC LIMIT 1
+) END`;
 
 // When the source snapshot is gone, a matching current observation can
 // still establish eligibility. The cached amount alone cannot do so.
@@ -475,6 +504,7 @@ export function currentPricesRead(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
            c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve)} AS bounds,
+           ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
@@ -883,7 +913,7 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
     db
       .prepare(
         `SELECT c.product_id, c.status, c.currency, c.initial_minor, c.final_minor,
-           c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, s.slug AS product_slug
+           c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, c.source_route, s.slug AS product_slug
            FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.region = ?2

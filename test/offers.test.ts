@@ -49,15 +49,43 @@ function price(
   final: number,
   low: number,
   sellable = 1,
+  existingLowAt?: number,
 ) {
-  const discount = Math.round(100 - (final * 100) / initial);
   const changedAt = now - HOUR_MS;
+  const lowSince = existingLowAt ?? (low === final ? changedAt : changedAt - HOUR_MS);
+  const discount = (amount: number) => Math.round(100 - (amount * 100) / initial);
+  const snapshot = env.DB.prepare(
+    `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+       final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+     VALUES (?1, ?2, ?3, ?4, 'priced', ?5, ?6, ?7, ?8, 'k', 'store_api', 'direct', ?9, 'test')`,
+  );
   return [
-    env.DB.prepare(
-      `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
-         final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
-       VALUES (?1, ?2, ?3, ?4, 'priced', ?5, ?6, ?7, ?8, 'k', 'store_api', 'direct', ?9, 'test')`,
-    ).bind(store, productId, region, changedAt, currency, initial, final, discount, sellable),
+    ...(existingLowAt !== undefined || lowSince === changedAt
+      ? []
+      : [
+          snapshot.bind(
+            store,
+            productId,
+            region,
+            lowSince,
+            currency,
+            initial,
+            low,
+            discount(low),
+            sellable,
+          ),
+        ]),
+    snapshot.bind(
+      store,
+      productId,
+      region,
+      changedAt,
+      currency,
+      initial,
+      final,
+      discount(final),
+      sellable,
+    ),
     env.DB.prepare(
       `INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
          discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
@@ -70,11 +98,11 @@ function price(
       currency,
       initial,
       final,
-      discount,
+      discount(final),
       changedAt,
       sellable,
       low,
-      low === final ? changedAt : now - 3 * HOUR_MS,
+      lowSince,
     ),
   ];
 }
@@ -91,13 +119,6 @@ beforeAll(async () => {
     mapping("steam", "4100", GAME),
     mapping("gog", "4200", MERGED),
     mapping("steam", "4300", UNSELLABLE),
-    env.DB.prepare(`INSERT INTO game_price_snapshot
-      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor,
-       discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
-      VALUES ('steam', '4100', 'us', ?1, 'priced', 'USD', 2000, 999, 50, 'low', 'store_api', 'direct', 1, 'test'),
-             ('steam', '4100', 'de', ?1, 'priced', 'EUR', 2000, 1800, 10, 'low', 'store_api', 'direct', 1, 'test')`).bind(
-      now - 3 * HOUR_MS,
-    ),
     ...price("steam", "4100", "us", "USD", 2000, 1500, 999),
     ...price("steam", "4100", "de", "EUR", 2000, 2000, 1800),
     ...price("gog", "4200", "us", "USD", 2000, 1000, 1000),
@@ -213,7 +234,7 @@ describe("review regressions", () => {
            final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
          VALUES ('steam', '4500', 'us', ?1, 'priced', 'USD', 2000, 199, 90, 'k0', 'store_api', 'direct', 0, 'test')`,
       ).bind(now - 3 * HOUR_MS),
-      ...price("steam", "4500", "us", "USD", 2000, 2000, 199),
+      ...price("steam", "4500", "us", "USD", 2000, 2000, 199, 1, now - 3 * HOUR_MS),
       mapping("steam", "4600", GONE),
       env.DB.prepare(
         `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
@@ -392,7 +413,7 @@ describe("POST /v1/games/prices", () => {
     expect(games.get(BARE)?.listings).toEqual([]);
   });
 
-  it("serves batch lows without history reads: all-time only", async () => {
+  it("serves only the all-time low in a game batch", async () => {
     const body = await (
       await post("/v1/games/prices", { ids: [GAME], region: "us" })
     ).json<{

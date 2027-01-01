@@ -617,3 +617,130 @@ it("withholds only the affected sale low when an earlier cheaper price survives"
     currencies: [{ allTime: low, days90: low, saleEvent: { low: null } }],
   });
 });
+
+it.each([
+  ["771151", 0],
+  ["771152", 2],
+] as const)("limits a pruned USD bound to its currency run for %s", async (id, deleted) => {
+  const cad = { ...publicPrice, currency: "CAD" };
+  await seed(
+    id,
+    [
+      deleted === 0 ? valid : publicPrice,
+      cad,
+      deleted === 2 ? valid : publicPrice,
+      malformed,
+      publicPrice,
+    ],
+    3,
+  );
+  const { key } = await createAccount({ plan: "pro" });
+  const expected = deleted === 0 ? lows(1500, 4).allTime : null;
+  for (const attempt of [1, 2]) {
+    await prune(id, deleted);
+    const origin = `https://currency-${attempt}.test`;
+    const path = `/v1/prices/steam/${id}`;
+    const response = await call(path + "?region=us", { key, origin });
+    expect(await response.json()).toMatchObject({
+      prices: [{ lows: { allTime: expected, months3: null, months12: null } }],
+    });
+    const dedicated = await call(path + "/lows?region=us", { key, origin });
+    expect(await dedicated.json()).toMatchObject({
+      currencies: [{ currency: "CAD", allTime: { finalMinor: 1500 } }],
+    });
+    const batch = await readCurrentPrices(
+      env,
+      steamAdapter,
+      [id],
+      ["us"],
+      Date.now(),
+      "omit",
+      undefined,
+      false,
+    );
+    expect(batch.get(id)?.[0].lows?.allTime).toEqual(expected);
+  }
+});
+
+it("withholds even a sellable-marked affiliate-only price on public reads", async () => {
+  const id = "771153";
+  await seed(id, [affiliate], 0);
+  const { key } = await createAccount({ plan: "pro" });
+  const path = `/v1/prices/steam/${id}`;
+  for (const attempt of [1, 2]) {
+    const origin = `https://affiliate-${attempt}.test`;
+    expect(await (await call(path + "?region=us", { key, origin })).json()).toMatchObject({
+      prices: [
+        {
+          status: "no_price",
+          price: null,
+          lows: { trackedSince: null, allTime: null, months3: null, months12: null },
+        },
+      ],
+    });
+    for (const suffix of ["/history", "/lows"])
+      expect((await call(path + suffix + "?region=us", { key, origin })).status).toBe(404);
+  }
+});
+
+it("repairs a malformed cache within the latest currency run on refresh", async () => {
+  const id = "771154";
+  await seed(id, [valid, { ...publicPrice, currency: "CAD" }, malformed, publicPrice], 2);
+  await applyOffers(env, steamAdapter, {
+    region: "us",
+    checkKey: "product:" + id,
+    fetchedAt: at(4),
+    offers: [
+      {
+        productId: id,
+        status: "priced",
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1600,
+        discountPercent: 20,
+      },
+    ],
+    unconfirmedIds: [],
+    rawResponses: [],
+    bodyHash: id,
+  });
+  expect(
+    await env.DB.prepare("SELECT low_minor,low_since FROM price_current WHERE product_id=?")
+      .bind(id)
+      .first(),
+  ).toEqual({ low_minor: 1500, low_since: at(3) });
+});
+
+it("keeps historical and rolling USD lows across a reset while an interrupted correction blocks the new run", async () => {
+  const id = "771155";
+  const earlier = { final: 500, discount: 75 };
+  await env.DB.prepare(
+    "INSERT INTO price_sale_event (id,store,starts_at,ends_at) VALUES ('reset','steam',?,?)",
+  )
+    .bind(at(2), at(6))
+    .run();
+  await seed(id, [earlier, { ...publicPrice, currency: "CAD" }, valid, malformed, publicPrice], 3);
+  const { key } = await createAccount({ plan: "pro" });
+  for (const attempt of [1, 2]) {
+    await prune(id, 2);
+    const origin = `https://after-reset-${attempt}.test`;
+    const path = `/v1/prices/steam/${id}`;
+    const rolling = lows(500, 0).months3;
+    expect(await (await call(path + "?region=us", { key, origin })).json()).toMatchObject({
+      prices: [{ lows: { allTime: null, months3: rolling, months12: rolling } }],
+    });
+    const low = { finalMinor: 500, observedAt: rolling.since };
+    expect(
+      await (await call(path + "/lows?region=us&event=reset", { key, origin })).json(),
+    ).toMatchObject({
+      currencies: expect.arrayContaining([
+        expect.objectContaining({
+          currency: "USD",
+          allTime: expect.objectContaining(low),
+          days90: expect.objectContaining(low),
+          saleEvent: expect.objectContaining({ low: null }),
+        }),
+      ]),
+    });
+  }
+});

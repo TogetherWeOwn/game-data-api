@@ -1,5 +1,5 @@
 import type { Low } from "./lows";
-import { validPriceAmountsSql } from "./money";
+import { validStoredAmountsSql } from "./money";
 
 export const PERIOD_LOOKBACK = 50;
 
@@ -7,7 +7,7 @@ export const lowSource = (alias: string, serve: boolean) =>
   serve ? "1" : `${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'`;
 
 export const eligibleLow = (alias: string, serve: boolean) =>
-  `${alias}.status = 'priced' AND ${lowSource(alias, serve)} AND ${validPriceAmountsSql(alias)}`;
+  `${alias}.status = 'priced' AND ${lowSource(alias, serve)} AND ${validStoredAmountsSql(alias)}`;
 
 // Limit the raw range before filtering. The first surviving public candidate after
 // the last examined row is the minimum of the entire remaining suffix (0027).
@@ -134,7 +134,7 @@ export function lowBoundsSql(pair: "c" | "m", serve = false) {
     SELECT json_group_array(json_array(observed_at, amount, discounted, next_at, sale_ends_at))
     FROM (
       SELECT g.observed_at, CASE WHEN g.currency = ${currency} AND ${lowSource("g", serve)}
-        AND ${validPriceAmountsSql("g")} THEN g.final_minor END amount,
+        AND ${validStoredAmountsSql("g")} THEN g.final_minor END amount,
         g.final_minor < g.initial_minor discounted, (
           SELECT s.observed_at FROM game_price_snapshot s
           WHERE s.store = g.store AND s.product_id = g.product_id AND s.region = g.region
@@ -174,13 +174,24 @@ export function lowBounds(value: string) {
     low: T | null,
     start = -Infinity,
     end = Infinity,
-    sale = false,
+    scope: "current" | "sale" | "window" = "window",
   ): T | null {
     if (low === null || (overflow && low.finalMinor > 0)) return null;
+    if (scope === "current" && low.at < start) return null;
     for (const [at, amount, discounted, next, expiry] of gaps) {
-      if (amount === null || amount > low.finalMinor || at >= end || (sale && !discounted))
+      if (
+        amount === null ||
+        amount > low.finalMinor ||
+        at >= end ||
+        (scope === "sale" && !discounted)
+      )
         continue;
-      if (at < start && ((next !== null && next <= start) || (expiry !== null && expiry <= start)))
+      if (
+        at < start &&
+        (scope === "current" ||
+          (next !== null && next <= start) ||
+          (expiry !== null && expiry <= start))
+      )
         continue;
       if (amount < low.finalMinor) return null;
       // A surviving tie proves the amount, but may be a continuation.

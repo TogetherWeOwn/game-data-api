@@ -14,7 +14,7 @@ import {
   replaySql,
   type Replay,
 } from "./low-replay";
-import { currencyExponent, validPriceAmountsSql } from "./money";
+import { currencyExponent } from "./money";
 import { hasPublicHistory, parseRegion, productIdFor, storeAdapter } from "./read";
 
 interface LowPoint {
@@ -96,9 +96,7 @@ const boundaryJoin = (alias: string, start: string, discount: boolean) =>
        SELECT s.observed_at FROM game_price_snapshot s
        WHERE s.store = m.store AND s.product_id = m.product_id AND s.region = m.region AND s.observed_at <= ${start}
        ORDER BY s.observed_at DESC LIMIT 1
-     ) AND ${alias}.currency = m.currency AND ${alias}.status = 'priced'
-       AND ${validPriceAmountsSql(alias)}
-       AND ${alias}.api_sellable = 1 AND ${alias}.source_route != 'affiliate_feed'
+     ) AND ${alias}.currency = m.currency AND ${eligibleLow(alias, false)}
        AND (${alias}.sale_ends_at IS NULL OR ${alias}.sale_ends_at > ${start})
        ${discount ? `AND ${alias}.final_minor < ${alias}.initial_minor` : ""}`;
 
@@ -167,7 +165,8 @@ function lowView(row: LowRow, region: string) {
   }
   const check = lowBounds(row.bounds);
   const allTime = check(parseLow(row.all_time));
-  if (allTime === null) return [];
+  const exponent = currencyExponent(row.currency);
+  if (exponent === null || allTime === null) return [];
   const attribution: Attribution = {
     store: row.store,
     storeName: storeName(row.store),
@@ -187,7 +186,7 @@ function lowView(row: LowRow, region: string) {
               parseLow(row.event_low, point(row.event_carry_minor, row.event_carry_at)),
               row.event_start!,
               row.event_end!,
-              true,
+              "sale",
             ),
           ),
         }
@@ -196,7 +195,7 @@ function lowView(row: LowRow, region: string) {
     {
       ...attribution,
       currency: row.currency,
-      exponent: currencyExponent(row.currency),
+      exponent,
       allTime: view(allTime)!,
       days90: view(
         check(parseLow(row.recent, point(row.carry_minor, row.carry_at)), row.recent_start),
