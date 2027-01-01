@@ -146,7 +146,7 @@ const listingFixtures = [
     oversized:
       wingamestoreListing + '<li id="searchpage1-prod-11" class="prodband"></li>'.repeat(101),
     impossible: wingamestoreListing.replace("8626 MATCHING", "99999 MATCHING"),
-    changes: 0,
+    changes: 4,
     details: 3,
   },
 ];

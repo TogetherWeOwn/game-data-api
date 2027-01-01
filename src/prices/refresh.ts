@@ -346,7 +346,7 @@ const resolvedState = (carried: string) => `resolved AS (
 
 const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
-        AND (read_at > ?10 OR (
+        AND (read_at > ?10 OR (last_listed_at = ?10 AND signal_key GLOB 'exact:*') OR (
           ?12 IS NOT NULL AND signal_key GLOB 'uuid:*' AND signal_key NOT GLOB ('uuid:' || ?12 || '|*')
         ))
     ))`;
@@ -356,6 +356,7 @@ const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
 // value raises) so applyOffers can record it in time order or as a point; a late reading that matches the
 // price in effect writes nothing. A second reading of one instant from the same source is the first one again.
 const snapshotSql = (
+  exactListing: boolean,
   usListing: boolean,
 ) => `WITH ${incomingSql(usListing)}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, c.changed_at > ?4 AS late_order, c.changed_at = ?4 AS same_instant,
@@ -370,6 +371,14 @@ const snapshotSql = (
     ) END AS late
   FROM keyed i
   WHERE (late_order OR private_current OR previous_key IS NOT state_key) AND ${PAGE_GUARD}
+    ${
+      exactListing
+        ? `AND EXISTS (
+      SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
+        AND last_listed_at = ?4 AND read_at - read_offset = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
+    )`
+        : ""
+    }
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -627,15 +636,16 @@ WHERE store = ?2 AND region = ?3
 
 // The products a read confirmed, each at its own answer: ?14 maps them to it when the read took several store calls,
 // else all were answered at ?4.
-const freshIds = (matchSignals: boolean) => `
+const freshIds = (matchSignals: boolean, exactListing: boolean) => `
 WITH fresh(id, at, place) AS (
   SELECT value, COALESCE(?14 ->> value, CAST(?4 AS INTEGER)), id FROM json_each(?6) AS candidate
   ${
     matchSignals
       ? `WHERE EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
-      AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
-      AND signal.signal_key = (?8 ->> candidate.value)
+      AND signal.product_id = candidate.value AND signal.read_at - signal.read_offset >= signal.signal_since
+      AND (signal.signal_key = (?8 ->> candidate.value)
+        ${exactListing ? "OR (signal.signal_key = (?16 ->> candidate.value) AND signal.last_listed_at = ?4 AND signal.read_at - signal.read_offset = ?4)" : ""})
   )`
       : ""
   }
@@ -711,9 +721,10 @@ const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
 // An older response of a check that has read again since aborts the batch, as a late reading does, so that
 // applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
 const checkSuccessSql = (
+  exactListing: boolean,
   matchSignals: boolean,
   twoGameVersioned: boolean,
-) => `${freshIds(matchSignals)}
+) => `${freshIds(matchSignals, exactListing)}
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
   source_read_at, previous_read${twoGameVersioned ? ", twogame_versioned" : ""})
@@ -761,7 +772,11 @@ const DROPPED_BY_LATE_READ = ` AND NOT (last < ?4 AND answered = 0 AND json_arra
           AND key NOT IN (SELECT value FROM json_each(?7)))`;
 const heldConfirmation = (map: string) =>
   `COALESCE(json_extract(${map}, '$."' || fresh.id || '"'), 0)`;
-const olderReadSql = (matchSignals: boolean, ownPage: boolean) => `${freshIds(matchSignals)}
+const olderReadSql = (
+  exactListing: boolean,
+  matchSignals: boolean,
+  ownPage: boolean,
+) => `${freshIds(matchSignals, exactListing)}
 UPDATE price_check SET
   checked_at = MAX(checked_at, ?13),
   last_error = CASE WHEN checked_at > ?13 THEN last_error ELSE NULL END,
@@ -1169,6 +1184,8 @@ export interface ApplyInput {
   twoGameVersioned?: boolean;
   pageReadAt?: number;
   pageProductUuid?: string;
+  /** Only write and confirm exact cards validated by this listing in the same batch. */
+  exactListingKeys?: Record<string, string>;
   confirmedSignalKeys?: Record<string, string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
@@ -1280,8 +1297,11 @@ export async function applyOffers(
     ownsProduct !== undefined && offers.every(({ productId }) => ownsProduct(productId));
   // A batch read names the bucket checks of its products. Any other check of the store and region can confirm them too,
   // unless the page alone reports them.
+  // Exact cards are validated against listing and product reads by the indexed signal
+  // write in this batch. Scanning every listing page again would read the entire history.
+  const exactListing = input.exactListingKeys !== undefined;
   const scanListingKeys =
-    adapter.mode === "batch" || (input.crossCheckKeys === undefined && !ownPage);
+    !exactListing && (adapter.mode === "batch" || (input.crossCheckKeys === undefined && !ownPage));
   const otherCheckKeys = (productId: string) =>
     input.crossCheckKeys?.(productId) ??
     (adapter.mode === "batch"
@@ -1342,7 +1362,7 @@ export async function applyOffers(
       : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
 
   const recordCheck = input.recordCheck !== false;
-  const matchSignals = input.confirmedSignalKeys !== undefined;
+  const matchSignals = exactListing || input.confirmedSignalKeys !== undefined;
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
 
@@ -1469,7 +1489,7 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot: start, end: statements.length });
       }
     } else if (prepared.length > 0) {
-      const insert = db.prepare(snapshotSql(usListing));
+      const insert = db.prepare(snapshotSql(exactListing, usListing));
       const saleEnd = db.prepare(SALE_END_SQL);
       const upsert = db.prepare(CURRENT_SQL);
       for (const { group, observedAt, bindings } of prepared) {
@@ -1511,8 +1531,8 @@ export async function applyOffers(
         db
           .prepare(
             older
-              ? olderReadSql(matchSignals, ownPage)
-              : checkSuccessSql(matchSignals, input.twoGameVersioned === true),
+              ? olderReadSql(exactListing, matchSignals, ownPage)
+              : checkSuccessSql(exactListing, matchSignals, input.twoGameVersioned === true),
           )
           .bind(
             adapter.store,
@@ -1522,12 +1542,13 @@ export async function applyOffers(
             input.bodyHash,
             JSON.stringify(confirmedIds),
             JSON.stringify(unconfirmedIds),
-            matchSignals ? JSON.stringify(input.confirmedSignalKeys) : null,
+            matchSignals ? JSON.stringify(input.confirmedSignalKeys ?? {}) : null,
             groups.length > 0 ? sourceRef : null,
             ...reader,
             lastReadAt,
             input.readAt === undefined ? null : JSON.stringify(input.readAt),
             JSON.stringify(answers),
+            ...(exactListing ? [JSON.stringify(input.exactListingKeys)] : []),
           ),
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
@@ -1587,7 +1608,10 @@ export async function applyOffers(
     const statement = db.prepare(lateSql(usListing));
     const [reads, ...results] = await db.batch<LateRow & { total: number | null; older: number }>([
       db.prepare(LATER_READS_SQL).bind(...laterReads),
-      ...(publicReader ? prepared : []).map(({ bindings }) => statement.bind(...bindings([]))),
+      // A rejected exact card cannot be placed as a late price outside its signal guard.
+      ...(publicReader && !exactListing ? prepared : []).map(({ bindings }) =>
+        statement.bind(...bindings([])),
+      ),
     ]);
     for (const [index, { results: rows }] of results.entries())
       for (const row of rows)
@@ -1643,7 +1667,7 @@ export async function applyOffers(
         continue;
       }
       // Nothing late is left when the same response committed meanwhile: written once more, it changes nothing.
-      const overtaken = attempt === 1 && ordered && found.readsTotal !== null;
+      const overtaken = attempt === 1 && ordered && !exactListing && found.readsTotal !== null;
       if (found.late.size === 0 && late.size === 0 && found.older === older && !overtaken)
         throw error;
       ({ late, older } = found);

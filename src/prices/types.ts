@@ -138,6 +138,8 @@ export type ListingParse = ParseResult & {
   omittedIds?: string[];
   confirmedEmpty?: true;
   detailIds?: string[];
+  /** On a signal-only page, cards that give an exact regular price without a detail read. */
+  exactPriceIds?: ReadonlySet<string>;
 };
 
 export interface CanaryResult {
@@ -190,7 +192,7 @@ export interface ListingAdapter extends AdapterBase {
    * for any other entry. It goes by the entry alone, as a listing message can also read a product's own page.
    */
   ownedProducts?(entry: PlanEntry): ((productId: string) => boolean) | undefined;
-  /** The listing lags the store (GMG's index is rebuilt about daily), so its rows are change signals only (`listing_signal`). */
+  /** Rows signal changes for detail reads, except exactPriceIds on WinGameStore and previously priced GameBillet products. */
   listingIsSignalOnly?: boolean;
   detailsPerPage?: number;
   signalRevalidateAfterMs?: number;
