@@ -7,6 +7,7 @@ import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, productCheckKeys, STEAM_OPENING_BUCKET } from "./heat";
 import { countRejections, reportPriceRejections } from "./log-reasons";
+import { PERIOD_LOOKBACK } from "./low-replay";
 import { isValidPricedOffer, validStoredAmountsSql } from "./money";
 import {
   FetchFailure,
@@ -476,7 +477,7 @@ const NEW_PRICED = "excluded.status = 'priced'";
 const LOW_RESET =
   "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
-  AND price_current.final_minor = excluded.final_minor)`;
+  AND price_current.final_minor = excluded.final_minor AND ${validStoredAmountsSql("price_current")})`;
 const VALID_CACHED_LOW = `EXISTS (
   SELECT 1 FROM game_price_snapshot low
   WHERE low.store = price_current.store AND low.product_id = price_current.product_id
@@ -493,12 +494,44 @@ const repairedLowJoin = (
 ) => `LEFT JOIN game_price_snapshot repaired
   ON repaired.store = price_current.store AND repaired.product_id = price_current.product_id
   AND repaired.region = price_current.region AND repaired.observed_at = CASE
-    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW} THEN (
-      SELECT h.observed_at FROM game_price_snapshot h
-      WHERE h.store = price_current.store AND h.product_id = price_current.product_id
-        AND h.region = price_current.region AND h.observed_at <= ${at}
-        AND h.status = 'priced' AND h.currency = ${currency} AND ${validStoredAmountsSql("h")}
-      ORDER BY h.final_minor, h.observed_at DESC LIMIT 1
+    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW}
+      -- Keep the original pointer while its source can still be restored.
+      AND NOT EXISTS (
+        SELECT 1 FROM price_history_gap g
+        WHERE g.store = price_current.store AND g.product_id = price_current.product_id
+          AND g.region = price_current.region AND g.observed_at = price_current.low_since
+          AND g.currency = price_current.low_currency AND g.final_minor = price_current.low_minor
+          AND ${validStoredAmountsSql("g")}
+      ) THEN (
+      WITH recent AS MATERIALIZED (
+        SELECT h.observed_at, h.currency, h.final_minor,
+          (h.status = 'priced' AND ${validStoredAmountsSql("h")}) AS valid
+        FROM game_price_snapshot h
+        WHERE h.store = price_current.store AND h.product_id = price_current.product_id
+          AND h.region = price_current.region AND h.observed_at <= ${at}
+        ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
+      ), bounds AS (
+        SELECT MIN(observed_at) AS first_at,
+          MAX(CASE WHEN valid AND currency != ${currency} THEN observed_at END) AS reset_at
+        FROM recent
+      ), winner AS (
+        SELECT observed_at, final_minor, reset_at FROM recent CROSS JOIN bounds
+        WHERE valid AND currency = ${currency} AND (observed_at > reset_at OR
+          (reset_at IS NULL AND first_at = price_current.first_seen_at))
+        ORDER BY final_minor, observed_at DESC LIMIT 1
+      )
+      SELECT CASE WHEN winner.observed_at < price_current.low_replay_from OR (
+        -- Do not cache a winner that a restored price or reset could disprove.
+        SELECT count(*) > ${PERIOD_LOOKBACK} OR max(${validStoredAmountsSql("g")} AND CASE
+          WHEN g.currency = ${currency} THEN g.final_minor <= winner.final_minor
+          ELSE g.observed_at > winner.observed_at END)
+        FROM (
+          SELECT * FROM price_history_gap
+          WHERE store = price_current.store AND product_id = price_current.product_id
+            AND region = price_current.region AND observed_at > coalesce(winner.reset_at, -1) AND observed_at <= ${at}
+          LIMIT ${PERIOD_LOOKBACK + 1}
+        ) g
+      ) THEN NULL ELSE winner.observed_at END FROM winner
     )
   END`;
 
@@ -584,7 +617,7 @@ const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
 WHERE store = ?2 AND region = ?3
   AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
-  AND status = 'priced' AND changed_at < ?4 AND EXISTS (
+  AND status = 'priced' AND changed_at < ?4 AND ${validStoredAmountsSql("price_current")} AND EXISTS (
     SELECT 1 FROM game_price_snapshot s
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4
       AND s.source_ref = ?5 AND s.state_key != price_current.state_key

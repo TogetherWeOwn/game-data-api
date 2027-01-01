@@ -6,13 +6,19 @@ import type { BaseContext, Principal, RouteContext } from "../routes";
 import { adapterFor, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { productCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
-import { parseConfirmed } from "./refresh";
 import {
-  validStoredAmountsSql,
-  currencyExponent,
-  isValidDiscount,
-  isValidMinorAmount,
-} from "./money";
+  eligibleLow,
+  foreignGapsSql,
+  lowBounds,
+  lowBoundsSql,
+  lowSource,
+  PERIOD_LOOKBACK,
+  replayLow,
+  replaySql,
+  type Replay,
+} from "./low-replay";
+import { parseConfirmed } from "./refresh";
+import { currencyExponent, isValidPriceAmounts, MAX_MINOR } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -53,6 +59,7 @@ type DisplayPriceRow = Pick<
   | "discount_percent"
   | "changed_at"
   | "sale_ends_at"
+  | "source_route"
   | "api_sellable"
 >;
 
@@ -61,10 +68,10 @@ interface StoredCurrentRow extends CurrentRow {
   unsellable_low: string | null;
   first_seen_at: number;
   low_currency: string | null;
-  low_minor: number | null;
-  low_since: number | null;
-  low_initial_minor: number | null;
-  low_discount_percent: number | null;
+  cached_low: string | null;
+  bounds: string;
+  reset_at: number | null;
+  low_replay_from: number | null;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -73,13 +80,13 @@ interface SnapshotRow extends CurrentRow {
   observed_at: number;
 }
 
-// Affiliate-feed prices are never served. A price we may not resell is served or withheld (UnsellablePrices).
-const CURRENT_PUBLIC = "c.api_sellable = 1 AND c.source_route != 'affiliate_feed'";
+// Listing and check reads exclude sellable-marked affiliate rows.
 const CURRENT_READABLE = "(c.api_sellable = 0 OR c.source_route != 'affiliate_feed')";
 const CHECK_READABLE = "(api_sellable IS 0 OR source_route IS NOT 'affiliate_feed')";
-// The points of the pair `pair` that we may not resell. They are kept apart from the public snapshots.
+// Internal history includes private points and legacy feed snapshots moved by 0052.
+// An ordinary late public point can never establish a low.
 const unsellablePoints = (pair: string) =>
-  `price_point p WHERE p.store = ?1 AND p.product_id = ${pair}.product_id AND p.region = ${pair}.region AND p.api_sellable = 0`;
+  `price_point p WHERE p.store = ?1 AND p.product_id = ${pair}.product_id AND p.region = ${pair}.region AND (p.api_sellable = 0 OR (p.check_key = '' AND p.source_route = 'affiliate_feed'))`;
 
 // A point without a recorded sellability or route is only stored for a price already public.
 const POINT_PUBLIC = "g.api_sellable IS NOT 0 AND g.source_route IS NOT 'affiliate_feed'";
@@ -102,17 +109,9 @@ interface PairHistoryRow {
   points: string;
 }
 
-type HistoryTuple = [
-  observedAt: number,
-  status: string,
-  currency: string | null,
-  finalMinor: number | null,
-  initialMinor: number | null,
-  discountPercent: number | null,
-];
+type HistoryTuple = [number, string, string | null, number | null, number | null];
 
 const WINDOW_HISTORY_LIMIT = 2_000;
-const PERIOD_LOOKBACK = 50;
 
 const iso = (epochMs: number | null): string | null =>
   epochMs === null ? null : new Date(epochMs).toISOString();
@@ -120,24 +119,17 @@ const iso = (epochMs: number | null): string | null =>
 function money(
   row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">,
 ) {
-  if (row.currency === null) {
-    return null;
-  }
-  const exponent = currencyExponent(row.currency);
   if (
-    exponent === null ||
-    !isValidMinorAmount(row.initial_minor) ||
-    !isValidMinorAmount(row.final_minor) ||
-    !isValidDiscount(row.initial_minor, row.final_minor, row.discount_percent)
+    !isValidPriceAmounts(row.currency, row.initial_minor, row.final_minor, row.discount_percent)
   ) {
     return null;
   }
   return {
-    currency: row.currency,
-    exponent,
-    initialMinor: row.initial_minor,
-    finalMinor: row.final_minor,
-    discountPercent: row.discount_percent,
+    currency: row.currency!,
+    exponent: currencyExponent(row.currency!),
+    initialMinor: row.initial_minor!,
+    finalMinor: row.final_minor!,
+    discountPercent: row.discount_percent!,
   };
 }
 
@@ -160,7 +152,10 @@ function currentPrice(
     ? 0
     : Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
   const stale = expiresAt <= now;
-  const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
+  const withheld =
+    unsellable !== "serve" &&
+    (row.api_sellable !== 1 || row.source_route === "affiliate_feed") &&
+    row.status === "priced";
   const changedAt = iso(row.changed_at);
   const amount = stale || withheld ? null : money(row);
   const status = stale
@@ -191,8 +186,15 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: string | 
   };
 }
 
-const lowJson = (low: Low | null) =>
-  low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
+// A rolling window can see a price change across the same missing start.
+const lowJson = (low: Low | null, allTime?: Low | null) =>
+  low === null
+    ? null
+    : {
+        finalMinor: low.finalMinor,
+        since: iso(low.at),
+        sinceExact: low.exact && (allTime?.at !== low.at || allTime.exact),
+      };
 
 export function parseRegion(adapter: StoreAdapter, url: URL): string | null {
   const region = url.searchParams.get("region");
@@ -220,6 +222,16 @@ export function earliestPriceExpiry(prices: Iterable<ProductPrice>): number {
   return expiresAt;
 }
 
+// A cached low can change as soon as the opening instant crosses a sale end
+// or the next observation, even if the current price is still fresh.
+function windowExpiry(history: HistoryPoint[], now: number, duration: number) {
+  const start = now - duration;
+  const index = history.findLastIndex((point) => point.observed_at <= start);
+  const saleEnd = history[index]?.sale_ends_at ?? Infinity;
+  const next = history[index + 1]?.observed_at ?? Infinity;
+  return Math.min(saleEnd > start ? saleEnd : Infinity, next) + duration;
+}
+
 function productPrice(
   adapter: StoreAdapter,
   row: StoredCurrentRow,
@@ -230,51 +242,223 @@ function productPrice(
   windows: boolean,
 ) {
   const unsellableHistory = row.unsellable_history === 1;
-  let allTime =
-    isValidMinorAmount(row.low_minor) &&
-    isValidMinorAmount(row.low_initial_minor) &&
-    isValidDiscount(row.low_initial_minor, row.low_minor, row.low_discount_percent) &&
-    row.low_since !== null
-      ? { finalMinor: row.low_minor, at: row.low_since, exact: true }
-      : null;
-  if (row.unsellable_low !== null) {
-    const [finalMinor, at] = JSON.parse(row.unsellable_low) as [number, number];
-    if (allTime === null || finalMinor < allTime.finalMinor)
-      allTime = { finalMinor, at, exact: true };
-  }
   const lowCurrency =
     unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
-  const withheld = unsellable === "withhold" && row.api_sellable === 0;
-  const lows =
-    lowCurrency === null || currencyExponent(lowCurrency) === null
-      ? null
-      : windows && !withheld
-        ? computeLows(
-            history,
-            lowCurrency,
-            now,
-            history.length > 0 && history[0].observed_at === row.first_seen_at,
-          )
-        : { months12: null, months3: null };
+  const latest =
+    row.status === "priced" &&
+    (unsellable === "serve" || (row.api_sellable === 1 && row.source_route !== "affiliate_feed")) &&
+    isValidPriceAmounts(row.currency, row.initial_minor, row.final_minor, row.discount_percent)
+      ? row.final_minor
+      : null;
+  // The extra oldest row signals overflow. The remaining suffix still
+  // covers any window whose opening instant it reaches.
+  const truncated = history.length > PAIR_HISTORY_LIMIT;
+  if (truncated) history.shift();
+  // A missing latest snapshot can be supplied by the current observation.
+  if (
+    windows &&
+    row.changed_at <= now &&
+    (history.at(-1)?.observed_at ?? -Infinity) < row.changed_at &&
+    latest !== null
+  ) {
+    history.push({
+      observed_at: row.changed_at,
+      sale_ends_at: row.sale_ends_at,
+      status: row.status,
+      currency: row.currency,
+      final_minor: latest,
+    });
+  }
+  const fromStart = history[0]?.observed_at === row.first_seen_at;
+  const rolling =
+    windows && !(unsellable === "withhold" && row.api_sellable === 0) && lowCurrency !== null
+      ? computeLows(history, lowCurrency, now, fromStart)
+      : null;
+  if (truncated && rolling) {
+    if (rolling.trackedSince > now - WINDOWS.months12) rolling.months12 = null;
+    if (rolling.trackedSince > now - WINDOWS.months3) rolling.months3 = null;
+  }
+  const check = lowBounds(row.bounds, windows);
+  const reset = history.findLast(
+    (point) => point.final_minor !== null && point.currency !== lowCurrency,
+  );
+  const resetAt = reset?.observed_at ?? row.reset_at ?? -Infinity;
+  let allTime = check(
+    lowCurrency !== null &&
+      row.low_currency === lowCurrency &&
+      row.cached_low !== null &&
+      !unsellableHistory
+      ? cachedLow(
+          row.cached_low,
+          lowCurrency,
+          row,
+          latest,
+          fromStart && history.at(-1)?.observed_at === row.changed_at ? rolling : null,
+        )
+      : null,
+    resetAt,
+    Infinity,
+    "current",
+  );
+  if (row.unsellable_low !== null) {
+    const [finalMinor, at] = JSON.parse(row.unsellable_low) as [number, number];
+    if (
+      at >= (row.low_replay_from ?? -Infinity) &&
+      (allTime === null || finalMinor < allTime.finalMinor)
+    )
+      allTime = check({ finalMinor, at, exact: true }, resetAt, Infinity, "current");
+  }
   const current = currentPrice(adapter.store, row, confirmed, now, unsellable);
+  // A concurrent refresh may already have written changes after this request began.
+  if (windows && row.changed_at > now) {
+    current[priceExpiry] = now;
+  } else if (rolling) {
+    current[priceExpiry] = Math.min(
+      current[priceExpiry],
+      windowExpiry(history, now, WINDOWS.months12),
+      windowExpiry(history, now, WINDOWS.months3),
+    );
+  }
   return {
     region: row.region,
     ...current,
     lows:
-      lows === null
+      lowCurrency === null ||
+      currencyExponent(lowCurrency) === null ||
+      (windows &&
+        rolling === null &&
+        allTime === null &&
+        !unsellableHistory &&
+        row.source_route !== "affiliate_feed")
         ? null
         : {
             currency: lowCurrency,
             trackedSince:
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
-            allTime:
-              row.low_currency === lowCurrency && !unsellableHistory ? lowJson(allTime) : null,
-            months12: lowJson(lows.months12),
-            months3: lowJson(lows.months3),
+            allTime: lowJson(allTime),
+            months12: lowJson(check(rolling?.months12 ?? null, now - WINDOWS.months12), allTime),
+            months3: lowJson(check(rolling?.months3 ?? null, now - WINDOWS.months3), allTime),
           },
     provenance: provenance(adapter, row, current.fetched_at),
   };
 }
+
+// A legacy writer could carry low_since through an invalid observation at the same
+// price. Check the latest run backwards, keeping ineligible observations as breaks.
+function cachedLow(
+  value: string,
+  currency: string,
+  row: StoredCurrentRow,
+  latest: number | null,
+  full: ReturnType<typeof computeLows>,
+): Low | null {
+  const low = JSON.parse(value) as Replay | (Low & { period?: (number | null)[] });
+  if ("points" in low) {
+    // Reuse the rolling query only when it covers both ends. An absent
+    // minimum inside that range still needs independent corroboration.
+    const candidate = full !== null ? full.allTime : replayLow(low, currency, row.first_seen_at);
+    if (!candidate || (row.low_replay_from !== null && candidate.at < row.low_replay_from))
+      return null;
+    if (full !== null && low.missing !== null)
+      return candidate.finalMinor === low.missing ? { ...candidate, exact: false } : null;
+    return candidate;
+  }
+  if (!low.period) return low;
+  let start = latest === low.finalMinor ? row.changed_at : null;
+  for (const at of low.period) {
+    if (at !== null) start = at;
+    else if (start !== null) return { finalMinor: low.finalMinor, at: start, exact: true };
+  }
+  if (low.period.length === PERIOD_LOOKBACK && start !== low.at) {
+    return { finalMinor: low.finalMinor, at: start ?? low.at, exact: false };
+  }
+  return low;
+}
+
+// Seek the latest public tie within the cached run, even if an earlier
+// currency run has a lower minimum. Feed prices need the actual history.
+const periodEnd = (serve: boolean) =>
+  serve
+    ? "c.changed_at"
+    : `coalesce((
+  SELECT CASE WHEN q.final_minor = c.low_minor THEN q.observed_at END
+  FROM price_history_candidate q
+  WHERE q.store = c.store AND q.product_id = c.product_id AND q.region = c.region
+    AND q.currency = c.low_currency AND q.observed_at BETWEEN c.low_since AND c.changed_at
+    AND c.final_minor IS NOT c.low_minor
+  ORDER BY q.observed_at LIMIT 1
+), c.changed_at)`;
+
+const cachedPeriodSql = (serve: boolean) => `(
+  SELECT json_group_array(point) FROM (
+    SELECT CASE WHEN h.currency = c.low_currency AND h.final_minor = c.low_minor
+      AND ${eligibleLow("h", serve)} THEN h.observed_at END AS point
+    FROM game_price_snapshot h
+    WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
+      AND h.observed_at BETWEEN c.low_since AND ${periodEnd(serve)} AND ${lowSource("h", serve)}
+    ORDER BY h.observed_at DESC LIMIT ${PERIOD_LOOKBACK}
+  )
+)`;
+
+// The last transition into the cached currency ends the preceding run.
+// A transition away from it is itself evidence against the cached low.
+const lastResetSql = (serve: boolean) => `(
+  SELECT CASE WHEN h.currency = c.low_currency THEN h.previous_at ELSE h.observed_at END
+  FROM price_currency_change h
+  WHERE h.store=c.store AND h.product_id=c.product_id AND h.region=c.region
+    AND h.internal=${serve ? 1 : 0} AND h.observed_at <= c.changed_at
+  ORDER BY h.observed_at DESC LIMIT 1
+)`;
+
+// A retained or pruned internal-only reset can explain the legacy floor.
+// 0028 keeps a lifetime minimum for every public currency even after deletion.
+// Any foreign entry leaves open the possibility of a deleted public reset.
+const replayFloorSql = (serve: boolean, windows: boolean) =>
+  serve
+    ? "c.low_replay_from"
+    : `CASE
+  WHEN c.low_replay_from IS NOT NULL AND (${lastResetSql(true)} < c.low_replay_from
+    OR ${hiddenResetSql(windows, "c.low_replay_from")})
+    AND ${lastResetSql(false)} IS NULL AND NOT EXISTS (
+      SELECT 1 FROM price_history_minimum m
+      WHERE m.store=c.store AND m.product_id=c.product_id AND m.region=c.region
+        AND m.scope='all-time' AND m.currency != c.low_currency
+    ) THEN NULL ELSE c.low_replay_from END`;
+
+// A pruned feed reset disappears from the transition index but may still
+// have shortened the shared cache. Larger gap sets are withheld by lowBounds.
+const hiddenResetSql = (windows: boolean, before = "c.low_since") => `EXISTS (
+  SELECT 1 FROM (${foreignGapsSql("store=c.store AND product_id=c.product_id AND region=c.region", "c.low_currency")} LIMIT ${windows ? PERIOD_LOOKBACK : 1}) g
+  WHERE g.observed_at < ${before} AND NOT (${lowSource("g", false)})
+)`;
+
+// 0076 sets the replay floor to first_seen_at for a disproven legacy reset.
+// When the source snapshot is gone, a matching current observation can
+// still establish eligibility. The cached amount alone cannot do so.
+// A newer internal reset can discard an earlier public minimum. Replay
+// public observations when the shared cache covers only that shorter run.
+const cachedLowSql = (
+  serve: boolean,
+  windows: boolean,
+) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
+  CASE WHEN c.low_replay_from IS NOT c.first_seen_at AND coalesce((
+    SELECT h.currency = c.low_currency AND h.final_minor = c.low_minor AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
+    WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
+      AND h.observed_at = c.low_since
+  ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor
+      AND ${eligibleLow("c", serve)})
+    ${
+      serve
+        ? `AND NOT EXISTS (SELECT 1 FROM ${unsellablePoints("c")}
+      AND p.check_key = '' AND p.observed_at BETWEEN c.low_since AND c.changed_at
+      AND p.currency != c.low_currency AND ${eligibleLow("p", true)})`
+        : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1) AND NOT ${hiddenResetSql(windows)}`
+    }
+    THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
+      'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
+    ELSE ${replaySql("current", serve)}
+  END
+END`;
 
 const pairKey = (productId: string, region: string) => `${region}\u0000${productId}`;
 
@@ -333,17 +517,14 @@ export function currentPricesRead(
     const wanted = new Set(ids);
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
-  // A private or affiliate-feed price is never a public low or a period of one, and does not interrupt one: the
-  // windows read public snapshots alone. Only a key that may see prices we may not resell gets those points too.
+  // Private observations do not interrupt a public price period.
   const serve = unsellable === "serve";
   const omit = unsellable === "omit";
-  const readable = omit ? CURRENT_PUBLIC : CURRENT_READABLE;
-  const firstUnsellable = omit
-    ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+  const readable = omit ? "c.api_sellable = 1" : "1";
+  const firstUnsellable = !serve
+    ? `COALESCE((SELECT NOT (${lowSource("h", serve)}) FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
-    : serve
-      ? "0"
-      : "1 - c.api_sellable";
+    : "0";
   const unsellableHistory = omit
     ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
@@ -355,27 +536,30 @@ export function currentPricesRead(
     const windowStart = now - WINDOWS.months12;
     const history = env.DB.prepare(
       `WITH bounds AS MATERIALIZED (
-         SELECT c.product_id, c.region, COALESCE((
+         SELECT c.product_id, c.region, c.first_seen_at, COALESCE((
            SELECT h.observed_at FROM game_price_snapshot h
            WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
              AND h.api_sellable = 1 AND h.source_route != 'affiliate_feed'
            ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
          FROM price_current c
-         WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} AND ${readable})
+         WHERE c.store = ?1 AND ${scope("?2", "?3", "?6")} AND ${readable})
        SELECT b.product_id, b.region, (
-         SELECT json_group_array(json_array(observed_at, status, currency, final_minor, initial_minor, discount_percent))
+         SELECT json_group_array(json_array(observed_at, status, currency, final_minor, sale_ends_at))
          FROM (
-           SELECT g.observed_at, g.status, g.currency, g.final_minor, g.initial_minor, g.discount_percent
+           SELECT g.observed_at, g.status, g.currency, g.sale_ends_at,
+             CASE WHEN ${eligibleLow("g", serve)} THEN g.final_minor END AS final_minor
            FROM game_price_snapshot g
-           WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
-             AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
+           WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region
+             AND g.observed_at BETWEEN b.since AND ?5
+             AND (g.observed_at = b.first_seen_at OR (${lowSource("g", serve)}))
            ${
              serve
-               ? `UNION ALL SELECT p.observed_at, p.status, p.currency, p.final_minor, p.initial_minor, p.discount_percent
-           FROM ${unsellablePoints("b")} AND p.observed_at >= b.since`
+               ? `UNION ALL SELECT p.observed_at, p.status, p.currency, p.sale_ends_at,
+             CASE WHEN ${eligibleLow("p", true)} THEN p.final_minor END
+           FROM ${unsellablePoints("b")} AND p.observed_at BETWEEN b.since AND ?5`
                : ""
            }
-           ORDER BY observed_at LIMIT ${PAIR_HISTORY_LIMIT}
+           ORDER BY observed_at DESC LIMIT ${PAIR_HISTORY_LIMIT + 1}
          )
        ) AS points
        FROM bounds b`,
@@ -388,6 +572,7 @@ export function currentPricesRead(
           JSON.stringify(chunk),
           regionList,
           windowStart,
+          now,
           ...pairsFor(chunk),
         ),
       );
@@ -399,26 +584,23 @@ export function currentPricesRead(
   const currentScope = singleRegionBatch
     ? "c.product_id = wanted.value AND c.region = ?3"
     : scope("?2", "?3", "?4");
-  // The cached low has only a final amount. Look up its observation by the snapshot primary key.
   const statements = [
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
            ${serve ? `COALESCE(MIN(c.first_seen_at, (SELECT MIN(p.observed_at) FROM ${unsellablePoints("c")})), c.first_seen_at)` : "c.first_seen_at"} AS first_seen_at,
-           c.low_currency, c.low_minor, c.low_since, low.initial_minor AS low_initial_minor, low.discount_percent AS low_discount_percent,
+           ${replayFloorSql(serve, windows)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           ${lastResetSql(serve)} AS reset_at,
            ${
              serve
                ? `(SELECT json_array(p.final_minor, p.observed_at) FROM ${unsellablePoints("c")}
-             AND p.status = 'priced' AND p.currency = c.low_currency AND ${validStoredAmountsSql("p")}
+             AND p.currency = c.currency AND ${eligibleLow("p", true)}
              ORDER BY p.final_minor, p.observed_at DESC LIMIT 1)`
                : "NULL"
            } AS unsellable_low,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
-           LEFT JOIN game_price_snapshot low ON low.store = c.store AND low.product_id = c.product_id
-             AND low.region = c.region AND low.observed_at = c.low_since AND low.status = 'priced'
-             AND low.currency = c.low_currency AND low.final_minor = c.low_minor
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
            WHERE c.store = ?1 AND ${currentScope} AND ${readable}
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
@@ -466,15 +648,12 @@ function parseCurrentPrices(
     for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
-        .map(([observed_at, status, currency, final_minor, initial_minor, discount_percent]) => ({
+        .map(([observed_at, status, currency, final_minor, sale_ends_at]) => ({
           observed_at,
+          sale_ends_at,
           status,
           currency,
-          final_minor:
-            status === "priced"
-              ? (money({ currency, final_minor, initial_minor, discount_percent })?.finalMinor ??
-                null)
-              : null,
+          final_minor,
         }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
@@ -882,7 +1061,7 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
     db
       .prepare(
         `SELECT c.product_id, c.status, c.currency, c.initial_minor, c.final_minor,
-           c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, s.slug AS product_slug
+           c.discount_percent, c.changed_at, c.sale_ends_at, c.api_sellable, c.source_route, s.slug AS product_slug
            FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.region = ?2 AND ${CURRENT_READABLE}

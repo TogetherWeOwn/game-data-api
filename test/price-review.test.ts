@@ -82,7 +82,8 @@ it.each([
         status: "priced",
         price: { finalMinor: 2000 },
         lows: {
-          allTime: valid ? low : null,
+          // Both snapshots survive, so replay can prove the replacement and its start.
+          allTime: { ...(valid ? low : fallback), sinceExact: true },
           months3: valid ? low : fallback,
           months12: valid ? low : fallback,
         },

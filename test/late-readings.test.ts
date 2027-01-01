@@ -1518,6 +1518,8 @@ describe.each<Store>(["steam", "xbox"])("%s readings committed out of order", (s
                 if (upgrade) await env.DB.batch([env.DB.prepare(trigger), env.DB.prepare(update)]);
               }
               // Alerts the code before 0052 raised stay as they were.
+              // Read after the synthetic observations, inside the rolling windows.
+              vi.spyOn(Date, "now").mockReturnValue(started.base + last[0] + H);
               const inherited = new Set(
                 (await publicView(started)).alerts.map((alert) => JSON.stringify(alert)),
               );

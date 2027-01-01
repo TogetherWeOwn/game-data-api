@@ -1835,7 +1835,8 @@ describe("listing snapshot", () => {
 
 describe("read path", () => {
   it("serves current prices with freshness, lows and provenance", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: t0 + HOUR_MS });
+    // The 499 snapshot above was recorded three hours after t0.
+    vi.useFakeTimers({ toFake: ["Date"], now: t0 + 3 * HOUR_MS });
     const response = await priceGet("/v1/prices/steam/620?region=us").finally(() =>
       vi.useRealTimers(),
     );
@@ -1858,7 +1859,11 @@ describe("read path", () => {
         fetchStep: "direct",
         apiSellable: true,
       },
-      lows: { currency: "USD", allTime: { finalMinor: 499 }, months3: { finalMinor: 499 } },
+      lows: {
+        currency: "USD",
+        allTime: { finalMinor: 499 },
+        months3: { finalMinor: 499, since: new Date(t0 + 3 * HOUR_MS).toISOString() },
+      },
     });
   });
 
