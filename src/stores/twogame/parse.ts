@@ -1,4 +1,4 @@
-import { readDecimalPrice } from "../../prices/money";
+import { isValidMinorAmount, readDecimalPrice } from "../../prices/money";
 import type { PricedOffer, ParseResult, PlanEntry, Region } from "../../prices/types";
 import { parseJson } from "../shared";
 import { TWOGAME_PRODUCT_ID, TWOGAME_SHARDS, twoGameShardEntry, twoGameShardOf } from "./plan";
@@ -102,7 +102,10 @@ function readSegment(value: unknown, currency: string): Segment | string {
     return `unreadable price ${JSON.stringify(segment.price)}`;
   }
   const compareAt = readDecimalPrice(segment.compareAt, currency);
-  if (compareAt.kind === "unreadable") {
+  if (
+    compareAt.kind === "unreadable" ||
+    (compareAt.kind === "reported" && !isValidMinorAmount(compareAt.value))
+  ) {
     return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
   }
   const initialMinor = compareAt.kind === "missing" ? price.value : compareAt.value;

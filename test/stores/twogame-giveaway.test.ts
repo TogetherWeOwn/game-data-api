@@ -16,6 +16,7 @@ const now = Date.parse("2026-12-03T12:00:00Z");
 const from = now / 1000 - 60;
 const until = now / 1000 + 600;
 const horizon = until + 600;
+// No saved 2Game giveaway is available. The synthetic fixture assumes off: "100.000".
 const fullDiscount = { from, until, price: "0.00", compareAt: "19.99", off: "100.000" };
 
 function parent(parentId: string, ...segments: object[]) {
@@ -72,6 +73,8 @@ it.each([
   { off: undefined, extra: "100" },
   { off: "99.99999999999999999" },
   { off: "100.00000000000000001" },
+  { off: "100\n" },
+  { off: "100.000\r\n" },
   { compareAt: "0.00" },
 ])("refuses a zero without an exact full discount on a paid price (%o)", (fields) => {
   expect(parse(shard(parent(giveaway, { ...fullDiscount, ...fields })))).toEqual({
@@ -79,6 +82,47 @@ it.each([
     rejected: [{ productId: giveaway, reason: "unconfirmed_free_price" }],
   });
 });
+
+it.each([
+  { price: "0.00", compareAt: "100000000.01", off: "100.000" },
+  { price: "0.01", compareAt: "100000000.01", off: undefined },
+  { price: "0.00", compareAt: "19.99\n", off: "100.000" },
+])("rejects an invalid compareAt (%o)", (fields) => {
+  expect(parse(shard(parent(giveaway, { ...fullDiscount, ...fields })))).toEqual({
+    offers: [],
+    rejected: [
+      {
+        productId: giveaway,
+        reason: `unreadable compare-at price ${JSON.stringify(fields.compareAt)}`,
+      },
+    ],
+  });
+});
+
+it.each([
+  { price: "0.00", off: "100", finalMinor: 0, discountPercent: 100 },
+  { price: "0.01", off: undefined, finalMinor: 1, discountPercent: 99 },
+])(
+  "accepts compareAt at the minor-unit limit (%o)",
+  ({ price, off, finalMinor, discountPercent }) => {
+    expect(
+      parse(shard(parent(giveaway, { ...fullDiscount, price, compareAt: "100000000.00", off }))),
+    ).toEqual({
+      offers: [
+        {
+          productId: giveaway,
+          status: "priced",
+          currency: "USD",
+          initialMinor: 10_000_000_000,
+          finalMinor,
+          discountPercent,
+          saleEndsAt: until * 1000,
+        },
+      ],
+      rejected: [],
+    });
+  },
+);
 
 it("writes the confirmed giveaway and the paid offer from a mixed shard", async () => {
   const refresh = { send: vi.fn(async () => {}), sendBatch: vi.fn(async () => {}) };
