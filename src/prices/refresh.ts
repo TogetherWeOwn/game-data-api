@@ -264,7 +264,7 @@ const snapshotSql = (
       exactListing
         ? `AND EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
-        AND last_listed_at = ?4 AND read_at = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
+        AND last_listed_at = ?4 AND read_at - read_offset = ?4 AND signal_since <= ?4 AND signal_key = 'exact:' || i.state_key
     )`
         : ""
     }
@@ -428,7 +428,7 @@ WITH stored(confirmed) AS MATERIALIZED (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
       AND (signal.signal_key = (?10 ->> candidate.value)
-        ${exactListing ? "OR (signal.signal_key = (?11 ->> candidate.value) AND signal.last_listed_at = ?4 AND signal.read_at = ?4)" : ""})
+        ${exactListing ? "OR (signal.signal_key = (?11 ->> candidate.value) AND signal.last_listed_at = ?4 AND signal.read_at - signal.read_offset = ?4)" : ""})
   )`
       : ""
   }

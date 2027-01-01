@@ -1205,7 +1205,8 @@ async function checkSuperseded(
 async function signalRows(db: D1Database, store: string, region: string, ids: string[]) {
   const stored = await db
     .prepare(
-      `SELECT s.product_id, s.signal_key, s.signal_since, s.last_listed_at, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
+      `SELECT s.product_id, s.signal_key, s.signal_since, s.last_listed_at,
+              s.read_at - s.read_offset AS read_at, s.attempts, s.attempted_at, c.sale_ends_at
        FROM listing_signal s
        LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
        WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
@@ -1361,8 +1362,8 @@ function validateExactPrices(
 ): D1PreparedStatement {
   return db
     .prepare(
-      `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at, last_listed_at)
-       SELECT ?1, ?2, card.key, card.value, ?4, ?4, ?4 FROM json_each(?3) AS card
+      `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at, last_listed_at, read_offset)
+       SELECT ?1, ?2, card.key, card.value, ?4, ?4 + 1, ?4, 1 FROM json_each(?3) AS card
        WHERE NOT EXISTS (
          SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND last_success_at >= ?4
            AND check_key IN (?5, ?1 || ':' || ?2 || ':product:' || card.key)
@@ -1375,9 +1376,9 @@ function validateExactPrices(
        ON CONFLICT (store, region, product_id) DO UPDATE SET
          signal_key = excluded.signal_key,
          signal_since = CASE WHEN signal_key = excluded.signal_key THEN signal_since ELSE ?4 END,
-         read_at = ?4, attempts = 0, attempted_at = NULL, last_listed_at = ?4
+         read_at = ?4 + 1, read_offset = 1, attempts = 0, attempted_at = NULL, last_listed_at = ?4
        WHERE last_listed_at < ?4 AND signal_since <= ?4
-         AND COALESCE(read_at, 0) < ?4 AND COALESCE(attempted_at, 0) < ?4
+         AND COALESCE(read_at, 0) - read_offset < ?4 AND COALESCE(attempted_at, 0) < ?4
          AND NOT EXISTS (
            SELECT 1 FROM price_check INDEXED BY price_check_listing_time
            WHERE store = ?1 AND region = ?2 AND last_success_at >= ?4
@@ -1502,7 +1503,7 @@ function pageReadStatement(
            WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) < ?4 AND signal_since <= ?4
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) - read_offset < ?4 AND signal_since <= ?4
              AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`,
     )
     .bind(store, region, productId, readAt, entry.productUuid ?? null);

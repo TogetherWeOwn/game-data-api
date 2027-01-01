@@ -250,6 +250,48 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       },
     );
 
+    it("blocks a tied legacy detail and accepts the next millisecond", async () => {
+      // Restore main's strict read_at comparison in both preflight and snapshot SQL.
+      const legacy = new Proxy(env.DB, {
+        get(target, key) {
+          if (key === "prepare")
+            return (sql: string) =>
+              target.prepare(
+                sql.replace(/ OR \(last_listed_at = \?\d+ AND signal_key GLOB 'exact:\*'\)/g, ""),
+              );
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const state = async () => {
+        const tables = [
+          "listing_signal",
+          "price_current",
+          "game_price_snapshot",
+          "price_check",
+          "listing_dispatch",
+        ];
+        const rows = await env.DB.batch(
+          tables.map((table) => env.DB.prepare(`SELECT * FROM ${table}`)),
+        );
+        return rows.map((result) => result.results);
+      };
+
+      await salePage("101", start - 1);
+      await listing([card("101")], start);
+      const at = start + 2;
+      await listing([card("101")], at);
+      const before = await state();
+      expect(await signal()).toMatchObject({ last_listed_at: at, read_at: at + 1, read_offset: 1 });
+      expect((await salePage("101", at, at + 1, legacy)).changes).toBe(0);
+      expect(await state()).toEqual(before);
+      expect(await prices(at + 1)).toMatchObject([{ price: { finalMinor: 2000 } }]);
+
+      expect((await salePage("101", at + 1, at + 2, legacy)).changes).toBe(1);
+      expect(await signal()).toMatchObject({ read_at: at + 1, read_offset: 0 });
+      expect(await prices(at + 2)).toMatchObject([{ price: { finalMinor: 1000 } }]);
+    });
+
     it("guards a reconfirmed exact key against a delayed legacy signal and attempt", async () => {
       await salePage("101", start - 1);
       await listing([card("101")], start);
@@ -267,7 +309,8 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
         signal_key: expect.stringMatching(/^exact:/),
         attempts: 0,
         attempted_at: null,
-        read_at: start + 2,
+        last_listed_at: start + 2,
+        read_at: start + 3,
       });
       expect((await salePage("101", start + 1, start + 3)).changes).toBe(0);
       expect(await prices(start + 3)).toMatchObject([{ price: { finalMinor: 2000 } }]);
@@ -361,7 +404,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
         expect((await listing([card("101")], end)).changes).toBe(1);
       });
       expect((await salePage("101", end - 1, end + 1, db)).changes).toBe(0);
-      expect(await signal()).toMatchObject({ read_at: end, attempts: 0, attempted_at: null });
+      expect(await signal()).toMatchObject({ read_at: end + 1, attempts: 0, attempted_at: null });
       expect(await prices(end + 1)).toMatchObject([{ price: { finalMinor: 2000 } }]);
     });
 
@@ -390,7 +433,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       expect((await listing([card("101").replace("20.00", "30.00")], start + 1, db)).changes).toBe(
         0,
       );
-      expect(await signal()).toMatchObject({ read_at: start + 2 });
+      expect(await signal()).toMatchObject({ read_at: start + 3 });
       expect(await confirmed()).toEqual({});
       expect(await prices(start + 3)).toMatchObject([{ price: { finalMinor: 2000 } }]);
     });
