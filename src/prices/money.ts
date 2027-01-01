@@ -279,8 +279,27 @@ export function isValidMinorAmount(value: unknown): value is number {
   );
 }
 
-export function isValidZeroDiscount(initialMinor: number, discountPercent: number | null): boolean {
-  return discountPercent === (initialMinor === 0 ? 0 : 100);
+export function isValidDiscount(
+  initialMinor: number,
+  finalMinor: number,
+  discountPercent: number | null,
+): boolean {
+  if (
+    discountPercent === null ||
+    !Number.isSafeInteger(discountPercent) ||
+    discountPercent < 0 ||
+    discountPercent > 100 ||
+    finalMinor > initialMinor
+  ) {
+    return false;
+  }
+  if (finalMinor === 0) return discountPercent === (initialMinor === 0 ? 0 : 100);
+  if (finalMinor === initialMinor) return discountPercent === 0;
+  // Stores round or truncate their published percentages.
+  return (
+    discountPercent < 100 &&
+    Math.abs(discountPercent * initialMinor - 100 * (initialMinor - finalMinor)) <= initialMinor
+  );
 }
 
 export function isValidPricedOffer(offer: PricedOffer): boolean {
@@ -288,26 +307,8 @@ export function isValidPricedOffer(offer: PricedOffer): boolean {
     currencyExponent(offer.currency) === null ||
     !isValidMinorAmount(offer.initialMinor) ||
     !isValidMinorAmount(offer.finalMinor) ||
-    offer.finalMinor > offer.initialMinor ||
-    !Number.isSafeInteger(offer.discountPercent) ||
-    offer.discountPercent < 0 ||
-    offer.discountPercent > 100
+    !isValidDiscount(offer.initialMinor, offer.finalMinor, offer.discountPercent)
   ) {
-    return false;
-  }
-  if (offer.finalMinor === 0) {
-    if (!isValidZeroDiscount(offer.initialMinor, offer.discountPercent)) return false;
-  } else if (offer.discountPercent === 100) {
-    return false;
-  } else if (
-    // Stores round or truncate their published percentages.
-    Math.abs(
-      offer.discountPercent * offer.initialMinor - 100 * (offer.initialMinor - offer.finalMinor),
-    ) > offer.initialMinor
-  ) {
-    return false;
-  }
-  if (offer.finalMinor === offer.initialMinor && offer.discountPercent !== 0) {
     return false;
   }
   if (

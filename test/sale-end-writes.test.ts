@@ -21,7 +21,13 @@ beforeAll(async () => {
 async function benchmarkWrites(write: (db: D1Database) => Promise<unknown>) {
   const worker = createBenchmarkWorker(async ({ DB }) => {
     await write(DB);
-    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+    return {
+      changes: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      changedProductIds: [],
+      rejected: [],
+    };
   }, archiveDay);
   const response = await worker.fetch!(
     new Request("https://local.test/", {
