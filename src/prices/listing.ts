@@ -442,6 +442,22 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  // Order books in the price transaction. A retry of the same book still
+  // evaluates its price windows at the time the response arrived.
+  if (parsed.twoGameRelease) {
+    const { shard, manifest, generatedAt, revision } = parsed.twoGameRelease;
+    before.push(
+      db
+        .prepare(
+          `INSERT INTO twogame_shard_release (region, shard, manifest, generated_at, revision)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT (region, shard) DO UPDATE SET manifest = excluded.manifest,
+             generated_at = excluded.generated_at, revision = excluded.revision
+           WHERE twogame_shard_release.manifest <> excluded.manifest`,
+        )
+        .bind(region.code, shard, manifest, generatedAt, revision),
+    );
+  }
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
   const fullListing = message.kind === "price.listing" && message.sweep === "full";
@@ -635,6 +651,7 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (parsed.twoGameRelease && String(error).includes("superseded_2game_shard")) return null;
       if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
         throw error;
       // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
@@ -647,9 +664,9 @@ export async function refreshListingEntry(
           .run();
       throw new CanaryGateClosed(adapter.store);
     });
-  outcome.changes = applied.changes;
-  outcome.priceRowsWritten = applied.priceRowsWritten;
-  outcome.result = applied.changes > 0 ? "written" : "unchanged";
+  outcome.changes = applied?.changes ?? 0;
+  outcome.priceRowsWritten = applied?.priceRowsWritten ?? 0;
+  outcome.result = outcome.changes > 0 ? "written" : "unchanged";
   // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
@@ -660,11 +677,12 @@ export async function refreshListingEntry(
     rejected: outcome.rejected,
     failures: 0,
     priceRowsWritten: outcome.priceRowsWritten,
-    checkRowsWritten: applied.checkRowsWritten,
+    checkRowsWritten: applied?.checkRowsWritten ?? 0,
     bookkeepingBatches: 1,
     notModifiedReads,
   });
 
+  if (applied === null) return outcome;
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);

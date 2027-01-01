@@ -127,6 +127,7 @@ interface AdapterBase {
 }
 
 export type ListingParse = ParseResult & {
+  twoGameRelease?: { shard: number; manifest: string; generatedAt: number; revision: number };
   total?: number;
   next?: PlanEntry[];
   homeFollowup?: { entry: PlanEntry; candidates: number };

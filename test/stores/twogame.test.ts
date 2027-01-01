@@ -167,6 +167,37 @@ describe("2game shards", () => {
     expect(isValidPricedOffer(offer)).toBe(true);
   });
 
+  it.each([0, 60])("caps contiguous giveaways ending %i seconds past the book horizon", (extra) => {
+    const { body, segments } = zeroSale("100.000");
+    const horizon = body.prices.release.horizonUntil;
+    segments[1] = { ...segments[0], from: segments[0].until, until: horizon + extra };
+    const end = horizon * 1000;
+    for (const at of [SALE_ENDS - 1, SALE_ENDS, SALE_ENDS + 1, end - 1]) {
+      expect(priced(parse(body, "us", at), saleId).saleEndsAt).toBe(end);
+    }
+    for (const at of [end, end + 1]) {
+      expect(parse(body, "us", at)).toMatchObject({
+        offers: [],
+        rejected: [{ reason: "shard read outside its validity window" }],
+      });
+    }
+  });
+
+  it("ends a giveaway at a gap even if the same confirmed zero resumes", () => {
+    const { body, segments } = zeroSale("100.000");
+    const resume = segments[0].until + 1;
+    segments[1] = { ...segments[0], from: resume, until: segments[1].until };
+    expect(priced(parse(body, "us", SALE_ENDS - 1), saleId).saleEndsAt).toBe(SALE_ENDS);
+    for (const at of [SALE_ENDS, SALE_ENDS + 1, resume * 1000 - 1]) {
+      expect(parse(body, "us", at).rejected).toEqual([
+        { productId: saleId, reason: "no price segment covers now" },
+      ]);
+    }
+    expect(priced(parse(body, "us", resume * 1000), saleId).saleEndsAt).toBe(
+      body.prices.release.horizonUntil * 1000,
+    );
+  });
+
   it.each([undefined, null, "", "99.999999999999999999", 100, "100.001", "100%%", " 100.000"])(
     "refuses a zero without an exact stated full discount (%s)",
     (off) => {
