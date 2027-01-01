@@ -1,8 +1,10 @@
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, utcDay } from "./engine";
+import { acquireLease } from "./lease";
 import type { FetchStep, SourceRoute } from "./types";
 
 const PAGE = 5_000;
+const PUBLICATION_LEASE_MS = 16 * 60_000; // Longer than the queue consumer's 15-minute invocation.
 const COMPLETED_PREFIX = "history/_complete/";
 const REPAIR_PREFIX = "prices/archive-repairs/";
 const REPAIRS_PER_TICK = 8;
@@ -228,6 +230,29 @@ export async function archiveDay(
   const completed = await checkArchiveCoverage(env, store, day, "archive");
   if (completed) return completed;
 
+  // The scheduler lease limits enqueues. Duplicate deliveries still share the same R2 part keys.
+  const lease = `archive:publish:${store}:${day}`;
+  const now = Date.now();
+  if (!(await acquireLease(env.DB, lease, now, PUBLICATION_LEASE_MS))) {
+    throw new Error(`Archive publication in progress for ${store} ${day}`);
+  }
+  try {
+    const published = await checkArchiveCoverage(env, store, day, "archive");
+    if (published) return published;
+    return await publishArchiveDay(env, store, day, start);
+  } finally {
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2")
+      .bind(lease, now + PUBLICATION_LEASE_MS)
+      .run();
+  }
+}
+
+async function publishArchiveDay(
+  env: WorkerEnv,
+  store: string,
+  day: string,
+  start: number,
+): Promise<ArchiveTotals> {
   const prefix = archivePrefix(store, day);
   let cursor: [string, string, number] = ["", "", 0];
   let parts = 0;

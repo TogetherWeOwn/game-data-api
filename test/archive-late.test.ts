@@ -234,6 +234,68 @@ function beforePut(intercept: (key: string) => Promise<void>) {
   });
 }
 
+it("keeps a stale publisher from overwriting the parts of a complete archive", async () => {
+  const store = "steam";
+  const { part, markers } = keys(store);
+  const add = (id: string) =>
+    env.DB.prepare(
+      `INSERT INTO game_price_snapshot
+       (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+       VALUES ('steam', ?1, 'us', ?2, 'no_price', 'test', 'store_api', 'direct', 1, 'test')`,
+    )
+      .bind(id, at)
+      .run();
+  await add("20");
+
+  const staleAtPart = Promise.withResolvers<void>();
+  const resumeStale = Promise.withResolvers<void>();
+  const stale = archiveDay(
+    {
+      ...local,
+      DATA: beforePut(async (key) => {
+        if (key !== part) return;
+        staleAtPart.resolve();
+        await resumeStale.promise;
+      }),
+    },
+    store,
+    day,
+  ).catch((error: unknown) => error);
+
+  let overlap: unknown;
+  try {
+    await staleAtPart.promise;
+    await add("10");
+    overlap = await archiveDay(
+      {
+        ...local,
+        DATA: beforePut(async (key) => {
+          if (key !== markers[0]) return;
+          // On the old code the fresh parts are already written. Let the stale writer
+          // replace them and finish its cleanup just before the fresh markers go up.
+          resumeStale.resolve();
+          await stale;
+        }),
+      },
+      store,
+      day,
+    ).catch((error: unknown) => error);
+  } finally {
+    resumeStale.resolve();
+    await stale;
+  }
+
+  expect(await stale).toMatchObject({ message: expect.stringContaining("Archive changed") });
+  expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 2 });
+  for (const key of markers) {
+    expect(await (await env.DATA.get(key))?.json()).toEqual({ store, day, parts: 1, rows: 2 });
+  }
+  expect((await archivedRows(part)).map((row) => row.product_id)).toEqual(["10", "20"]);
+  expect(overlap).toMatchObject({
+    message: expect.stringContaining("Archive publication in progress"),
+  });
+});
+
 it.each([
   { before: "legacy", fault: null },
   { before: "indexed", fault: null },
