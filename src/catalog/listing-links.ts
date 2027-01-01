@@ -1,5 +1,4 @@
 import type { Resolution } from "../stores/catalog-map";
-import { invalidateMappingExport } from "./mapping-export-guard";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -166,7 +165,8 @@ export function observationStatements(
       WHERE game_external_ids.game_id != excluded.game_id
     `)
       .bind(...page),
-    invalidateMappingExport(db),
+    // D1 meta.changes includes trigger writes. SQLite changes() counts only the links.
+    db.prepare("SELECT changes() AS changed"),
     db
       .prepare(`
       ${desired}
@@ -174,7 +174,7 @@ export function observationStatements(
       WHERE provider = ?1 AND external_id IN (SELECT id FROM desired WHERE game_id IS NULL)
     `)
       .bind(...page),
-    invalidateMappingExport(db),
+    db.prepare("SELECT changes() AS changed"),
     db
       .prepare(`
       WITH ${observations}
@@ -214,16 +214,11 @@ export async function publishCatalogLinks(
   observedAt: (productId: string) => number,
   evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
-  const [, , , written, , unlinked, , counts] = await db.batch<{ linked: number }>(
+  return publishLinks(
+    db,
+    ids.length,
     catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence),
   );
-  const linked = counts.results[0].linked;
-  return {
-    linked,
-    written: written.meta.changes,
-    unmatched: ids.length - linked,
-    unlinked: unlinked.meta.changes,
-  };
 }
 
 export async function publishObservations(
@@ -234,14 +229,22 @@ export async function publishObservations(
   oldestAt: number,
   querySet: ReturnType<typeof listingQueries>,
 ): Promise<LinkOutcome> {
-  const [, , , written, , unlinked, , counts] = await db.batch<{ linked: number }>(
-    observationStatements(db, provider, values, oldestAt, querySet),
+  return publishLinks(db, count, observationStatements(db, provider, values, oldestAt, querySet));
+}
+
+async function publishLinks(
+  db: D1Database,
+  count: number,
+  statements: D1PreparedStatement[],
+): Promise<LinkOutcome> {
+  const [, , , , written, , unlinked, counts] = await db.batch<{ linked: number; changed: number }>(
+    statements,
   );
   const linked = counts.results[0].linked;
   return {
     linked,
-    written: written.meta.changes,
+    written: written.results[0].changed,
     unmatched: count - linked,
-    unlinked: unlinked.meta.changes,
+    unlinked: unlinked.results[0].changed,
   };
 }

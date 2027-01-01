@@ -121,3 +121,47 @@ it("paginates mapping keys across an unresolved row within the D1 read budget", 
     .map((id) => mapping("steam", String(id).padStart(5, "0"), "game"));
   expect(rows).toEqual(expected);
 });
+
+it("guards legacy mapping writes atomically without invalidating on metadata or retries", async () => {
+  const db = env.DB;
+  const start = db.prepare(
+    "INSERT OR REPLACE INTO mapping_export_guard(singleton, token) VALUES (1, 'scan')",
+  );
+  const dirty = () => db.prepare("SELECT dirty FROM mapping_export_guard").first("dirty");
+  const insert = db.prepare(
+    "INSERT OR IGNORE INTO game_external_ids(provider, external_id, game_id) VALUES ('ea','x/0001','a')",
+  );
+  await db.batch([
+    db.prepare(`INSERT INTO games(id, slug, display_name, search_name, display_source)
+      VALUES ('a','a','A','a','igdb'), ('b','b','B','b','igdb')`),
+    start,
+  ]);
+  try {
+    await expect(
+      db.batch([
+        insert,
+        db.prepare("INSERT INTO mapping_export_guard(singleton, token) VALUES (1, 'duplicate')"),
+      ]),
+    ).rejects.toThrow();
+    expect(await dirty()).toBe(0);
+    for (const change of [
+      insert,
+      db.prepare("UPDATE game_external_ids SET game_id = 'b'"),
+      db.prepare("UPDATE game_external_ids SET external_id = 'x/1001'"),
+      db.prepare("UPDATE game_external_ids SET provider = 'igdb'"),
+      db.prepare("UPDATE game_external_ids SET provider = 'steam'"),
+      db.prepare("DELETE FROM game_external_ids"),
+    ]) {
+      await change.run();
+      expect.soft(await dirty()).toBe(1);
+      await db.batch([
+        start,
+        change,
+        db.prepare("UPDATE game_external_ids SET psn_derived = 1 - psn_derived"),
+      ]);
+      expect(await dirty()).toBe(0);
+    }
+  } finally {
+    await db.prepare("DELETE FROM mapping_export_guard").run();
+  }
+});

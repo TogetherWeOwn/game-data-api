@@ -361,7 +361,7 @@ it("keeps regular-price export candidates in sync with current prices and append
   expect(results).toHaveLength(0);
 });
 
-it("retains the previous mapping export if a catalog merge changes an in-progress scan", async () => {
+it.each(["battlenet", "ea"])("rejects a mixed %s export", async (store) => {
   const marker = "exports/v1/latest/mappings";
   const old = (await env.DATA.head(marker))!.customMetadata!;
   const files = "exports/v1/files/mappings/";
@@ -369,9 +369,9 @@ it("retains the previous mapping export if a catalog merge changes an in-progres
   await env.DB.prepare(`
     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 1001)
     INSERT INTO game_external_ids (provider, external_id, game_id)
-    SELECT 'battlenet', printf('consistency-%04d', n), ?1 FROM seq
+    SELECT ?2, printf('x/%04d', n), ?1 FROM seq
   `)
-    .bind(MERGED)
+    .bind(MERGED, store)
     .run();
 
   let changed = false;
@@ -382,10 +382,16 @@ it("retains the previous mapping export if a catalog merge changes an in-progres
       bind: (...args: unknown[]) => ({
         all: async () => {
           const page = await statement.bind(...args).all();
-          if (!changed && args[0] === "battlenet" && page.results.length === 1000) {
-            await env.DB.prepare("UPDATE games SET merged_into = NULL WHERE id = ?1")
-              .bind(MERGED)
-              .run();
+          if (!changed && args[0] === store && page.results.length === 1000) {
+            if (store === "ea") {
+              // A pre-guard listing publisher deletes both links in one transaction.
+              await env.DB.prepare(`DELETE FROM game_external_ids
+                WHERE provider = 'ea' AND external_id IN ('x/0001', 'x/1001')`).run();
+            } else {
+              await env.DB.prepare("UPDATE games SET merged_into = NULL WHERE id = ?1")
+                .bind(MERGED)
+                .run();
+            }
             changed = true;
           }
           return page;
@@ -406,10 +412,20 @@ it("retains the previous mapping export if a catalog merge changes an in-progres
   const published = (await env.DATA.head(marker))!.customMetadata!;
   expect(published.id).not.toBe(old.id);
   const object = (await env.DATA.get(`${files}${published.id}.ndjson`))!;
-  const rows = lines(await object.text()) as Array<{ game_id: string; store: string }>;
-  expect(rows.filter(({ store }) => store === "battlenet").map(({ game_id }) => game_id)).toEqual(
-    Array(1001).fill(MERGED),
-  );
+  const rows = lines(await object.text()) as Array<{
+    game_id: string;
+    store: string;
+    store_product_id: string;
+  }>;
+  const exported = rows.filter((row) => row.store === store);
+  if (store === "ea") {
+    expect(exported).toHaveLength(999);
+    expect(exported.map((row) => row.store_product_id)).toEqual(
+      Array.from({ length: 999 }, (_, i) => `x/${String(i + 2).padStart(4, "0")}`),
+    );
+  } else {
+    expect(exported.map(({ game_id }) => game_id)).toEqual(Array(1001).fill(MERGED));
+  }
 });
 
 it("invalidates a mapping export for changed listing links and leaves no-op pages clean", async () => {
