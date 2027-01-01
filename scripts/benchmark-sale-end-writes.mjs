@@ -583,7 +583,20 @@ async function privateReads(at) {
       });
       counts[side].push(result.changes);
     }
-  assert.deepEqual(counts, { base: [1, 1, 1, 1, 0], candidate: [1, 1, 1, 0, 1] });
+  const baseHasLateReadings = (() => {
+    try {
+      execFileSync("git", ["cat-file", "-e", `${base}:migrations/0052_late_price_readings.sql`], {
+        stdio: "ignore",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  assert.deepEqual(counts, {
+    base: baseHasLateReadings ? [1, 1, 1, 0, 1] : [1, 1, 1, 1, 0],
+    candidate: [1, 1, 1, 0, 1],
+  });
   const stored = async (table) =>
     (
       await databases.candidate
