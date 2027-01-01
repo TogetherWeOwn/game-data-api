@@ -5,7 +5,7 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { load } from "cheerio/slim";
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { billingConfig, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import type { AccountLimiter } from "../src/limiter";
@@ -65,6 +65,45 @@ it("advertises self-serve Checkout on pricing only after this deployment is veri
     stripe.mockRestore();
     await current.drain();
   }
+});
+
+it.each([
+  ["/dashboard", 'button[data-checkout="starter"]'],
+  ["/steam-winter-sale", 'a[href="/signup?plan=starter&source=steam-winter-sale-2026"]'],
+])("shows the Starter Checkout control on %s only after proof", async (path, selector) => {
+  const current = deployment(path);
+  onTestFinished(current.drain);
+  const startup = await current.fetch(path);
+  expect(startup.status).toBe(200);
+  expect(load(await startup.text())(selector)).toHaveLength(0);
+
+  await current.prove();
+  const verified = await current.fetch(path);
+  expect(verified.status).toBe(200);
+  expect(load(await verified.text())(selector)).toHaveLength(1);
+});
+
+it("advertises a Checkout action in usage only after this deployment is verified", async () => {
+  const current = deployment("usage.1");
+  onTestFinished(current.drain);
+  const { key } = await createAccount({ monthlyQuota: 1 });
+  const init = { headers: { Authorization: `Bearer ${key}` } };
+  const data = await current.fetch("/v1/prices/steam?region=us&limit=1", init);
+  expect(data.status).toBe(200);
+  expect(data.headers.get("X-Quota-Remaining")).toBe("0");
+
+  const startup = await current.fetch("/v1/usage", init);
+  expect(startup.status).toBe(200);
+  expect(await startup.json()).toMatchObject({
+    upgrade: { nextPlan: "starter", action: "contact" },
+  });
+
+  await current.prove();
+  const verified = await current.fetch("/v1/usage", init);
+  expect(verified.status).toBe(200);
+  expect(await verified.json()).toMatchObject({
+    upgrade: { nextPlan: "starter", action: "checkout" },
+  });
 });
 
 it("changes the Free rate limit's recovery link when this deployment is verified", async () => {
