@@ -112,3 +112,71 @@ it("checks every break before Deluxe on a tagged publisher listing and still pre
     candidates: [await id("410"), await id("411")].sort(),
   });
 });
+
+it.each(["metadata", "backfill"])(
+  "rechecks subtitle publication during %s changes",
+  async (scenario) => {
+    await migrate();
+    const { DB: db } = env;
+    const { key } = await createAccount();
+    const pending = scenario === "backfill";
+    const edition = pending
+      ? game("421", "Flint: Heath Gold Edition")
+      : game("422", "Saffron: Hollow Tide");
+    await importIgdbGames(db, [game("420", "Flint Heath"), game("423", "Winter Sky"), edition]);
+    const id = await resolveExternalGameId(db, "igdb", edition.external_id);
+    expect(id).toBeTruthy();
+    const exact = pending ? id : await resolveExternalGameId(db, "igdb", "423");
+    expect(exact).toBeTruthy();
+    const products = [
+      { productId: scenario, title: edition.name.replace(":", "") },
+      { productId: scenario + "-exact", title: pending ? edition.name : "Winter Sky" },
+    ];
+    const observe = async (at: number, expected: string | null, database = db) => {
+      await linkResellerProducts(database, "gmg", products, at);
+      const ids = products.map(({ productId }) => ({
+        provider: "gmg" as const,
+        external_id: productId,
+      }));
+      const response = await call("/v1/games/mappings", {
+        key,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      expect(response.status).toBe(200);
+      expect.soft(await response.json()).toMatchObject({
+        items: [
+          expected ? { mapping: { id: expected } } : { mapping: null, error: "game_not_found" },
+          { mapping: { id: exact } },
+        ],
+      });
+      expect.soft(await resolveExternalGameId(db, "gmg", scenario)).toBe(expected);
+      expect(await resolveExternalGameId(db, "gmg", scenario + "-exact")).toBe(exact);
+    };
+    if (pending) {
+      await db.prepare("INSERT INTO pc_store_backfill VALUES (0)").run();
+      await observe(1, null);
+    } else {
+      let changed = false;
+      const racing = onWrites(async (batch) => {
+        if (!changed) {
+          changed = true;
+          await importIgdbGames(
+            db,
+            [{ ...edition, metadata: { ...edition.metadata, platforms: ["Dreamcast"] } }],
+            {},
+            { metadataOnly: true },
+          );
+        }
+        return db.batch(batch);
+      });
+      await observe(1, null, racing);
+      expect(changed).toBe(true);
+    }
+    for (const at of [1, 2]) await observe(at, null);
+    if (pending) await db.prepare("DELETE FROM pc_store_backfill").run();
+    else await importIgdbGames(db, [edition]);
+    for (const at of [3, 4]) await observe(at, id);
+  },
+);

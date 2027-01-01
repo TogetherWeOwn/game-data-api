@@ -130,6 +130,7 @@ const PC_STORE_DISPUTED = 2;
 interface PcStoreEvidence {
   games: Map<string, number>;
   backfill: Set<boolean>;
+  subtitles: Map<string, Pick<Row, "source" | "platforms">>;
 }
 
 export function soldOnPc(flags = 0): boolean {
@@ -157,7 +158,7 @@ export async function pcStoreEvidence(db: D1Database, ids: string[]) {
 /** Abort the publication batch if any PC evidence used by the resolver changed. */
 export function guardPcStoreEvidence(
   db: D1Database,
-  { games, backfill }: PcStoreEvidence,
+  { games, backfill, subtitles }: PcStoreEvidence,
 ): D1PreparedStatement[] {
   const entries = [...games];
   return Array.from({ length: Math.ceil(entries.length / BATCH) }, (_, n) => {
@@ -177,12 +178,20 @@ export function guardPcStoreEvidence(
           LEFT JOIN flags ON flags.game_id = expected.key
           WHERE coalesce(flags.value, 0) != expected.value
         )
+        OR EXISTS (
+          SELECT 1 FROM json_each(?5) AS expected
+          LEFT JOIN games AS g ON g.id = expected.key
+          WHERE g.display_source IS NOT expected.value->>'source'
+             OR g.display_metadata->>'$.platforms' IS NOT expected.value->>'platforms'
+             OR g.merged_into IS NOT NULL
+        )
     `)
       .bind(
         JSON.stringify(batch.map(([id]) => id)),
         JSON.stringify(Object.fromEntries(batch)),
         backfill.size,
         Number(backfill.has(true)),
+        JSON.stringify(Object.fromEntries(batch.map(([id]) => [id, subtitles.get(id)]))),
       );
   });
 }
@@ -731,7 +740,7 @@ export async function resolveCatalogMatches(
     )
       inferred.set(productId, games);
   }
-  const pcStores: PcStoreEvidence = { games: new Map(), backfill: new Set() };
+  const pcStores: PcStoreEvidence = { games: new Map(), backfill: new Set(), subtitles: new Map() };
   if (platform === "pc" && tierNames.size > 0) {
     pcStores.backfill.add(tierRows.some(({ key }) => key === ""));
   }
@@ -745,16 +754,21 @@ export async function resolveCatalogMatches(
     for (const [id, flags] of games) pcStores.games.set(id, flags);
   };
   await checkStores([...inferred.values()].flatMap((games) => [...games]));
+  // Capture the same platform evidence used to select or reject the subtitle.
+  for (const { game_id, source, platforms } of tierRows) {
+    if (game_id && pcStores.games.has(game_id))
+      pcStores.subtitles.set(game_id, { source, platforms });
+  }
   for (const [productId, lists] of tiers) {
     const product = products.get(productId)!;
     const { editions, exact, titles } = product;
     const subtitle = inferred.get(productId);
-    // Keep the earlier tiers until a full pass has checked for competing claims.
+    // A pending subtitle still rules out publishing the weaker edition base.
+    if (subtitle && pcStores.backfill.has(true)) continue;
     if (
       subtitle &&
-      (pcStores.backfill.has(true) ||
-        (lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier)) &&
-          [...subtitle].every((id) => runsHere(id) === false && !storeFlags(id))))
+      lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier)) &&
+      [...subtitle].every((id) => runsHere(id) === false && !storeFlags(id))
     ) {
       lists[0] = lists[0].filter(({ method }) => method !== "platform");
     }
