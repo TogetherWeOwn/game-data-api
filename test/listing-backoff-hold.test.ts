@@ -537,6 +537,23 @@ describe("holding one listing page", () => {
     expect(sent).toEqual(delay === null ? [] : [{ body: heldPage(2), delaySeconds: delay }]);
   });
 
+  it("drops the page when the slot ends while reading store health", async () => {
+    const slotEndsAt = NOON + 6 * HOUR_MS;
+    await recordBlock(env.DB, "gog", "http_429", slotEndsAt - 15 * MINUTE);
+    // Alert check, listing health check, and holdPage entry all see slotEndsAt - 1;
+    // by the time getStoreHealth returns, the slot cutoff has been reached and back-off has expired.
+    const now = vi
+      .fn(() => slotEndsAt)
+      .mockReturnValueOnce(slotEndsAt - 1)
+      .mockReturnValueOnce(slotEndsAt - 1)
+      .mockReturnValueOnce(slotEndsAt - 1);
+    const fetchEntry = vi.fn<EntryFetcher>(serve);
+    const { sent, retrySeconds } = await consume(page(2), slotEndsAt, { now, fetchEntry });
+    expect(fetchEntry).not.toHaveBeenCalled();
+    expect(retrySeconds).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
   it("acks the page once its marked copy is queued, and never holds the copy again", async () => {
     await recordBlock(env.DB, "gog", "http_429", blockedAt);
     const { sent } = await consume(page(2), blockedAt + 1000);
