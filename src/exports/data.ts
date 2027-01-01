@@ -1,9 +1,9 @@
+import { canonicalGameId } from "../catalog/canonical-game";
 import { PROVIDERS } from "../catalog/model";
 import { BLEND_SIZE, blendTop, snapshots } from "../global/blend";
 import { storeName } from "../offers/stores";
 import { ADAPTERS, DAY_MS } from "../prices/engine";
 import { currencyExponent, validStoredAmountsSql } from "../prices/money";
-import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 
 const PAGE = 1_000;
 const RECENT_DROP_LIMIT = 4 * PAGE;
@@ -132,20 +132,10 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
 }
 
 export async function* mappingRows(db: D1Database) {
-  // UNION stops a cycle when it revisits a game. The seed counts toward the chain's row limit.
   const page = db.prepare(`
-    SELECT CASE WHEN g.merged_into IS NULL THEN g.id ELSE (
-      WITH RECURSIVE chain(id, merged_into) AS (
-        SELECT g.id, g.merged_into
-        UNION
-        SELECT target.id, target.merged_into
-        FROM chain CROSS JOIN games target ON target.id = chain.merged_into
-        LIMIT ${MAX_MERGE_HOPS + 1}
-      )
-      SELECT id FROM chain WHERE merged_into IS NULL
-    ) END AS game_id, ids.provider AS store, ids.external_id AS store_product_id
+    SELECT ${canonicalGameId} AS game_id, ids.provider AS store, ids.external_id AS store_product_id
     FROM game_external_ids ids
-    CROSS JOIN games g ON g.id = ids.game_id
+    CROSS JOIN games identity ON identity.id = ids.game_id
     WHERE ids.provider = ?1 AND ids.external_id > ?2
     ORDER BY ids.external_id LIMIT ?3
   `);

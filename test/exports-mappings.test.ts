@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
+import { externalKey } from "../src/catalog/model";
+import { getGame, getGamesByExternalIds } from "../src/catalog/repository";
 import { mappingRows } from "../src/exports/data";
 import { migrate } from "./helpers";
 
@@ -51,6 +53,21 @@ it("exports direct and merged mappings under the surviving game ID", async () =>
     mapping("steam", "20", "g00"),
     mapping("steam", "30", "g00"),
   ]);
+  const inputs = ["10", "20", "30", "40", "50"].map((external_id) => ({
+    provider: "steam" as const,
+    external_id,
+  }));
+  const batch = await getGamesByExternalIds(env.DB, inputs);
+  for (const input of inputs) {
+    const single = await getGame(env.DB, input);
+    expect(batch.get(externalKey(input)) ?? null).toEqual(single);
+    if (["40", "50"].includes(input.external_id)) {
+      expect(single).toBeNull();
+    } else {
+      expect(single?.id).toBe("g00");
+      expect(single?.mappings).toContainEqual(input);
+    }
+  }
 });
 
 it("paginates mapping keys across an unresolved row within the D1 read budget", async () => {

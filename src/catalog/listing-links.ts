@@ -100,6 +100,7 @@ export function catalogLinkStatements(
     values,
     Math.min(...ids.map(observedAt)),
     mayKeep ? keeping : ordinary,
+    ids.some((id) => resolution.ambiguous.has(id)),
   );
 }
 
@@ -109,6 +110,7 @@ export function observationStatements(
   values: string,
   oldestAt: number,
   { observations, accepted, desired }: ReturnType<typeof listingQueries>,
+  mayHaveCandidates = true,
 ): D1PreparedStatement[] {
   const page = [provider, values, oldestAt];
   return [
@@ -136,17 +138,18 @@ export function observationStatements(
       WHERE excluded.judged_at > reseller_link_judged.judged_at
     `)
       .bind(...page),
+    // Skip the accepted-page scan when no observation can create a review.
     db
       .prepare(`
       ${accepted}
       INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
-      SELECT ?1, id, title, candidates, at FROM accepted WHERE candidates IS NOT NULL
+      SELECT ?1, id, title, candidates, at FROM accepted WHERE ?4 AND candidates IS NOT NULL
       ON CONFLICT (provider, external_id) DO UPDATE SET
         title = excluded.title, candidates = excluded.candidates, observed_at = excluded.observed_at,
         decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL, decided_by = NULL, attempts = 0
       WHERE catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates
     `)
-      .bind(...page),
+      .bind(...page, Number(mayHaveCandidates)),
     db
       .prepare(`
       ${accepted}
