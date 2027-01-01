@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { isDeepStrictEqual } from "node:util";
+import { afterEach, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { rankRows } from "../src/exports/data";
 import { buildExport, latestExport, snapshotKey } from "../src/exports/storage";
 import type { WorkerEnv } from "../src/index";
@@ -273,12 +274,23 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     },
   ];
   type SightingExport = (typeof sightingExports)[number];
-  const selectExport = (period: Period, files: SightingExport[]) =>
-    files.findLast((f) => period.end <= f.availableAt && f.availableAt <= period.computedAt);
+  function selectExport(period: Period, files: SightingExport[]) {
+    const byAvailability = new Map<number, SightingExport>();
+    let latest: SightingExport | undefined;
+    for (const file of files) {
+      const at = file.availableAt;
+      if (!(period.end <= at && at <= period.computedAt)) continue;
+      const repeat = byAvailability.get(at);
+      if (repeat && !isDeepStrictEqual(repeat, file)) return null;
+      byAvailability.set(at, file);
+      if (!latest || at > latest.availableAt) latest = file;
+    }
+    return latest;
+  }
   const rowsBetween = (file: SightingExport, start: number, end: number) =>
     file.rows.filter((r) => start <= ms(r.at) && ms(r.at) < end);
 
-  function covers(period: Period, file: SightingExport | undefined) {
+  function covers(period: Period, file: SightingExport | null | undefined): file is SightingExport {
     if (!Array.isArray(file?.coverage) || period.start >= period.end) return false;
     let next = period.start;
     for (const day of file.coverage) {
@@ -302,6 +314,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
 
   const inPeriod = (period: Period, files = sightingExports) => {
     const file = selectExport(period, files);
+    if (file === null) throw new Error("Conflicting sightings exports");
     if (!file) throw new Error("Missing sightings export");
     if (!covers(period, file)) throw new Error("Incomplete sightings coverage");
     return rowsBetween(file, period.start, period.end);
@@ -314,6 +327,16 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     sightings(rows).map((ids) => new Set(ids).size);
   const distinctPlayers = (period: Period, files = sightingExports) =>
     countsByTitle(inPeriod(period, files));
+
+  function sightingsSupportRanks(period: Period, file: SightingExport, ranks: BlendView[]) {
+    const [ternCount, ashCount] = countsByTitle(rowsBetween(file, period.start, period.end));
+    // Both titles need players to appear. Tern's lower Steam app ID wins a tie in this fixture.
+    return (
+      ternCount > 0 &&
+      ashCount > 0 &&
+      (ranks[0].game_id === tern.gameId ? ternCount >= ashCount : ashCount > ternCount)
+    );
+  }
 
   // Only this test supplies distinct player counts as the ranking input.
   async function observePeriod(period: Period, files = sightingExports) {
@@ -346,23 +369,33 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     rows: BlendView[];
   }
 
-  async function exportRanks(key: string): Promise<RankExport> {
+  async function exportRanks(key: string): Promise<RankExport | null> {
     const response = await call("/v1/exports/ranks", { key });
     if (response.status !== 200) return { status: response.status, rows: [] };
-    const link = await response.json<{ as_of: string; download_url: string }>();
+    const link = await response.json<{
+      as_of: string;
+      download_url: string;
+      rows: number;
+      bytes: number;
+    }>();
     const url = new URL(link.download_url);
     const download = await call(url.pathname + url.search, { key });
     expect(download.status).toBe(200);
-    const file = new TextDecoder().decode(await download.arrayBuffer());
-    return {
-      status: 200,
-      as_of: link.as_of,
-      capturedAt: Date.now(),
-      rows: file
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line) as BlendView),
-    };
+    expect(download.headers.get("Content-Type")).toBe("application/x-ndjson");
+    const bytes = await download.arrayBuffer();
+    if (bytes.byteLength !== link.bytes) return null;
+    try {
+      const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n");
+      if (lines.pop() !== "" || lines.length !== link.rows) return null;
+      return {
+        status: 200,
+        as_of: link.as_of,
+        capturedAt: Date.now(),
+        rows: lines.map((line) => JSON.parse(line) as BlendView),
+      };
+    } catch {
+      return null;
+    }
   }
 
   type Chart = { as_of: string; compared_to: string | null; entries: BlendView[] };
@@ -375,36 +408,41 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
 
   // as_of dates the chart. Only a copy captured by the fixture's cutoff
   // establishes what the reader could see then.
-  function snapshot(archive: RankExport[], period: Period) {
-    const files = archive.filter(
-      (f) =>
-        f.status === 200 &&
-        f.as_of === iso(period.end) &&
-        f.capturedAt !== undefined &&
-        f.capturedAt >= period.computedAt &&
-        f.capturedAt <= period.cutoff,
-    );
-    if (files.length !== 1) return null;
-    const rows = files[0].rows.toSorted((a, b) => a.rank - b.rank);
-    if (
-      rows.length !== players.titles.length ||
-      rows.some((r, i) => r.rank !== i + 1) ||
-      !players.titles.every((t) => rows.some((r) => r.game_id === t.gameId))
-    )
-      return null;
-    return rows;
+  function snapshot(archive: (RankExport | null)[], period: Period) {
+    let observed: BlendView[] | null = null;
+    for (const file of archive) {
+      if (
+        file?.status !== 200 ||
+        file.as_of !== iso(period.end) ||
+        file.capturedAt === undefined ||
+        !(file.capturedAt >= period.computedAt && file.capturedAt <= period.cutoff)
+      )
+        continue;
+      const rows = file.rows.toSorted((a, b) => a?.rank - b?.rank);
+      if (
+        rows.length !== players.titles.length ||
+        rows.some((r, i) => r?.rank !== i + 1) ||
+        !players.titles.every((t) => rows.some((r) => r.game_id === t.gameId)) ||
+        (observed && !isDeepStrictEqual(observed, rows))
+      )
+        return null;
+      observed = rows;
+    }
+    return observed;
   }
 
   // The API computes changes from stored ranks. Only this fixture checks the
   // downloaded files against each other and the live chart before explaining them.
-  function explain(archive: RankExport[], chart: Chart | null, files = sightingExports) {
+  function explain(archive: (RankExport | null)[], chart: Chart | null, files = sightingExports) {
     const earlier = snapshot(archive, first);
     const later = snapshot(archive, second);
+    const firstSightings = selectExport(first, files);
+    const secondSightings = selectExport(second, files);
     if (
       !earlier ||
       !later ||
-      !covers(first, selectExport(first, files)) ||
-      !covers(second, selectExport(second, files)) ||
+      !covers(first, firstSightings) ||
+      !covers(second, secondSightings) ||
       chart?.compared_to !== iso(first.end) ||
       chart.as_of !== iso(second.end)
     ) {
@@ -419,6 +457,12 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       if (!row || row.rank !== entry.rank || row.rank_change_24h !== entry.rank_change_24h) {
         return { comparison: null, reason: "the chart disagrees with the rank export" };
       }
+    }
+    if (
+      !sightingsSupportRanks(first, firstSightings, earlier) ||
+      !sightingsSupportRanks(second, secondSightings, later)
+    ) {
+      return { comparison: null, reason: "the downloaded ranks contradict the sightings" };
     }
     const now = later[0];
     return {
@@ -448,7 +492,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     ]);
   });
 
-  async function publishFirstPeriod() {
+  async function publishFirstPeriod(files = sightingExports) {
     const { key } = await createAccount({ name: "TWO history", plan: "pro" });
     // Both the completed blend hours and the published files outlive a clock rewind.
     await env.DB.batch([
@@ -462,7 +506,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     const { objects } = await env.DATA.list({ prefix: "exports/v1/files/ranks/" });
     await env.DATA.delete(["exports/v1/latest/ranks", ...objects.map((file) => file.key)]);
     vi.useFakeTimers({ toFake: ["Date"], now: first.cutoff });
-    await observePeriod(first);
+    await observePeriod(first, files);
     return { key, firstRanks: await publish(first, key) };
   }
 
@@ -472,6 +516,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       result: "published",
     });
     const file = await exportRanks(key);
+    assert(file, "Expected a complete ranks download");
     expect(file).toMatchObject({ status: 200, as_of: iso(period.end), capturedAt: period.cutoff });
     return file;
   }
@@ -532,6 +577,58 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     rows: previous.rows.filter((r) => ms(r.at) < first.start + 9 * HOUR_MS),
   };
   const empty = { ...current, coverage: [], rows: [] };
+  const zeroFirst = {
+    availableAt: first.computedAt,
+    coverage: [{ ...dayOne, count: 0 }],
+    rows: [],
+  };
+  const zeroSecond = {
+    availableAt: second.computedAt,
+    coverage: [{ ...dayTwo, count: 0 }],
+    rows: [],
+  };
+  const revisedFirst = {
+    availableAt: first.computedAt,
+    coverage: [current.coverage[0]],
+    rows: rowsBetween(current, first.start, first.end),
+  };
+
+  it("uses the latest eligible sightings in either arrival order", () => {
+    const period = { ...first, computedAt: second.computedAt };
+    expect(distinctPlayers(first, [current, previous])).toEqual([12, 8]);
+    expect(distinctPlayers(period, [previous, current])).toEqual([12, 13]);
+    expect(distinctPlayers(period, [current, previous])).toEqual([12, 13]);
+  });
+
+  it("rejects conflicting sightings at the same availability time in either order", () => {
+    const conflict = {
+      ...previous,
+      rows: previous.rows.map((row, i) => (i === 0 ? { ...row, player: "conflict" } : row)),
+    };
+    for (const files of [
+      [previous, conflict],
+      [conflict, previous],
+    ]) {
+      expect(() => distinctPlayers(first, files)).toThrow("Conflicting sightings exports");
+    }
+  });
+
+  it("accepts identical copies of the latest sightings", () => {
+    const period = { ...first, computedAt: second.computedAt };
+    for (const files of [
+      [previous, current, structuredClone(current)],
+      [structuredClone(current), current, previous],
+    ]) {
+      expect(distinctPlayers(period, files)).toEqual([12, 13]);
+    }
+  });
+
+  it("rejects the newest partial sightings even when an older complete file arrives last", () => {
+    const partial = { ...partialDay, availableAt: first.computedAt };
+    expect(() => distinctPlayers(first, [partial, previous])).toThrow(
+      "Incomplete sightings coverage",
+    );
+  });
 
   it("rejects a truncated day before ranking even when only repeat sightings were lost", async () => {
     const rows = rowsBetween(partialDay, first.start, first.end);
@@ -560,8 +657,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(() => distinctPlayers(second, [{ ...current, rows: [] }])).toThrow(
       "Incomplete sightings coverage",
     );
-    const zero = { ...empty, coverage: [{ ...dayTwo, count: 0 }] };
-    expect(distinctPlayers(second, [zero])).toEqual([0, 0]);
+    expect(distinctPlayers(second, [zeroSecond])).toEqual([0, 0]);
   });
 
   it("rejects malformed coverage without falling back to an older complete file", () => {
@@ -650,7 +746,11 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(JSON.stringify(explanation)).not.toMatch(/group|opening|edition|platform|product/i);
 
     // Even matching ranks and deltas cannot establish coverage of either input.
-    expect(explain(archive, chart, [partialDay, current]).comparison).toBeNull();
+    const interrupted = { ...partialDay, availableAt: first.computedAt };
+    expect(explain(archive, chart, [previous, interrupted, current])).toEqual({
+      comparison: null,
+      reason: "the period to compare is not observed",
+    });
     expect(explain(archive, chart, [previous, empty]).comparison).toBeNull();
     const duplicate = { ...current, coverage: [dayTwo, dayTwo] };
     expect(explain(archive, chart, [previous, duplicate]).comparison).toBeNull();
@@ -660,6 +760,77 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(explain([exported, early], chart).comparison).toBeNull();
   });
 
+  it.each([
+    {
+      name: "an eligible first-day revision adds five Ash sightings",
+      files: [previous, revisedFirst, current],
+      firstCounts: [12, 13],
+      secondCounts: [7, 9],
+    },
+    {
+      name: "the first day declares a complete zero",
+      files: [previous, zeroFirst, current],
+      firstCounts: [0, 0],
+      secondCounts: [7, 9],
+    },
+    {
+      name: "the second day declares a complete zero",
+      files: [previous, current, zeroSecond],
+      firstCounts: [12, 8],
+      secondCounts: [0, 0],
+    },
+  ])(
+    "rejects the downloaded comparison when $name",
+    async ({ files, firstCounts, secondCounts }) => {
+      const { key, firstRanks } = await publishFirstPeriod();
+      await observePeriod(second);
+      const archive = [await publish(second, key), firstRanks];
+      const chart = await trendingChart(key);
+      expect(explain(archive, chart).comparison).toMatchObject({
+        previousLeader: tern.gameId,
+        leader: ash.gameId,
+      });
+
+      expect(distinctPlayers(first, files)).toEqual(firstCounts);
+      expect(distinctPlayers(second, files)).toEqual(secondCounts);
+      expect(explain(archive, chart, files)).toEqual({
+        comparison: null,
+        reason: "the downloaded ranks contradict the sightings",
+      });
+    },
+  );
+
+  it("explains unchanged ranks when both days have tied positive counts", async () => {
+    const files = [first, second].map(({ start, end }) => ({
+      availableAt: end,
+      coverage: [{ start, end, count: 2 }],
+      rows: players.titles.map(({ slug }) =>
+        players.rows.find((row) => row.title === slug && start <= ms(row.at) && ms(row.at) < end)!,
+      ),
+    }));
+    expect(distinctPlayers(first, files)).toEqual([1, 1]);
+    const { key, firstRanks } = await publishFirstPeriod(files);
+    expect(await observePeriod(second, files)).toEqual([1, 1]);
+    const exported = await publish(second, key);
+    expect(
+      exported.rows.map(({ game_id, rank, rank_change_24h }) => [game_id, rank, rank_change_24h]),
+    ).toEqual([
+      [tern.gameId, 1, 0],
+      [ash.gameId, 2, 0],
+    ]);
+    const chart = await trendingChart(key);
+    expect(chart.entries).toEqual([]);
+    expect(explain([exported, firstRanks], chart, files)).toEqual({
+      comparison: {
+        previousLeader: tern.gameId,
+        leader: tern.gameId,
+        period: { from: iso(first.end), to: iso(second.end) },
+      },
+      reason: "Global rank 1 to 1",
+      basis: "distinct players in synthetic sightings",
+    });
+  });
+
   it("rejects a partial download at the cutoff and a complete one captured too late", async () => {
     const { key, firstRanks } = await publishFirstPeriod();
     const latest = await latestExport(env.DATA, "ranks", first.cutoff, env.DB);
@@ -667,7 +838,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     const full = await env.DATA.get(path);
     await env.DATA.put(path, JSON.stringify(firstRanks.rows[0]) + "\n");
     const partial = await exportRanks(key);
-    expect(partial).toEqual({ ...firstRanks, rows: [firstRanks.rows[0]] });
+    expect(partial).toBeNull();
 
     vi.setSystemTime(first.cutoff + 1);
     await env.DATA.put(path, full!.body);
@@ -680,6 +851,68 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(explain([exported, firstRanks], chart).comparison).not.toBeNull();
     expect(explain([exported, partial], chart).comparison).toBeNull();
     expect(explain([exported, late], chart).comparison).toBeNull();
+  });
+
+  it("rejects a rank download missing its final newline despite having both rows", async () => {
+    const { key } = await publishFirstPeriod();
+    const latest = await latestExport(env.DATA, "ranks", first.cutoff, env.DB);
+    const path = snapshotKey("ranks", latest!.id);
+    const file = (await env.DATA.get(path))!;
+    const truncated = (await file.text()).slice(0, -1);
+    expect(latest).toMatchObject({ rows: 2, bytes: file.size });
+    expect(new TextEncoder().encode(truncated)).toHaveLength(file.size - 1);
+    await env.DATA.put(path, truncated);
+    expect(await exportRanks(key)).toBeNull();
+
+    // Even when the advertised size matches, NDJSON must end with a newline.
+    const pointer = "exports/v1/latest/ranks";
+    const { customMetadata } = (await env.DATA.head(pointer))!;
+    await env.DATA.put(pointer, "", {
+      customMetadata: { ...customMetadata, bytes: String(file.size - 1) },
+    });
+    expect(await exportRanks(key)).toBeNull();
+  });
+
+  it("rejects a rank download whose advertised row count is wrong", async () => {
+    const { key } = await publishFirstPeriod();
+    const pointer = "exports/v1/latest/ranks";
+    const { customMetadata } = (await env.DATA.head(pointer))!;
+    await env.DATA.put(pointer, "", {
+      customMetadata: { ...customMetadata, rows: "3" },
+    });
+    expect(await exportRanks(key)).toBeNull();
+  });
+
+  it("uses two equivalent captures of the same ranks in a comparison", async () => {
+    const { key, firstRanks } = await publishFirstPeriod();
+    vi.setSystemTime(first.cutoff - 1);
+    const repeat = await exportRanks(key);
+    expect(repeat).toEqual({ ...firstRanks, capturedAt: first.cutoff - 1 });
+    await observePeriod(second);
+    const exported = await publish(second, key);
+    const chart = await trendingChart(key);
+    const original = explain([exported, firstRanks], chart);
+    expect(original.comparison).not.toBeNull();
+    expect(explain([exported, repeat, firstRanks], chart)).toEqual(original);
+  });
+
+  it("rejects conflicting complete captures of the same ranks", async () => {
+    const { key, firstRanks } = await publishFirstPeriod();
+    const latest = await latestExport(env.DATA, "ranks", first.cutoff, env.DB);
+    const path = snapshotKey("ranks", latest!.id);
+    const file = (await env.DATA.get(path))!;
+    const changed = (await file.text()).replace('"steam_appid":4400001', '"steam_appid":4400009');
+    await env.DATA.put(path, changed);
+    const conflict = await exportRanks(key);
+    expect(conflict).toMatchObject({ rows: [{ steam_appid: 4400009 }, { steam_appid: 4400002 }] });
+    await observePeriod(second);
+    const exported = await publish(second, key);
+    const chart = await trendingChart(key);
+    expect(explain([exported, firstRanks], chart).comparison).not.toBeNull();
+    expect(explain([exported, firstRanks, conflict], chart)).toEqual({
+      comparison: null,
+      reason: "the period to compare is not observed",
+    });
   });
 
   it("rejects chart dates that do not match the two downloads", async () => {
