@@ -30,21 +30,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for status in requested pending queued waiting in_progress; do
-            if ! count=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?status=$status&per_page=100" |
-              jq -er '
-                if type != "array" or length == 0 or any(.[]; (.workflow_runs | type) != "array")
-                  or (.[0].total_count != ([.[].workflow_runs[]] | length)) then error("incomplete runs") end |
-                [.[] | .workflow_runs[] | select(.head_branch | startswith("production-")) |
-                  select((.display_title // "") | startswith("Deploy production refs/heads/") | not)] | length'); then
-              echo "::error::Could not check Deploy production. Check GitHub Actions and retry Rollback."
-              exit 1
-            fi
-            if [[ $count != 0 ]]; then
-              echo "::error::Deploy production is $status. Wait for it to finish or cancel it, then retry Rollback."
-              exit 1
-            fi
-          done
+          # A deploy can change state between status-filtered requests.
+          if ! count=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=100" |
+            jq -ser '
+              if length != 1 or (.[0] | type) != "array" or (.[0] | length) == 0 then error("missing pages") end |
+              .[0] | [.[].workflow_runs[]] as $runs |
+              if any(.[]; (.workflow_runs | type) != "array" or .total_count != ($runs | length))
+                or ($runs | unique_by(.id) | length) != ($runs | length)
+              then error("incomplete runs") end |
+              [$runs[] |
+                if (.id | type) != "number" or .id <= 0 or (.status | type) != "string" or .status == ""
+                then error("invalid run") end |
+                select(.status != "completed") |
+                if (.head_branch | type) != "string" or (.head_branch | test("^\\S+$") | not)
+                then error("missing ref") end |
+                if .display_title == ("Deploy production refs/heads/" + .head_branch) then empty
+                elif .display_title == ("Deploy production refs/tags/" + .head_branch)
+                  or .display_title == "Deploy production"
+                then select(.head_branch | ascii_downcase | startswith("production-"))
+                else error("inconsistent ref") end
+              ] | length'); then
+            echo "::error::Could not check Deploy production. Check GitHub Actions and retry Rollback."
+            exit 1
+          fi
+          if [[ $count != 0 ]]; then
+            echo "::error::Deploy production is active. Wait for it to finish or cancel it, then retry Rollback."
+            exit 1
+          fi
 
   rollback:
     needs: preflight
