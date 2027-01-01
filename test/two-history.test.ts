@@ -448,11 +448,11 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     ) {
       return { comparison: null, reason: "the period to compare is not observed" };
     }
-    const priorRank = (row: BlendView) => earlier.find((r) => r.game_id === row.game_id)!.rank;
-    if (later.some((r) => r.rank_change_24h !== priorRank(r) - r.rank)) {
+    const priorByGame = new Map(earlier.map((r) => [r.game_id, r]));
+    if (later.some((r) => r.rank_change_24h !== priorByGame.get(r.game_id)!.rank - r.rank)) {
       return { comparison: null, reason: "the rank changes do not match the earlier export" };
     }
-    const expectedEntries = later.filter((r) => (r.rank_change_24h ?? 0) > 0);
+    const expectedEntries = later.filter((r) => r.score > priorByGame.get(r.game_id)!.score);
     const chartByGame = new Map(chart.entries.map((entry) => [entry.game_id, entry]));
     if (
       chartByGame.size !== expectedEntries.length ||
@@ -462,7 +462,13 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     }
     for (const row of expectedEntries) {
       const entry = chartByGame.get(row.game_id);
-      if (!entry || row.rank !== entry.rank || row.rank_change_24h !== entry.rank_change_24h) {
+      if (
+        !entry ||
+        row.rank !== entry.rank ||
+        row.rank_change_24h !== entry.rank_change_24h ||
+        row.score !== entry.score ||
+        row.score_change_24h !== entry.score_change_24h
+      ) {
         return { comparison: null, reason: "the chart disagrees with the rank export" };
       }
     }
@@ -479,7 +485,7 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
         previousLeader: earlier[0].game_id,
         period: { from: chart.compared_to, to: chart.as_of },
       },
-      reason: `Global rank ${priorRank(now)} to ${now.rank}`,
+      reason: `Global rank ${priorByGame.get(now.game_id)!.rank} to ${now.rank}`,
       basis: "distinct players in synthetic sightings",
     };
   }
@@ -1045,6 +1051,32 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       entries: [{ game_id: ash.gameId, rank: 1, rank_change_24h: 0 }],
     });
     expect(explain([exported, firstRanks], chart)).toEqual({
+      comparison: null,
+      reason: "the chart disagrees with the rank export",
+    });
+  });
+
+  it("matches live trending selection by score gain even when rank moves the other way", async () => {
+    const { key, firstRanks } = await publishFirstPeriod();
+    await observePeriod(second);
+    // Give runner-up (tern, rank_change_24h = -1) a positive score gain too,
+    // matching how /v1/charts/global-trending selects rows by score > score_24h.
+    await env.DB.prepare(
+      "UPDATE global_blend SET score = score_24h + 1.5 WHERE at = ? AND game_id = ?",
+    )
+      .bind(second.end, tern.gameId)
+      .run();
+    const exported = await publish(second, key);
+    const chart = await trendingChart(key);
+    expect(chart.entries.map((entry) => entry.game_id)).toEqual([ash.gameId, tern.gameId]);
+    expect(explain([exported, firstRanks], chart).comparison).not.toBeNull();
+    // Dropping tern from the chart must be rejected.
+    expect(
+      explain([exported, firstRanks], {
+        ...chart,
+        entries: chart.entries.filter((entry) => entry.game_id !== tern.gameId),
+      }),
+    ).toEqual({
       comparison: null,
       reason: "the chart disagrees with the rank export",
     });
