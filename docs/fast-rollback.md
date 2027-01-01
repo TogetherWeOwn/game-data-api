@@ -35,7 +35,9 @@ A refusal means roll forward with a fixed commit. There is no override input.
 
 The earlier version carries the vars and secrets it was deployed with, so a rollback also restores any secret rotated since then. Wrangler asks for confirmation when a secret changed, and CI answers yes, so the job lists the restored names in its summary and fails when there are any, or when the list cannot be read: nothing re-checks a restored secret, not even the Stripe pair, because the webhook proof row is keyed on the deploy id and secrets the rollback restores together and reads as already verified. Rotate the secret again or roll forward. The Stripe step still confirms that the restored Worker serves a verified webhook for its own deploy: the job fails unless `/v1/health` reports the target `commit` and `billing.webhook: verified` (or billing off where no Stripe key is set). The workflow never calls `wrangler secret put`, and it runs no migration and deploys no code.
 
-Rollback runs serialize by environment. Production rollback and deploy share a concurrency group. If a deploy starts between the check and the rollback job, the second job waits for the first to finish. After acquiring the lock, rollback checks again before planning. An active deploy, a new completed production deploy or a rerun since preflight stops the job. Start a new rollback run in that case. Staging uses a separate group.
+Production rollback and deploy share a concurrency group. Staging uses a separate group. If a deploy starts after preflight and takes the production lock first, the rollback job waits. When it acquires the lock, it checks again before planning. An active deploy or a change in completed production runs since preflight stops the job.
+
+**Check the rollback job’s status in Actions.** A newer deploy can [replace a pending rollback](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency). If the job was canceled while pending, it never changed the Worker. Keep deploys paused, wait for any active deploy to finish, and confirm the live version before starting a new rollback run if still needed.
 
 ## Measuring it
 
