@@ -10,7 +10,10 @@ import { BASE, call, createAccount, migrate } from "./helpers";
 
 it("matches the documented watchlist and request counts on an isolated Starter and Pro fixture", async () => {
   await migrate();
-  const [starter, pro] = await Promise.all([createAccount({ plan: "starter" }), createAccount({ plan: "pro" })]);
+  const [starter, pro] = await Promise.all([
+    createAccount({ plan: "starter" }),
+    createAccount({ plan: "pro" }),
+  ]);
   const now = Date.now();
   const game = "00000000-0000-4000-8000-000000000001";
   const watchlist = Array.from({ length: 12 }, (_, index) => String(100 + index));
@@ -22,7 +25,9 @@ it("matches the documented watchlist and request counts on an isolated Starter a
     (store, product_id, region, changed_at, first_seen_at, status, currency, initial_minor, final_minor,
      discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
     VALUES ('steam', ?1, 'us', ?2, ?3, 'priced', 'USD', 2000, ?4, ?5, 'latest', 'store_api', 'direct', 1, 'fixture')`);
-  const map = env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)");
+  const map = env.DB.prepare(
+    "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)",
+  );
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
       VALUES (?, 'fixture', 'Fixture', 'fixture', 'igdb', '{}')`).bind(game),
@@ -31,9 +36,12 @@ it("matches the documented watchlist and request counts on an isolated Starter a
       const latest = now - DAY_MS;
       const final = ["100", "101", "999"].includes(id) ? 1000 : 2000;
       const discount = final < 2000 ? 50 : 0;
-      return [map.bind(id, game), insertCurrent.bind(id, latest, previous, final, discount),
+      return [
+        map.bind(id, game),
+        insertCurrent.bind(id, latest, previous, final, discount),
         insertHistory.bind(id, previous, 1500, 25, "previous"),
-        insertHistory.bind(id, latest, final, discount, "latest")];
+        insertHistory.bind(id, latest, final, discount, "latest"),
+      ];
     }),
   ]);
 
@@ -41,9 +49,13 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   const workerEnv = { ...env, REFRESH_QUEUE: { send } } as unknown as WorkerEnv;
   const statuses: number[] = [];
   const get = async (path: string, key: string) => {
-    const response = await router.handle(new Request(new URL(path, BASE), {
-      headers: { Authorization: `Bearer ${key}` },
-    }), workerEnv, createExecutionContext());
+    const response = await router.handle(
+      new Request(new URL(path, BASE), {
+        headers: { Authorization: `Bearer ${key}` },
+      }),
+      workerEnv,
+      createExecutionContext(),
+    );
     statuses.push(response.status);
     return response;
   };
@@ -63,17 +75,33 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   expect(ack).toHaveBeenCalledOnce();
 
   async function download() {
-    const link = await (await get(endpoint, pro.key)).json<{
-      download_url: string; as_of: string; bytes: number; rows: number;
+    const link = await (
+      await get(endpoint, pro.key)
+    ).json<{
+      download_url: string;
+      as_of: string;
+      bytes: number;
+      rows: number;
     }>();
     const file = await get(link.download_url, pro.key);
     expect(file.headers.get("Content-Type")).toBe("application/x-ndjson");
     const bytes = await file.arrayBuffer();
     expect(bytes.byteLength).toBe(link.bytes);
-    const rows = new TextDecoder().decode(bytes).trimEnd().split("\n").map((line) => JSON.parse(line) as {
-      store_product_id: string; observed_at: string; region: string; currency: string;
-      previous_minor: number; final_minor: number;
-    });
+    const rows = new TextDecoder()
+      .decode(bytes)
+      .trimEnd()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            store_product_id: string;
+            observed_at: string;
+            region: string;
+            currency: string;
+            previous_minor: number;
+            final_minor: number;
+          },
+      );
     expect(rows).toHaveLength(link.rows);
     return { rows, asOf: Date.parse(link.as_of) };
   }
@@ -84,21 +112,34 @@ it("matches the documented watchlist and request counts on an isolated Starter a
   expect(statuses.splice(0)).toEqual([200, 200]);
   expect(ready).toEqual(cold);
   expect(ready.rows).toHaveLength(3);
-  const changes = ready.rows.filter((row) => row.region === "us" && row.currency === "USD" && watchlist.includes(row.store_product_id))
+  const changes = ready.rows
+    .filter(
+      (row) =>
+        row.region === "us" && row.currency === "USD" && watchlist.includes(row.store_product_id),
+    )
     .map((row) => [row.store_product_id, row.observed_at, row.previous_minor, row.final_minor]);
 
   const poll = [];
   let observations = 0;
   for (const id of watchlist) {
-    const response = await get(`/v1/prices/steam/${id}/history?region=us&limit=2&before=${ready.asOf + 1}`, starter.key);
+    const response = await get(
+      `/v1/prices/steam/${id}/history?region=us&limit=2&before=${ready.asOf + 1}`,
+      starter.key,
+    );
     const { changes: history } = await response.json<PriceHistory>();
     observations += history.length;
     const [latest, previous] = history;
-    if (latest.observedAt && Date.parse(latest.observedAt) >= ready.asOf - 7 * DAY_MS
-        && latest.status === "priced" && previous.status === "priced"
-        && latest.price?.currency === "USD" && previous.price?.currency === latest.price.currency
-        && latest.price.finalMinor !== null && previous.price.finalMinor !== null
-        && latest.price.finalMinor < previous.price.finalMinor) {
+    if (
+      latest.observedAt &&
+      Date.parse(latest.observedAt) >= ready.asOf - 7 * DAY_MS &&
+      latest.status === "priced" &&
+      previous.status === "priced" &&
+      latest.price?.currency === "USD" &&
+      previous.price?.currency === latest.price.currency &&
+      latest.price.finalMinor !== null &&
+      previous.price.finalMinor !== null &&
+      latest.price.finalMinor < previous.price.finalMinor
+    ) {
       poll.push([id, latest.observedAt, previous.price.finalMinor, latest.price.finalMinor]);
     }
   }
