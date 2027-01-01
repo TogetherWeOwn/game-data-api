@@ -611,7 +611,7 @@ describe("public site pages", () => {
       "Price history</a></th><td>7 days</td><td>90 days</td><td>365 days</td><td>All recorded history</td>",
     );
     expect(body).toContain("$0 / month");
-    expect(body).toContain("Monthly price shown at checkout");
+    expect(body).toContain("Contact us for pricing");
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain(
       "Try prices, price history, ranks and store ID lookups with 10,000 requests a month",

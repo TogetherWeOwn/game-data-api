@@ -39,7 +39,6 @@ import {
   billingConfig,
   checkoutInvoiceStatus,
   endUnpaidSubscription,
-  proofSessionExpired,
   TERMINAL_STATUSES,
   checkoutEnabled,
   fetchSubscription,
@@ -50,14 +49,12 @@ import {
   parseSignatureHeader,
   stripeMode,
   verifyStripeSignature,
-  webhookProofId,
   priceSettled,
   type SubscriptionState,
-  PROOF_SESSION_PURPOSE,
   type BillingChange,
-  type BillingConfig,
   type StripeEvent,
 } from "./billing";
+import { billingDeployId, recordWebhookProof, webhookProven } from "./billing-proof";
 import { billingUpgradeAvailable } from "./billing-portal";
 import {
   battleNetIngestEnabled,
@@ -214,13 +211,17 @@ async function health(c: BaseContext): Promise<Response> {
 
 async function billingHealth(
   env: WorkerEnv,
-): Promise<{ mode: string; deploy: string; webhook: "verified" | "unverified" } | { mode: "off" }> {
+): Promise<
+  | { mode: string; deploy: string; webhook: "verified" | "unverified" }
+  | { mode: "off"; deploy: string }
+> {
   const config = billingConfig(env);
   const mode = checkoutEnabled(config) ? stripeMode(config) : null;
-  if (!mode) return { mode: "off" };
+  const deploy = billingDeployId(env);
+  if (!mode) return { mode: "off", deploy };
   return {
     mode,
-    deploy: deployIdOf(env),
+    deploy,
     webhook: (await webhookProven(env, config)) ? "verified" : "unverified",
   };
 }
@@ -817,79 +818,6 @@ const checkoutOnHold = () =>
     "checkout_on_hold",
     "An earlier payment for this account needs to be checked before a new checkout can open.",
   );
-
-const provenWebhooks = new Set<string>();
-const pendingProofs = new Map<string, Promise<void>>();
-/** Longer than one Stripe read may take. */
-const PENDING_PROOF_WAIT_MS = 6_000;
-
-const deployIdOf = (env: WorkerEnv) => env.DEPLOY_ID ?? env.BUILD_COMMIT;
-
-async function recordWebhookProof(
-  { env, ctx }: BaseContext,
-  config: BillingConfig,
-  event: StripeEvent,
-): Promise<void> {
-  const object = event.data.object;
-  const metadata = object.metadata as { purpose?: unknown } | null | undefined;
-  if (
-    event.type !== "checkout.session.expired" ||
-    metadata?.purpose !== PROOF_SESSION_PURPOSE ||
-    typeof object.id !== "string"
-  )
-    return;
-  if (await webhookProven(env, config)) return;
-  const id = await webhookProofId(config, deployIdOf(env));
-  const key = `${id}:${object.id}`;
-  const pending = pendingProofs.get(key);
-  // The runtime can end the request that owns a pending proof without settling it, so the wait
-  // is bounded and this delivery then reads for itself.
-  if (
-    pending &&
-    (await Promise.race([
-      pending.then(() => true),
-      scheduler.wait(PENDING_PROOF_WAIT_MS).then(() => false),
-    ]))
-  )
-    return;
-  if (provenWebhooks.has(id)) return;
-  const proof = proveWebhook(env, config, object.id, id).finally(() => {
-    if (pendingProofs.get(key) === proof) pendingProofs.delete(key);
-  });
-  pendingProofs.set(key, proof);
-  // Deliveries waiting on this proof outlive a disconnect of this one.
-  ctx.waitUntil(proof.catch(() => undefined));
-  await proof;
-}
-
-async function proveWebhook(
-  env: WorkerEnv,
-  config: BillingConfig,
-  sessionId: string,
-  id: string,
-): Promise<void> {
-  if (!(await proofSessionExpired(config, sessionId, deployIdOf(env)))) {
-    console.error({ code: "webhook_proof_rejected" });
-    return;
-  }
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)",
-  )
-    .bind(id, new Date().toISOString())
-    .run();
-  provenWebhooks.add(id);
-}
-
-async function webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean> {
-  if (!config.webhookSecret || !config.secretKey) return false;
-  const id = await webhookProofId(config, deployIdOf(env));
-  if (provenWebhooks.has(id)) return true;
-  const seen =
-    (await env.DB.prepare("SELECT 1 AS n FROM billing_events WHERE id = ?").bind(id).first("n")) !==
-    null;
-  if (seen) provenWebhooks.add(id);
-  return seen;
-}
 
 function isUpgrade(from: string, to: PlanId): boolean {
   return isPlanId(from) && PLANS[to].monthlyQuota > PLANS[from].monthlyQuota;
