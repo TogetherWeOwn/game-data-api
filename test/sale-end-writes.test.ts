@@ -256,6 +256,40 @@ describe("a sale end learned without a price change", () => {
     expect(await current(2)).toMatchObject({ low_minor: 3000, low_since: t0 });
   });
 
+  it.each([
+    { n: 7, legacyDiscount: 90, olderValidPrice: false, low: 1950, age: 2 },
+    { n: 8, legacyDiscount: 5, olderValidPrice: false, low: 1900, age: 0 },
+    { n: 9, legacyDiscount: 90, olderValidPrice: true, low: 1925, age: 0.5 },
+  ])(
+    "learns a sale end and keeps the valid $low low",
+    async ({ n, legacyDiscount, olderValidPrice, low, age }) => {
+      await apply([sale(n, { initialMinor: 2000, finalMinor: 1900, discountPercent: 5 })], t0);
+      if (olderValidPrice) {
+        await apply(
+          [sale(n, { initialMinor: 2000, finalMinor: 1925, discountPercent: 4 })],
+          t0 + HOUR_MS / 2,
+        );
+      }
+      const higher = sale(n, { initialMinor: 2000, finalMinor: 1950, discountPercent: 3 });
+      await apply([higher], t0 + HOUR_MS);
+      await env.DB.prepare(
+        "UPDATE game_price_snapshot SET discount_percent = ? WHERE store = 'psn' AND region = 'us' AND product_id = ? AND observed_at = ?",
+      )
+        .bind(legacyDiscount, id(n), t0)
+        .run();
+
+      const learnedAt = t0 + 2 * HOUR_MS;
+      const dated = { ...higher, saleEndsAt: end };
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 1, priceRowsWritten: 7 });
+      expect(await current(n)).toMatchObject({
+        sale_ends_at: end,
+        low_minor: low,
+        low_since: t0 + age * HOUR_MS,
+      });
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    },
+  );
+
   it("fills a missing low", async () => {
     await apply([sale(3)], t0);
     await env.DB.prepare(

@@ -281,6 +281,25 @@ const VALID_CACHED_LOW = `EXISTS (
     AND low.final_minor = price_current.low_minor AND ${validStoredAmountsSql("low")}
 )`;
 
+// Only repair a same-currency cache whose backing observation fails validation.
+const repairedLowJoin = (
+  currency: string,
+  at: string,
+  eligible: string,
+) => `LEFT JOIN game_price_snapshot repaired
+  ON repaired.store = price_current.store AND repaired.product_id = price_current.product_id
+  AND repaired.region = price_current.region AND repaired.observed_at = CASE
+    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW} THEN (
+      SELECT h.observed_at FROM game_price_snapshot h
+      WHERE h.store = price_current.store AND h.product_id = price_current.product_id
+        AND h.region = price_current.region AND h.observed_at <= ${at}
+        AND h.status = 'priced' AND h.currency = ${currency} AND ${validStoredAmountsSql("h")}
+      ORDER BY h.final_minor, h.observed_at DESC LIMIT 1
+    )
+  END`;
+
+const NEW_LOW = `${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)`;
+
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   first_seen_at, low_currency, low_minor, low_since, member_program, member_price_minor, member_price_ends_at)
@@ -299,25 +318,29 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
   api_sellable = excluded.api_sellable, source_ref = excluded.source_ref,
   member_program = excluded.member_program, member_price_minor = excluded.member_price_minor,
   member_price_ends_at = excluded.member_price_ends_at,
-  low_currency = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
-    THEN excluded.currency ELSE price_current.low_currency END,
-  low_minor = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
-    THEN excluded.final_minor ELSE price_current.low_minor END,
-  low_since = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor
-      OR (excluded.final_minor = price_current.low_minor AND (NOT ${SAME_FINAL_BEFORE} OR NOT ${VALID_CACHED_LOW})))
-    THEN excluded.changed_at ELSE price_current.low_since END
+  low_currency = CASE WHEN ${NEW_LOW} THEN excluded.currency ELSE price_current.low_currency END,
+  (low_minor, low_since) = (
+    SELECT
+      COALESCE(repaired.final_minor, CASE WHEN ${NEW_LOW} THEN excluded.final_minor ELSE price_current.low_minor END),
+      COALESCE(repaired.observed_at, CASE WHEN ${NEW_LOW}
+        OR (${NEW_PRICED} AND excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE})
+        THEN excluded.changed_at ELSE price_current.low_since END)
+    FROM (SELECT 1)
+    ${repairedLowJoin("excluded.currency", "excluded.changed_at", `${NEW_PRICED} AND NOT ${LOW_RESET}`)}
+  )
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
 // SQLite rewrites the entry of every index with a column in SET, even when the value is equal. For a change that leaves
 // the price as it was, this sets no indexed column but changed_at, and CURRENT_SQL then finds the row already current.
 // changes() counts what SNAPSHOT_SQL just stored in the same batch, so a group without changes looks nothing up.
 const SALE_END_SQL = `UPDATE price_current SET (changed_at, initial_minor, sale_ends_at, state_key, source_route,
-  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at, low_since) = (
+  fetch_step, source_ref, member_program, member_price_minor, member_price_ends_at, low_minor, low_since) = (
     SELECT s.observed_at, s.initial_minor, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.source_ref,
       s.member_program, s.member_price_minor, s.member_price_ends_at,
-      CASE WHEN s.final_minor = price_current.low_minor AND NOT ${VALID_CACHED_LOW}
-        THEN s.observed_at ELSE price_current.low_since END
+      COALESCE(repaired.final_minor, price_current.low_minor),
+      COALESCE(repaired.observed_at, price_current.low_since)
     FROM game_price_snapshot s
+    ${repairedLowJoin("s.currency", "s.observed_at", "1")}
     WHERE s.store = ?2 AND s.product_id = price_current.product_id AND s.region = ?3 AND s.observed_at = ?4)
 WHERE store = ?2 AND region = ?3
   AND product_id IN (SELECT value FROM json_each(CASE WHEN changes() > 0 THEN ?1 ELSE '[]' END))
