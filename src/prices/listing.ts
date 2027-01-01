@@ -37,7 +37,7 @@ import {
   stageListingPages,
   stagePsnDetails,
 } from "./listing-dispatch";
-import { brokenSignal, countCanaryFailures, countRejections } from "./log-reasons";
+import { brokenSignal, countCanaryFailures, reportPriceRejections } from "./log-reasons";
 import {
   addRefreshDay,
   applyOffers,
@@ -405,16 +405,7 @@ export async function refreshListingEntry(
       return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
     }
   }
-  if (parsed.rejected.length > 0) {
-    console.warn({
-      event: "price_rejected",
-      store: adapter.store,
-      region: region.code,
-      checkKey: entry.key,
-      rejected: countRejections(parsed.rejected),
-      count: parsed.rejected.length,
-    });
-  }
+  reportPriceRejections(adapter.store, region.code, entry.key, parsed.rejected);
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
@@ -798,6 +789,8 @@ export async function refreshListingEntry(
     return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
+  outcome.rejected += applied.rejected.length;
+  reportPriceRejections(adapter.store, region.code, entry.key, applied.rejected);
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
   // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
