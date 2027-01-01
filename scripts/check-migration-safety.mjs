@@ -65,13 +65,28 @@ export const versionRows = (files, read = readSql) =>
         "The hand-numbered row is what makes two PRs that pick the same migration number fail to apply.",
     );
 
+// A trigger ends at the tokens "; END ;". An END in a CASE expression
+// can precede a step's semicolon, but cannot follow one.
+const triggerStates = {
+  start: { CREATE: "create", EXPLAIN: "explain" },
+  explain: { CREATE: "create", QUERY: "explainQuery" },
+  explainQuery: { PLAN: "explainPlan" },
+  explainPlan: { CREATE: "create" },
+  create: { TEMP: "createTemp", TEMPORARY: "createTemp", TRIGGER: "trigger" },
+  createTemp: { TRIGGER: "trigger" },
+  trigger: { ";": "triggerStep" },
+  triggerStep: { ";": "triggerStep", END: "triggerEnd" },
+};
+
 // SQLite can use expression text as a column name and comments in a declared
 // type can change its affinity. Preserve each statement verbatim, including
 // semicolons. Only skip documentation before the next statement.
 function historicalSql(sql) {
   if (sql.includes("\0")) return null;
+  const word = /[:@$#][\w$:\u0080-\uffff]+\(?|[\w\u0080-\uffff][\w$\u0080-\uffff]*/y;
   let result = "";
   let start = -1;
+  let state = "start";
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (ch === "-" && sql[i + 1] === "-") {
@@ -81,22 +96,31 @@ function historicalSql(sql) {
       const end = sql.indexOf("*/", i + 2);
       if (end === -1) return null;
       i = end + 1;
-    } else {
-      if (start === -1) {
-        if (/[ \t\r\n\f]/.test(ch)) continue;
-        start = i;
-      }
+    } else if (!/[ \t\r\n\f]/.test(ch)) {
+      if (start === -1) start = i;
+      let token = ch;
       if (ch === "'" || ch === '"' || ch === "`" || ch === "[") {
         // Doubled quotes close one span and immediately open the next.
         i = sql.indexOf(ch === "[" ? "]" : ch, i + 1);
         if (i === -1) return null;
-      } else if (":@$#".includes(ch) && /^[:@$#][\w$:\u0080-\uffff]+\(/.test(sql.slice(i))) {
-        // SQLite allows semicolons and comment markers inside parameter suffixes.
-        return null;
-      } else if (ch === ";") {
+      } else {
+        word.lastIndex = i;
+        const match = word.exec(sql);
+        if (match) {
+          // SQLite allows semicolons and comment markers inside parameter suffixes.
+          if (match[0].endsWith("(")) return null;
+          token = match[0].toUpperCase();
+          i = word.lastIndex - 1;
+        }
+      }
+      const inTrigger = state.startsWith("trigger");
+      if (token === ";" && (!inTrigger || state === "triggerEnd")) {
         // A block comment can also separate DROP TABLE from its target.
         result += sql.slice(start, i + 1).replace(/^(DROP TABLE)\/\*.*?\*\//is, "$1 ");
         start = -1;
+        state = "start";
+      } else {
+        state = triggerStates[state]?.[token] ?? (inTrigger ? "trigger" : "sql");
       }
     }
   }

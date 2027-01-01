@@ -369,3 +369,50 @@ test("BOM, headers and documentation between statements may change", (t) => {
   const result = check();
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("committed trigger bodies retain comments and whitespace between steps", (t) => {
+  const { write, commit, check } = fixture(t);
+  const sql = `CREATE TABLE t(a);
+CREATE /* header */ TEMP TRIGGER copy AFTER INSERT ON t BEGIN
+  SELECT CASE WHEN NEW.a IS NULL THEN 0 ELSE NEW.a END;
+  /* second step */ SELECT 'END;';
+END;`;
+  write("trigger_comment", sql);
+  write("trigger_indent", sql);
+  commit();
+  write("trigger_comment", sql.replace("second step", "edited step"));
+  write("trigger_indent", sql.replace("  /* second", "    /* second"));
+  commit();
+  const result = check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /trigger_comment\.sql: keep SQL intact/);
+  assert.match(result.stderr, /trigger_indent\.sql: keep SQL intact/);
+});
+
+test("documentation outside a complete trigger can change", (t) => {
+  const { write, commit, check } = fixture(t);
+  const trigger = `CREATE TRIGGER copy AFTER INSERT ON t BEGIN
+  SELECT CASE WHEN NEW.a IS NULL THEN 0 ELSE NEW.a END;
+  SELECT 'END;';
+  /* before END */ END /* before terminator */;
+`;
+  write("trigger_docs", `CREATE TABLE t(a); -- old\n${trigger}/* old */ SELECT 1;`);
+  commit();
+  write("trigger_docs", `CREATE TABLE t(a); /* new */\n${trigger}-- new\nSELECT 1;`);
+  commit();
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Checked 1 /);
+});
+
+test("a dollar sign inside a bare identifier is allowed before parentheses", (t) => {
+  const { write, commit, check } = fixture(t);
+  const sql = "CREATE TABLE sales$archive(id INTEGER);";
+  write("dollar", sql);
+  commit();
+  write("dollar", "-- table documentation\n" + sql);
+  commit();
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Checked 1 /);
+});

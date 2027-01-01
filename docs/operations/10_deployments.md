@@ -14,7 +14,7 @@ Nothing else starts `.github/workflows/deploy-production.yml` (**Deploy producti
 
 Once a migration is on `main`, keep its filename and SQL intact. Put corrections in a new migration. Migration safety compares the committed trees against the first parent of a pull request merge or the commit before the entire push to `main`. A missing base fails the check. Run `node scripts/check-migration-safety.mjs <base-commit>` locally with that commit available.
 
-Edit documentation before the first statement or after an unquoted semicolon. Use `--` lines or closed `/* ... */` comments. Keep spacing and comments inside statements intact. SQLite can use expression text as a column name and comments in a type can change how values are stored. The guard also accepts a block comment in place of the space after `DROP TABLE`.
+Edit documentation before the first statement or after a statement's terminating semicolon. Use `--` lines or closed `/* ... */` comments. Keep spacing and comments inside statements intact, including between steps of a trigger body. SQLite can use expression text as a column name and comments in a type can change how values are stored. The guard also accepts a block comment in place of the space after `DROP TABLE`.
 
 Use UTF-8 with an optional leading BOM. The guard rejects NULs, unclosed quotes or block comments, and parenthesized parameter suffixes such as `$name(...)` that can hide semicolons. Each Git read is limited to 16 MiB.
 
