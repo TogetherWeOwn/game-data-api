@@ -1,0 +1,153 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { linkResellerProducts } from "../../src/catalog/resellerlinks";
+import {
+  importIgdbGames,
+  importStoreGames,
+  resolveExternalGameId,
+} from "../../src/catalog/repository";
+import { slugUpsert } from "../../src/prices/slugstore";
+import { linkResellerPage } from "../../src/prices/slugs";
+import { twoGameAdapter } from "../../src/stores/twogame/adapter";
+
+const at = Date.parse("2026-12-24T12:00:00Z");
+const productId = "ztorm-700006";
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DB.batch(
+    [
+      "DELETE FROM catalog_map_review",
+      "DELETE FROM reseller_link_confirmed",
+      "DELETE FROM reseller_link_judged",
+      "DELETE FROM store_product_slug",
+      "DELETE FROM job_lease",
+      "DELETE FROM game_external_ids",
+      "DELETE FROM game_slugs",
+      "DELETE FROM games",
+    ].map((sql) => env.DB.prepare(sql)),
+  );
+});
+
+function mockQueue() {
+  const metrics = { backlogCount: 0, backlogBytes: 0 };
+  return {
+    metrics: vi.fn(async () => metrics),
+    send: vi.fn(async () => ({ metadata: { metrics } })),
+    sendBatch: vi.fn(async () => ({ metadata: { metrics } })),
+  } satisfies Queue;
+}
+
+async function listProduct(slug?: string) {
+  if (slug !== undefined) await slugUpsert(env.DB, "2game", productId, slug, at).run();
+  await linkResellerPage(
+    {
+      ...env,
+      REFRESH_QUEUE: mockQueue(),
+      PRICE_ALERT_QUEUE: mockQueue(),
+      STEAM_NEWS_QUEUE: mockQueue(),
+    },
+    twoGameAdapter,
+    [
+      {
+        productId,
+        status: "priced",
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1000,
+        discountPercent: 50,
+      },
+    ],
+    at,
+  );
+  return resolveExternalGameId(env.DB, "2game", productId);
+}
+
+describe("2Game namesakes", () => {
+  it.each([
+    ["990000005", "990000006"],
+    ["990000006", "990000005"],
+  ])("abstains when Steam app %s owns the shared slug", async (first, second) => {
+    await importStoreGames(
+      env.DB,
+      "steam",
+      [first, second].map((external_id) => ({
+        external_id,
+        name: "Brass Orchard",
+      })),
+    );
+    const owner = await resolveExternalGameId(env.DB, "steam", first);
+    const other = await resolveExternalGameId(env.DB, "steam", second);
+    expect(owner).toEqual(expect.any(String));
+    expect(other).toEqual(expect.any(String));
+    expect(owner).not.toBe(other);
+    expect(
+      await env.DB.prepare("SELECT id FROM games WHERE slug = 'brass-orchard'").first("id"),
+    ).toBe(owner);
+
+    const linked = await listProduct("brass-orchard-steam-key");
+    expect(linked === owner ? first : linked).toBeNull();
+    expect(
+      await env.DB.prepare(
+        "SELECT candidates FROM catalog_map_review WHERE provider = '2game' AND external_id = ?",
+      )
+        .bind(productId)
+        .first(),
+    ).toBeNull();
+  });
+
+  it("removes a slug-based link when a second namesake enters the catalog", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "990000005", name: "Brass Orchard" }]);
+    expect(await listProduct("brass-orchard-steam-key")).toBe(
+      await resolveExternalGameId(env.DB, "steam", "990000005"),
+    );
+
+    await importStoreGames(env.DB, "steam", [{ external_id: "990000006", name: "Brass Orchard" }]);
+    expect(await listProduct()).toBeNull();
+  });
+
+  it.each([
+    { platforms: [], links: false, description: "an unknown platform" },
+    { platforms: ["PlayStation 4"], links: true, description: "a known console platform" },
+  ])("handles a namesake with $description", async ({ platforms, links }) => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "990000005", name: "Brass Orchard" }]);
+    await importIgdbGames(env.DB, [
+      {
+        external_id: "990006",
+        name: "Brass Orchard",
+        external_ids: [],
+        metadata: { first_release_date: null, genres: [], platforms },
+      },
+    ]);
+    const steam = await resolveExternalGameId(env.DB, "steam", "990000005");
+    const igdb = await resolveExternalGameId(env.DB, "igdb", "990006");
+    expect(steam).toEqual(expect.any(String));
+    expect(igdb).toEqual(expect.any(String));
+    expect(steam).not.toBe(igdb);
+    expect(await listProduct("brass-orchard-steam-key")).toBe(links ? steam : null);
+  });
+
+  it("links a uniquely named game whose slug drops punctuation", async () => {
+    await importStoreGames(env.DB, "steam", [
+      { external_id: "990000005", name: "Copper Vale: Oath's End" },
+    ]);
+    expect(await listProduct("copper-vale-oath-s-end-steam-key")).toBe(
+      await resolveExternalGameId(env.DB, "steam", "990000005"),
+    );
+  });
+
+  it("keeps a link supported by an explicit Steam ID", async () => {
+    await importStoreGames(env.DB, "steam", [
+      { external_id: "990000005", name: "Brass Orchard" },
+      { external_id: "990000006", name: "Brass Orchard" },
+    ]);
+    await linkResellerProducts(env.DB, "2game", [{ productId, steamAppId: "990000006" }], at);
+    expect(await resolveExternalGameId(env.DB, "2game", productId)).toBe(
+      await resolveExternalGameId(env.DB, "steam", "990000006"),
+    );
+  });
+});
