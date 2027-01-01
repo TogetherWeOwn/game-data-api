@@ -25,3 +25,5 @@ Run `env -i PATH="$PATH" "$verify" prices`. Expect one row for the requested reg
 ## Gotchas
 
 If a regional observation is missing, expect the check to fail with `404 not_tracked`. An unfiltered lookup can still return other markets. The fixture has no price history.
+
+The setup writes these rows straight into D1, so this check passes even when a store parser accepts a malformed price. The US row has a list price of zero and is not a giveaway. Run [`offers`](offers.md) for both cases.
