@@ -350,7 +350,8 @@ async function publishArchiveDay(
   } finally {
     if (count !== rows) {
       // The scheduler still needs to find this day after it leaves the lookback.
-      if (count !== null && count > rows) await requestArchiveRepair(env, store, day, count);
+      if (count === null || count > rows)
+        await requestArchiveRepair(env, store, day, count ?? rows);
       await env.DATA.delete([legacy, indexed]);
     }
   }

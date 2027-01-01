@@ -742,3 +742,49 @@ it("bounds repair work per tick and retires requests covered by larger archives"
     { kind: "price.archive", store, day: days[8] },
   ]);
 });
+
+it.each([
+  { addSixth: true, expectedRows: 6 },
+  { addSixth: false, expectedRows: 5 },
+])(
+  "reschedules and retires a repair after a failed count and lost retry (addSixth=$addSixth)",
+  async ({ addSixth, expectedRows }) => {
+    const now = Date.parse("2026-12-31T23:07:00Z");
+    const job = { kind: "price.archive", store: "ea", day };
+    const { part, markers } = keys(job.store);
+    const repair = `prices/archive-repairs/${day}/${job.store}/5`;
+    await seedRefusal(now);
+
+    const DATA = beforePut(async (name) => {
+      if (name !== markers[0] || !addSixth) return;
+      expect((await late()).changes).toBe(1);
+    });
+    const DB = {
+      prepare(sql: string) {
+        if (sql.includes("COUNT(*)")) throw new Error("count unavailable");
+        return env.DB.prepare(sql);
+      },
+    } as D1Database;
+
+    await expect(archiveDay({ ...local, DATA, DB }, job.store, job.day)).rejects.toThrow(
+      "count unavailable",
+    );
+    for (const key of markers) expect(await env.DATA.head(key)).toBeNull();
+    expect(await env.DATA.head(repair)).not.toBeNull();
+
+    // Drop the failed job's retry; two hours later the lookback has expired, yet repair rediscovers it.
+    const scheduled = await scheduleOlderDays(now + 2 * HOUR_MS);
+    expect(scheduled).toEqual([job]);
+    expect(await archiveDay(local, scheduled[0].store, scheduled[0].day)).toEqual({
+      parts: 1,
+      rows: expectedRows,
+    });
+    for (const key of markers)
+      expect(await (await env.DATA.get(key))?.json()).toMatchObject({ rows: expectedRows });
+    expect(await archivedRows(part)).toHaveLength(expectedRows);
+
+    // Next tick retires the repair key cleanly without requeuing.
+    expect(await scheduleOlderDays(now + 3 * HOUR_MS)).toEqual([]);
+    expect(await env.DATA.head(repair)).toBeNull();
+  },
+);
