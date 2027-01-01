@@ -1,3 +1,4 @@
+import { canonicalGameId } from "../catalog/canonical-game";
 import { PROVIDERS } from "../catalog/model";
 import { BLEND_SIZE, blendTop, snapshots } from "../global/blend";
 import { storeName } from "../offers/stores";
@@ -132,9 +133,9 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
 
 export async function* mappingRows(db: D1Database) {
   const page = db.prepare(`
-    SELECT ids.game_id, ids.provider AS store, ids.external_id AS store_product_id
+    SELECT ${canonicalGameId} AS game_id, ids.provider AS store, ids.external_id AS store_product_id
     FROM game_external_ids ids
-    CROSS JOIN games g ON g.id = ids.game_id AND g.merged_into IS NULL
+    CROSS JOIN games identity ON identity.id = ids.game_id
     WHERE ids.provider = ?1 AND ids.external_id > ?2
     ORDER BY ids.external_id LIMIT ?3
   `);
@@ -143,8 +144,11 @@ export async function* mappingRows(db: D1Database) {
     for (;;) {
       const { results } = await page
         .bind(store, after, PAGE)
-        .all<{ game_id: string; store: string; store_product_id: string }>();
-      yield* results;
+        .all<{ game_id: string | null; store: string; store_product_id: string }>();
+      for (const { game_id, ...row } of results) {
+        if (game_id !== null) yield { game_id, ...row };
+      }
+      // Advance by the last key read, even when its merge chain had no terminal.
       if (results.length < PAGE) break;
       after = results[results.length - 1].store_product_id;
     }
