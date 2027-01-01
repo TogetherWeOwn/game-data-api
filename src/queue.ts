@@ -35,7 +35,6 @@ import {
 import {
   collectRefreshDays,
   defaultFetcher,
-  ReadDeferred,
   refreshBucket,
   type Fetcher,
   type RecordRefreshDay,
@@ -61,6 +60,7 @@ import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
 import {
+  beginPsnRead,
   claimPsnRead,
   deferPsnRead,
   finishPsnRead,
@@ -170,20 +170,21 @@ async function sweepEntry(
       if (claim.status !== "read") return { result: `skipped_${claim.status}` };
     }
   }
-  let startedAt: number | undefined;
   let finished = false;
   try {
+    let startedAt: number | null = null;
+    if (cap !== null && body.kind === "price.detail" && claim?.status === "read") {
+      startedAt = await beginPsnRead(env.DB, body, claim, deps.now, cap);
+      if (startedAt === null) {
+        await deferPsnRead(env.DB, body, deps.now());
+        return { result: "skipped_deferred" };
+      }
+    }
     const outcome = await refreshListingEntry(
       env,
       adapter,
       body,
       (entry) => {
-        if (claim?.status === "read") {
-          // Keep the reservation check and the actual fetch in the same synchronous turn.
-          const at = deps.now();
-          if (!claim.validAt(at)) throw new ReadDeferred();
-          startedAt = at;
-        }
         psn.started();
         return fetchEntry(entry);
       },
@@ -192,29 +193,19 @@ async function sweepEntry(
     );
     if (
       claim?.status === "read" &&
-      startedAt !== undefined &&
+      startedAt !== null &&
       (outcome.result === "written" || outcome.result === "unchanged")
     ) {
       await finishPsnRead(env.DB, body.entry.key, startedAt, claim.claimId);
       finished = true;
     }
     return counts(outcome);
-  } catch (error) {
-    if (!(error instanceof ReadDeferred) || claim?.status !== "read" || startedAt !== undefined)
-      throw error;
-    await claim.refund(deps.now());
-    finished = true;
-    return { result: "skipped_deferred" };
   } finally {
     if (claim?.status === "read" && !finished) {
-      if (startedAt === undefined) {
-        await claim.refund();
-      } else {
-        try {
-          await releasePsnRead(env.DB, body.entry.key, claim.claimId);
-        } catch {
-          // Claim lease expires automatically; preserve the original read failure.
-        }
+      try {
+        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+      } catch {
+        // Claim lease expires automatically; preserve the original read failure.
       }
     }
   }

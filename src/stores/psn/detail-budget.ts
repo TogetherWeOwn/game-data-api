@@ -8,17 +8,15 @@ const IN_FLIGHT_LEASE_MS = 60_000;
 const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
 const CHARGED =
   "EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1 AND payload ->> '$.last' = ?2)";
+const activeReservations = (day: string, at: string) =>
+  `name GLOB 'psn-read:*' AND payload ->> '$.reservationDay' = ${day}
+   AND payload ->> '$.claimUntil' > ${at}`;
 
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
 
 export type PsnReadClaim =
-  | {
-      status: "read";
-      claimId: string;
-      validAt: (at: number) => boolean;
-      refund: (deferAt?: number) => Promise<void>;
-    }
+  | { status: "read"; claimId: string; reservedAt: number }
   | { status: "covered" | "deferred" };
 
 interface Ledger {
@@ -150,21 +148,34 @@ export async function dispatchWithinCap(
   const day = utcDay(now);
   for (let tries = 0; tries < MAX_COVERED_BATCHES_PER_TICK; tries += 1) {
     const stored = await db
-      .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1")
-      .bind(ledgerName(day))
-      .first<string>("payload");
-    const ledger: Ledger = stored === null ? { total: 0, regions: {} } : JSON.parse(stored);
+      .prepare(
+        `SELECT payload, (
+           SELECT json_group_object(region, held) FROM (
+             SELECT payload ->> '$.region' AS region, count(*) AS held
+             FROM listing_dispatch WHERE ${activeReservations("?2", "?3")} GROUP BY region
+           )
+         ) AS reserved FROM listing_dispatch WHERE name = ?1`,
+      )
+      .bind(ledgerName(day), day, now)
+      .first<{ payload: string; reserved: string }>();
+    const ledger: Ledger = stored === null ? { total: 0, regions: {} } : JSON.parse(stored.payload);
     const room = cap === null ? Infinity : cap - ledger.total;
     if (room <= 0) {
       console.log({ event: "psn_detail_cap_reached", day, cap, regions: ledger.regions });
       return { sent: 0, more: false };
     }
+    let available = room;
+    for (const [region, held] of Object.entries<number>(JSON.parse(stored?.reserved ?? "{}"))) {
+      available -= held;
+      ledger.regions[region] = (ledger.regions[region] ?? 0) + held;
+    }
+    if (available <= 0) return { sent: 0, more: true };
     const batch = await nextRegionBatch(db, ledger, now);
     if (batch === null) return { sent: 0, more: false };
     const { region, sweepAt } = JSON.parse(batch.payload) as DetailBatch;
     const unread = JSON.parse(batch.unread) as PlanEntry[];
-    const details = unread.slice(0, room);
-    const rest = unread.slice(room);
+    const details = unread.slice(0, available);
+    const rest = unread.slice(available);
     const markSent = db
       .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND payload = ?3")
       .bind(batch.name, now, batch.payload);
@@ -205,11 +216,10 @@ function releaseStatement(db: D1Database, key: string, claimId: string) {
 async function releaseAndRefund(
   db: D1Database,
   day: string,
-  message: PriceDetailMessage,
+  region: string,
+  key: string,
   claimId: string,
-  deferAt?: number,
 ): Promise<void> {
-  const { region, entry } = message;
   await db.batch([
     db
       .prepare(
@@ -221,9 +231,8 @@ async function releaseAndRefund(
            SELECT 1 FROM listing_dispatch WHERE name = ?3 AND payload ->> '$.claimId' = ?4
          )`,
       )
-      .bind(ledgerName(day), region, readName(entry.key), claimId),
-    releaseStatement(db, entry.key, claimId),
-    ...(deferAt === undefined ? [] : deferStatements(db, message, deferAt)),
+      .bind(ledgerName(day), region, readName(key), claimId),
+    releaseStatement(db, key, claimId),
   ]);
 }
 
@@ -231,7 +240,7 @@ async function releaseAndRefund(
 const askedAt = ({ stagedAt, sweepAt }: PriceDetailMessage) => stagedAt ?? sweepAt;
 
 /**
- * Reserves one store read. Recheck the day and lease at fetch time and refund unused reservations.
+ * Holds one daily slot until the read starts or the reservation expires.
  */
 export async function claimPsnRead(
   db: D1Database,
@@ -241,57 +250,88 @@ export async function claimPsnRead(
 ): Promise<PsnReadClaim> {
   const { region, entry } = message;
   const stagedAt = askedAt(message);
-  const startedAt = now();
-  const day = utcDay(startedAt);
+  const reservedAt = now();
+  const day = utcDay(reservedAt);
   const claimId = crypto.randomUUID();
   const read = readName(entry.key);
   const covered = (name: string, at: string) =>
     `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND sent_at > ${at})`;
   const inFlight = (name: string, at: string) =>
     `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ${name} AND coalesce(payload ->> '$.claimUntil', 0) > ${at})`;
-  const claimUntil = startedAt + IN_FLIGHT_LEASE_MS;
-  const validAt = (at: number) => at < claimUntil && utcDay(at) === day;
-  const refund = (deferAt?: number) => releaseAndRefund(db, day, message, claimId, deferAt);
-  const statements = [
-    chargeStatement(
-      db,
-      { day, id: claimId, region, reads: 1, cap, now: startedAt },
-      `NOT ${covered("?7", "?8")} AND NOT ${inFlight("?7", "?6")}`,
-      [read, stagedAt],
-    ),
+  const [, claimed, done] = await db.batch([
+    openLedger(db, reservedAt),
     db
       .prepare(
         `INSERT INTO listing_dispatch (name, payload, created_at)
-         SELECT ?3, json_object('claimUntil', ?5, 'claimId', ?2), ?4 WHERE ${CHARGED}
+         SELECT ?1, json_object('claimUntil', ?2, 'claimId', ?3, 'reservationDay', ?4, 'region', ?5), ?6
+         WHERE NOT ${covered("?1", "?7")} AND NOT ${inFlight("?1", "?6")}
+           AND (SELECT payload ->> '$.total' FROM listing_dispatch WHERE name = ?8)
+             + (SELECT count(*) FROM listing_dispatch WHERE ${activeReservations("?4", "?6")}) < ?9
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload`,
       )
-      .bind(ledgerName(day), claimId, read, startedAt, claimUntil),
+      .bind(
+        read,
+        reservedAt + IN_FLIGHT_LEASE_MS,
+        claimId,
+        day,
+        region,
+        reservedAt,
+        stagedAt,
+        ledgerName(day),
+        cap,
+      ),
     db.prepare(`SELECT ${covered("?1", "?2")} AS covered`).bind(read, stagedAt),
-  ];
-  try {
-    const [, claimed, done] = await db.batch(statements);
-    if (claimed.meta.changes > 0) {
-      const afterClaim = now();
-      if (validAt(afterClaim)) return { status: "read", claimId, validAt, refund };
-      await refund(afterClaim);
+  ]);
+  if (claimed.meta.changes > 0) {
+    const afterClaim = now();
+    if (utcDay(afterClaim) !== day || afterClaim >= reservedAt + IN_FLIGHT_LEASE_MS) {
+      await releasePsnRead(db, entry.key, claimId);
+      await deferPsnRead(db, message, afterClaim);
       return { status: "deferred" };
     }
-    if ((done.results[0] as { covered: number }).covered) return { status: "covered" };
-  } catch (error) {
-    // The batch may have committed even if the caller never received its result.
-    await refund();
-    throw error;
+    return { status: "read", claimId, reservedAt };
   }
+  if ((done.results[0] as { covered: number }).covered) return { status: "covered" };
   await deferPsnRead(db, message, now());
   return { status: "deferred" };
 }
 
-function deferStatements(db: D1Database, message: PriceDetailMessage, now: number) {
-  const { region, sweepAt, entry } = message;
-  return [
-    openLedger(db, now),
-    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
-  ];
+/** Converts the owned reservation to a charge before the product request. */
+export async function beginPsnRead(
+  db: D1Database,
+  message: PriceDetailMessage,
+  claim: Extract<PsnReadClaim, { status: "read" }>,
+  now: () => number,
+  cap: number,
+): Promise<number | null> {
+  const { entry, region } = message;
+  const { claimId, reservedAt } = claim;
+  const startedAt = now();
+  const day = utcDay(startedAt);
+  if (day !== utcDay(reservedAt)) return null;
+  const [, started] = await db.batch([
+    chargeStatement(
+      db,
+      { day, id: claimId, region, reads: 1, cap, now: startedAt },
+      `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?7 AND payload ->> '$.claimId' = ?2
+        AND ${activeReservations("?8", "?6")})`,
+      [readName(entry.key), day],
+    ),
+    db
+      .prepare(
+        `UPDATE listing_dispatch SET payload = json_object('claimUntil', ?4, 'claimId', ?2)
+         WHERE name = ?3 AND payload ->> '$.claimId' = ?2
+           AND payload ->> '$.reservationDay' = ?5 AND ${CHARGED}`,
+      )
+      .bind(ledgerName(day), claimId, readName(entry.key), startedAt + IN_FLIGHT_LEASE_MS, day),
+  ]);
+  if (started.meta.changes === 0) return null;
+  const afterStart = now();
+  if (utcDay(afterStart) !== day || afterStart >= startedAt + IN_FLIGHT_LEASE_MS) {
+    await releaseAndRefund(db, day, region, entry.key, claimId);
+    return null;
+  }
+  return startedAt;
 }
 
 export async function deferPsnRead(
@@ -299,7 +339,11 @@ export async function deferPsnRead(
   message: PriceDetailMessage,
   now: number,
 ): Promise<void> {
-  await db.batch(deferStatements(db, message, now));
+  const { region, sweepAt, entry } = message;
+  await db.batch([
+    openLedger(db, now),
+    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
+  ]);
 }
 
 export async function finishPsnRead(
