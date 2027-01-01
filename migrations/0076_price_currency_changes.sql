@@ -17,7 +17,9 @@ WHERE currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF'
 -- A legacy writer reset the shared minimum even on invalid foreign prices.
 -- A later same-currency price can precede the cached low, so check the
 -- entire prefix. Replay honors genuine currency changes. Keep the floor
--- when a foreign lifetime minimum could represent a deleted public reset.
+-- when a foreign minimum or rolling candidate has lost its snapshot.
+-- A malformed minimum can outlive a later, more expensive genuine reset
+-- that survives only in the candidate history.
 UPDATE price_current AS c SET low_replay_from = first_seen_at
 WHERE low_replay_from IS NOT NULL AND EXISTS (
   SELECT 1 FROM game_price_snapshot h
@@ -27,6 +29,14 @@ WHERE low_replay_from IS NOT NULL AND EXISTS (
       SELECT 1 FROM price_low_observation o
       WHERE o.store=h.store AND o.product_id=h.product_id AND o.region=h.region
         AND o.observed_at=h.observed_at
+    )
+) AND NOT EXISTS (
+  SELECT 1 FROM price_history_candidate q
+  WHERE q.store=c.store AND q.product_id=c.product_id AND q.region=c.region
+    AND q.currency != c.low_currency AND q.observed_at<c.low_since AND NOT EXISTS (
+      SELECT 1 FROM game_price_snapshot s
+      WHERE s.store=q.store AND s.product_id=q.product_id AND s.region=q.region
+        AND s.observed_at=q.observed_at AND s.currency=q.currency
     )
 ) AND NOT EXISTS (
   SELECT 1 FROM price_history_minimum m

@@ -789,10 +789,10 @@ it("does not revive an earlier USD low after pruning the currency transition", a
 
 it("recovers legacy lows shortened by affiliate or invalid currency resets", async () => {
   const db = env.UNMIGRATED_DB;
-  await applyD1Migrations(
-    db,
-    env.TEST_MIGRATIONS.filter((m) => m.name < "0073"),
+  const legacy = env.TEST_MIGRATIONS.filter(
+    (m) => m.name < "0075" && !/^007[34]_price_/.test(m.name),
   );
+  await applyD1Migrations(db, legacy);
   const feed = { ...publicPrice, currency: "CAD", route: "affiliate_feed" };
   const unsupported = { ...publicPrice, currency: "ZZZ" };
   const invalid = { ...publicPrice, currency: "CAD", discount: 5 };
@@ -800,10 +800,29 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
   for (const [index, reset] of [feed, unsupported, invalid].entries())
     await seed(ids[index], [valid, reset, publicPrice], 2, db);
 
-  const laterIds = ["771501", "771502", "771503"];
+  const resetIds = ["771501", "771502", "771503"];
   const resets = [unsupported, invalid, { ...publicPrice, currency: "CAD" }];
   for (const [index, reset] of resets.entries())
-    await seed(laterIds[index], [valid, reset, { final: 1800, discount: 10 }, publicPrice], 3, db);
+    await seed(resetIds[index], [valid, reset, { final: 1800, discount: 10 }, publicPrice], 3, db);
+
+  // A later genuine CAD reset may survive only as a candidate when
+  // the malformed row is cheaper and owns the lifetime minimum.
+  const retained = "771504";
+  const masked = "771505";
+  const deletedMinimum = "771506";
+  const cadIds = [retained, masked, deletedMinimum];
+  const usd = { final: 1800, discount: 10 };
+  const reset = { ...usd, currency: "CAD" };
+  for (const id of cadIds) {
+    const malformedCad = id === deletedMinimum ? { ...invalid, final: 2000 } : invalid;
+    await seed(id, [valid, malformedCad, reset, usd, publicPrice], 4, db);
+    if (id !== retained)
+      await db
+        .prepare("DELETE FROM game_price_snapshot WHERE product_id = ? AND observed_at = ?")
+        .bind(id, at(2))
+        .run();
+  }
+  const laterIds = [...resetIds, ...cadIds];
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
 
   for (const days of [0, 400])
@@ -820,7 +839,9 @@ it("recovers legacy lows shortened by affiliate or invalid currency resets", asy
           windows,
         );
         const amounts = laterIds.map((id) => prices.get(id)?.[0].lows?.allTime?.finalMinor);
-        expect.soft(amounts, [days, view, windows].join(" ")).toEqual([1000, 1000, 1500]);
+        expect
+          .soft(amounts, [days, view, windows].join(" "))
+          .toEqual([1000, 1000, 1500, 1500, 1500, 1500]);
       }
 
   async function check() {
