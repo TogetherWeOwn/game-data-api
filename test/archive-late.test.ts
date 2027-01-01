@@ -7,6 +7,7 @@ import {
   archiveMarkerKey,
   archivePrefix,
   checkArchiveCoverage,
+  listArchiveRepairs,
 } from "../src/prices/archive";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
@@ -115,6 +116,50 @@ function refresh(fetchedAt: number, price: number, readAt?: Record<string, numbe
     readAt,
   });
 }
+
+it.each([
+  { move: "within a day", earlier: 1767312000500 },
+  { move: "across midnight", earlier: 1767311999500 },
+])("republishes a snapshot moved $move", async ({ earlier }) => {
+  const later = 1767312001000;
+  setToday(later + 1);
+  const from = utcDay(later);
+  const to = utcDay(earlier);
+  const days = new Set([from, to]);
+  await refresh(later, 1999);
+  for (const date of days) await archiveDay(local, "steam", date);
+
+  await refresh(earlier, 1999);
+  expect(await env.DB.prepare("SELECT observed_at FROM game_price_snapshot").first()).toEqual({
+    observed_at: earlier,
+  });
+  for (const date of days) {
+    for (const marker of keys("steam", date).markers)
+      expect(await env.DATA.head(marker)).toBeNull();
+  }
+  expect((await listArchiveRepairs(local)).get("steam")).toEqual(days);
+  if (from !== to) {
+    expect(await archiveDay(local, "steam", from)).toEqual({ parts: 0, rows: 0 });
+    expect(await env.DATA.head(keys("steam", from).part)).toBeNull();
+  }
+  expect(await archiveDay(local, "steam", to)).toEqual({ parts: 1, rows: 1 });
+  expect(await archivedRows(keys("steam", to).part)).toMatchObject([{ observed_at: earlier }]);
+  expect((await listArchiveRepairs(local)).has("steam")).toBe(false);
+});
+
+it("withdraws a publication when another move preserves the row count", async () => {
+  setToday(at + 1);
+  const { markers, part } = keys("steam");
+  await refresh(at, 1999);
+  await refresh(at - 1, 1999);
+  const DATA = beforePut(async (name) => {
+    if (name === markers[1]) await refresh(at - 2, 1999);
+  });
+  await expect(archiveDay({ ...local, DATA }, "steam", day)).rejects.toThrow("Archive changed");
+  for (const marker of markers) expect(await env.DATA.head(marker)).toBeNull();
+  expect(await archiveDay(local, "steam", day)).toEqual({ parts: 1, rows: 1 });
+  expect(await archivedRows(part)).toMatchObject([{ observed_at: at - 2 }]);
+});
 
 it("reopens today's archive on a second price change and leaves a replay intact", async () => {
   const first = Date.parse("2026-12-26T12:00:00Z");

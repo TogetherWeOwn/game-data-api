@@ -1751,7 +1751,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
           "Recorded public price changes in one region, newest first",
           {
             type: "object",
-            required: ["store", "productId", "region", "changes", "next"],
+            required: ["store", "productId", "region", "changes", "points", "next"],
             properties: {
               store: { type: "string" },
               productId: { type: "string" },
@@ -1779,6 +1779,62 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                     },
                     provenance: ref("Provenance"),
                     ...priceAgeProperties,
+                  },
+                },
+              },
+              points: {
+                type: "array",
+                description:
+                  "Readings that arrived after a newer reading and cannot be ordered against it, and both sides of a disagreement between readings of the same instant, newest first. Each holds only at its own `observedAt`: it never starts a period, never sets the current price, and is not a change. A page lists the points from its oldest change (or the start of your history window on the last page) up to `before`.",
+                items: {
+                  type: "object",
+                  required: [
+                    "observedAt",
+                    "status",
+                    "price",
+                    "saleEndsAt",
+                    "conflict",
+                    "provenance",
+                  ],
+                  properties: {
+                    observedAt: dateTime,
+                    status: priceStatus,
+                    price: ref("Money"),
+                    saleEndsAt: nullableDateTime,
+                    conflict: {
+                      type: "boolean",
+                      description:
+                        "True when another reading of the same instant has a different price. That reading is the change or another point at the same `observedAt`.",
+                    },
+                    provenance: {
+                      type: "object",
+                      description:
+                        "As for a change, except that `route`, `fetchStep`, `apiSellable` and `sourceRef` are null when the read did not record them.",
+                      required: [
+                        "store",
+                        "storeUrl",
+                        "route",
+                        "fetchStep",
+                        "fetchedAt",
+                        "apiSellable",
+                        "sourceRef",
+                      ],
+                      properties: {
+                        store: { type: "string" },
+                        storeUrl: { type: "string", format: "uri" },
+                        route: {
+                          type: ["string", "null"],
+                          enum: ["store_api", "scrape", "affiliate_feed", null],
+                        },
+                        fetchStep: {
+                          type: ["string", "null"],
+                          enum: ["direct", "home_proxy", null],
+                        },
+                        fetchedAt: dateTime,
+                        apiSellable: { type: ["boolean", "null"] },
+                        sourceRef: { type: ["string", "null"] },
+                      },
+                    },
                   },
                 },
               },
