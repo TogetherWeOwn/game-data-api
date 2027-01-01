@@ -833,6 +833,60 @@ describe("eShop links through catalog refreshes", () => {
     expect(await eshopLinks()).toEqual({ [P.sameName]: "2" });
   });
 
+  it.each(["before planning", "before commit"])(
+    "keeps a price off an older title when another US slice confirms it %s",
+    async (timing) => {
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      const now = Date.now() - HOUR;
+      const unmatched = { ...hits[1], title: "Unknown" };
+      const { key } = await createAccount({ plan: "pro" });
+      const gameId = await game("1");
+      const readOffers = async (step: string) => {
+        const response = await call(`/v1/games/${gameId}/prices?region=us`, {
+          key,
+          origin: `https://${step}.test`,
+        });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("X-Read-Cache")).toBe("miss");
+        const { data } = await response.json<{ data: { offers: unknown[] } }>();
+        return data.offers;
+      };
+
+      await sweep("us", now, true, [unmatched]);
+      // The later slice confirms the same price, so price_current.changed_at still predates the delayed read.
+      const confirmOnAnotherSlice = async () => {
+        const newer = await sweepRaw("us", now + 2, true, [unmatched], env.DB, 100);
+        expect(newer).toMatchObject({ storeCalls: 1, productsChecked: 1, changes: 0, rejected: 0 });
+      };
+      expect(await readOffers("unmatched-before-delay")).toEqual([]);
+
+      let confirmed = false;
+      const delayedDb = {
+        prepare: env.DB.prepare.bind(env.DB),
+        batch: async (statements: D1PreparedStatement[]) => {
+          if (!confirmed) {
+            await confirmOnAnotherSlice();
+            confirmed = true;
+          }
+          return env.DB.batch(statements);
+        },
+      } as D1Database;
+      if (timing === "before planning") {
+        await confirmOnAnotherSlice();
+        confirmed = true;
+      }
+      const delayed = await sweepRaw("us", now + 1, true, [hits[1]], delayedDb);
+      expect(delayed).toMatchObject({ storeCalls: 1, productsChecked: 1, changes: 0, rejected: 0 });
+      expect(confirmed).toBe(true);
+      expect(await readOffers("unmatched-after-delay")).toEqual([]);
+
+      await sweep("us", now + 3, true, [hits[1]]);
+      expect(await readOffers("matched-on-fresh-sweep")).toMatchObject([
+        { store: "eshop", productId: P.title, price: { finalMinor: 1999 } },
+      ]);
+    },
+  );
+
   it("shows a shopper the eShop price, and keeps it through every kind of refresh", async () => {
     vi.spyOn(IgdbClient.prototype, "waitForNextRequest").mockResolvedValue();
     const now = Date.now();

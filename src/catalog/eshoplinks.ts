@@ -16,8 +16,14 @@ import type { LinkOutcome } from "./storelinks";
 // A US price or a review row shows that the US store has the product. IGDB lists other regions' products too.
 // A product with a refused price is still a claim. It keeps a link that its title supports, but gets no new one,
 // which could show an older price under another game. Its review row keeps the claim for the other pages.
+// An unchanged price can be confirmed on another full US slice without advancing price_current.changed_at.
 const byTitle = listingQueries(`
-  page AS MATERIALIZED (
+  newer_prices AS MATERIALIZED (
+    SELECT DISTINCT confirmed.key AS id
+    FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS confirmed
+    WHERE checks.store = ?1 AND checks.region = 'us' AND checks.check_key GLOB 'eshop:all:us:*'
+      AND checks.checked_at > ?3 AND confirmed.value > ?3
+  ), page AS MATERIALIZED (
     SELECT product.key AS id, product.value AS game_id, ?2->>'at' AS at,
       product.value IS NOT NULL AND product.key IN (SELECT value FROM json_each(?2, '$.refused'))
         AND coalesce(link_game.merged_into, link.game_id) IS NOT product.value AS held
@@ -31,6 +37,7 @@ const byTitle = listingQueries(`
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
       AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at')
+      AND product.key NOT IN (SELECT id FROM newer_prices)
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
         AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
   ), targets AS (
