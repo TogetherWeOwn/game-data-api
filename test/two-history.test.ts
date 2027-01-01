@@ -452,9 +452,17 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     if (later.some((r) => r.rank_change_24h !== priorRank(r) - r.rank)) {
       return { comparison: null, reason: "the rank changes do not match the earlier export" };
     }
-    for (const entry of chart.entries) {
-      const row = later.find((r) => r.game_id === entry.game_id);
-      if (!row || row.rank !== entry.rank || row.rank_change_24h !== entry.rank_change_24h) {
+    const expectedEntries = later.filter((r) => (r.rank_change_24h ?? 0) > 0);
+    const chartByGame = new Map(chart.entries.map((entry) => [entry.game_id, entry]));
+    if (
+      chartByGame.size !== expectedEntries.length ||
+      chart.entries.length !== expectedEntries.length
+    ) {
+      return { comparison: null, reason: "the chart disagrees with the rank export" };
+    }
+    for (const row of expectedEntries) {
+      const entry = chartByGame.get(row.game_id);
+      if (!entry || row.rank !== entry.rank || row.rank_change_24h !== entry.rank_change_24h) {
         return { comparison: null, reason: "the chart disagrees with the rank export" };
       }
     }
@@ -912,6 +920,24 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     expect(explain([exported, firstRanks, conflict], chart)).toEqual({
       comparison: null,
       reason: "the period to compare is not observed",
+    });
+  });
+
+  it("rejects an incomplete live chart that omits ranked games", async () => {
+    const { key, firstRanks } = await publishFirstPeriod();
+    await observePeriod(second);
+    const archive = [await publish(second, key), firstRanks];
+    const chart = await trendingChart(key);
+    expect(explain(archive, chart).comparison).not.toBeNull();
+    expect(explain(archive, { ...chart!, entries: [] })).toEqual({
+      comparison: null,
+      reason: "the chart disagrees with the rank export",
+    });
+    expect(
+      explain(archive, { ...chart!, entries: [...chart!.entries, chart!.entries[0]] }),
+    ).toEqual({
+      comparison: null,
+      reason: "the chart disagrees with the rank export",
     });
   });
 
