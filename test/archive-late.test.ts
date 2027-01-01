@@ -1,22 +1,39 @@
+import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
-import { archiveDay, archiveMarkerKey, archivePrefix } from "../src/prices/archive";
-import { DAY_MS } from "../src/prices/engine";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { countD1Usage } from "../src/d1-usage";
+import {
+  archiveDay,
+  archiveMarkerKey,
+  archivePrefix,
+  checkArchiveCoverage,
+} from "../src/prices/archive";
+import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
+import { applyOffers } from "../src/prices/refresh";
+import { steamAdapter } from "../src/prices/steam";
+import { runScheduler } from "../src/prices/scheduler";
+import type { PriceArchiveMessage } from "../src/prices/types";
 import { eaAdapter, eaDetailRequest } from "../src/stores/ea";
 import { archivedText } from "./archived-text";
-import { migrate } from "./helpers";
 
-beforeAll(migrate);
+beforeEach(async () => {
+  await reset();
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
 
 const day = "2026-12-24";
 const at = Date.parse(`${day}T12:00:00Z`);
 
-function keys(store: string) {
-  const prefix = archivePrefix(store, day);
+function keys(store: string, date = day) {
+  const prefix = archivePrefix(store, date);
+  const part = `${prefix}part-00000.ndjson`;
+  const markers = [`${prefix}_complete.json`, archiveMarkerKey(store, date)];
   return {
-    part: `${prefix}part-00000.ndjson`,
-    markers: [`${prefix}_complete.json`, archiveMarkerKey(store, day)],
+    part,
+    markers,
+    versions: () =>
+      Promise.all([part, ...markers].map(async (key) => (await env.DATA.head(key))!.version)),
   };
 }
 
@@ -29,6 +46,145 @@ async function archivedRows(part: string) {
 
 const queue = { send: vi.fn(async () => {}), sendBatch: vi.fn(async () => {}) } as unknown as Queue;
 const local = { ...env, REFRESH_QUEUE: queue, PRICE_ALERT_QUEUE: queue, STEAM_NEWS_QUEUE: queue };
+
+it.each([
+  { store: "ordinary", history: 100, rows: 2 },
+  { store: "empty-day", history: 100, rows: 0 },
+  { store: "large", history: 20_000, rows: 2 },
+])("reads only the archived UTC day for $store", async ({ store, history, rows }) => {
+  const start = Date.parse(`${day}T00:00:00Z`);
+  const end = start + DAY_MS;
+  await env.DB.prepare(
+    `WITH RECURSIVE products(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM products WHERE id < ?1)
+     INSERT INTO game_price_snapshot
+       (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+     SELECT ?2, CAST(id AS TEXT), 'us',
+       CASE WHEN id <= ?3 THEN CASE id WHEN 1 THEN ?4 ELSE ?5 - 1 END
+            WHEN id % 2 = 0 THEN ?4 - 1 ELSE ?5 END,
+       'no_price', 'test', 'store_api', 'direct', 1, 'test' FROM products
+     UNION ALL SELECT 'other', ?2, 'us', ?4, 'no_price', 'test', 'store_api', 'direct', 1, 'test'`,
+  )
+    .bind(history, store, rows, start, end)
+    .run();
+
+  const key = archiveMarkerKey(store, day);
+  const totals = { parts: rows ? 1 : 0, rows };
+  await env.DATA.put(key, JSON.stringify(totals));
+  const { db, usage } = countD1Usage(env.DB);
+  const prepare = vi.spyOn(db, "prepare");
+  expect(await archiveDay({ ...local, DB: db }, store, day)).toEqual(totals);
+  // D1 can read one extra entry at the end of the range.
+  expect.soft(usage().d1_rows_read).toBeLessThanOrEqual(rows + 1);
+  const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${prepare.mock.calls[0][0]}`)
+    .bind(store, start, end)
+    .all<{ detail: string }>();
+  expect(plan.results[0].detail).toMatch(
+    /COVERING INDEX .* \(store=\? AND observed_at>\? AND observed_at<\?\)/,
+  );
+
+  if (rows) {
+    await env.DATA.put(key, JSON.stringify({ ...totals, rows: rows - 1 }));
+    expect(await checkArchiveCoverage(local, store, day, "refresh")).toBeNull();
+    expect(await env.DATA.head(key)).toBeNull();
+  }
+});
+
+function setToday(now: number) {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+}
+
+function refresh(fetchedAt: number, price: number, readAt?: Record<string, number>) {
+  return applyOffers(local, steamAdapter, {
+    region: "us",
+    checkKey: `bucket:archive-${utcDay(fetchedAt)}`,
+    offers: (readAt ? Object.keys(readAt) : ["100"]).map((productId) => ({
+      productId,
+      status: "priced",
+      currency: "USD",
+      initialMinor: price,
+      finalMinor: price,
+      discountPercent: 0,
+    })),
+    unconfirmedIds: [],
+    rawResponses: [],
+    bodyHash: String(fetchedAt),
+    fetchedAt,
+    readAt,
+  });
+}
+
+it("reopens today's archive on a second price change and leaves a replay intact", async () => {
+  const first = Date.parse("2026-12-26T12:00:00Z");
+  const today = utcDay(first);
+  setToday(first + 60_001);
+  const { part, markers, versions } = keys("steam", today);
+  expect((await refresh(first, 1999)).changes).toBe(1);
+  expect(await archiveDay(local, "steam", today)).toEqual({ parts: 1, rows: 1 });
+  const original = await archivedText(part);
+
+  const second = () => refresh(first + 60_000, 999);
+  expect((await second()).changes).toBe(1);
+  for (const key of markers) expect.soft(await env.DATA.head(key)).toBeNull();
+  expect(await archivedText(part)).toBe(original);
+  expect(await archiveDay(local, "steam", today)).toEqual({ parts: 1, rows: 2 });
+  expect(await archivedRows(part)).toMatchObject([
+    { observed_at: first, final_minor: 1999 },
+    { observed_at: first + 60_000, final_minor: 999 },
+  ]);
+  const published = await versions();
+  expect((await second()).changes).toBe(0);
+  expect((await refresh(first + 60_001, 999)).changes).toBe(0);
+  expect(await versions()).toEqual(published);
+});
+
+it("bounds marker reads and skips snapshot counts for an unarchived day", async () => {
+  const start = Date.parse("2026-12-29T12:00:00Z");
+  setToday(start + 2);
+  const get = vi.spyOn(local.DATA, "get");
+  const prepare = vi.spyOn(local.DB, "prepare");
+  onTestFinished(() => {
+    get.mockRestore();
+    prepare.mockRestore();
+  });
+  const times = Object.fromEntries(
+    Array.from({ length: 3001 }, (_, i) => [String(1000 + i), start + (i % 3)]),
+  );
+  expect((await refresh(start, 999, times)).changes).toBe(3001);
+  expect(get.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(prepare).not.toHaveBeenCalledWith(
+    expect.stringMatching(/SELECT COUNT\(\*\).*FROM game_price_snapshot/i),
+  );
+});
+
+it("checks both UTC days when a refresh crosses midnight", async () => {
+  const midnight = Date.parse("2026-12-28T00:00:00Z");
+  setToday(midnight + 1);
+  const days = [utcDay(midnight - 1), utcDay(midnight)];
+  for (const date of days) await archiveDay(local, "steam", date);
+  const times = { "10": midnight - 1, "20": midnight, "30": midnight + 1 };
+  expect((await refresh(midnight - 1, 999, times)).changes).toBe(3);
+  for (const date of days) {
+    for (const key of keys("steam", date).markers) expect.soft(await env.DATA.head(key)).toBeNull();
+  }
+});
+
+async function scheduleOlderDays(now: number) {
+  const oldest = utcDay(now - 7 * DAY_MS);
+  const archives: PriceArchiveMessage[] = [];
+  const refresh = {
+    send: queue.send,
+    async sendBatch(batch: { body: PriceArchiveMessage }[]) {
+      for (const { body } of batch) {
+        if (body.kind === "price.archive" && body.day < oldest) archives.push(body);
+      }
+    },
+  } as unknown as Queue;
+  await runScheduler({ ...local, REFRESH_QUEUE: refresh }, now);
+  return archives;
+}
 
 function read(time: number, amount: string, discountPercentage: number) {
   const entry = eaDetailRequest("series/game", { code: "us", currency: "USD" });
@@ -56,21 +212,81 @@ function read(time: number, amount: string, discountPercentage: number) {
   );
 }
 
-it("exports an earlier price that fills a refusal after the day was archived", async () => {
-  const { part, markers } = keys("ea");
+async function seedRefusal(now = at + DAY_MS) {
   expect((await read(at, "$19.99", 0)).changes).toBe(5);
   expect(await read(at + 120_000, "$0.00", 0)).toMatchObject({ changes: 0, rejected: 1 });
-  expect(await archiveDay(local, "ea", day)).toEqual({ parts: 1, rows: 5 });
-  const before = await archivedText(part);
-  expect(before.trim().split("\n")).toHaveLength(5);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(at + DAY_MS);
-  onTestFinished(() => {
-    clock.mockRestore();
+  setToday(now);
+}
+
+const late = () => read(at + 60_000, "$4.99", 75);
+
+function beforePut(intercept: (key: string) => Promise<void>) {
+  return new Proxy(env.DATA, {
+    get(target, key: keyof R2Bucket) {
+      if (key === "put") {
+        return (async (name, value, options) => {
+          await intercept(name);
+          return target.put(name, value, options);
+        }) as R2Bucket["put"];
+      }
+      return target[key].bind(target);
+    },
   });
-  const late = () => read(at + 60_000, "$4.99", 75);
-  expect((await late()).changes).toBe(1);
+}
+
+it.each([
+  { before: "legacy", fault: null },
+  { before: "indexed", fault: null },
+  { before: "legacy", fault: "index" },
+  { before: "legacy", fault: "count" },
+])("retries a late insert before the $before PUT with fault $fault", async ({ before, fault }) => {
+  const { part, markers } = keys("ea");
+  const [legacy, indexed] = markers;
+  await seedRefusal();
+  const pauseAt = before === "legacy" ? legacy : indexed;
+  const DATA = beforePut(async (name) => {
+    if (name === pauseAt) {
+      expect(await archivedRows(part)).toHaveLength(5);
+      expect(await env.DATA.head(indexed)).toBeNull();
+      expect(Boolean(await env.DATA.head(legacy))).toBe(pauseAt === indexed);
+      expect((await late()).changes).toBe(1);
+    }
+    if (name === indexed && fault === "index") throw new Error("index unavailable");
+  });
+  const DB = {
+    prepare(sql: string) {
+      if (fault === "count" && sql.includes("COUNT(*)")) throw new Error("count unavailable");
+      return env.DB.prepare(sql);
+    },
+  } as D1Database;
+
+  await expect(archiveDay({ ...local, DATA, DB }, "ea", day)).rejects.toThrow(
+    fault ? `${fault} unavailable` : "Archive changed",
+  );
+  const partial = await archivedRows(part);
+  expect(partial).toHaveLength(5);
+  expect(partial).not.toContainEqual(expect.objectContaining({ observed_at: at + 60_000 }));
+  await expectReopenedArchive();
+});
+
+it.each([1, 10])(
+  "exports a refusal filled %i days late, including after a lost repair job",
+  async (days) => {
+    const { part } = keys("ea");
+    const now = at + days * DAY_MS;
+    await seedRefusal(now);
+    expect(await archiveDay(local, "ea", day)).toEqual({ parts: 1, rows: 5 });
+    const before = await archivedText(part);
+    expect(before.trim().split("\n")).toHaveLength(5);
+    expect((await late()).changes).toBe(1);
+    expect(await archivedText(part)).toBe(before);
+    await expectReopenedArchive(days > 7 ? now : undefined);
+  },
+);
+
+async function expectReopenedArchive(now?: number) {
+  const { part, markers, versions } = keys("ea");
   for (const key of markers) expect.soft(await env.DATA.head(key)).toBeNull();
-  expect(await archivedText(part)).toBe(before);
   const { results } = await env.DB.prepare(
     "SELECT * FROM game_price_snapshot WHERE store = 'ea' ORDER BY product_id, region, observed_at",
   ).all();
@@ -81,6 +297,15 @@ it("exports an earlier price that fills a refusal after the day was archived", a
     final_minor: 499,
   });
 
+  expect((await late()).changes).toBe(0);
+  if (now !== undefined) {
+    const repair = { kind: "price.archive", store: "ea", day };
+    expect(await scheduleOlderDays(now)).toEqual([repair]);
+    // Discard the queue between ticks and let the archive lease expire.
+    expect(await scheduleOlderDays(now + HOUR_MS)).toEqual([]);
+    const retry = await scheduleOlderDays(now + 2 * HOUR_MS);
+    expect(retry).toEqual([repair]);
+  }
   const totals = await archiveDay(local, "ea", day);
   expect.soft(totals).toEqual({ parts: 1, rows: 6 });
   for (const key of markers) {
@@ -90,13 +315,12 @@ it("exports an earlier price that fills a refusal after the day was archived", a
   }
   expect(await archivedRows(part)).toEqual(results);
 
-  const versions = () =>
-    Promise.all([part, ...markers].map(async (key) => (await env.DATA.head(key))!.version));
   const published = await versions();
   expect((await late()).changes).toBe(0);
   expect(await archiveDay(local, "ea", day)).toEqual(totals);
+  if (now !== undefined) expect(await scheduleOlderDays(now + 4 * HOUR_MS)).toEqual([]);
   expect(await versions()).toEqual(published);
-});
+}
 
 it("retries an interrupted backfill at the same timestamp without dropping the original price", async () => {
   const store = "steam";
@@ -115,16 +339,8 @@ it("retries an interrupted backfill at the same timestamp without dropping the o
   const original = await archivedText(part);
   await add("10", 499);
 
-  const interrupted = new Proxy(env.DATA, {
-    get(target, key: keyof R2Bucket) {
-      if (key === "put") {
-        return ((name, value, options) => {
-          if (name === part) return Promise.reject(new Error("interrupted part"));
-          return target.put(name, value, options);
-        }) as R2Bucket["put"];
-      }
-      return target[key].bind(target);
-    },
+  const interrupted = beforePut(async (name) => {
+    if (name === part) throw new Error("interrupted part");
   });
   await expect(archiveDay({ ...local, DATA: interrupted }, store, day)).rejects.toThrow(
     "interrupted part",
@@ -150,4 +366,25 @@ it("keeps an older plain-text archive when D1 has less history", async () => {
   for (const key of markers) await env.DATA.put(key, body);
   expect(await archiveDay(local, store, day)).toEqual(totals);
   expect(await (await env.DATA.get(part))!.text()).toBe(original);
+});
+
+it("bounds repair work per tick and retires requests covered by larger archives", async () => {
+  const now = at + 20 * DAY_MS;
+  const store = "xbox";
+  const days = Array.from({ length: 9 }, (_, i) => utcDay(at - (20 - i) * DAY_MS));
+  const pending = (day: string) => `prices/archive-repairs/${day}/${store}/1`;
+  await Promise.all(days.map((day) => env.DATA.put(pending(day), "")));
+  const first = await scheduleOlderDays(now);
+  expect(first.map(({ day }) => day)).toEqual(days.slice(0, 8));
+
+  // Another worker published more history than is now available in D1.
+  for (const { day } of first) {
+    const body = JSON.stringify({ store, day, parts: 1, rows: 2 });
+    await env.DATA.put(archiveMarkerKey(store, day), body);
+  }
+  expect(await scheduleOlderDays(now + 2 * HOUR_MS)).toEqual([]);
+  for (const { day } of first) expect(await env.DATA.head(pending(day))).toBeNull();
+  expect(await scheduleOlderDays(now + 3 * HOUR_MS)).toEqual([
+    { kind: "price.archive", store, day: days[8] },
+  ]);
 });

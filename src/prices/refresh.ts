@@ -856,12 +856,12 @@ export async function applyOffers(
   }
   if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0)
     await notifyPriceDrop(env);
-  // Only past UTC days can already be archived. Check even on a retry that finds
-  // the snapshots committed but was interrupted before invalidating the markers.
+  // Even today can have a completed archive. Check once per observed UTC day,
+  // including retries interrupted after committing snapshots but before clearing markers.
   const today = utcDay(Date.now());
   const days = new Set(groups.map(([offer]) => utcDay(readAt(offer.productId))));
   for (const day of days) {
-    if (day < today) await checkArchiveCoverage(env, adapter.store, day, "refresh");
+    if (day <= today) await checkArchiveCoverage(env, adapter.store, day, "refresh");
   }
   const committed =
     matchSignals || filled !== undefined

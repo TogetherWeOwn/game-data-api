@@ -4,6 +4,8 @@ import type { FetchStep, SourceRoute } from "./types";
 
 const PAGE = 5_000;
 const COMPLETED_PREFIX = "history/_complete/";
+const REPAIR_PREFIX = "prices/archive-repairs/";
+const REPAIRS_PER_TICK = 8;
 
 interface SnapshotRow {
   product_id: string;
@@ -43,6 +45,25 @@ export async function listArchiveMarkers(
 interface ArchiveTotals {
   parts: number;
   rows: number;
+}
+
+// Read one bounded page of outstanding work, never the history of completed days.
+// Only publication retires a request. A later reopen has a higher count and its own key.
+export async function listArchiveRepairs(bucket: R2Bucket): Promise<Map<string, Set<string>>> {
+  const repairs = new Map<string, Set<string>>();
+  const page = await bucket.list({ prefix: REPAIR_PREFIX, limit: REPAIRS_PER_TICK });
+  for (const { key } of page.objects) {
+    const [day, store, rows] = key.slice(REPAIR_PREFIX.length).split("/");
+    const marker = await bucket.get(archiveMarkerKey(store, day));
+    if (marker && (await marker.json<ArchiveTotals>()).rows >= Number(rows)) {
+      await bucket.delete(key);
+      continue;
+    }
+    const days = repairs.get(store) ?? new Set<string>();
+    days.add(day);
+    repairs.set(store, days);
+  }
+  return repairs;
 }
 
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
@@ -151,6 +172,15 @@ const STORED_CHANGES_SQL = `INSERT INTO price_refresh_day (day, store, region, s
   ON CONFLICT (day, store, region) DO UPDATE SET stored_changes = excluded.stored_changes
   WHERE price_refresh_day.stored_changes IS NOT excluded.stored_changes`;
 
+function snapshotCount(db: D1Database, store: string, start: number) {
+  return db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = ?1 AND observed_at >= ?2 AND observed_at < ?3",
+    )
+    .bind(store, start, start + DAY_MS)
+    .first<number>("n");
+}
+
 // Snapshots are append-only. A later insert can sort anywhere in the day, even at
 // an already exported timestamp. Never replace a larger archive from a shorter D1 history.
 export async function checkArchiveCoverage(
@@ -162,27 +192,27 @@ export async function checkArchiveCoverage(
   const indexed = archiveMarkerKey(store, day);
   const legacy = legacyArchiveMarkerKey(store, day);
   const published = await env.DATA.get(indexed);
-  if (!published && operation === "archive") {
-    // Interrupted between the two marker PUTs. Finish publication without rereading D1.
-    const body = await promoteArchiveMarker(env.DATA, store, day);
-    if (body === null) return null;
-    const { parts, rows } = JSON.parse(body) as ArchiveTotals;
-    return { parts, rows };
-  }
   const marker = published ?? (await env.DATA.get(legacy));
   if (!marker) return null;
-  const { parts, rows } = await marker.json<ArchiveTotals>();
+  const promote = !published && operation === "archive";
+  const body = await marker.text();
+  const { parts, rows } = JSON.parse(body) as ArchiveTotals;
   const start = Date.parse(`${day}T00:00:00Z`);
-  const count = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = ?1 AND observed_at >= ?2 AND observed_at < ?3",
-  )
-    .bind(store, start, start + DAY_MS)
-    .first<number>("n");
+  let count: number | null = null;
+  try {
+    count = await snapshotCount(env.DB, store, start);
+  } catch (error) {
+    // An interrupted publication can still finish during an outage. A retry checks the index.
+    if (!promote) throw error;
+  }
   if (count !== null && count > rows) {
+    // Persist the repair before invalidation, even if the day is about to leave the lookback.
+    await env.DATA.put(`${REPAIR_PREFIX}${day}/${store}/${count}`, "");
     // Neither the scheduler nor a retry may promote the stale marker. Keep all parts.
     await env.DATA.delete([legacy, indexed]);
     return null;
   }
+  if (promote) await env.DATA.put(indexed, body, JSON_METADATA);
   return { parts, rows };
 }
 
@@ -230,8 +260,22 @@ export async function archiveDay(
   }
   await env.DB.prepare(STORED_CHANGES_SQL).bind(day, store, JSON.stringify(changes)).run();
   const marker = JSON.stringify({ store, day, parts, rows });
-  await env.DATA.put(legacyArchiveMarkerKey(store, day), marker, JSON_METADATA);
-  await env.DATA.put(archiveMarkerKey(store, day), marker, JSON_METADATA);
+  const legacy = legacyArchiveMarkerKey(store, day);
+  const indexed = archiveMarkerKey(store, day);
+  let covered = false;
+  try {
+    await env.DATA.put(legacy, marker, JSON_METADATA);
+    try {
+      await env.DATA.put(indexed, marker, JSON_METADATA);
+    } finally {
+      // A refresh can miss both markers or remove the first while the second is in flight.
+      // Even a failed index PUT leaves a legacy marker that a retry could promote.
+      covered = (await snapshotCount(env.DB, store, start)) === rows;
+    }
+  } finally {
+    if (!covered) await env.DATA.delete([legacy, indexed]);
+  }
+  if (!covered) throw new Error(`Archive changed during publication for ${store} ${day}`);
   console.log({ event: "price_archive_done", store, day, parts, rows });
   return { parts, rows };
 }

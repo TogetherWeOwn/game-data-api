@@ -1,13 +1,16 @@
+import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { archiveDay, archiveMarkerKey, archivePrefix } from "../src/prices/archive";
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { runScheduler } from "../src/prices/scheduler";
 import type { PriceArchiveMessage } from "../src/prices/types";
 import { archivedText } from "./archived-text";
-import { migrate } from "./helpers";
 
-beforeAll(migrate);
+beforeEach(async () => {
+  await reset();
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
 
 function dataWith(overrides: Partial<R2Bucket>): R2Bucket {
   return new Proxy(env.DATA, {
@@ -78,6 +81,71 @@ it("checks seven completed days for every store with one LIST and queues a day w
   expect(archives).toEqual([archive, archive]);
 });
 
+const failAt = (failedKey: string) =>
+  dataWith({
+    put: ((key, value, options) => {
+      if (key === failedKey) return Promise.reject(new Error("interrupted write"));
+      return env.DATA.put(key, value, options);
+    }) as R2Bucket["put"],
+  });
+
+it.each([
+  ["longer", "2026-12-10"],
+  ["equal", "2026-12-11"],
+  ["shorter", "2026-12-12"],
+  ["unavailable", "2026-12-13"],
+])("resumes marker publication when D1 history is %s", async (history, day) => {
+  const store = "steam";
+  const at = Date.parse(`${day}T12:00:00Z`);
+  const prefix = archivePrefix(store, day);
+  const part = `${prefix}part-00000.ndjson`;
+  const legacy = `${prefix}_complete.json`;
+  const indexed = archiveMarkerKey(store, day);
+  const add = (time: number) =>
+    env.DB.prepare(
+      `INSERT INTO game_price_snapshot
+       (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+       VALUES ('steam', '1', 'us', ?1, 'no_price', 'test', 'store_api', 'direct', 1, 'test')`,
+    )
+      .bind(time)
+      .run();
+  await add(at);
+  await expect(archiveDay({ ...env, DATA: failAt(indexed) }, store, day)).rejects.toThrow(
+    "interrupted write",
+  );
+  expect(await env.DATA.head(indexed)).toBeNull();
+  const original = (await env.DATA.head(part))!.version;
+  const body = await (await env.DATA.get(legacy))!.text();
+
+  if (history === "shorter") {
+    await env.DB.prepare("DELETE FROM game_price_snapshot WHERE observed_at = ?").bind(at).run();
+  }
+  const late = history === "longer" || history === "unavailable";
+  if (late) await add(at + 60_000);
+  if (history === "unavailable") {
+    const DB = {
+      prepare: () => {
+        throw new Error("D1 unavailable");
+      },
+    } as unknown as D1Database;
+    expect(await archiveDay({ ...env, DB }, store, day)).toEqual({ parts: 1, rows: 1 });
+    expect(await (await env.DATA.get(indexed))!.text()).toBe(body);
+    expect((await env.DATA.head(part))!.version).toBe(original);
+  }
+
+  const rows = late ? 2 : 1;
+  expect(await archiveDay(env, store, day)).toEqual({ parts: 1, rows });
+  for (const key of [legacy, indexed]) {
+    expect(await (await env.DATA.get(key))!.json()).toEqual({ store, day, parts: 1, rows });
+  }
+  const times = (await archivedText(part))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line).observed_at);
+  expect(times).toEqual(late ? [at, at + 60_000] : [at]);
+  if (!late) expect((await env.DATA.head(part))!.version).toBe(original);
+});
+
 it("publishes markers after the parts and resumes publication after an interrupted retry", async () => {
   const store = "steam";
   const day = "2026-12-08";
@@ -94,13 +162,6 @@ it("publishes markers after the parts and resumes publication after an interrupt
   const lastPart = `${archivePrefix(store, day)}part-00001.ndjson`;
   const legacy = `${archivePrefix(store, day)}_complete.json`;
   const marker = archiveMarkerKey(store, day);
-  const failAt = (failedKey: string) =>
-    dataWith({
-      put: ((key, value, options) => {
-        if (key === failedKey) return Promise.reject(new Error("interrupted write"));
-        return env.DATA.put(key, value, options);
-      }) as R2Bucket["put"],
-    });
 
   await expect(archiveDay({ ...env, DATA: failAt(lastPart) }, store, day)).rejects.toThrow(
     "interrupted write",
