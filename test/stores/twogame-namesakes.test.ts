@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runMapDecisions } from "../../src/catalog/mapdecide";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import {
   importIgdbGames,
@@ -10,6 +11,7 @@ import {
 import { slugUpsert } from "../../src/prices/slugstore";
 import { linkResellerPage } from "../../src/prices/slugs";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
+import { chooseCatalogGame } from "./catalog-review-fixture";
 
 const at = Date.parse("2026-12-24T12:00:00Z");
 const productId = "ztorm-700006";
@@ -42,8 +44,8 @@ function mockQueue() {
   } satisfies Queue;
 }
 
-async function listProduct(slug?: string) {
-  if (slug !== undefined) await slugUpsert(env.DB, "2game", productId, slug, at).run();
+async function listProduct(slug?: string, observedAt = at) {
+  if (slug !== undefined) await slugUpsert(env.DB, "2game", productId, slug, observedAt).run();
   await linkResellerPage(
     {
       ...env,
@@ -62,10 +64,17 @@ async function listProduct(slug?: string) {
         discountPercent: 50,
       },
     ],
-    at,
+    observedAt,
   );
   return resolveExternalGameId(env.DB, "2game", productId);
 }
+
+const review = () =>
+  env.DB.prepare(
+    "SELECT decision FROM catalog_map_review WHERE provider = '2game' AND external_id = ?",
+  )
+    .bind(productId)
+    .first<{ decision: string | null }>();
 
 describe("2Game namesakes", () => {
   it.each([
@@ -91,13 +100,7 @@ describe("2Game namesakes", () => {
 
     const linked = await listProduct("brass-orchard-steam-key");
     expect(linked === owner ? first : linked).toBeNull();
-    expect(
-      await env.DB.prepare(
-        "SELECT candidates FROM catalog_map_review WHERE provider = '2game' AND external_id = ?",
-      )
-        .bind(productId)
-        .first(),
-    ).toBeNull();
+    expect(await review()).toBeNull();
   });
 
   it("removes a slug-based link when a second namesake enters the catalog", async () => {
@@ -108,6 +111,22 @@ describe("2Game namesakes", () => {
 
     await importStoreGames(env.DB, "steam", [{ external_id: "990000006", name: "Brass Orchard" }]);
     expect(await listProduct()).toBeNull();
+  });
+
+  it("clears an applied review left by an older observation of a namesake slug", async () => {
+    await importStoreGames(env.DB, "steam", [
+      { external_id: "990000005", name: "Silverglass" },
+      { external_id: "990000006", name: "Silverglass" },
+    ]);
+    // Older versions passed the slug spelling as a title without recording its source.
+    await linkResellerProducts(env.DB, "2game", [{ productId, title: "silverglass" }], at);
+    const decided = await runMapDecisions({ ...env, AI: chooseCatalogGame("Silverglass") }, at + 1);
+    expect(decided.applied).toBe(1);
+    expect(await review()).toEqual({ decision: "applied" });
+    expect(await resolveExternalGameId(env.DB, "2game", productId)).toEqual(expect.any(String));
+
+    expect(await listProduct("silverglass-steam-key", at + 2)).toBeNull();
+    expect(await review()).toBeNull();
   });
 
   it.each([
