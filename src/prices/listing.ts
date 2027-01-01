@@ -167,7 +167,7 @@ function pageParser(
 }
 
 export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
-  result: RefreshOutcome["result"] | "broken";
+  result: RefreshOutcome["result"] | "broken" | "skipped_deferred";
   next: PlanEntry[];
   details: PlanEntry[];
 }
@@ -182,6 +182,9 @@ export async function refreshListingEntry(
     requireOpenGate?: boolean;
     /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
     gateOpenedBy?: number;
+    authorizeRead?: () => Promise<boolean>;
+    /** Checked synchronously immediately before starting the page read. */
+    mayStartRead?: () => boolean;
     onReadComplete?: () => void;
     /** The ingest relay accounts for these attempts after publishing its reply. */
     deferDetailAttempts?: boolean;
@@ -349,6 +352,12 @@ export async function refreshListingEntry(
       options.authorizeEntry === undefined
         ? observedEntry
         : await options.authorizeEntry(observedEntry, readPrerequisite);
+    if (
+      (options.authorizeRead && !(await options.authorizeRead())) ||
+      options.mayStartRead?.() === false
+    ) {
+      return { ...outcome, result: "skipped_deferred" };
+    }
     try {
       observed = await read(request);
     } catch (error) {
