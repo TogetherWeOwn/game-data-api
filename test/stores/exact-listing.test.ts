@@ -181,7 +181,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
         .first();
 
     // The first batch is the price commit, after the preliminary signal reads.
-    function beforeCommit(run: () => Promise<unknown>) {
+    function beforeCommit(run: () => Promise<unknown>, interrupt = false) {
       let pending = true;
       return new Proxy(env.DB, {
         get(target, key) {
@@ -191,12 +191,71 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
             if (pending) {
               pending = false;
               await run();
+              if (interrupt) {
+                await target.batch(statements);
+                throw new Error("interrupted");
+              }
             }
             return target.batch(statements);
           };
         },
       });
     }
+
+    it.each([0, 1])("respects a legacy hot sale confirmation ahead by %i ms", async (offset) => {
+      const sale = card("101", true);
+      await listing([sale], start);
+      await salePage("101", start + 1);
+      expect(await prices(start + 1)).toMatchObject([
+        { price: { finalMinor: 1000, initialMinor: 2000 } },
+      ]);
+      const at = start + 2;
+      const db = beforeCommit(async () => {
+        await listing([sale], at + offset, env.DB, "hot");
+        const hot = await env.DB.prepare("SELECT confirmed FROM price_check WHERE check_key = ?")
+          .bind(adapter.hotListingPlan!(us)[0].key)
+          .first<string>("confirmed");
+        expect(JSON.parse(hot!)).toEqual({ "101": at + offset });
+        // Legacy workers confirmed unchanged signals without advancing last_listed_at.
+        await env.DB.prepare(
+          "UPDATE listing_signal SET last_listed_at = ? WHERE product_id = '101'",
+        )
+          .bind(start)
+          .run();
+      });
+      const result = await listing([card("101")], at, db);
+      expect({
+        changes: result.changes,
+        confirmed: await confirmed(),
+        prices: (await prices(at + 2)).map((p) => [p.price?.finalMinor, p.price?.initialMinor]),
+      }).toEqual({
+        changes: 0,
+        confirmed: {},
+        prices: [[1000, 2000]],
+      });
+      expect((await listing([card("101")], at + 3)).changes).toBe(1);
+    });
+
+    it.each(["stale", "delayed", "delayed tie", "tie", "interrupted"])(
+      "drops %s sale detail superseded by an exact price",
+      async (mode) => {
+        await salePage("101", start);
+        const at = start + 1;
+        const exact = () =>
+          listing([card("101")], mode.includes("tie") ? at : at + 1, env.DB, "hot");
+        const stale = (db = env.DB) => listing([card("101", true)], at, db);
+        if (mode === "interrupted") {
+          await expect(stale(beforeCommit(async () => {}, true))).rejects.toThrow("interrupted");
+        }
+        if (!mode.startsWith("delayed")) await exact();
+        const result = await stale(mode.startsWith("delayed") ? beforeCommit(exact) : env.DB);
+        expect({ details: result.details, state: await signal() }).toMatchObject({
+          details: [],
+          state: { attempts: 0, attempted_at: null, signal_key: expect.stringMatching(/^exact:/) },
+        });
+        expect((await stale()).details).toEqual([]);
+      },
+    );
 
     it("blocks an older product read even when the exact listing lands after its preflight", async () => {
       if (!win) await salePage("101", start - 1);

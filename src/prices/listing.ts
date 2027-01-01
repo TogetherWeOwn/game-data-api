@@ -918,9 +918,27 @@ export async function refreshListingEntry(
       ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
       db
         .prepare(
-          "UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload, created_at",
+          // A staged detail can lose to an exact card during the price batch or before a retry.
+          `UPDATE listing_dispatch SET sent_at = ?2${
+            exactIds === undefined
+              ? ""
+              : `,
+             payload = json_set(payload, '$.details', (
+               SELECT json_group_array(json(detail.value)) FROM json_each(payload, '$.details') detail
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM listing_signal WHERE store = ?3 AND region = ?4
+                   AND product_id = substr(detail.value ->> 'key', length(?3 || ':' || ?4 || ':product:') + 1)
+                   AND (signal_key GLOB 'exact:*' OR last_listed_at > listing_dispatch.created_at)
+               )
+             ))`
+          }
+           WHERE name = ?1 AND sent_at IS NULL RETURNING payload, created_at`,
         )
-        .bind(dispatchName, fetchedAt),
+        .bind(
+          dispatchName,
+          fetchedAt,
+          ...(exactIds === undefined ? [] : [adapter.store, region.code]),
+        ),
     ]);
     const claim = results.at(-1)?.results[0];
     if (claim !== undefined) {
@@ -975,7 +993,7 @@ export async function refreshListingEntry(
           adapter.store,
           region.code,
           planned.details,
-          identityListing ? claim.created_at : fetchedAt,
+          identityListing || exactIds !== undefined ? claim.created_at : fetchedAt,
         );
       }
     }
@@ -1156,6 +1174,7 @@ interface SignalRow {
   product_id: string;
   signal_key: string;
   signal_since: number;
+  last_listed_at: number;
   read_at: number | null;
   attempts: number;
   attempted_at: number | null;
@@ -1186,7 +1205,7 @@ async function checkSuperseded(
 async function signalRows(db: D1Database, store: string, region: string, ids: string[]) {
   const stored = await db
     .prepare(
-      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
+      `SELECT s.product_id, s.signal_key, s.signal_since, s.last_listed_at, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
        FROM listing_signal s
        LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
        WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
@@ -1276,6 +1295,7 @@ async function listingSignals(
   for (const offer of offers) {
     const row = known.get(offer.productId);
     const changed = row === undefined || row.signal_key !== listingSignalKey(offer);
+    if (row && changed && row.last_listed_at >= at) continue;
     const validated = !changed && row.read_at !== null && row.read_at >= row.signal_since;
     const saleEnded = row?.sale_ends_at != null && row.sale_ends_at <= at;
     if (validated && !saleEnded && at - row.read_at! <= SIGNAL_CONFIRM_MAX_AGE_MS)
@@ -1328,6 +1348,7 @@ async function pricedListingProducts(
 
 // Validate in the price batch, before the snapshot and check. A newer page may have
 // committed since planning, even if it left price_current.changed_at untouched.
+// During rollout an older worker only records unchanged sale confirmations in price_check.
 function validateExactPrices(
   db: D1Database,
   store: string,
@@ -1343,6 +1364,10 @@ function validateExactPrices(
        SELECT ?1, ?2, card.key, card.value, ?4, ?4, ?4 FROM json_each(?3) AS card
        WHERE NOT EXISTS (
          SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at >= ?4
+       ) AND card.key NOT IN (
+         SELECT confirmed.key FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS confirmed
+         WHERE checks.store = ?1 AND checks.region = ?2 AND checks.last_success_at >= ?4
+           AND confirmed.value >= ?4
        ) AND NOT EXISTS (
          SELECT 1 FROM price_current WHERE store = ?1 AND region = ?2 AND product_id = card.key
            AND changed_at >= ?4
@@ -1412,6 +1437,7 @@ export async function recordAttempts(
     .prepare(
       `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
        WHERE store = ?1 AND region = ?2 AND (attempted_at IS NULL OR attempted_at < ?4)
+         AND signal_key NOT GLOB 'exact:*' AND last_listed_at <= ?4
          AND (?5 = 0 OR (signal_since <= ?4 AND (read_at IS NULL OR read_at < ?4)))
          AND product_id IN (SELECT key FROM json_each(?3))
          AND (signal_key NOT GLOB 'uuid:*' OR (
