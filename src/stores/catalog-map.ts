@@ -430,8 +430,7 @@ export async function resolveCatalogMatches(
       [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
     return [
       ...(byName.games.get(searchName(title)) ?? []),
-      ...(sameName ? slugGames(title, exact) : []),
-      ...(slugNamesakes(title, product) ?? []),
+      ...(sameName ? (slugNamesakes(title, product) ?? slugGames(title, exact)) : []),
     ];
   };
 

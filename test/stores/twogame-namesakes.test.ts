@@ -78,6 +78,31 @@ const review = () =>
 
 describe("2Game namesakes", () => {
   it.each([
+    {
+      names: ["Game Bird+", "Game Bird"],
+      slug: "title-game-bird",
+      redirect: "game-bird-steam-key",
+    },
+    {
+      names: ["River Ford+"],
+      slug: "river-ford",
+      redirect: "river--ford-steam-key",
+    },
+  ])("rejects a differently named slug owner for $redirect", async ({ names, slug, redirect }) => {
+    await importStoreGames(
+      env.DB,
+      "steam",
+      names.map((name, index) => ({ external_id: String(990000005 + index), name })),
+    );
+    expect(
+      await env.DB.prepare("SELECT display_name FROM games WHERE slug = ?")
+        .bind(slug)
+        .first("display_name"),
+    ).toBe(names[0]);
+    expect(await listProduct(redirect)).toBeNull();
+  });
+
+  it.each([
     ["990000005", "990000006"],
     ["990000006", "990000005"],
   ])("abstains when Steam app %s owns the shared slug", async (first, second) => {
