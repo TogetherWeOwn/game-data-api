@@ -1,5 +1,5 @@
 import { isValidMinorAmount, readDecimalPrice } from "../../prices/money";
-import type { PricedOffer, ParseResult, PlanEntry, Region } from "../../prices/types";
+import type { ListingParse, PricedOffer, PlanEntry, Region } from "../../prices/types";
 import { parseJson } from "../shared";
 import { TWOGAME_PRODUCT_ID, TWOGAME_SHARDS, twoGameShardEntry, twoGameShardOf } from "./plan";
 
@@ -175,7 +175,10 @@ function currentOfChoice(
     ) {
       last += 1;
     }
-    saleEndsAt = segments[last].until >= horizonSec ? undefined : segments[last].until * 1000;
+    const until = segments[last].until;
+    // A giveaway needs fresh confirmation when the book expires.
+    if (current.priceMinor === 0) saleEndsAt = Math.min(until, horizonSec) * 1000;
+    else saleEndsAt = until >= horizonSec ? undefined : until * 1000;
   }
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
@@ -237,13 +240,13 @@ export function parseTwoGameShard(
   region: Region,
   entry: PlanEntry,
   fetchedAtMs: number,
-): ParseResult {
+): ListingParse {
   const where = shardOfUrl(entry.url);
   const page = object(parseJson(body));
   const prices = object(page?.prices);
   const scope = object(prices?.scope);
   const release = object(prices?.release);
-  const failure = (reason: string): ParseResult => ({
+  const failure = (reason: string): ListingParse => ({
     offers: [],
     rejected: [{ productId: entry.key, reason }],
   });
@@ -276,7 +279,16 @@ export function parseTwoGameShard(
   if (parents === null) {
     return failure("shard without parents");
   }
-  const result: ParseResult = { offers: [], rejected: [] };
+  const result: ListingParse = {
+    offers: [],
+    rejected: [],
+    twoGameRelease: {
+      shard: where.shard,
+      manifest: where.release,
+      generatedAt: generatedAt as number,
+      revision: Number.isSafeInteger(release.revision) ? (release.revision as number) : 0,
+    },
+  };
   for (const [productId, value] of Object.entries(parents)) {
     if (!TWOGAME_PRODUCT_ID.test(productId) || twoGameShardOf(productId) !== where.shard) {
       result.rejected.push({ productId, reason: "id does not belong in this shard" });

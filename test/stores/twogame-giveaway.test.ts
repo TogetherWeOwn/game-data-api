@@ -39,7 +39,7 @@ const parse = (body: ReturnType<typeof shard>, at = now) =>
   twoGameAdapter.parseListing(JSON.stringify(body), us, entry, at);
 
 it.each([
-  { off: "100.000", saleEndsAt: undefined },
+  { off: "100.000", saleEndsAt: horizon * 1000 },
   { off: undefined, saleEndsAt: until * 1000 },
 ])(
   "ends the giveaway using confirmation in each segment (next off: $off)",
@@ -48,6 +48,7 @@ it.each([
       parent(giveaway, fullDiscount, { ...fullDiscount, from: until, until: horizon, off }),
     );
     expect(parse(body)).toEqual({
+      twoGameRelease: { shard: 0, manifest: release, generatedAt: from, revision: 0 },
       offers: [
         {
           productId: giveaway,
@@ -78,6 +79,7 @@ it.each([
   { compareAt: "0.00" },
 ])("refuses a zero without an exact full discount on a paid price (%o)", (fields) => {
   expect(parse(shard(parent(giveaway, { ...fullDiscount, ...fields })))).toEqual({
+    twoGameRelease: { shard: 0, manifest: release, generatedAt: from, revision: 0 },
     offers: [],
     rejected: [{ productId: giveaway, reason: "unconfirmed_free_price" }],
   });
@@ -89,6 +91,7 @@ it.each([
   { price: "0.00", compareAt: "19.99\n", off: "100.000" },
 ])("rejects an invalid compareAt (%o)", (fields) => {
   expect(parse(shard(parent(giveaway, { ...fullDiscount, ...fields })))).toEqual({
+    twoGameRelease: { shard: 0, manifest: release, generatedAt: from, revision: 0 },
     offers: [],
     rejected: [
       {
@@ -108,6 +111,7 @@ it.each([
     expect(
       parse(shard(parent(giveaway, { ...fullDiscount, price, compareAt: "100000000.00", off }))),
     ).toEqual({
+      twoGameRelease: { shard: 0, manifest: release, generatedAt: from, revision: 0 },
       offers: [
         {
           productId: giveaway,

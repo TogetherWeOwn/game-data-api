@@ -1,5 +1,7 @@
 import type { D1Reader } from "../env";
 import { isIgdbImageId } from "../images/model";
+import { MAX_MERGE_HOPS } from "../stores/catalog-map";
+import { canonicalGameId } from "./canonical-game";
 import {
   externalKey,
   LISTING_LINKED_PROVIDERS,
@@ -205,15 +207,17 @@ async function writeChanges(
     else deleted.push(link);
   }
   for (let offset = 0; offset < links.length; offset += LINK_BATCH_SIZE) {
-    statements.push(writeLinks(db, links.slice(offset, offset + LINK_BATCH_SIZE), "replace"));
+    const batch = links.slice(offset, offset + LINK_BATCH_SIZE);
+    statements.push(writeLinks(db, batch, "replace"));
   }
   for (let offset = 0; offset < deleted.length; offset += LINK_BATCH_SIZE) {
+    const batch = deleted.slice(offset, offset + LINK_BATCH_SIZE);
     statements.push(
       db
         .prepare(`
       DELETE FROM game_external_ids WHERE (provider, external_id) IN (${keyRows})
     `)
-        .bind(JSON.stringify(deleted.slice(offset, offset + LINK_BATCH_SIZE))),
+        .bind(JSON.stringify(batch)),
     );
   }
   statements.push(...(checkpoint.progress ?? []));
@@ -304,7 +308,9 @@ export async function publishXbox360Mappings(
       });
     }
   }
-  if (additions.length > 0) await db.batch([guard, writeLinks(db, additions, "preserve")]);
+  if (additions.length > 0) {
+    await db.batch([guard, writeLinks(db, additions, "preserve")]);
+  }
 }
 
 function sameMetadata(
@@ -497,7 +503,16 @@ const withMappings = `canonical.*,
     FROM (
       SELECT provider, external_id FROM game_external_ids
       WHERE game_id = canonical.id
-        OR game_id IN (SELECT id FROM games WHERE merged_into = canonical.id)
+        OR game_id IN (
+          WITH RECURSIVE aliases(id, hops) AS (
+            SELECT id, 1 FROM games WHERE merged_into = canonical.id
+            UNION ALL
+            SELECT games.id, aliases.hops + 1 FROM aliases
+            CROSS JOIN games ON games.merged_into = aliases.id
+            WHERE aliases.hops < ${MAX_MERGE_HOPS}
+          )
+          SELECT id FROM aliases
+        )
       ORDER BY provider, external_id
     )
   ) AS external_ids_json`;
@@ -513,7 +528,7 @@ export async function getGame(db: D1Reader, selector: Selector): Promise<Catalog
     statement = db
       .prepare(`
       SELECT ${withMappings} FROM games AS identity
-      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
+      JOIN games AS canonical ON canonical.id = ${canonicalGameId}
       WHERE identity.id = ?
     `)
       .bind(selector.id);
@@ -521,7 +536,7 @@ export async function getGame(db: D1Reader, selector: Selector): Promise<Catalog
     statement = db
       .prepare(`
       SELECT ${withMappings} FROM game_slugs AS slugs JOIN games AS identity ON identity.id = slugs.game_id
-      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
+      JOIN games AS canonical ON canonical.id = ${canonicalGameId}
       WHERE slugs.slug = ?
     `)
       .bind(selector.slug);
@@ -529,7 +544,7 @@ export async function getGame(db: D1Reader, selector: Selector): Promise<Catalog
     statement = db
       .prepare(`
       SELECT ${withMappings} FROM game_external_ids AS ids JOIN games AS identity ON identity.id = ids.game_id
-      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
+      JOIN games AS canonical ON canonical.id = ${canonicalGameId}
       WHERE ids.provider = ? AND ids.external_id = ?
     `)
       .bind(selector.provider, selector.external_id);
@@ -546,7 +561,7 @@ export async function getGamesByExternalIds(
   const { results } = await db
     .prepare(`
     WITH matches AS (
-      SELECT coalesce(identity.merged_into, identity.id) AS canonical_id,
+      SELECT ${canonicalGameId} AS canonical_id,
         json_group_array(json_object('provider', ids.provider, 'external_id', ids.external_id)) AS matched_ids_json
       FROM (${keyRows}) AS keys
       CROSS JOIN game_external_ids AS ids ON ids.provider = keys.provider AND ids.external_id = keys.external_id
