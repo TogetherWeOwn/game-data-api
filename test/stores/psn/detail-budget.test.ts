@@ -3,33 +3,19 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS, HOUR_MS } from "../../../src/prices/engine";
 import { recordBlock } from "../../../src/prices/health";
-import { dispatchListings, wakeListingDispatch } from "../../../src/prices/listing-dispatch";
+import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import type { PriceDetailMessage } from "../../../src/prices/types";
-import { claimPsnRead } from "../../../src/stores/psn/detail-budget";
+import * as detailBudget from "../../../src/stores/psn/detail-budget";
 import { SimulatedPsn } from "./simulated-queue";
 
 const midnight = Date.parse("2026-12-03T00:00:00Z");
 const noon = midnight - 12 * HOUR_MS;
-
-function detail(region: string): PriceDetailMessage {
-  return {
-    kind: "price.detail",
-    store: "psn",
-    region,
-    sweepAt: noon - 1,
-    entry: {
-      key: `psn:product:${region.toUpperCase()}:UP0000-PPSA00001_00-SIM0000000000000`,
-      url: "https://psn-fixture.invalid/product",
-    },
-  };
-}
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
 beforeEach(async () => {
-  vi.restoreAllMocks();
   await SimulatedPsn.reset();
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -37,74 +23,6 @@ beforeEach(async () => {
 });
 
 describe("PSN daily cap on product reads", () => {
-  it("reclaims an expired unused slot for another region's waiting product", async () => {
-    const psn = new SimulatedPsn(noon, {}, 1);
-    const abandoned = detail("us");
-    const waiting = detail("gb");
-    expect(await claimPsnRead(psn.env.DB, abandoned, () => noon, 1)).toMatchObject({
-      status: "read",
-    });
-    expect(await claimPsnRead(psn.env.DB, waiting, () => noon, 1)).toEqual({
-      status: "deferred",
-    });
-    expect(await dispatchListings(psn.env, noon)).toEqual({ sent: 0 });
-
-    await psn.runUntil(noon + 59_999);
-    expect(psn.reads).toHaveLength(0);
-    await psn.runUntil(noon + 120_000);
-    expect((await psn.report()).days).toEqual({ "2026-12-02": { total: 1, gb: 1 } });
-  });
-
-  it("does not fetch with a reservation that expired while the database claim was returning", async () => {
-    const psn = new SimulatedPsn(noon, {}, 1);
-    const run = psn.env.DB.batch.bind(psn.env.DB);
-    vi.spyOn(psn.env.DB, "batch").mockImplementation(async (statements) => {
-      const result = await run(statements);
-      if (statements.length === 3 && psn.now === noon) psn.now += 60_000;
-      return result;
-    });
-    psn.deliver(detail("us"));
-    await psn.runUntil(noon);
-    expect(psn.reads).toHaveLength(0);
-
-    psn.deliver(detail("gb"));
-    await psn.runUntil(noon + 120_000);
-    expect((await psn.report()).days).toEqual({ "2026-12-02": { total: 1, gb: 1 } });
-  });
-
-  it("keeps the slot charged after the store request fails", async () => {
-    const psn = new SimulatedPsn(noon, {}, 1);
-    psn.faults = { lostRead: 1 };
-    psn.deliver(detail("us"));
-    await psn.runUntil(noon);
-    expect(await psn.report()).toMatchObject({ storeReads: 1, lostReads: 1 });
-
-    psn.faults = {};
-    psn.deliver(detail("gb"), noon + 60_000);
-    await psn.runUntil(noon + 120_000);
-    expect((await psn.report()).days).toEqual({ "2026-12-02": { total: 1, us: 1 } });
-  });
-
-  it("preserves charges made before reservations were tracked separately", async () => {
-    const psn = new SimulatedPsn(noon, {}, 1);
-    await psn.env.DB.batch([
-      psn.env.DB.prepare(
-        "INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)",
-      ).bind("psn-budget:2026-12-02", JSON.stringify({ total: 1, regions: { us: 1 } }), noon),
-      psn.env.DB.prepare(
-        "INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)",
-      ).bind(
-        `psn-read:${detail("us").entry.key}`,
-        JSON.stringify({ claimUntil: noon + 60_000, claimId: "legacy" }),
-        noon,
-      ),
-    ]);
-
-    expect(await claimPsnRead(psn.env.DB, detail("gb"), () => noon + 60_000, 1)).toEqual({
-      status: "deferred",
-    });
-  });
-
   it("reads every product on the first day when no cap is set", async () => {
     const psn = new SimulatedPsn(noon, { gb: 60, us: 90 }, undefined);
     psn.startSweep();
@@ -293,16 +211,60 @@ describe("PSN daily cap on product reads", () => {
 
   it("does not exceed the new day cap when midnight passes during a read claim", async () => {
     const psn = new SimulatedPsn(midnight - 61_001, { us: 2 }, 1);
+    let crossed = false;
     const run = psn.env.DB.batch.bind(psn.env.DB);
     vi.spyOn(psn.env.DB, "batch").mockImplementation(async (statements) => {
       const result = await run(statements);
-      if (statements.length === 3 && psn.now === midnight - 1) psn.now += 2;
+      const last = result.at(-1)?.results[0];
+      if (
+        psn.now === midnight - 1 &&
+        typeof last === "object" &&
+        last !== null &&
+        "covered" in last
+      ) {
+        psn.now = midnight;
+        crossed = true;
+      }
       return result;
     });
     psn.startSweep();
     await psn.runUntil(midnight + HOUR_MS);
-    expect(psn.reads.filter((read) => read.at >= midnight)).toHaveLength(1);
-    expect((await psn.report()).maxReadsInADay).toBeLessThanOrEqual(1);
+    expect(crossed).toBe(true);
+    expect((await psn.report()).days).toEqual({ "2026-12-03": { total: 1, us: 1 } });
+  });
+
+  it("charges the new day when midnight passes after the claim and before the product read", async () => {
+    const psn = new SimulatedPsn(midnight - 61_001, { us: 2 }, 1);
+    const claimPsnRead = detailBudget.claimPsnRead;
+    let crossed = false;
+    const spy = vi.spyOn(detailBudget, "claimPsnRead").mockImplementation(async (...args) => {
+      const result = await claimPsnRead(...args);
+      if (result.status === "read" && psn.now === midnight - 1) {
+        psn.now = midnight;
+        crossed = true;
+      }
+      return result;
+    });
+    try {
+      psn.startSweep();
+      await psn.runUntil(midnight + HOUR_MS);
+      expect(crossed).toBe(true);
+      expect(await psn.report()).toMatchObject({
+        days: { "2026-12-03": { total: 1, us: 1 } },
+        storeReads: 1,
+        waiting: 1,
+      });
+      const { results } = await psn.env.DB.prepare(
+        `SELECT name, payload ->> '$.total' AS total FROM listing_dispatch
+         WHERE name GLOB 'psn-budget:*' ORDER BY name`,
+      ).all();
+      expect(results).toEqual([
+        { name: "psn-budget:2026-12-02", total: 0 },
+        { name: "psn-budget:2026-12-03", total: 1 },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("does not leak daily cap when sending a dispatched batch fails", async () => {

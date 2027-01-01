@@ -60,8 +60,9 @@ import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
 import {
-  beginPsnRead,
+  canStartPsnRead,
   claimPsnRead,
+  deferChargedPsnRead,
   deferPsnRead,
   finishPsnRead,
   psnDetailDailyCap,
@@ -171,15 +172,8 @@ async function sweepEntry(
     }
   }
   let finished = false;
+  let deferredAt: number | undefined;
   try {
-    let startedAt: number | null = null;
-    if (cap !== null && body.kind === "price.detail" && claim?.status === "read") {
-      startedAt = await beginPsnRead(env.DB, body, claim, deps.now, cap);
-      if (startedAt === null) {
-        await deferPsnRead(env.DB, body, deps.now());
-        return { result: "skipped_deferred" };
-      }
-    }
     const outcome = await refreshListingEntry(
       env,
       adapter,
@@ -189,14 +183,29 @@ async function sweepEntry(
         return fetchEntry(entry);
       },
       deps.now,
-      { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
+      {
+        requireOpenGate: true,
+        onReadComplete: psn.passed,
+        health,
+        recordDay: deps.recordDay,
+        mayStartRead: () => {
+          if (claim?.status !== "read") return true;
+          const now = deps.now();
+          if (canStartPsnRead(claim, now)) return true;
+          deferredAt = now;
+          return false;
+        },
+      },
     );
+    if (body.kind === "price.detail" && claim?.status === "read" && deferredAt !== undefined) {
+      await deferChargedPsnRead(env.DB, body, claim, deferredAt);
+      finished = true;
+    }
     if (
       claim?.status === "read" &&
-      startedAt !== null &&
       (outcome.result === "written" || outcome.result === "unchanged")
     ) {
-      await finishPsnRead(env.DB, body.entry.key, startedAt, claim.claimId);
+      await finishPsnRead(env.DB, body.entry.key, claim.startedAt, claim.claimId);
       finished = true;
     }
     return counts(outcome);

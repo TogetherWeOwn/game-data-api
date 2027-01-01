@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { WorkerEnv } from "../../../src/env";
 import { HOUR_MS, utcDay } from "../../../src/prices/engine";
-import { defaultFetcher } from "../../../src/prices/refresh";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import {
   MissingRelayBody,
@@ -24,10 +23,6 @@ const SHOWN: Record<string, string> = {
 const MINOR: Record<string, number> = { us: 5999, gb: 5999, de: 5999, jp: 9900, kr: 79000 };
 
 const productId = (index: number) => `UP0000-PPSA00001_00-SIM${String(index).padStart(13, "0")}`;
-const ignoredDeliveryQueue = {
-  send: async () => {},
-  sendBatch: async () => {},
-} as unknown as Queue;
 
 export interface Faults {
   /** Chance that a message is delivered a second time, up to ten minutes later. */
@@ -91,8 +86,6 @@ export class SimulatedPsn {
     this.env = {
       ...env,
       PSN_DETAIL_DAILY_CAP: cap === undefined ? undefined : String(cap),
-      PRICE_ALERT_QUEUE: ignoredDeliveryQueue,
-      STEAM_NEWS_QUEUE: ignoredDeliveryQueue,
       REFRESH_QUEUE: {
         send: async (body: unknown, options?: QueueSendOptions) =>
           this.accept([{ body, delaySeconds: options?.delaySeconds }]),
@@ -136,10 +129,6 @@ export class SimulatedPsn {
   }
 
   deliver(body: unknown, at = this.now) {
-    const kind = (body as { kind?: string }).kind;
-    if (kind !== "price.listing" && kind !== "price.detail" && kind !== "price.psn_dispatch") {
-      throw new Error(`Unexpected simulated PSN job: ${kind}`);
-    }
     this.queue.push({ at, id: this.nextId++, body: structuredClone(body), attempts: 1 });
   }
 
@@ -262,6 +251,12 @@ export class SimulatedPsn {
   }
 
   private async consume(batch: Queued[]) {
+    for (const { body } of batch) {
+      const kind = (body as { kind?: string }).kind;
+      if (kind !== "price.detail" && kind !== "price.listing" && kind !== "price.psn_dispatch") {
+        throw new Error(`Unexpected synthetic PSN message: ${kind}`);
+      }
+    }
     await handleQueue(
       {
         queue: "refresh",
@@ -286,7 +281,9 @@ export class SimulatedPsn {
       } as unknown as MessageBatch<unknown>,
       this.env,
       {
-        fetcher: defaultFetcher,
+        fetcher: async () => {
+          throw new Error("Unexpected network read in synthetic PSN queue");
+        },
         now: () => this.now,
         fetchEntry: (entry) => this.fetchEntry(entry),
       },
