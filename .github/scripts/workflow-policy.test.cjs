@@ -344,15 +344,24 @@ test("production rollback checks deploys before taking the shared production loc
   assert.match(rollback, /cancel-in-progress: false/);
   assert.doesNotMatch(preflight, /concurrency:|continue-on-error:|secrets\./);
   assert.match(preflight, /timeout-minutes: 1/);
-  const [guard] = steps(preflight);
+  const [, guard] = steps(preflight);
+  const recheck = steps(rollback).find((step) => step.includes("rollback-deploys.cjs verify"));
+  assert.match(recheck, /PREFLIGHT: .*needs.preflight.outputs.snapshot/);
+  assert.match(recheck, /if: inputs.environment == 'production'/);
+  assert.ok(
+    rollback.indexOf("rollback-deploys.cjs verify") < rollback.indexOf("ci-rollback.mjs plan"),
+  );
   assert.match(
     guard,
     /if: inputs.environment == 'production' && startsWith\(github.ref, 'refs\/tags\/production-'\)/,
   );
   assert.match(guard, /shell: bash/);
-  const run = guard.split(/^ {8}run: \|\n/m)[1];
+  const body = (step) => step.split(/^ {8}run: \|\n/m)[1];
+  const run = body(guard);
   assert.ok(run);
-  const mock = `gh() {
+  const mock = `GITHUB_OUTPUT=$(mktemp)
+  trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
+  gh() {
     [[ $# == 4 && $1 == api && $2 == --paginate && $3 == --slurp &&
        $4 == "repos/o/r/actions/workflows/deploy-production.yml/runs?per_page=100" ]] || return 99
     echo "scan" >&2
@@ -360,19 +369,26 @@ test("production rollback checks deploys before taking the shared production loc
     return "$API_STATUS"
   }
   `;
-  const check = (response, status = 0, repository = "o/r") =>
-    spawnSync("bash", ["-e", "-o", "pipefail", "-c", mock + run], {
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_REPOSITORY: repository,
-        RESPONSE: response,
-        API_STATUS: String(status),
+  const check = (response, status = 0, repository = "o/r", snapshot) =>
+    spawnSync(
+      "bash",
+      ["-e", "-o", "pipefail", "-c", mock + (snapshot === undefined ? run : body(recheck))],
+      {
+        cwd: join(__dirname, "../.."),
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_REPOSITORY: repository,
+          PREFLIGHT: snapshot,
+          RESPONSE: response,
+          API_STATUS: String(status),
+        },
       },
-    });
+    );
   const entry = (branch, ref = "tags", status = "queued", id = 1) => ({
     id,
     status,
+    run_attempt: 1,
     head_branch: branch,
     display_title: `Deploy production refs/${ref}/${branch}`,
   });
@@ -386,8 +402,7 @@ test("production rollback checks deploys before taking the shared production loc
       ]),
     );
     assert.equal(active.status, 1);
-    assert.equal(active.stderr.trim(), "scan");
-    assert.match(active.stdout, /Deploy production is active/);
+    assert.match(active.stderr, /^scan\n::error::Deploy production is active/);
   }
   for (const allowed of [
     page(),
@@ -397,24 +412,36 @@ test("production rollback checks deploys before taking the shared production loc
     page(entry("v1")),
   ])
     assert.equal(check(allowed).status, 0);
+  const snapshot = check(page(done)).stdout.trim().split("=")[1];
+  assert.match(snapshot, /^[a-f0-9]{64}$/);
+  const verify = (response, saved = snapshot) => check(response, 0, "o/r", saved);
+  assert.equal(verify(page(done)).status, 0);
+  assert.equal(verify(page(done), "").status, 1);
+  assert.equal(verify(page(done, entry("production-2"))).status, 1);
+  assert.equal(verify(page(done, entry("production-2", "tags", "completed"))).status, 1);
+  assert.equal(verify(page({ ...done, run_attempt: 2 })).status, 1);
+  assert.equal(check(page(), 22).status, 22);
+  assert.notEqual(check(page(), 0, "unexpected/repo").status, 0);
   const main = entry("main", "heads");
   for (const failed of [
-    check(page(), 22),
     check("not JSON"),
     check("{}"),
     check("[]"),
     check('[{"total_count":1,"workflow_runs":[]}]'),
     check(page() + "\n" + page()),
-    check(page(), 0, "unexpected/repo"),
+
     check(page(main, main)),
     check(page(entry(""))),
     check(page({ ...main, head_branch: null })),
     check(page({ ...entry("production-1"), head_branch: "main" })),
     check(page({ ...main, status: null })),
     check(page({ ...main, id: null })),
+    check(page({ ...main, id: 1.5 })),
+    check(page({ ...main, status: " " })),
+    check(page(entry("v..1"))),
   ]) {
     assert.equal(failed.status, 1);
-    assert.match(failed.stdout, /Could not check Deploy production/);
+    assert.match(failed.stderr, /Could not check Deploy production/);
   }
 });
 

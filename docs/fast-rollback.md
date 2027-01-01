@@ -18,7 +18,7 @@ A deploy broke something users see (errors, wrong prices, closed Checkout) and t
 
    For `staging`, run it on `main` with `-f environment=staging`. Any other ref fails and rolls nothing back.
 
-2. Before joining the production queue, **Rollback** checks for production deploys that are running, queued or awaiting approval. It fails if it finds one or cannot verify the status within a minute. Let the deploy finish or cancel it, then retry **Rollback**.
+2. Before joining the production queue, **Rollback** checks for production deploys that are running, queued or awaiting approval. Once preflight starts, it has one minute to verify the status. It fails on an active deploy or an inconclusive check. Let the deploy finish or cancel it, then retry **Rollback**.
 3. The job plans the rollback and stops with the reasons in its summary if the rollback is unsafe. It then re-reads the live version and the applied migrations before running `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
 
 Cancel any queued **Deploy production** runs of the bad commit (`gh run cancel`) before starting **Rollback**. Keep production deploys paused until the rollback finishes and a fix or revert is merged. A deploy started during rollback can still publish afterward. See [production deployments](operations/10_deployments.md).
@@ -35,8 +35,8 @@ A refusal means roll forward with a fixed commit. There is no override input.
 
 The earlier version carries the vars and secrets it was deployed with, so a rollback also restores any secret rotated since then. Wrangler asks for confirmation when a secret changed, and CI answers yes, so the job lists the restored names in its summary and fails when there are any, or when the list cannot be read: nothing re-checks a restored secret, not even the Stripe pair, because the webhook proof row is keyed on the deploy id and secrets the rollback restores together and reads as already verified. Rotate the secret again or roll forward. The Stripe step still confirms that the restored Worker serves a verified webhook for its own deploy: the job fails unless `/v1/health` reports the target `commit` and `billing.webhook: verified` (or billing off where no Stripe key is set). The workflow never calls `wrangler secret put`, and it runs no migration and deploys no code.
 
-Rollback runs serialize by environment. Production rollback and deploy share a concurrency group. If a deploy starts between the check and the rollback job, the second job waits for the first to finish. Staging uses a separate group.
+Rollback runs serialize by environment. Production rollback and deploy share a concurrency group. If a deploy starts between the check and the rollback job, the second job waits for the first to finish. After acquiring the lock, rollback checks again before planning. An active deploy, a new completed production deploy or a rerun since preflight stops the job. Start a new rollback run in that case. Staging uses a separate group.
 
 ## Measuring it
 
-The job summary records the seconds from job start to the rollback being issued, to the target commit serving with the webhook verified, and to the end. The clock starts when the job starts; queue time is the gap between the run's creation and the job's start. Target: five minutes or less.
+The job summary records the seconds from job start to the rollback being issued, to the target commit serving with the webhook verified, and to the end. The clock starts with the rollback job. Earlier time includes queueing, preflight and environment approval. Target: five minutes or less.
