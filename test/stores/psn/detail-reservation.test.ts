@@ -8,6 +8,8 @@ import {
   claimPsnRead,
   deferChargedPsnRead,
   finishPsnRead,
+  recoverPsnRead,
+  startPsnRead,
 } from "../../../src/stores/psn/detail-budget";
 import { SimulatedPsn } from "./simulated-queue";
 
@@ -99,7 +101,10 @@ it("reclaims a reservation whose D1 result was lost before the read started", as
 
 it("retains the charge after a read may have been issued even if its lease expires", async () => {
   const first = detail(1);
-  expect(await claimPsnRead(env.DB, first, () => noon, 1)).toMatchObject({ status: "read" });
+  const claim = await claimPsnRead(env.DB, first, () => noon, 1);
+  if (claim.status !== "read") throw new Error("expected a charged read");
+  expect(await startPsnRead(env.DB, first.entry.key, claim)).toBe(true);
+  expect(await recoverPsnRead(env.DB, first, noon + leaseMs)).toBe(false);
 
   expect(await claimPsnRead(env.DB, first, () => noon + leaseMs, 1)).toEqual({
     status: "deferred",
@@ -109,6 +114,128 @@ it("retains the charge after a read may have been issued even if its lease expir
   });
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });
+
+it.each([false, true])(
+  "recovers an interrupted read authorization only when it did not commit (%s committed)",
+  async (committed) => {
+    const first = detail(1);
+    const claim = await claimPsnRead(env.DB, first, () => noon, 1);
+    if (claim.status !== "read") throw new Error("expected a charged read");
+    const prototype: D1PreparedStatement = Object.getPrototypeOf(env.DB.prepare("SELECT 1"));
+    const run = prototype.run;
+    const spy = vi.spyOn(prototype, "run").mockImplementationOnce(async function (
+      this: D1PreparedStatement,
+    ) {
+      if (committed) await run.call(this);
+      throw new Error("authorization interrupted");
+    });
+    try {
+      await expect(startPsnRead(env.DB, first.entry.key, claim)).rejects.toThrow(
+        "authorization interrupted",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await recoverPsnRead(env.DB, first, noon + leaseMs)).toBe(!committed);
+    const used = committed ? 1 : 0;
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: used, us: used }]);
+  },
+);
+
+it.each([false, true])(
+  "recovers on original redelivery without isolate memory when queue acceptance is %s",
+  async (accepted) => {
+    await SimulatedPsn.reset();
+    const psn = new SimulatedPsn(noon, { us: 2 }, 2);
+    const unrelated = await claimPsnRead(env.DB, detail(2), () => noon, 2);
+    if (unrelated.status !== "read") throw new Error("expected an unrelated charge");
+    expect(await startPsnRead(env.DB, detail(2).entry.key, unrelated)).toBe(true);
+
+    const charge = detailBudget.claimPsnRead;
+    const claimSpy = vi
+      .spyOn(detailBudget, "claimPsnRead")
+      .mockImplementationOnce(async (...args) => {
+        const claim = await charge(...args);
+        if (claim.status !== "read") throw new Error("expected a charged read");
+        psn.now = claim.claimUntil;
+        return claim;
+      });
+    const batch = env.DB.batch.bind(env.DB);
+    let remainingFailures = 2;
+    let sendFailures = 0;
+    const refundSpy = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.length === 4 && remainingFailures > 0) {
+        remainingFailures -= 1;
+        throw new Error("refund batch failed before commit");
+      }
+      return batch(statements);
+    });
+    const send = psn.env.REFRESH_QUEUE.send.bind(psn.env.REFRESH_QUEUE);
+    const forwarded: unknown[] = [];
+    psn.env.REFRESH_QUEUE.send = async (body, options) => {
+      sendFailures += 1;
+      if (accepted) {
+        forwarded.push(body);
+        await send(body, options);
+      }
+      throw new Error("refund enqueue result lost");
+    };
+    const first = detail(1);
+    try {
+      psn.deliver(first);
+      await psn.runUntil(noon);
+      expect(sendFailures).toBe(2);
+      expect(remainingFailures).toBe(0);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 2, us: 2 }]);
+      psn.env.REFRESH_QUEUE.send = send;
+
+      // The new binding reaches the same D1, but has no entry in the old isolate's WeakMap.
+      psn.env.DB = {
+        prepare: env.DB.prepare.bind(env.DB),
+        batch: (statements) => env.DB.batch(statements),
+      } as D1Database;
+      await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'psn'").run();
+      psn.deliver({ ...first, sweepAt: first.sweepAt + 1 });
+      await psn.runUntil(psn.now);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 2, us: 2 }]);
+      remainingFailures = 2;
+      psn.deliver(first);
+      await psn.runUntil(psn.now);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 2, us: 2 }]);
+
+      psn.deliver(first);
+      await psn.runUntil(psn.now);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+      expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
+      expect(psn.reads).toHaveLength(0);
+
+      await env.DB.prepare("UPDATE store_canary SET enabled_at = 0 WHERE store = 'psn'").run();
+      const replacement = detail(3);
+      psn.deliver(replacement);
+      await psn.runUntil(psn.now);
+      await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'psn'").run();
+      psn.deliver(first, psn.now + 300_000);
+      for (const body of forwarded) psn.deliver(body, psn.now + 300_000);
+      await psn.runUntil(psn.now + 600_000);
+      expect(psn.reads).toMatchObject([{ key: replacement.entry.key, saved: true }]);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 2, us: 2 }]);
+      const receipt = await env.DB.prepare(
+        "SELECT payload ->> ?1 AS region FROM listing_dispatch WHERE name = 'psn-budget:2026-12-02'",
+      )
+        .bind(`$.charges.${unrelated.claimId}`)
+        .first("region");
+      expect(receipt).toBe("us");
+      const deferrals = await env.DB.prepare(
+        "SELECT coalesce(payload ->> '$.deferrals', 0) AS count FROM listing_dispatch WHERE name GLOB 'psn-detail:*'",
+      ).first("count");
+      expect(deferrals).toBe(0);
+    } finally {
+      refundSpy.mockRestore();
+      claimSpy.mockRestore();
+    }
+  },
+);
 
 it.each([
   { failures: 1, immediateTotal: 0, immediateReceipts: 0 },

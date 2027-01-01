@@ -10,6 +10,10 @@ const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
 
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
+const UNSTARTED_READ = `EXISTS (
+  SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> '$.claimId' = ?
+    AND payload ->> '$.pendingStart' = 1
+)`;
 const pendingPsnRefunds = new WeakMap<
   D1Database,
   Map<string, { message: PriceDetailMessage; claim: ChargedRead }>
@@ -77,15 +81,35 @@ export async function hasPsnLedger(db: D1Database): Promise<boolean> {
 }
 
 /** Deferring a batch again changes its payload, so a send still under way cannot mark it as sent. */
-function deferStatement(db: D1Database, batch: DetailBatch, stagedAt: number) {
+function deferStatement(
+  db: D1Database,
+  batch: DetailBatch,
+  stagedAt: number,
+  receipt?: { claim: ChargedRead; unstarted: boolean },
+) {
   const keys = batch.details.map(({ key }) => key).join(",");
+  const eligible = receipt?.unstarted
+    ? UNSTARTED_READ
+    : `EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> ? IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ? AND payload ->> '$.claimId' = ?)`;
+  const read = readName(keys);
+  const args = receipt
+    ? [
+        ...(receipt.unstarted
+          ? []
+          : [ledgerName(utcDay(receipt.claim.startedAt)), `$.charges.${receipt.claim.claimId}`]),
+        read,
+        receipt.claim.claimId,
+      ]
+    : [];
   return db
     .prepare(
-      `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+      `INSERT INTO listing_dispatch (name, payload, created_at) SELECT ?1, ?2, ?3
+       WHERE ${receipt ? eligible : "true"}
        ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL,
          payload = json_set(excluded.payload, '$.deferrals', coalesce(payload ->> '$.deferrals', 0) + 1)`,
     )
-    .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt);
+    .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt, ...args);
 }
 
 async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number) {
@@ -172,18 +196,25 @@ export async function dispatchWithinCap(
   return { sent: 0, more: true };
 }
 
-function releaseStatement(db: D1Database, key: string, claimId: string) {
+function releaseStatement(db: D1Database, key: string, claimId: string, unstarted = false) {
   return db
     .prepare(
       `UPDATE listing_dispatch SET payload = '{}'
-       WHERE name = ?1 AND payload ->> '$.claimId' = ?2`,
+       WHERE name = ?1 AND payload ->> '$.claimId' = ?2
+       ${unstarted ? "AND payload ->> '$.pendingStart' = 1" : ""}`,
     )
     .bind(readName(key), claimId);
 }
 
 // Keep a receipt in the same write as the increment. A lost response can then be
 // refunded exactly once, even if a newer lease has replaced the product claim.
-function settleCharge(db: D1Database, startedAt: number, claimId: string, refund = false) {
+function settleCharge(
+  db: D1Database,
+  startedAt: number,
+  claimId: string,
+  refund = false,
+  unstartedKey?: string,
+) {
   const payload = refund
     ? `json_set(payload,
          '$.total', payload ->> '$.total' - 1,
@@ -192,9 +223,13 @@ function settleCharge(db: D1Database, startedAt: number, claimId: string, refund
   return db
     .prepare(
       `UPDATE listing_dispatch SET payload = json_remove(${payload}, ?2)
-     WHERE name = ?1 AND payload ->> ?2 IS NOT NULL`,
+     WHERE name = ?1 AND payload ->> ?2 IS NOT NULL ${unstartedKey ? `AND ${UNSTARTED_READ}` : ""}`,
     )
-    .bind(ledgerName(utcDay(startedAt)), `$.charges.${claimId}`);
+    .bind(
+      ledgerName(utcDay(startedAt)),
+      `$.charges.${claimId}`,
+      ...(unstartedKey ? [readName(unstartedKey), claimId] : []),
+    );
 }
 
 export async function deferChargedPsnRead(
@@ -202,21 +237,63 @@ export async function deferChargedPsnRead(
   message: PriceDetailMessage,
   claim: ChargedRead,
   now: number,
+  unstarted = false,
 ): Promise<void> {
   const { entry, region, sweepAt } = message;
   const statements = [
-    settleCharge(db, claim.startedAt, claim.claimId, true),
-    releaseStatement(db, entry.key, claim.claimId),
+    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message), {
+      claim,
+      unstarted,
+    }),
+    settleCharge(db, claim.startedAt, claim.claimId, true, unstarted ? entry.key : undefined),
+    releaseStatement(db, entry.key, claim.claimId, unstarted),
     openLedger(db, now),
-    deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
   ];
   // The receipt makes the debit reversal safe to retry even if D1 committed the first batch.
   await db.batch(statements).catch(() => db.batch(statements));
 }
 
+/** Reclaim an expired charge only while its lease still proves it never authorized a read. */
+export async function recoverPsnRead(
+  db: D1Database,
+  message: PriceDetailMessage,
+  now: number,
+): Promise<boolean> {
+  const lease = await db
+    .prepare(
+      `SELECT payload ->> '$.claimId' AS claimId,
+              unixepoch(payload ->> '$.reservationDay') * 1000 AS startedAt,
+              payload ->> '$.claimUntil' AS claimUntil
+       FROM listing_dispatch WHERE name = ?1 AND payload ->> '$.pendingStart' = 1
+         AND payload ->> '$.claimUntil' <= ?2 AND payload ->> '$.askedAt' = ?3`,
+    )
+    .bind(readName(message.entry.key), now, askedAt(message))
+    .first<Omit<ChargedRead, "status">>();
+  if (!lease) return false;
+  await deferChargedPsnRead(db, message, { status: "read", ...lease }, now, true);
+  return true;
+}
+
+/** Persist the point after which the charge must survive an interrupted delivery. */
+export async function startPsnRead(
+  db: D1Database,
+  key: string,
+  claim: ChargedRead,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE listing_dispatch SET payload = json_remove(payload, '$.pendingStart')
+       WHERE name = ?1 AND payload ->> '$.claimId' = ?2 AND payload ->> '$.pendingStart' = 1`,
+    )
+    .bind(readName(key), claim.claimId)
+    .run();
+  return result.meta.changes > 0;
+}
+
 /**
  * Fallback for simultaneous D1 + queue outages where neither store accepted the refund.
- * Retries on the next delivery or dispatch tick in the same isolate; cold-start loss remains fail-closed.
+ * Retry locally on the next delivery or dispatch tick. After a cold start, original
+ * redelivery can recover an expired lease only if D1 still shows no read authorization.
  */
 export function rememberPendingPsnRefund(
   db: D1Database,
@@ -278,9 +355,16 @@ export async function claimPsnRead(
     db
       .prepare(
         `INSERT INTO listing_dispatch (name, payload, created_at)
-         VALUES (?1, json_object('claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6), ?4)
+         VALUES (?1, json_object(
+           'claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6, 'pendingStart', 1, 'askedAt', ?5
+         ), ?4)
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload
-         WHERE (sent_at IS NULL OR sent_at <= ?5) AND coalesce(payload ->> '$.claimUntil', 0) <= ?4`,
+         WHERE (sent_at IS NULL OR sent_at <= ?5) AND coalesce(payload ->> '$.claimUntil', 0) <= ?4
+           AND NOT (payload ->> '$.pendingStart' IS 1 AND EXISTS (
+             SELECT 1 FROM listing_dispatch AS ledger
+             WHERE ledger.name = 'psn-budget:' || (listing_dispatch.payload ->> '$.reservationDay')
+               AND ledger.payload ->> ('$.charges.' || (listing_dispatch.payload ->> '$.claimId')) IS NOT NULL
+           ))`,
       )
       .bind(read, claimId, claimUntil, reservedAt, stagedAt, day),
     db

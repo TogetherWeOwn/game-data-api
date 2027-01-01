@@ -68,8 +68,10 @@ import {
   finishPsnRead,
   psnDetailDailyCap,
   PsnRefundPendingError,
+  recoverPsnRead,
   releasePsnRead,
   rememberPendingPsnRefund,
+  startPsnRead,
   type PsnReadClaim,
 } from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
@@ -162,6 +164,9 @@ async function sweepEntry(
       await deferChargedPsnRead(env.DB, body, { status: "read", ...body.refund }, deps.now());
       return { result: "skipped_deferred" };
     }
+    if (body.store === "psn" && (await recoverPsnRead(env.DB, body, deps.now()))) {
+      return { result: "skipped_deferred" };
+    }
   }
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
@@ -223,7 +228,15 @@ async function sweepEntry(
     }
   }
   let finished = false;
+  let authorized = false;
   let deferredAt: number | undefined;
+  const mayStartRead = () => {
+    if (claim?.status !== "read") return true;
+    const now = deps.now();
+    if (canStartPsnRead(claim, now)) return true;
+    deferredAt = now;
+    return false;
+  };
   try {
     const outcome = await refreshListingEntry(
       env,
@@ -239,13 +252,20 @@ async function sweepEntry(
         onReadComplete: psn.passed,
         health,
         recordDay: deps.recordDay,
-        mayStartRead: () => {
-          if (claim?.status !== "read") return true;
-          const now = deps.now();
-          if (canStartPsnRead(claim, now)) return true;
-          deferredAt = now;
-          return false;
-        },
+        authorizeRead:
+          claim?.status === "read"
+            ? async () => {
+                if (!mayStartRead() || claim?.status !== "read") return false;
+                try {
+                  authorized = await startPsnRead(env.DB, body.entry.key, claim);
+                } catch {
+                  // This delivery never called the store, even if D1 committed the authorization.
+                  deferredAt = deps.now();
+                }
+                return authorized;
+              }
+            : undefined,
+        mayStartRead,
       },
     );
     if (body.kind === "price.detail" && claim?.status === "read" && deferredAt !== undefined) {
@@ -268,7 +288,7 @@ async function sweepEntry(
     return counts(outcome);
   } finally {
     // A read blocked before it starts still needs its receipt if the refund fails.
-    if (claim?.status === "read" && !finished && deferredAt === undefined) {
+    if (claim?.status === "read" && authorized && !finished && deferredAt === undefined) {
       try {
         await releasePsnRead(env.DB, body.entry.key, claim);
       } catch {
