@@ -975,7 +975,7 @@ describe("eShop links through catalog refreshes", () => {
     const b = nsuid(951);
     const unmatched = [hit(a, "Unknown A", 29.99), hit(b, "Unknown B", 24.99)];
     const older = [hit(a, "Lantern Keep", 9.99), hit(b, "Pine Moss", 7.99)];
-    let at = Date.now() - 6 * HOUR;
+    let at = Date.now() - 15 * HOUR;
     let reads = 0;
     let key: string;
     const full = (offset: number, products: typeof hits) =>
@@ -1005,6 +1005,73 @@ describe("eShop links through catalog refreshes", () => {
         igdb("2", "Pine Moss", [SWITCH]),
       ]);
     });
+
+    it.each([
+      { first: "full", initial: 19.99, hotOffset: -1, winner: "full" },
+      { first: "full", initial: 19.99, hotOffset: 0, winner: "full" },
+      { first: "full", initial: 19.99, hotOffset: 1, winner: "hot" },
+      { first: "hot", initial: 19.99, hotOffset: -1, winner: "full" },
+      { first: "hot", initial: 19.99, hotOffset: 0, winner: "hot" },
+      { first: "hot", initial: 19.99, hotOffset: 1, winner: "hot" },
+      // Also reverse which sweep reconfirms A without writing a snapshot.
+      { first: "hot", initial: 9.99, hotOffset: -1, winner: "full" },
+      { first: "hot", initial: 9.99, hotOffset: 0, winner: "hot" },
+      { first: "hot", initial: 9.99, hotOffset: 1, winner: "hot" },
+    ])(
+      "orders displaced prices with $first first, A at $initial and hot at $hotOffset ms",
+      async ({ first, initial, hotOffset, winner }) => {
+        const titles = [hit(a, "Lantern Keep", 19.99), hit(b, "Pine Moss", 15.99)];
+        const deals = [hit(a, "Unknown A", 9.99), hit(b, "Unknown B", 8.99)];
+        const fullFirst = first === "full";
+        const firstOffset = fullFirst ? 0 : hotOffset;
+        const firstProducts = fullFirst ? titles : deals;
+        const reconfirmed = firstProducts[0].eshopDetails.regularPrice === initial;
+        await full(-1000, [hit(a, "Unknown A", initial), unmatched[1]]);
+        const hot = (offset: number, products: typeof hits) =>
+          sweepRaw("us", at + offset, false, products);
+        const firstPage = fullFirst ? full : hot;
+        expect(await firstPage(firstOffset, firstProducts)).toMatchObject({
+          changes: reconfirmed ? 1 : 2,
+        });
+        await firstPage(1000, []);
+
+        const checkedAt = new Date(at + Math.max(0, hotOffset)).toISOString();
+        const unchanged = reconfirmed && winner === first;
+        const expected = (winner === "full" ? [1999, 1599] : [999, 899]).map((finalMinor, i) => ({
+          productId: [a, b][i],
+          price: { finalMinor },
+          checkedAt,
+          changedAt: i === 0 && unchanged ? new Date(at - 1000).toISOString() : checkedAt,
+        }));
+        for (const replay of [false, true]) {
+          const result = await (fullFirst ? hot(hotOffset, deals) : full(0, titles));
+          const options = { key, origin: `https://displaced-${++reads}.test` };
+          for (const [i, { productId, ...price }] of expected.entries()) {
+            const product = await call(`/v1/prices/eshop/${productId}?region=us`, options);
+            const id = await game(String(i + 1));
+            const offers = await call(`/v1/games/${id}/prices?region=us`, options);
+            expect([product.status, offers.status]).toEqual([200, 200]);
+            expect.soft(await product.json()).toMatchObject({ prices: [price] });
+            expect.soft(await offers.json()).toMatchObject({ data: { offers: [expected[i]] } });
+          }
+          const listing = await call("/v1/prices/eshop?region=us", options);
+          expect(listing.status).toBe(200);
+          expect.soft(await listing.json()).toMatchObject({ items: expected });
+          if (replay || first === winner) {
+            expect.soft(result).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+          } else {
+            expect.soft(result.changes).toBe(2);
+          }
+        }
+        const observed = at + firstOffset;
+        const retained = await env.DB.prepare(
+          "SELECT products FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND confirmed_at = ?",
+        )
+          .bind(observed)
+          .first<string>("products");
+        expect(JSON.parse(retained!)).toEqual({ [a]: observed, [b]: observed });
+      },
+    );
 
     it("keeps an unmatched full observation across a hot drop and page replacement", async () => {
       await full(1000, [unmatched[0]]);

@@ -50,13 +50,14 @@ const fullPage = "checks.check_key GLOB 'eshop:all:us:*'";
 const fullChecks = `FROM ${eshopChecks} AS checks
   WHERE checks.store = 'eshop' AND checks.region = 'us' AND ${fullPage}`;
 
-// Hot confirmations always stay in the price transaction. Without a title plan the
-// snapshot must also check full pages, including dynamically split slices.
+// An unchanged confirmation wins price ties just like a snapshot. Always check hot
+// pages in the price transaction. Without a title plan, also check full pages,
+// including dynamically split slices.
 export const newerUsEshopPriceSql = (fullPlanned: boolean) => `
   SELECT product.key FROM ${eshopChecks} AS checks CROSS JOIN json_each(checks.confirmed) AS product
   WHERE checks.store = 'eshop' AND checks.region = 'us'
     ${fullPlanned ? `AND NOT (${fullPage})` : ""}
-    AND checks.last_success_at > ?4 AND ${validTime} AND product.value > ?4`;
+    AND checks.last_success_at >= ?4 AND ${validTime} AND product.value >= ?4`;
 
 // The first full observation wins ties, just as a snapshot does. Expand each
 // qualifying map once, returning only IDs from this page. A successful US page
