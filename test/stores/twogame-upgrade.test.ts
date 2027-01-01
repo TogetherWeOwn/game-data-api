@@ -72,7 +72,7 @@ it("retires unbounded legacy giveaways across retries and replacement books", as
   vi.useFakeTimers({ toFake: ["Date"], now: t });
   await applyD1Migrations(
     env.DB,
-    env.TEST_MIGRATIONS.filter((m) => m.name !== "0071_twogame_shard_release.sql"),
+    env.TEST_MIGRATIONS.filter((m) => !m.name.includes("_twogame_")),
   );
   expect(await read(t, 1, "0.00", true)).toMatchObject({ changes: 2 });
   const current = () =>
@@ -121,6 +121,13 @@ it("retires unbounded legacy giveaways across retries and replacement books", as
     expect(await read(at, 2, "0.00")).toMatchObject({ rejected: 1 });
     await check(at, null);
   }
+  const state = () =>
+    env.DB.batch(
+      ["price_current", "game_price_snapshot", "price_check", "twogame_shard_release"].map(
+        (table) => env.DB.prepare(`SELECT * FROM ${table}`),
+      ),
+    ).then((rows) => rows.map((row) => row.results));
+  const before = await state();
   // Interrupt a replacement after the release claim, then retry the same book.
   await env.DB.prepare(`CREATE TRIGGER interrupt_price BEFORE INSERT ON game_price_snapshot
     BEGIN SELECT RAISE(ABORT, 'interrupted_price'); END`).run();
@@ -129,14 +136,25 @@ it("retires unbounded legacy giveaways across retries and replacement books", as
   expect(await env.DB.prepare("SELECT manifest FROM twogame_shard_release").first("manifest")).toBe(
     "2".repeat(64),
   );
+  expect(await state()).toEqual(before);
   await check(end + 4, null);
   expect(await read(end + 4, 3, "5.00")).toMatchObject({ changes: 1 });
   await check(end + 4, 500);
-  // A Worker still running the previous parser finishes after the upgrade.
-  expect(await read(end + 5, 4, "0.00", true)).toMatchObject({ changes: 1 });
-  expect(await current()).toEqual({ final_minor: 0, sale_ends_at: null });
-  await check(end + 6, null);
-  expect(await read(end + 7, 4, "0.00")).toMatchObject({ changes: 1 });
+  // Legacy workers cannot prove either a newer book or a delayed response.
+  async function blocked(at: number, version: number, price: string) {
+    const confirmed = await state();
+    await expect(read(at, version, price, true)).rejects.toThrow("unversioned_2game_shard");
+    expect(await state()).toEqual(confirmed);
+  }
+  await blocked(end + 5, 4, "3.00");
+  await check(end + 6, 500);
+  expect(await read(end + 7, 3, "5.00")).toMatchObject({ changes: 0 });
+  await blocked(end + 8, 4, "0.00");
+  expect(await read(end + 9, 4, "0.00")).toMatchObject({ changes: 1 });
+  for (const at of [end + 10, end + 11]) {
+    await blocked(at, 3, "5.00");
+    await check(at, 0);
+  }
   await check(horizon(4) - 1, 0);
   await check(horizon(4), null);
   await check(horizon(4) + 1, null);
