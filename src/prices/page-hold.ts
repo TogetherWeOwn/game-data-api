@@ -24,11 +24,15 @@ export async function holdPage(
   env: WorkerEnv,
   adapter: StoreAdapter,
   message: PriceListingMessage,
-  now: number,
+  now: number | (() => number),
 ): Promise<number | null> {
+  const readNow = typeof now === "function" ? now : () => now;
   if (adapter.mode !== "listing") return null;
   const everyMs = message.sweep === "full" ? adapter.sweepEveryMs : adapter.hotSweepEveryMs;
   if (everyMs === undefined) return null;
+  const slotEndsAt = (Math.floor(message.sweepAt / everyMs) + 1) * everyMs;
+  if (readNow() >= slotEndsAt) return null;
+
   const send = async (delayMs: number) => {
     const delaySeconds = Math.ceil(delayMs / 1000);
     const copy: HeldListingMessage = { ...message, held: true };
@@ -36,13 +40,15 @@ export async function holdPage(
     return delaySeconds;
   };
   const health = await getStoreHealth(env.DB, adapter.store);
-  if (health?.blocked_until == null || !isBackingOff(health, now)) return send(0);
-  const release = now + (health.blocked_until - health.updated_at) + PROBE_LEAD_MS;
-  if (release >= (Math.floor(message.sweepAt / everyMs) + 1) * everyMs) return null;
+  const afterHealth = readNow();
+  if (afterHealth >= slotEndsAt) return null;
+  if (health?.blocked_until == null || !isBackingOff(health, afterHealth)) return send(0);
+  const release = afterHealth + (health.blocked_until - health.updated_at) + PROBE_LEAD_MS;
+  if (release >= slotEndsAt) return null;
 
-  const wait = health.blocked_until - now;
+  const wait = health.blocked_until - afterHealth;
   const lease = `held-page:${adapter.store}`;
-  if (!(await acquireLease(env.DB, lease, now, wait))) return send(release - now);
+  if (!(await acquireLease(env.DB, lease, afterHealth, wait))) return send(release - afterHealth);
   try {
     return await send(wait);
   } catch (error) {
