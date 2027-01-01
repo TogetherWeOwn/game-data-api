@@ -128,8 +128,8 @@ function writeLinks(
     onConflict === "preserve"
       ? "DO NOTHING"
       : `DO UPDATE SET
-    game_id=excluded.game_id, store_game_id=excluded.store_game_id
-    WHERE game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id`;
+    game_id=excluded.game_id, store_game_id=excluded.store_game_id, psn_derived=0
+    WHERE game_external_ids.psn_derived = 1 OR game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id`;
   return db
     .prepare(`
     INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
@@ -476,7 +476,7 @@ export async function importIgdbGames(
   const recheck = metadataOnly
     ? changes.games.flatMap(({ id }) => (existing.has(id) ? [id] : []))
     : canonicalIds;
-  const psn = await psnCatalogStatements(db, page, recheck, metadataOnly);
+  const psn = await psnCatalogStatements(db, page, recheck, metadataOnly, previous);
   if (psn.length)
     checkpoint = { ...checkpoint, progress: [...psn, ...(checkpoint.progress ?? [])] };
   await writeChanges(db, changes, checkpoint, hasConflicts);

@@ -81,6 +81,10 @@ export const NAME_SQL = recordSql(
   "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value",
 );
 export const SLUG_SQL = recordSql("CROSS JOIN games ON games.slug = keys.value");
+const SLUG_NAMES_SQL = recordSql(
+  `CROSS JOIN games AS owner ON owner.slug = keys.value
+   CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = owner.search_name`,
+);
 /** For games whose id is known already. */
 export const GAME_SQL = recordSql("CROSS JOIN games ON games.id = keys.value");
 const PC_STORE_SQL = `SELECT keys.value AS game_id
@@ -253,6 +257,7 @@ export async function resolveCatalogGames(
 interface Product {
   ids: Set<string>;
   titles: Set<string>;
+  slugTitles?: Set<string>;
   /** The titles that may sell more than one game. */
   packs: Contents[];
   /** The page and the parent of each row. */
@@ -336,6 +341,7 @@ export async function resolveCatalogMatches(
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
     if (hint.title && searchName(hint.title)) {
       product.titles.add(hint.title);
+      if (hint.titleFromSlug) (product.slugTitles ??= new Set()).add(hint.title);
       if (hint.edition) (product.editions ??= new Map()).set(hint.title, hint.edition);
       const sold = contents(hint.title, hint.edition);
       if (sold.bundle || sold.parts.length > 1) product.packs.push(sold);
@@ -375,11 +381,19 @@ export async function resolveCatalogMatches(
   const slugs = needTitles
     .filter((product) => !product.exact)
     .flatMap((product) => [...product.titles].flatMap((title) => catalogSlug(title) || []));
-  const [nameRows, sourceRows, slugRows] = await lookUp(
+  const [nameRows, sourceRows, slugRows, slugNameRows] = await lookUp(
     db,
     [NAME_SQL, names],
     [GAME_SQL, sourceIds],
     [SLUG_SQL, slugs],
+    [
+      SLUG_NAMES_SQL,
+      needTitles
+        .filter((product) => !product.exact)
+        .flatMap(({ slugTitles }) =>
+          [...(slugTitles ?? [])].flatMap((title) => catalogSlug(title) || []),
+        ),
+    ],
   );
   const byName = matches(nameRows, known);
   const sourceGames = matches(sourceRows, known).games;
@@ -400,17 +414,32 @@ export async function resolveCatalogMatches(
   /** Exact titles are not read as slugs, even if another product of the batch has the same one. */
   const slugGames = (title: string, exact: boolean) =>
     (exact ? undefined : bySlug.games.get(catalogSlug(title) ?? "")) ?? new Set();
-  const titleGames = (title: string, exact: boolean) => {
-    if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
-    const slug = catalogSlug(title) ?? "";
+  const bySlugName = matches(slugNameRows, known).games;
+  const matchesSlugName = (title: string, slug: string) => {
     const name = bySlug.found.get(slug) ?? "";
     // A store can write the pack "Quillon + Cinder Vale" with any other separator.
-    const sameName =
+    return (
       title === slug ||
-      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
+      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title))
+    );
+  };
+  const slugNamesakes = (title: string, { exact, slugTitles }: Product) => {
+    const slug = catalogSlug(title) ?? "";
+    return slugTitles?.has(title) &&
+      slugGames(title, exact).size > 0 &&
+      matchesSlugName(title, slug)
+      ? bySlugName.get(slug)
+      : undefined;
+  };
+  const titleGames = (title: string, product: Product) => {
+    const { exact } = product;
+    if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
+    const slug = catalogSlug(title) ?? "";
     return [
       ...(byName.games.get(searchName(title)) ?? []),
-      ...(sameName ? slugGames(title, exact) : []),
+      ...(matchesSlugName(title, slug)
+        ? (slugNamesakes(title, product) ?? slugGames(title, exact))
+        : []),
     ];
   };
 
@@ -447,10 +476,10 @@ export async function resolveCatalogMatches(
   };
   /** Whether a title is exactly the name of this game alone, and the parent is no other game. The page does not outweigh that. */
   const isNamed = (productId: string, id: string, parentIds: string[] | undefined) => {
-    const { titles, exact } = products.get(productId)!;
+    const product = products.get(productId)!;
     return (
       gamesOfSource(parentIds).every((game) => game === id) &&
-      [...titles].some((title) => only(new Set(titleGames(title, exact))) === id)
+      [...product.titles].some((title) => only(new Set(titleGames(title, product))) === id)
     );
   };
   /** Whether the page can be one of this game. "Moss" and "Moss+" share a slug. */
@@ -513,7 +542,7 @@ export async function resolveCatalogMatches(
     }
     const own = [...product.titles].map((title) => ({
       title,
-      games: new Set(titleGames(title, product.exact)),
+      games: new Set(titleGames(title, product)),
       edition: false,
     }));
     if (own.length > 0 && own.every(({ games }) => games.size > 0)) {
@@ -539,7 +568,8 @@ export async function resolveCatalogMatches(
   ]);
   const byTier = matches(tierRows, known);
   for (const [productId, lists] of tiers) {
-    const { editions, exact, titles } = products.get(productId)!;
+    const product = products.get(productId)!;
+    const { editions, exact, titles } = product;
     const gamesOf = (name: string) => [...(byTier.games.get(name) ?? [])];
     // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
     const byTitle = lists.map(
@@ -550,7 +580,7 @@ export async function resolveCatalogMatches(
       productId,
       lists.flatMap((list, n) => {
         const title = [...titles][n];
-        const own = titleGames(title, exact);
+        const own = titleGames(title, product);
         if (own.length > 0) return { title, games: new Set(own), edition: false };
         const tier = list.find(({ names }) => names.some((name) => gamesOf(name).length > 0));
         if (tier === undefined) {
@@ -563,7 +593,7 @@ export async function resolveCatalogMatches(
       }),
     );
     if (takesParent(productId)) continue;
-    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, exact)));
+    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, product)));
     // The slug of "Cinder Vale Remastered 豪華版" does not prove the remaster. It still speaks
     // against "Quillon" next to it, unless every title leads to Quillon.
     const spoken = new Set([
@@ -618,7 +648,8 @@ export async function resolveCatalogMatches(
   ]);
   const inPcStore = new Set(pcRows.map((row) => row.game_id));
   for (const [productId, candidates] of open) {
-    const { titles, packs, noPcOffer } = products.get(productId)!;
+    const product = products.get(productId)!;
+    const { titles, packs, noPcOffer } = product;
     const runsHere = (id: string) =>
       runsOnPlatform(platform, known.get(id)!.source, known.get(id)!.platforms);
     const runs = [...candidates].map((id) => {
@@ -641,6 +672,8 @@ export async function resolveCatalogMatches(
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;
     }
+    // A reviewer gets the same slug and cannot tell the releases apart either.
+    if ([...titles].some((title) => (slugNamesakes(title, product)?.size ?? 0) > 1)) continue;
     // The question shows only one title. It offers no game that another title or the parent rules out.
     const offered = [...candidates].filter(
       (id) => fits(productId, id) && fitsParents(productId, id),

@@ -1,3 +1,4 @@
+import { eshopUsPriceConfirmations } from "../prices/refresh";
 import type { Offer, Rejected } from "../prices/types";
 import { PLATFORM_NAMES, resolveCatalogMatches, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
@@ -17,6 +18,7 @@ import type { LinkOutcome } from "./storelinks";
 // A product with a refused price is still a claim. It keeps a link that its title supports, but gets no new one,
 // which could show an older price under another game. Its review row keeps the claim for the other pages.
 const byTitle = listingQueries(`
+  newer_prices AS MATERIALIZED (${eshopUsPriceConfirmations("?3")}),
   page AS MATERIALIZED (
     SELECT product.key AS id, product.value AS game_id, ?2->>'at' AS at,
       product.value IS NOT NULL AND product.key IN (SELECT value FROM json_each(?2, '$.refused'))
@@ -28,9 +30,13 @@ const byTitle = listingQueries(`
     LEFT JOIN price_current AS price ON price.store = ?1 AND price.product_id = product.key AND price.region = 'us'
     LEFT JOIN confirmed ON confirmed.id = product.key
     WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
+      AND (product.value IS NOT NULL OR judged.judged_at IS NOT NULL OR EXISTS (
+        SELECT 1 FROM catalog_map_review AS review WHERE review.provider = ?1 AND review.external_id = product.key
+      ))
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
       AND (price.changed_at IS NULL OR price.changed_at <= ?2->>'at')
+      AND product.key NOT IN (SELECT id FROM newer_prices)
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
         AND check_key = ?2->>'checkKey' AND last_success_at > ?2->>'at')
   ), targets AS (
@@ -159,11 +165,12 @@ export async function prepareEshopLinkStatements(
     "switch",
   );
   const products: Record<string, string | null> = {};
-  for (const { id, judged_at, title } of open) {
+  for (const { id, title } of open) {
     const match = mapped.get(id);
     // Missing platform data is not evidence that a refused product changed its name.
     if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
-    if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
+    // Keep unmatched products in the plan in case an older sweep links them before this batch.
+    products[id] = match?.gameId ?? null;
   }
   const values = JSON.stringify({
     at,
@@ -195,7 +202,11 @@ export async function prepareEshopLinkStatements(
       json_group_object(observed.id, observed.at)
         FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
         AS products,
-      json_group_object(observed.id, judged.judged_at) AS judged_all
+      (SELECT json_group_object(ids.id, state.judged_at) FROM (
+        SELECT key AS id FROM json_each(?2, '$.products')
+        UNION SELECT id FROM observed
+      ) AS ids
+      LEFT JOIN reseller_link_judged AS state ON state.provider = ?1 AND state.external_id = ids.id) AS judged_all
     FROM observed
     LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = observed.id
     LEFT JOIN catalog_map_review AS review ON review.provider = ?1 AND review.external_id = observed.id

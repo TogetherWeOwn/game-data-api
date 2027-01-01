@@ -23,6 +23,7 @@ interface GridPrice {
 }
 
 interface GridProduct {
+  concept?: { id: string } | null;
   id: string;
   name: string;
   storeDisplayClassification?: string | null;
@@ -320,6 +321,8 @@ function gridOffer(
     isFree: isFree || (base === 0 && now === 0),
     url: productUrl(r, p.id),
   };
+  const conceptId = normalizeNumericExternalId(p.concept?.id);
+  if (conceptId) offer.psnConceptId = conceptId;
   const subs = gridSubscriptions(price, r.currency);
   if (subs) offer.subscriptions = subs;
   const upsell = memberUpsell(price);

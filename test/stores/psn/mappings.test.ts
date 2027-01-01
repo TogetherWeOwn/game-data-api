@@ -1,5 +1,8 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { IgdbClient } from "../../../src/catalog/igdb";
+import { runCatalogRefresh } from "../../../src/catalog/refresh";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { IgdbGame } from "../../../src/catalog/model";
 import { importIgdbGames, resolveExternalGameId } from "../../../src/catalog/repository";
 import { refreshListingEntry } from "../../../src/prices/listing";
@@ -29,6 +32,7 @@ function fixture(n: number) {
       at?: number;
       entry?: PlanEntry;
       region?: string;
+      db?: D1Database;
     } = {},
   ) {
     const {
@@ -47,7 +51,7 @@ function fixture(n: number) {
     };
     const productRetrieve = { id, name, concept, webctas: [{ type: "ADD_TO_CART", price }] };
     const result = await refreshListingEntry(
-      env,
+      { ...env, DB: options.db ?? env.DB },
       psnAdapter,
       { kind: "price.detail", store: "psn", region, entry, sweepAt: at },
       async () => Response.json({ data: { productRetrieve } }),
@@ -212,4 +216,165 @@ it("leaves a SKU with conflicting store concepts unmapped across regions", async
   expect(await mapped(sku(18))).toBe(await mapped(conceptId));
   await detail(sku(18), { region: "gb", concept: other });
   expect(await mapped(sku(18))).toBeNull();
+});
+
+it("restores the latest detail after a direct SKU claim is withdrawn", async () => {
+  const { game, detail, conceptId } = fixture(8);
+  const id = sku(19);
+  const direct: IgdbGame = {
+    ...game,
+    external_id: "76997",
+    external_ids: [{ provider: "psn", external_id: id }],
+  };
+  await importIgdbGames(env.DB, [game]);
+  await detail(id, { at: 100 });
+  await importIgdbGames(env.DB, [direct]);
+  await detail(id, { at: 200, concept: null });
+  await detail(id, { at: 300 });
+  await importIgdbGames(env.DB, [direct]);
+  expect(await mapped(id)).toBe(await resolveExternalGameId(env.DB, "igdb", direct.external_id));
+  await importIgdbGames(env.DB, [{ ...direct, external_ids: [] }]);
+  expect(await mapped(id)).toBe(await mapped(conceptId));
+});
+
+it("withdraws missing concepts and ignores delayed evidence", async () => {
+  const { game, detail, conceptId } = fixture(9);
+  await importIgdbGames(env.DB, [game]);
+  const id = sku(20);
+  await detail(id, { at: 100 });
+  await detail(id, { at: 300, concept: null });
+  await detail(id, { at: 200 });
+  expect(await mapped(id)).toBeNull();
+  await detail(id, { at: 400 });
+  expect(await mapped(id)).toBe(await mapped(conceptId));
+});
+
+it("keeps the latest grid veto across standalone and delayed details", async () => {
+  const { game, detail, conceptId } = fixture(10);
+  const id = sku(21);
+  await importIgdbGames(env.DB, [game]);
+  const grid = (name: string, at: number, concept = conceptId) =>
+    refreshListingEntry(
+      env,
+      psnAdapter,
+      {
+        kind: "price.listing",
+        store: "psn",
+        region: "us",
+        sweep: "full",
+        first: true,
+        sweepAt: at,
+        entry: psnAdapter.listingPlan(psnAdapter.regions[0])[0],
+      },
+      async () =>
+        Response.json({
+          data: {
+            categoryGridRetrieve: {
+              products: [
+                {
+                  id,
+                  name,
+                  concept: { id: concept },
+                  storeDisplayClassification: "FULL_GAME",
+                  price: {
+                    basePrice: "$20.00",
+                    discountedPrice: "$10.00",
+                    discountText: "-50%",
+                    isFree: false,
+                  },
+                },
+              ],
+              pageInfo: { offset: 0, size: 1000, totalCount: 1, isLast: true },
+            },
+          },
+        }),
+      () => at,
+    );
+  const at = Date.now();
+  await detail(id, { at });
+  await grid("Wrong", at + 2);
+  expect.soft(await mapped(id)).toBeNull();
+  await grid(game.name, at + 1);
+  await detail(id, { at: at + 3 });
+  expect.soft(await mapped(id)).toBeNull();
+  await grid(game.name, at + 4, "8888888");
+  expect(await mapped(id)).toBeNull();
+  await grid(game.name, at + 5);
+  expect(await mapped(id)).toBe(await mapped(conceptId));
+});
+
+it("waits for a complete IGDB replay across migration, interruption and cached pages", async () => {
+  const db = env.UNMIGRATED_DB;
+  const { game, detail, conceptId } = fixture(11);
+  const id = sku(22);
+  const migration = env.TEST_MIGRATIONS.find((m) => m.name.includes("psn_product_concepts"))!;
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m !== migration),
+  );
+  const bindings = {
+    DB: db,
+    REFRESH_QUEUE: env.REFRESH_QUEUE,
+    IGDB_CLIENT_ID: "synthetic",
+    IGDB_CLIENT_SECRET: "synthetic",
+  };
+  const first = { games: [game], nextCursor: 76011 };
+  const last = { games: [], nextCursor: null };
+  const spy = vi.spyOn(IgdbClient.prototype, "page").mockResolvedValue(first);
+  const run = () =>
+    runCatalogRefresh(bindings, async () => {
+      throw Error("unexpected fetch");
+    });
+  const due = () =>
+    db
+      .prepare(
+        "UPDATE catalog_refresh SET next_at=CASE WHEN source='igdb' THEN 0 ELSE 9999999999999 END",
+      )
+      .run();
+  await due();
+  const legacyHash = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(first.games))),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  // Pre-migration IDs and a cached page, with the old sweep partway through.
+  await db.batch([
+    db
+      .prepare(
+        "INSERT INTO games(id,slug,display_name,search_name,display_source,display_metadata) VALUES ('owner','harbor',?,'harbor lights ii','igdb',?)",
+      )
+      .bind(game.name, JSON.stringify(game.metadata)),
+    db
+      .prepare(
+        "INSERT INTO game_external_ids(provider,external_id,game_id) VALUES ('igdb',?,'owner'),('psn',?,'owner')",
+      )
+      .bind(game.external_id, conceptId),
+    db.prepare("INSERT INTO catalog_page_hashes VALUES ('igdb',0,?)").bind(legacyHash),
+    db.prepare("UPDATE catalog_refresh SET cursor=76011 WHERE source='igdb'"),
+  ]);
+  await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  expect(
+    await db
+      .prepare("SELECT hash FROM catalog_page_hashes WHERE source = 'igdb' AND cursor = 0")
+      .first("hash"),
+  ).toBe(legacyHash);
+  await detail(id, { db });
+  const link = () => resolveExternalGameId(db, "psn", id);
+  expect.soft(await link()).toBeNull();
+  await run();
+  expect.soft(spy).toHaveBeenCalledWith(0);
+  spy.mockRejectedValueOnce(new Error("interrupted"));
+  await run();
+  expect.soft(await link()).toBeNull();
+  await due();
+  spy.mockResolvedValue(last);
+  await run();
+  expect(await link()).toBe("owner");
+  await due();
+  spy.mockResolvedValueOnce(first);
+  await run();
+  await run();
+  expect(await link()).toBe("owner");
+  spy.mockRestore();
 });
