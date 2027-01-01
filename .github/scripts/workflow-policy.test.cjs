@@ -416,6 +416,18 @@ test("production rollback checks deploys before taking the shared production loc
   assert.match(snapshot, /^[a-f0-9]{64}$/);
   const verify = (response, saved = snapshot) => check(response, 0, "o/r", saved);
   assert.equal(verify(page(done)).status, 0);
+  const completed = entry("production-2", "tags", "completed");
+  const skipped = { ...entry("production-x", "heads", "completed"), conclusion: "skipped" };
+  assert.deepEqual(
+    [
+      verify(page(done, { ...completed, head_branch: null })),
+      verify(page(done, { ...completed, head_branch: "main" })),
+      verify(page(done, skipped)),
+    ].map((result) => result.status),
+    [1, 1, 0],
+  );
+  assert.equal(verify(page(done, { ...completed, display_title: "Deploy production" })).status, 1);
+  assert.equal(verify(page(done, entry("v1", "tags", "completed"))).status, 0);
   assert.equal(verify(page(done), "").status, 1);
   assert.equal(verify(page(done, entry("production-2"))).status, 1);
   assert.equal(verify(page(done, entry("production-2", "tags", "completed"))).status, 1);
@@ -429,7 +441,6 @@ test("production rollback checks deploys before taking the shared production loc
     check("[]"),
     check('[{"total_count":1,"workflow_runs":[]}]'),
     check(page() + "\n" + page()),
-
     check(page(main, main)),
     check(page(entry(""))),
     check(page({ ...main, head_branch: null })),

@@ -11,26 +11,29 @@ function scan(pages) {
     throw Error();
   const ids = new Set();
   const completed = [];
+  const validRefs = new Set();
   for (const { id, status, run_attempt: attempt, head_branch: ref, display_title: title } of runs) {
     if (!Number.isSafeInteger(id) || id < 1 || ids.has(id)) throw Error();
     ids.add(id);
     if (!["completed", "requested", "waiting", "pending", "queued", "in_progress"].includes(status))
       throw Error();
-    if (status === "completed") {
-      if (!Number.isSafeInteger(attempt) || attempt < 1) throw Error();
-      // Include reruns of old deploys, even when their run ID stays the same.
-      if (/^production-/i.test(ref)) completed.push([id, attempt]);
-      continue;
+    if (!validRefs.has(ref)) {
+      if (
+        typeof ref !== "string" ||
+        spawnSync("git", ["check-ref-format", "refs/tags/" + ref]).status !== 0
+      )
+        throw Error();
+      validRefs.add(ref);
     }
-    if (
-      typeof ref !== "string" ||
-      spawnSync("git", ["check-ref-format", "refs/tags/" + ref]).status !== 0
-    )
-      throw Error();
+    if (status === "completed" && (!Number.isSafeInteger(attempt) || attempt < 1)) throw Error();
+    // Classify the ref before testing state. A skipped branch is still a branch after it finishes.
     if (title === "Deploy production refs/heads/" + ref) continue;
     if (title !== "Deploy production refs/tags/" + ref && title !== "Deploy production")
       throw Error();
-    if (/^production-/i.test(ref)) return "active";
+    if (!/^production-/i.test(ref)) continue;
+    if (status !== "completed") return "active";
+    // Include reruns of old deploys, even when their run ID stays the same.
+    completed.push([id, attempt]);
   }
   completed.sort(([a], [b]) => a - b);
   return createHash("sha256").update(JSON.stringify(completed)).digest("hex");
