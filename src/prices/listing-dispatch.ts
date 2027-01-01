@@ -4,6 +4,7 @@ import {
   hasPsnLedger,
   prunePsnReads,
   psnDetailDailyCap,
+  recoverOutstandingPsnReads,
 } from "../stores/psn/detail-budget";
 import type { WorkerEnv } from "../env";
 import { DAY_MS } from "./engine";
@@ -78,10 +79,11 @@ export function stageListingPages(
 }
 
 export async function wakeListingDispatch(env: WorkerEnv, now: number): Promise<void> {
+  const recoveringMore = await recoverOutstandingPsnReads(env.DB, now);
   await env.DB.prepare(`DELETE FROM listing_dispatch WHERE ${STAGED} AND sent_at < ?1`)
     .bind(now - 2 * DAY_MS)
     .run();
-  if ((await env.DB.prepare(FIRST_PENDING).first<string>("name")) !== null) {
+  if (recoveringMore || (await env.DB.prepare(FIRST_PENDING).first<string>("name")) !== null) {
     await queueListingDispatch(env.REFRESH_QUEUE);
   }
   await prunePsnReads(env.DB, now);
@@ -98,19 +100,26 @@ export async function dispatchListings(
   now: number,
 ): Promise<{ sent: number; waitedMs?: number }> {
   if (!(await acquireLease(env.DB, LEASE, now, DISPATCH_SECONDS * 1000))) return { sent: 0 };
+  const recoveringMore = await recoverOutstandingPsnReads(env.DB, now);
   const first = await env.DB.prepare(
     `SELECT name, payload, created_at FROM listing_dispatch WHERE name = (${FIRST_PENDING})`,
   ).first<StagedBatch>();
-  if (first === null) return { sent: 0 };
+  if (first === null) {
+    if (recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
+    return { sent: 0 };
+  }
   if (first.name.startsWith("psn-detail:")) {
     await drainPendingPsnRefunds(env.DB, now);
-    if ((await getCanaryState(env.DB, "psn"))?.enabled_at == null) return { sent: 0 };
+    if ((await getCanaryState(env.DB, "psn"))?.enabled_at == null) {
+      if (recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
+      return { sent: 0 };
+    }
     const cap = psnDetailDailyCap(env);
     if (cap !== null || (await hasPsnLedger(env.DB))) {
       const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, (messages) =>
         sendListingMessages(env.REFRESH_QUEUE, messages),
       );
-      if (more) await queueListingDispatch(env.REFRESH_QUEUE);
+      if (more || recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
       return outcome;
     }
   }

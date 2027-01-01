@@ -5,8 +5,21 @@ import type { PlanEntry, PriceDetailMessage } from "../../prices/types";
 
 const MAX_COVERED_BATCHES_PER_TICK = 25;
 const MAX_PENDING_REFUNDS = 256;
+const RECOVERIES_PER_TICK = 16;
 const IN_FLIGHT_LEASE_MS = 60_000;
 const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
+const RECOVER_AT = "payload ->> '$.recoverAt'";
+const RECOVERABLE = `${RECOVER_AT} IS NOT NULL AND
+  (name GLOB 'psn-unissued:*' OR (name GLOB 'psn-read:*' AND payload ->> '$.pendingStart' = 1))`;
+export const PSN_RECOVERY_QUERY = `SELECT name, payload FROM listing_dispatch
+  WHERE ${RECOVERABLE} AND ${RECOVER_AT} <= ?1 ORDER BY ${RECOVER_AT} LIMIT ?2`;
+
+// Use the confirmation time itself so a newer failed check does not cover waiting work.
+const CONFIRMED_DETAIL = (region: string, key: string, asked: string) => `EXISTS (
+  SELECT 1 FROM price_check AS checks, json_each(checks.confirmed) AS confirmation
+  WHERE checks.store = 'psn' AND checks.region = ${region} AND checks.check_key = ${key}
+    AND confirmation.value > ${asked}
+)`;
 
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
@@ -55,6 +68,17 @@ interface DetailBatch {
   region: string;
   sweepAt: number;
   details: PlanEntry[];
+}
+
+export async function isPsnDetailConfirmed(
+  db: D1Database,
+  message: PriceDetailMessage,
+): Promise<boolean> {
+  const confirmed = await db
+    .prepare(`SELECT ${CONFIRMED_DETAIL("?1", "?2", "?3")} AS confirmed`)
+    .bind(message.region, message.entry.key, askedAt(message))
+    .first<number>("confirmed");
+  return confirmed === 1;
 }
 
 /** PSN product pages the Worker may read in one UTC day, or null for no cap. An unreadable setting defers every read. */
@@ -109,7 +133,12 @@ function deferStatement(
   return db
     .prepare(
       `INSERT INTO listing_dispatch (name, payload, created_at) SELECT ?1, ?2, ?3
-       WHERE ${receipt ? eligible : "true"}
+       WHERE (${receipt ? eligible : "true"})
+         ${
+           batch.details.length === 1
+             ? `AND NOT ${CONFIRMED_DETAIL("?2 ->> '$.region'", "?2 ->> '$.details[0].key'", "?3")}`
+             : ""
+         }
        ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), sent_at = NULL,
          payload = json_set(excluded.payload, '$.deferrals', coalesce(payload ->> '$.deferrals', 0) + 1)`,
     )
@@ -137,6 +166,11 @@ async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number) {
            SELECT 1 FROM listing_dispatch AS done
            WHERE done.name = 'psn-read:' || (detail.value ->> '$.key') AND done.sent_at > batch.created_at
          )
+         AND NOT ${CONFIRMED_DETAIL(
+           "batch.payload ->> '$.region'",
+           "detail.value ->> '$.key'",
+           "batch.created_at",
+         )}
        ) AS unread
        FROM listing_dispatch AS batch WHERE name = ?1`,
     )
@@ -270,8 +304,44 @@ export async function recordUnissuedPsnRead(
       `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
        ON CONFLICT (name) DO NOTHING`,
     )
-    .bind(`${unissuedPrefix(message)}:${claim.claimId}`, JSON.stringify(claim), now);
+    .bind(
+      `${unissuedPrefix(message)}:${claim.claimId}`,
+      JSON.stringify({ ...claim, message, recoverAt: claim.startedAt }),
+      now,
+    );
   await write.run().catch(() => write.run());
+}
+
+/** Settle durable proofs and abandoned, never-authorized reservations before pruning. */
+export async function recoverOutstandingPsnReads(db: D1Database, now: number): Promise<boolean> {
+  const { results } = await db
+    .prepare(PSN_RECOVERY_QUERY)
+    .bind(now, RECOVERIES_PER_TICK)
+    .all<{ name: string; payload: string }>();
+  let settled = 0;
+  for (const { name, payload } of results) {
+    const { message, claimId, startedAt, claimUntil } = JSON.parse(payload) as ChargedRead & {
+      message: PriceDetailMessage;
+    };
+    const unstarted = name.startsWith("psn-read:");
+    try {
+      await deferChargedPsnRead(
+        db,
+        message,
+        { status: "read", claimId, startedAt, claimUntil },
+        now,
+        unstarted,
+        unstarted ? undefined : name,
+      );
+      settled += 1;
+    } catch (error) {
+      console.error({
+        event: "psn_read_recovery_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return settled > 0 && results.length === RECOVERIES_PER_TICK;
 }
 
 /** Reclaim an expired unstarted lease or a charge with explicit proof that no read was issued. */
@@ -317,7 +387,7 @@ export async function startPsnRead(
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      `UPDATE listing_dispatch SET payload = json_remove(payload, '$.pendingStart')
+      `UPDATE listing_dispatch SET payload = json_remove(payload, '$.pendingStart', '$.recoverAt', '$.message')
        WHERE name = ?1 AND payload ->> '$.claimId' = ?2 AND payload ->> '$.pendingStart' = 1`,
     )
     .bind(readName(key), claim.claimId)
@@ -327,8 +397,8 @@ export async function startPsnRead(
 
 /**
  * Fallback for simultaneous D1 + queue outages where neither store accepted the refund.
- * Retry locally on the next delivery or dispatch tick. After a cold start, original
- * redelivery requires an unstarted lease or durable evidence that the read was unissued.
+ * Retry locally on the next delivery or dispatch tick. Recovery in a fresh isolate
+ * relies on an unstarted lease or durable evidence that the read was unissued.
  */
 export function rememberPendingPsnRefund(
   db: D1Database,
@@ -387,9 +457,10 @@ export async function claimPsnRead(
     db
       .prepare(
         `INSERT INTO listing_dispatch (name, payload, created_at)
-         VALUES (?1, json_object(
-           'claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6, 'pendingStart', 1, 'askedAt', ?5
-         ), ?4)
+         SELECT ?1, json_object(
+           'claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6, 'pendingStart', 1, 'askedAt', ?5,
+           'startedAt', ?4, 'recoverAt', ?3, 'message', json(?7)
+         ), ?4 WHERE NOT ${CONFIRMED_DETAIL("?8", "?7 ->> '$.entry.key'", "?5")}
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload
          WHERE (sent_at IS NULL OR sent_at <= ?5) AND coalesce(payload ->> '$.claimUntil', 0) <= ?4
            AND NOT (payload ->> '$.pendingStart' IS 1 AND EXISTS (
@@ -398,12 +469,13 @@ export async function claimPsnRead(
                AND ledger.payload ->> ('$.charges.' || (listing_dispatch.payload ->> '$.claimId')) IS NOT NULL
            ))`,
       )
-      .bind(read, claimId, claimUntil, reservedAt, stagedAt, day),
+      .bind(read, claimId, claimUntil, reservedAt, stagedAt, day, JSON.stringify(message), region),
     db
       .prepare(
-        `SELECT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1 AND sent_at > ?2) AS covered`,
+        `SELECT (EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1 AND sent_at > ?2)
+           OR ${CONFIRMED_DETAIL("?3", "?4", "?2")}) AS covered`,
       )
-      .bind(read, stagedAt),
+      .bind(read, stagedAt, region, entry.key),
   ]);
   if (done.results[0].covered) return { status: "covered" };
 
@@ -503,15 +575,21 @@ export async function releasePsnRead(
 
 /**
  * A finished read is kept while any older batch waits, because it tells that batch what it can skip.
- * A ledger is kept while any batch from its day or before waits.
+ * Keep the original day ledger while any batch from its day or before waits, or
+ * an unsettled proof or expired reservation can still refund it.
  */
 export async function prunePsnReads(db: D1Database, now: number): Promise<void> {
   await db
     .prepare(
       `DELETE FROM listing_dispatch
        WHERE (name GLOB 'psn-budget:*' OR name GLOB 'psn-read:*' OR name GLOB 'psn-unissued:*')
-         AND created_at < min(?1, coalesce((SELECT min(created_at) - ?2 FROM listing_dispatch WHERE ${PENDING}), ?1))`,
+         AND created_at < min(
+           ?1,
+           coalesce((SELECT min(created_at) - ?2 FROM listing_dispatch WHERE ${PENDING}), ?1),
+           coalesce((SELECT ${RECOVER_AT} - ?3 FROM listing_dispatch
+                     WHERE ${RECOVERABLE} ORDER BY ${RECOVER_AT} LIMIT 1), ?1)
+         )`,
     )
-    .bind(now - 2 * DAY_MS, DAY_MS)
+    .bind(now - 2 * DAY_MS, DAY_MS, DAY_MS + IN_FLIGHT_LEASE_MS)
     .run();
 }

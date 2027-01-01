@@ -66,6 +66,7 @@ import {
   deferPsnRead,
   drainPendingPsnRefunds,
   finishPsnRead,
+  isPsnDetailConfirmed,
   psnDetailDailyCap,
   PsnRefundPendingError,
   recordUnissuedPsnRead,
@@ -209,6 +210,9 @@ async function sweepEntry(
     return { result: "skipped_canary_gate" };
   }
   const cap = psnDetailDailyCap(env);
+  if (body.kind === "price.detail" && cap === null && (await isPsnDetailConfirmed(env.DB, body))) {
+    return { result: "skipped_covered" };
+  }
   let claim: PsnReadClaim | undefined;
   if (body.kind === "price.detail" && (cap !== null || body.stagedAt !== undefined)) {
     const now = deps.now();
@@ -233,7 +237,7 @@ async function sweepEntry(
   }
   let finished = false;
   let authorized = false;
-  let authorizationLost = false;
+  let authorizationAttempted = false;
   let deferredAt: number | undefined;
   const mayStartRead = () => {
     if (claim?.status !== "read") return true;
@@ -261,11 +265,11 @@ async function sweepEntry(
           claim?.status === "read"
             ? async () => {
                 if (!mayStartRead() || claim?.status !== "read") return false;
+                authorizationAttempted = true;
                 try {
                   authorized = await startPsnRead(env.DB, body.entry.key, claim);
                 } catch {
                   // This delivery never called the store, even if D1 committed the authorization.
-                  authorizationLost = true;
                   deferredAt = deps.now();
                 }
                 return authorized;
@@ -278,13 +282,12 @@ async function sweepEntry(
       try {
         await deferChargedPsnRead(env.DB, body, claim, deferredAt);
       } catch (error) {
-        if (await enqueuePsnRefund(env, body, claim)) {
-          return { result: "skipped_deferred" };
-        }
-        if (authorizationLost) {
-          // A separate write can succeed even when neither the refund batch nor queue can.
+        const enqueued = await enqueuePsnRefund(env, body, claim);
+        if (authorizationAttempted) {
+          // The lease may no longer be marked unstarted. Keep proof before retrying.
           await recordUnissuedPsnRead(env.DB, body, claim, deferredAt).catch(() => {});
         }
+        if (enqueued) return { result: "skipped_deferred" };
         throw error;
       }
     }

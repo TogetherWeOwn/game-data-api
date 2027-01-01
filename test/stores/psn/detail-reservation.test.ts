@@ -1,7 +1,12 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { dispatchListings } from "../../../src/prices/listing-dispatch";
+import { DAY_MS } from "../../../src/prices/engine";
+import {
+  dispatchListings,
+  LISTING_DISPATCH,
+  wakeListingDispatch,
+} from "../../../src/prices/listing-dispatch";
 import type { PriceDetailMessage } from "../../../src/prices/types";
 import { psnAdapter, PSN_ADAPTER_REGIONS } from "../../../src/stores/psn/adapter";
 import * as detailBudget from "../../../src/stores/psn/detail-budget";
@@ -9,6 +14,7 @@ import {
   claimPsnRead,
   deferChargedPsnRead,
   finishPsnRead,
+  PSN_RECOVERY_QUERY,
   recoverPsnRead,
   startPsnRead,
 } from "../../../src/stores/psn/detail-budget";
@@ -42,7 +48,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await env.DB.prepare("DELETE FROM listing_dispatch").run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM listing_dispatch"),
+    env.DB.prepare("DELETE FROM price_check"),
+  ]);
 });
 
 it("defers a claim when midnight passes while D1 is reserving the read", async () => {
@@ -403,20 +412,22 @@ it.each([1, 2])(
   },
 );
 
-it("finds the active lease through the UTC day and expiry index", async () => {
+it("seeks expired unstarted reservations using the production recovery query", async () => {
   const first = detail(1);
   const claim = await claimPsnRead(env.DB, first, () => noon, 1);
   if (claim.status !== "read") throw new Error("expected a read");
-  const query = `SELECT name FROM listing_dispatch WHERE name GLOB 'psn-read:*'
-    AND payload ->> '$.reservationDay' = ?1 AND payload ->> '$.claimUntil' > ?2`;
-  const args = ["2026-12-02", noon];
-  const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${query}`)
-    .bind(...args)
+  const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${PSN_RECOVERY_QUERY}`)
+    .bind(claim.claimUntil, 16)
     .all<{ detail: string }>();
   expect(plan.results.map((row) => row.detail).join(" ")).toContain(
-    "SEARCH listing_dispatch USING INDEX listing_dispatch_psn_reservation",
+    "SEARCH listing_dispatch USING INDEX listing_dispatch_psn_recovery",
   );
-  const active = env.DB.prepare(query).bind(...args);
+  expect(
+    await env.DB.prepare(PSN_RECOVERY_QUERY)
+      .bind(claim.claimUntil - 1, 16)
+      .first(),
+  ).toBeNull();
+  const active = env.DB.prepare(PSN_RECOVERY_QUERY).bind(claim.claimUntil, 16);
   expect(await active.first("name")).toBe(`psn-read:${first.entry.key}`);
   await finishPsnRead(env.DB, first.entry.key, claim.startedAt, claim.claimId);
   expect(await active.first()).toBeNull();
@@ -449,6 +460,187 @@ const setGate = (open: boolean) =>
   env.DB.prepare("UPDATE store_canary SET enabled_at = ? WHERE store = 'psn'")
     .bind(open ? 0 : null)
     .run();
+
+it.each([false, true])(
+  "ignores an old fulfilled delivery after pruning with gate open %s",
+  async (open) => {
+    await SimulatedPsn.reset();
+    const first = detail(1);
+    const old = new SimulatedPsn(noon, { us: 2 }, 1);
+    old.deliver(first);
+    await old.runUntil(noon);
+    const next = new SimulatedPsn(noon + DAY_MS, { us: 2 }, 1);
+    next.deliver({ ...first, sweepAt: next.now - 1 });
+    await next.runUntil(next.now);
+    expect([old.reads.length, next.reads.length]).toEqual([1, 1]);
+
+    const fresh = new SimulatedPsn(noon + 5 * DAY_MS, { us: 2 }, 1);
+    await wakeListingDispatch(fresh.env, fresh.now);
+    expect(
+      await env.DB.prepare(
+        "SELECT name FROM listing_dispatch WHERE name GLOB 'psn-read:*'",
+      ).first(),
+    ).toBeNull();
+    await setGate(open);
+    fresh.deliver(first);
+    await fresh.runUntil(fresh.now);
+    expect(fresh.reads).toHaveLength(0);
+    expect(await fresh.deferred()).toEqual(new Set());
+
+    // The same old sweep can have a staged request made after the last confirmation.
+    await setGate(false);
+    const waiting = { ...first, stagedAt: next.now + leaseMs };
+    fresh.deliver(waiting);
+    await fresh.runUntil(fresh.now);
+    expect(await fresh.deferred()).toEqual(new Set([waiting.entry.key]));
+    await setGate(true);
+    fresh.deliver({ kind: LISTING_DISPATCH });
+    await fresh.runUntil(fresh.now + 2 * leaseMs);
+    expect(fresh.reads).toMatchObject([{ key: waiting.entry.key, saved: true }]);
+  },
+);
+
+it.each([
+  { elapsed: leaseMs, accepted: false, interruptWake: false },
+  { elapsed: 4 * DAY_MS + leaseMs, accepted: true, interruptWake: true },
+])(
+  "automatically settles an unissued read after $elapsed ms without the original delivery",
+  async ({ elapsed, accepted, interruptWake }) => {
+    await SimulatedPsn.reset();
+    const start = midnight - 1;
+    const old = new SimulatedPsn(start, { us: 2 }, 1);
+    const first = { ...detail(1), stagedAt: start - 1 };
+    const authorize = detailBudget.startPsnRead;
+    const auth = vi.spyOn(detailBudget, "startPsnRead").mockImplementationOnce(async (...args) => {
+      expect(await authorize(...args)).toBe(true);
+      throw new Error("authorization response lost after commit");
+    });
+    const batch = env.DB.batch.bind(env.DB);
+    let refunds = 0;
+    const failRefund = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.length === 4 && refunds < 2) {
+        refunds += 1;
+        throw new Error("refund rejected");
+      }
+      return batch(statements);
+    });
+    const forwarded: unknown[] = [];
+    let rejected = 0;
+    old.env.REFRESH_QUEUE.send = async (body) => {
+      rejected += 1;
+      if (accepted) forwarded.push(body);
+      throw new Error("refund send response lost");
+    };
+    try {
+      old.deliver(first);
+      await old.runUntil(start);
+      expect([auth.mock.calls.length, refunds, rejected, old.reads.length]).toEqual([1, 2, 2, 0]);
+    } finally {
+      auth.mockRestore();
+      failRefund.mockRestore();
+    }
+    const proof = () =>
+      env.DB.prepare("SELECT name FROM listing_dispatch WHERE name GLOB 'psn-unissued:*'").first();
+    expect(await proof()).not.toBeNull();
+
+    await setGate(false);
+    const now = start + elapsed;
+    const fresh = new SimulatedPsn(now, { us: 2 }, 1);
+    let wakeFailures = interruptWake ? 2 : 0;
+    fresh.env.DB = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements) => {
+        if (wakeFailures > 0) {
+          wakeFailures -= 1;
+          throw new Error("recovery interrupted");
+        }
+        return batch(statements);
+      },
+    } as D1Database;
+    await wakeListingDispatch(fresh.env, now);
+    if (interruptWake) {
+      expect(await proof()).not.toBeNull();
+      expect((await totals())[0].total).toBe(1);
+    }
+    fresh.deliver({ kind: LISTING_DISPATCH });
+    await fresh.runUntil(now + leaseMs);
+    expect(await proof()).toBeNull();
+    expect((await totals())[0].total).toBe(0);
+    expect(await fresh.deferred()).toEqual(new Set([first.entry.key]));
+    expect(fresh.reads).toHaveLength(0);
+    const staged = () =>
+      env.DB.prepare(
+        "SELECT created_at, payload ->> '$.deferrals' AS deferrals FROM listing_dispatch WHERE name = ?",
+      )
+        .bind(`psn-detail:${first.sweepAt}:deferred:${first.entry.key}`)
+        .first();
+    expect(await staged()).toEqual({ created_at: first.stagedAt, deferrals: null });
+    for (const body of forwarded) fresh.deliver(body);
+    await fresh.runUntil(fresh.now);
+    expect(await staged()).toEqual({ created_at: first.stagedAt, deferrals: null });
+
+    await setGate(true);
+    fresh.deliver({ kind: LISTING_DISPATCH }, fresh.now + leaseMs);
+    await fresh.runUntil(fresh.now + 3 * leaseMs);
+    expect(fresh.reads).toMatchObject([{ key: first.entry.key, saved: true }]);
+    expect((await totals()).map(({ total }) => total)).toEqual([0, 1]);
+  },
+);
+
+it("recovers orphaned reservations in bounded batches and preserves possibly started reads", async () => {
+  await SimulatedPsn.reset();
+  const now = noon + leaseMs;
+  const psn = new SimulatedPsn(now, {}, 30);
+  const expired = Array.from({ length: 17 }, (_, index) => detail(index + 1));
+  for (const message of expired) {
+    expect(await claimPsnRead(env.DB, message, () => noon, 30)).toMatchObject({ status: "read" });
+  }
+  const ambiguous = await claimPsnRead(env.DB, detail(18), () => noon, 30);
+  if (ambiguous.status !== "read") throw new Error("expected an ambiguous charge");
+  expect(await startPsnRead(env.DB, detail(18).entry.key, ambiguous)).toBe(true);
+  const active = await claimPsnRead(env.DB, detail(19), () => now, 30);
+  if (active.status !== "read") throw new Error("expected an active charge");
+
+  await setGate(false);
+  await wakeListingDispatch(psn.env, now);
+  expect((await psn.deferred()).size).toBe(16);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 3, us: 3 }]);
+  expect((await dispatchListings(psn.env, now)).sent).toBe(0);
+  expect(await psn.deferred()).toEqual(new Set(expired.map(({ entry }) => entry.key)));
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 2, us: 2 }]);
+  expect(await startPsnRead(env.DB, detail(19).entry.key, active)).toBe(true);
+});
+
+it("settles a proof once after losing the refund response and preserves a replacement lease", async () => {
+  await SimulatedPsn.reset();
+  const first = detail(1);
+  const orphan = await claimPsnRead(env.DB, first, () => noon, 2);
+  if (orphan.status !== "read") throw new Error("expected an original charge");
+  expect(await startPsnRead(env.DB, first.entry.key, orphan)).toBe(true);
+  await detailBudget.recordUnissuedPsnRead(env.DB, first, orphan, noon);
+  const now = noon + leaseMs;
+  const fresh = new SimulatedPsn(now, {}, 2);
+  const replacement = await claimPsnRead(env.DB, { ...first, sweepAt: now - 1 }, () => now, 2);
+  if (replacement.status !== "read") throw new Error("expected a replacement charge");
+  const batch = env.DB.batch.bind(env.DB);
+  const lost = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+    await batch(statements);
+    throw new Error("refund response lost after commit");
+  });
+  try {
+    await wakeListingDispatch(fresh.env, now);
+  } finally {
+    lost.mockRestore();
+  }
+  await deferChargedPsnRead(env.DB, first, orphan, now);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+  expect(await startPsnRead(env.DB, first.entry.key, replacement)).toBe(true);
+  expect(await fresh.deferred()).toEqual(new Set([first.entry.key]));
+  const row = await env.DB.prepare(
+    "SELECT payload ->> '$.deferrals' AS deferrals FROM listing_dispatch WHERE name GLOB 'psn-detail:*'",
+  ).first();
+  expect(row).toEqual({ deferrals: null });
+});
 
 it.each([false, true])(
   "keeps deferred details when the canary closes after dispatch: %s",
