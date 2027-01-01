@@ -332,19 +332,28 @@ export function parseGamebilletProduct(
     offers: [{ productId, status: "unavailable", meta }],
     rejected: [],
   };
-  if (buttons.length <= 1 && SOLD_OUT_BLOCK.test(block)) return unavailable;
-  const offers = buttons.flatMap(({ start, enabled }, index) => {
+  if (
+    SOLD_OUT_BLOCK.test(block) &&
+    (buttons.length <= 1 || buttons.every(({ enabled }) => !enabled))
+  )
+    return unavailable;
+  const offers = [];
+  for (const [index, { start, enabled }] of buttons.entries()) {
+    if (!enabled) continue;
     const end = buttons[index + 1]?.start ?? blockEnd;
     const offerBlock = html.slice(start, end);
-    const button = enabled ? BUY_BUTTON.exec(offerBlock) : null;
-    if (button === null) return [];
+    const button = BUY_BUTTON.exec(offerBlock);
+    if (button === null) return fail("unparsed add-to-cart link");
     // Only the first control owns a countdown before the links, even if that
     // control is hidden or disabled. Price and activation still start at the link.
     const countdownBlock = index === 0 ? html.slice(blockStart, end) : offerBlock;
-    return [{ offerBlock, countdownBlock, button, summary: PRICE_SUMMARY.exec(offerBlock) }];
-  });
+    offers.push({ offerBlock, countdownBlock, button, summary: PRICE_SUMMARY.exec(offerBlock) });
+  }
   if (offers.length === 0) return fail("no enabled add-to-cart link");
 
+  const hasLegacyOfferActivation = block.search(ACTIVATES) !== -1;
+  const legacyPageActivation = html.slice(0, blockStart).matchAll(ACTIVATES);
+  let usedLegacyPageActivation = false;
   let selected: (typeof offers)[number] | undefined;
   for (const offer of offers) {
     const { offerBlock, summary } = offer;
@@ -352,11 +361,14 @@ export function parseGamebilletProduct(
     for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
       regions.add(match[1].trim());
     if (!summary) {
-      // Legacy pages can declare activation before the buy block. A region attached
-      // to another button or a later product is never a page-wide declaration.
-      if (!regions.size && block.search(ACTIVATES) !== -1) return fail("no activation region");
-      for (const match of html.slice(0, blockStart).matchAll(ACTIVATES))
-        regions.add(match[1].trim());
+      if (!regions.size && hasLegacyOfferActivation) return fail("no activation region");
+      // When legacy links share a page-level declaration, use the first enabled
+      // legacy link. Scoped activation can distinguish links on multi-offer pages.
+      if (offers.length === 1 || !hasLegacyOfferActivation) {
+        if (usedLegacyPageActivation) continue;
+        for (const match of legacyPageActivation) regions.add(match[1].trim());
+        usedLegacyPageActivation = true;
+      }
     }
     if (regions.size > 1) return fail("ambiguous activation region");
     const [activation] = regions;

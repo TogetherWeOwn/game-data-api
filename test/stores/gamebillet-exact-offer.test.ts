@@ -14,6 +14,7 @@ import {
 
 const region = GAMEBILLET_REGIONS[0];
 const productId = "synthetic-game";
+const store = gamebilletAdapter.store;
 const listingEntry = gamebilletPageEntry(region, "full", 1);
 const detailEntry = gamebilletDetailEntry(productId, region);
 const now = Date.parse("2026-12-03T12:00:00Z");
@@ -52,13 +53,20 @@ beforeEach(async () => {
   );
 });
 
+async function readPrices(at: number) {
+  return offersFor(
+    await readOffers(bindings, [{ store, productId }], region.code, at, false),
+    store,
+    productId,
+  );
+}
+
 async function refresh(productPage: string) {
   const fetchEntry = vi.fn(async ({ key }: { key: string }) => {
     if (key === listingEntry.key) return new Response(listing);
     if (key === detailEntry.key) return new Response(productPage);
     throw new Error(`Unexpected fixture request: ${key}`);
   });
-  const store = gamebilletAdapter.store;
   const signal = await refreshListingEntry(
     bindings,
     gamebilletAdapter,
@@ -75,14 +83,7 @@ async function refresh(productPage: string) {
     () => now,
   );
   expect(signal).toMatchObject({ priceRowsWritten: 0, details: [detailEntry] });
-  const listingProduct = { store, productId };
-  const read = async () =>
-    offersFor(
-      await readOffers(bindings, [listingProduct], region.code, now + 1, false),
-      store,
-      productId,
-    );
-  expect(await read()).toEqual([]);
+  expect(await readPrices(now + 1)).toEqual([]);
 
   await refreshListingEntry(
     bindings,
@@ -97,7 +98,7 @@ async function refresh(productPage: string) {
   ]);
   expect(send).not.toHaveBeenCalled();
   expect(sendBatch).not.toHaveBeenCalled();
-  return read();
+  return readPrices(now + 1);
 }
 
 describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout", (layout) => {
@@ -148,5 +149,47 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
       offers: [],
       rejected: [{ reason: "no activation region" }],
     });
+  });
+
+  it("replaces a cached price when every cart link in a sold-out buy block is disabled", async () => {
+    expect(await refresh(page(us))).toMatchObject([{ status: "priced" }]);
+    const disabled = (html: string) => html.replace("<a ", "<a disabled ");
+    const soldOut = page("<p>Sold Out</p>", disabled(us), disabled(canada));
+    const fetchEntry = vi.fn(async () => new Response(soldOut));
+    await refreshListingEntry(
+      bindings,
+      gamebilletAdapter,
+      { kind: "price.detail", store, region: region.code, entry: detailEntry, sweepAt: now + 2 },
+      fetchEntry,
+      () => now + 2,
+    );
+    expect(fetchEntry).toHaveBeenCalledExactlyOnceWith(detailEntry, undefined);
+    expect(send).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+    expect(await readPrices(now + 2)).toMatchObject([{ status: "unavailable", price: null }]);
+  });
+
+  it("rejects a page with an enabled cart link whose markup cannot be parsed", () => {
+    const unparsed = canada.replace("Add to cart", "<span>Add to cart</span>");
+    expect(parseGamebilletProduct(page(us, unparsed), region, detailEntry)).toMatchObject({
+      offers: [],
+      rejected: [{ reason: "unparsed add-to-cart link" }],
+    });
+    const disabled = unparsed.replace("<a ", "<a disabled ");
+    expect(parseGamebilletProduct(page(disabled, us), region, detailEntry).offers).toMatchObject([
+      { status: "priced", finalMinor: 1999 },
+    ]);
+  });
+});
+
+it("uses page-wide legacy activation once for the first enabled cart link", () => {
+  const activation = '<span class="activate-product">ACTIVATES IN US</span>';
+  const first = '<a id="add-to-cart-button-123">Add to cart</a><span>$19.99</span>';
+  const second = '<a id="add-to-cart-button-456">Add to cart</a><span>$12.34</span>';
+  const disabled = '<a id="add-to-cart-button-789" disabled>Add to cart</a><span>$9.99</span>';
+  const page = `<title>Synthetic Game</title>${activation}<div class="buy-block">${disabled}${first}${second}</div>`;
+  expect(parseGamebilletProduct(page, region, detailEntry)).toMatchObject({
+    offers: [{ status: "priced", finalMinor: 1999 }],
+    rejected: [],
   });
 });
