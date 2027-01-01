@@ -2227,7 +2227,16 @@ describe("round-3 follow-ups", () => {
 });
 
 describe("PSN detail follow-ups", () => {
+  async function enablePsnCanary() {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('psn', ?1, ?2, ?2, 9, 9, ?2)",
+    )
+      .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
+      .run();
+  }
+
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
+    await enablePsnCanary();
     const sent: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[] = [];
     const wake = vi.fn(async () => {});
     const queue = {
@@ -2276,6 +2285,7 @@ describe("PSN detail follow-ups", () => {
   });
 
   it("retains deferred details after a send failure and restarts the dispatcher from cron", async () => {
+    await enablePsnCanary();
     const wake = vi.fn(async () => {});
     const sendBatch = vi.fn<Queue["sendBatch"]>().mockRejectedValueOnce(new Error("queue down"));
     const runtime = { ...env, REFRESH_QUEUE: { send: wake, sendBatch } as unknown as Queue };
@@ -2346,11 +2356,7 @@ describe("PSN detail follow-ups", () => {
 
   it("leaves on-change detail checks out of the stale-region alert", async () => {
     const { env: queued } = capturingEnv();
-    await env.DB.prepare(
-      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('psn', ?1, ?2, ?2, 9, 9, ?2)",
-    )
-      .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
-      .run();
+    await enablePsnCanary();
     const check = (key: string, at: number) =>
       env.DB.prepare(
         "INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('psn', 'us', ?1, ?2, ?2)",

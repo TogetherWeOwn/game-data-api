@@ -5,6 +5,7 @@ export type FetchStep = "direct" | "home_proxy";
 export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
+  psnConceptId?: string;
   title?: string;
   otherTitles?: { title: string; edition?: string }[];
   slug?: string;
@@ -227,6 +228,8 @@ export interface PriceDetailMessage {
   requestedAt?: number;
   /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
   stagedAt?: number;
+  /** Set only when an unsent charged PSN read failed to refund before commit, so queue retry settles it once D1 recovers. */
+  refund?: { claimId: string; startedAt: number; claimUntil: number };
 }
 
 export interface PriceCanaryMessage {

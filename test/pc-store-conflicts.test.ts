@@ -58,10 +58,12 @@ it("waits for all legacy pages and reconciles a withdrawal cached during rollbac
   const saved = await manual();
   await db
     .prepare("INSERT INTO catalog_page_hashes VALUES ('igdb',0,?)")
-    .bind(await legacyHash(owner))
+    .bind("psn-claims-v1:" + (await legacyHash(owner)))
     .run();
-  await db.prepare("UPDATE catalog_refresh SET cursor=2 WHERE source='igdb'").run();
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  // The PSN migration resets the cursor. Simulate the PSN-only writer
+  // advancing it before the PC backfill worker takes over.
+  await db.prepare("UPDATE catalog_refresh SET cursor=2 WHERE source='igdb'").run();
 
   const products = [{ productId: "amber", title: "Amber River Song" }];
   const matches = () => resolveCatalogMatches(db, products);

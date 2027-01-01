@@ -4,6 +4,7 @@ import {
   type EshopLinkPlan,
 } from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
+import { psnDetailStatements, psnGridRows, psnGridStatements } from "../catalog/psnlinks";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
@@ -37,7 +38,7 @@ import {
   stageListingPages,
   stagePsnDetails,
 } from "./listing-dispatch";
-import { brokenSignal, countCanaryFailures, countRejections } from "./log-reasons";
+import { brokenSignal, countCanaryFailures, reportPriceRejections } from "./log-reasons";
 import {
   addRefreshDay,
   applyOffers,
@@ -167,7 +168,7 @@ function pageParser(
 }
 
 export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
-  result: RefreshOutcome["result"] | "broken";
+  result: RefreshOutcome["result"] | "broken" | "skipped_deferred";
   next: PlanEntry[];
   details: PlanEntry[];
 }
@@ -182,6 +183,9 @@ export async function refreshListingEntry(
     requireOpenGate?: boolean;
     /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
     gateOpenedBy?: number;
+    authorizeRead?: () => Promise<boolean>;
+    /** Checked synchronously immediately before starting the page read. */
+    mayStartRead?: () => boolean;
     onReadComplete?: () => void;
     /** The ingest relay accounts for these attempts after publishing its reply. */
     deferDetailAttempts?: boolean;
@@ -349,6 +353,12 @@ export async function refreshListingEntry(
       options.authorizeEntry === undefined
         ? observedEntry
         : await options.authorizeEntry(observedEntry, readPrerequisite);
+    if (
+      (options.authorizeRead && !(await options.authorizeRead())) ||
+      options.mayStartRead?.() === false
+    ) {
+      return { ...outcome, result: "skipped_deferred" };
+    }
     try {
       observed = await read(request);
     } catch (error) {
@@ -405,16 +415,7 @@ export async function refreshListingEntry(
       return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
     }
   }
-  if (parsed.rejected.length > 0) {
-    console.warn({
-      event: "price_rejected",
-      store: adapter.store,
-      region: region.code,
-      checkKey: entry.key,
-      rejected: countRejections(parsed.rejected),
-      count: parsed.rejected.length,
-    });
-  }
+  reportPriceRejections(adapter.store, region.code, entry.key, parsed.rejected);
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
@@ -452,6 +453,10 @@ export async function refreshListingEntry(
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
+  if (adapter.store === "psn" && message.kind === "price.listing")
+    before.push(...psnGridStatements(db, parsed.offers, region.code, fetchedAt));
+  if (psnDetail && parsed.offers.length === 1)
+    before.push(...psnDetailStatements(db, parsed.offers[0], entry, region.code, fetchedAt));
   const fullListing = message.kind === "price.listing" && message.sweep === "full";
   const omittedIds = new Set(parsed.omittedIds);
   // The Canadian eShop shares the US product IDs, and the European ones have their own.
@@ -494,7 +499,7 @@ export async function refreshListingEntry(
       const candidates =
         signals !== null
           ? signals.pending
-          : await detailCandidates(db, adapter.store, region.code, parsed);
+          : await detailCandidates(db, adapter.store, region.code, parsed, fetchedAt);
       details = [
         ...new Map(
           candidates
@@ -798,6 +803,8 @@ export async function refreshListingEntry(
     return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
+  outcome.rejected += applied.rejected.length;
+  reportPriceRejections(adapter.store, region.code, entry.key, applied.rejected);
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
   // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
@@ -984,9 +991,10 @@ async function detailCandidates(
   store: string,
   region: string,
   parsed: ListingParse,
+  at: number,
 ): Promise<string[]> {
   const ids = new Set(
-    (await changedCandidates(db, store, region, parsed.offers)).slice(0, MAX_NEXT_PER_PAGE),
+    (await changedCandidates(db, store, region, parsed.offers, at)).slice(0, MAX_NEXT_PER_PAGE),
   );
   const onPage = new Set(parsed.offers.map((offer) => offer.productId));
   for (const id of parsed.detailIds ?? []) {
@@ -1001,16 +1009,34 @@ async function changedCandidates(
   store: string,
   region: string,
   offers: readonly Offer[],
+  at: number,
 ): Promise<string[]> {
   if (offers.length === 0) return [];
-  const stored = await db
-    .prepare(
-      `SELECT product_id, state_key FROM price_current
+  // Retry missing or conflicting PSN details at most daily through the usual detail
+  // budgets. A delayed page cannot supersede a newer grid for the same market.
+  const stored =
+    store === "psn"
+      ? db
+          .prepare(`
+        SELECT p.product_id, p.state_key
+        FROM json_each(?1) AS page CROSS JOIN price_current AS p
+        LEFT JOIN psn_product_concepts AS detail USING (product_id, region)
+        LEFT JOIN psn_product_grids AS grid USING (product_id, region)
+        WHERE p.store = 'psn' AND p.region = ?2 AND p.product_id = page.value->>0
+          AND (p.status <> 'priced' OR detail.observed_at > ?3 OR
+            (detail.concept_id <> '' AND (grid.observed_at > ?4 OR (
+              (page.value->>2 IS NULL OR detail.concept_id = page.value->>2)
+              AND (page.value->>1 = '' OR detail.title_key = page.value->>1)
+            ))))`)
+          .bind(psnGridRows(offers), region, at - DAY_MS, at)
+      : db
+          .prepare(
+            `SELECT product_id, state_key FROM price_current
        WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))`,
-    )
-    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
-    .all<{ product_id: string; state_key: string }>();
-  const known = new Map(stored.results.map((row) => [row.product_id, row.state_key]));
+          )
+          .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)));
+  const { results } = await stored.all<{ product_id: string; state_key: string }>();
+  const known = new Map(results.map((row) => [row.product_id, row.state_key]));
   return offers
     .filter((offer) => {
       const key = known.get(offer.productId);

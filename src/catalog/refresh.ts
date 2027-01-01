@@ -1,3 +1,4 @@
+import { finishPsnReplay } from "./psnlinks";
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
 import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import type { CatalogSource, IgdbGame } from "./model";
@@ -99,13 +100,18 @@ async function importPage(
             .bind(state.cursor, page.nextCursor),
     );
   }
-  // A rollback can cache a withdrawal without updating pc_store_conflicts.
-  const hash = (state.source === "igdb" ? "pc-claims-v1:" : "") + (await hashPage(page));
+  // Pages cached by either previous writer lack one set of claims.
+  const hash = (state.source === "igdb" ? "pc-psn-claims-v1:" : "") + (await hashPage(page));
   const previous = await db
     .prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
     .bind(state.source, state.cursor)
     .first<string>("hash");
   const guard = guardCatalogLease(db, owner);
+  if (state.source === "igdb" && !completed && state.cursor === 0 && state.completed_at === null) {
+    // A fresh database has no legacy claims, but its first page is still incomplete.
+    await db.batch([guard, db.prepare("INSERT OR IGNORE INTO psn_claim_replay VALUES (1)")]);
+  }
+  if (state.source === "igdb" && completed) progress.push(...finishPsnReplay(db));
   if (previous === hash) {
     await db.batch([guard, ...progress]);
   } else {
