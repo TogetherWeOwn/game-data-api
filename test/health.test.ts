@@ -256,8 +256,10 @@ describe("GET /v1/health", () => {
         WHERE store = 'discover' AND region = 'de' AND product_id = ?3`);
       await signal.bind(checkedAt, checkedAt - 1, offer.productId).run();
       expect(await regionsWithoutFreshPrices(env.DB, "discover", ["de"], now)).toEqual(["de"]);
+      expect(await store(now)).toMatchObject({ price_freshness: "stale" });
       await signal.bind(checkedAt, checkedAt, offer.productId).run();
       expect(await regionsWithoutFreshPrices(env.DB, "discover", ["de"], now)).toEqual([]);
+      expect(await store(now)).toMatchObject({ price_freshness: "fresh" });
       await signal.bind(detailAt, detailAt, offer.productId).run();
       await check(checkedAt - 1, []);
       expect(await store(now)).toMatchObject({ price_freshness: "stale" });
@@ -337,12 +339,15 @@ describe("GET /v1/health", () => {
         await snapshotPriceFreshness(env, at);
         const object = await env.DATA.get("store-health/price-freshness-v2.json");
         return await object!.json<{
+          observedAt: number;
           stores: string[];
           checks: { store: string; last_checked_at: number }[];
         }>();
       };
       const snapshot = await readSnapshot();
       expect(snapshot.stores).toEqual(expect.arrayContaining(["ea", "eshop"]));
+      expect(await regionsWithoutFreshPrices(env.DB, "eshop", ["gb"], now)).toEqual(["gb"]);
+      expect(Number.isSafeInteger(snapshot.observedAt)).toBe(true);
       expect(snapshot.checks.find(({ store }) => store === "eshop")).toEqual({
         store: "eshop",
         last_checked_at: listing,
@@ -360,6 +365,12 @@ describe("GET /v1/health", () => {
       expect(after.stores).toContain("eshop");
       expect(after.stores).not.toContain("ea");
       expect(after.checks.some(({ store }) => store === "eshop")).toBe(false);
+
+      await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+        VALUES ('eshop', 'gb', 'eshop:listing:gb', ?1, ?1, json_object('exact', ?1), 1)`)
+        .bind(recent)
+        .run();
+      expect(await regionsWithoutFreshPrices(env.DB, "eshop", ["gb", "de"], now)).toEqual(["de"]);
     } finally {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM price_check WHERE store IN ('ea', 'eshop')"),

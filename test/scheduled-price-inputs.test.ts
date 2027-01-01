@@ -111,13 +111,19 @@ it("runs prices when the sale-window observation has not finished", async ({ onT
   }
 });
 
-it.each([0, 3_600_000])(
-  "keeps the first committed snapshot when a delayed write is %i ms older",
-  async (offset) => {
+it.each([
+  { case: "older observation", offset: 0, committedAt: at + 2, delayedAt: at + 1, writes: 0 },
+  { case: "newer observation", offset: 0, committedAt: at + 1, delayedAt: at + 2, writes: 1 },
+  { case: "same observation time", offset: 0, committedAt: at + 1, delayedAt: at + 1, writes: 0 },
+  { case: "legacy snapshot", offset: 0, committedAt: undefined, delayedAt: at + 1, writes: 1 },
+  { case: "older tick", offset: 3_600_000, committedAt: at + 1, delayedAt: at + 2, writes: 0 },
+])(
+  "orders competing freshness writes ($case)",
+  async ({ offset, committedAt, delayedAt, writes }) => {
     await env.DATA.delete(freshnessKey);
     onTestFinished(() => env.DATA.delete(freshnessKey));
-    const older = { at, stores: ["ea"] };
-    const newer = { at: at + offset, stores: ["steam"] };
+    const delayed = { at, observedAt: delayedAt, stores: ["ea"] };
+    const committed = { at: at + offset, observedAt: committedAt, stores: ["steam"] };
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const data = replaceBindingMethod(env.DATA, "put", (async (...args) => {
@@ -125,15 +131,16 @@ it.each([0, 3_600_000])(
       await release.promise;
       return (env.DATA.put as (...args: unknown[]) => ReturnType<R2Bucket["put"]>)(...args);
     }) as R2Bucket["put"]);
-    const late = writePriceFreshness(data, older);
+    const late = writePriceFreshness(data, delayed);
     await started.promise;
     try {
-      await writePriceFreshness(env.DATA, newer);
+      await writePriceFreshness(env.DATA, committed);
     } finally {
       release.resolve();
       await late;
     }
-    expect(await (await env.DATA.get(freshnessKey))?.json()).toEqual(newer);
+    expect(await late).toEqual({ r2_gets: 2, r2_puts: writes });
+    expect(await (await env.DATA.get(freshnessKey))?.json()).toEqual(writes ? delayed : committed);
   },
 );
 
