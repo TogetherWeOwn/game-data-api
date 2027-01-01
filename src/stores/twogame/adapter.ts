@@ -82,7 +82,7 @@ export const twoGameAdapter: ListingAdapter = {
   catalogHint(productId, _meta, slug) {
     if (slug === null) return null;
     const title = twoGameTitleSlug(slug);
-    return title === null ? { productId } : { productId, title };
+    return title === null ? { productId } : { productId, title, titleFromSlug: true };
   },
   parseListing(body, region, entry, fetchedAt): ParseResult & { next?: PlanEntry[] } {
     if (shardOfUrl(entry.url) !== null) {
