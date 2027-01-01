@@ -3,8 +3,9 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerEnv } from "../../src/env";
 import { handleIngest, signIngest } from "../../src/ingest";
+import { PAGE_TICKET_MS } from "../../src/prices/followups";
 import type { PlanEntry } from "../../src/prices/types";
-import { GMG_DETAILS_PER_SLICE } from "../../src/stores/gmg/adapter";
+import { gmgAdapter, GMG_DETAILS_PER_SLICE } from "../../src/stores/gmg/adapter";
 
 const at = Date.parse("2026-12-03T12:00:00Z");
 const slice = "gmg:us:ids:58000-60000";
@@ -193,6 +194,39 @@ describe("GMG relay acknowledgements", () => {
       expect(retry).toEqual({ status: 200, body: stored });
       expect(await attempts()).toEqual(charged(at + 1));
       expect(direct).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])(
+    "recovers after parent expiry when neither R2 operation responds (reply committed: %s)",
+    async (committed) => {
+      const ticket = await dueTicket();
+      const failed = interceptReply(async (put) => {
+        if (committed) await put();
+        throw new Error("reply put failed");
+      }, failingReadback);
+      await expect(relay(ticket, at + 1, failed)).rejects.toThrow("reply put failed");
+      expect(await attempts()).toEqual(products.map(() => uncharged));
+
+      const expired = at + PAGE_TICKET_MS + 1;
+      expect(await relay(ticket, expired)).toMatchObject({ status: 400 });
+      await ingest({ type: "due" }, expired);
+      expect(await attempts()).toEqual(committed ? charged(at + 1) : products.map(() => uncharged));
+
+      const later = at + gmgAdapter.sweepEveryMs;
+      const due = await ingest({ type: "due" }, later);
+      const parent = due.body.pages.find(({ entry }) => entry.key === slice)!;
+      direct.mockResolvedValueOnce(
+        new Response(JSON.stringify({ hits: [], nbHits: 0, exhaustiveNbHits: true })),
+      );
+      const accepted = await relay(parent.ticket, later + 1);
+      expect(accepted.status).toBe(200);
+      expect(accepted.body.next.map(({ entry }) => entry.key)).toEqual(
+        committed
+          ? []
+          : products.slice(0, GMG_DETAILS_PER_SLICE).map((id) => `gmg:us:product:${id}`),
+      );
+      expect(await attempts()).toEqual(charged(committed ? at + 1 : later + 1));
     },
   );
 

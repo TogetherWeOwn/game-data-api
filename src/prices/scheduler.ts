@@ -23,6 +23,7 @@ import {
   STEAM_OPENING_SLOT,
 } from "./heat";
 import { acquireLease } from "./lease";
+import { GMG_REPLY_DISPATCH_OWNER } from "./followups";
 import { dueSteamOpeningMessages } from "./opening";
 import {
   observePrices,
@@ -171,8 +172,11 @@ export async function runScheduler(
 ): Promise<ScheduleSummary[]> {
   if (snapshot === undefined) snapshot = (await observePrices(env.DB, now)).snapshot;
   const summaries: ScheduleSummary[] = [];
-  await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1")
-    .bind(now)
+  await env.DB.prepare(
+    `DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1
+     AND (owner IS NULL OR owner NOT GLOB ?2)`,
+  )
+    .bind(now, GMG_REPLY_DISPATCH_OWNER)
     .run();
   await pruneExpiredIngestObjects(env, now);
   await wakeListingDispatch(env, now).catch(() =>
@@ -417,11 +421,19 @@ async function scheduleStore(
         ? `DELETE FROM listing_dispatch WHERE name IN (
            SELECT name FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2
              AND (sent_at IS NOT NULL OR coalesce(json_array_length(payload, '$.details'), 0) = 0)
+             AND name NOT IN (
+               SELECT substr(owner, instr(owner, '|') + 1) FROM job_lease
+               WHERE name GLOB 'ingest-ticket:*' AND owner GLOB ?3
+             )
            LIMIT 1000
          )`
         : "DELETE FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2",
     )
-      .bind(`listing:${adapter.store}:*`, now - 2 * DAY_MS)
+      .bind(
+        `listing:${adapter.store}:*`,
+        now - 2 * DAY_MS,
+        ...(retainDetails ? [GMG_REPLY_DISPATCH_OWNER] : []),
+      )
       .run();
   }
 
