@@ -111,8 +111,9 @@ it("retains the charge after a read may have been issued even if its lease expir
 });
 
 it.each([
-  { failures: 1, total: 0, receipts: 0 },
-  { failures: 2, total: 1, receipts: 1 },
+  { failures: 1, immediateTotal: 0, immediateReceipts: 0 },
+  { failures: 2, immediateTotal: 1, immediateReceipts: 1 },
+  { failures: 3, immediateTotal: 1, immediateReceipts: 1 },
 ])("settles an expired unsent read after $failures pre-commit refund failure(s)", async (test) => {
   await SimulatedPsn.reset();
   const psn = new SimulatedPsn(noon, { us: 2 }, 1);
@@ -130,37 +131,47 @@ it.each([
   let failures = 0;
   const refundSpy = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
     // The refund batch also releases the lease, opens the ledger and defers the detail.
-    if (psn.now === noon + leaseMs && statements.length === 4 && failures < test.failures) {
+    if (statements.length === 4 && failures < test.failures) {
       failures += 1;
       throw new Error("refund batch failed before commit");
     }
     return batch(statements);
   });
+  const readLedger = () =>
+    env.DB.prepare(
+      `SELECT payload ->> '$.total' AS total, payload ->> '$.regions.us' AS us,
+              (SELECT count(*) FROM json_each(payload, '$.charges')) AS receipts
+       FROM listing_dispatch WHERE name = 'psn-budget:2026-12-02'`,
+    ).first();
   try {
     psn.deliver(first);
     await psn.runUntil(noon);
+    expect(psn.reads).toHaveLength(0);
+    expect(await readLedger()).toEqual({
+      total: test.immediateTotal,
+      us: test.immediateTotal,
+      receipts: test.immediateReceipts,
+    });
+
+    if (test.immediateTotal > 0) {
+      // Advance past the queued refund retry delay once D1 recovers.
+      await psn.runUntil(psn.now + 120_000);
+    }
   } finally {
     refundSpy.mockRestore();
     claimSpy.mockRestore();
   }
 
   expect(psn.reads).toHaveLength(0);
-  const ledger = await env.DB.prepare(
-    `SELECT payload ->> '$.total' AS total, payload ->> '$.regions.us' AS us,
-            (SELECT count(*) FROM json_each(payload, '$.charges')) AS receipts
-     FROM listing_dispatch WHERE name = 'psn-budget:2026-12-02'`,
-  ).first();
-  expect(ledger).toEqual({ total: test.total, us: test.total, receipts: test.receipts });
+  expect(await readLedger()).toEqual({ total: 0, us: 0, receipts: 0 });
   expect(failures).toBe(test.failures);
+  expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
 
-  if (test.total === 0) {
-    expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
-    const second = detail(2);
-    psn.deliver(second);
-    await psn.runUntil(psn.now);
-    expect(psn.reads).toMatchObject([{ key: second.entry.key, saved: true }]);
-    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
-  }
+  const second = detail(2);
+  psn.deliver(second);
+  await psn.runUntil(psn.now);
+  expect(psn.reads).toMatchObject([{ key: second.entry.key, saved: true }]);
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });
 
 it.each([1, 2])(

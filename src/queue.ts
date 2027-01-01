@@ -66,6 +66,7 @@ import {
   deferPsnRead,
   finishPsnRead,
   psnDetailDailyCap,
+  PsnRefundPendingError,
   releasePsnRead,
   type PsnReadClaim,
 } from "./stores/psn/detail-budget";
@@ -117,11 +118,35 @@ async function readPsnGuard(db: D1Database) {
   };
 }
 
+async function enqueuePsnRefund(
+  env: WorkerEnv,
+  body: PriceDetailMessage,
+  claim: { claimId: string; startedAt: number; claimUntil: number },
+): Promise<boolean> {
+  if (!env.REFRESH_QUEUE) return false;
+  await env.REFRESH_QUEUE.send(
+    {
+      ...body,
+      refund: {
+        claimId: claim.claimId,
+        startedAt: claim.startedAt,
+        claimUntil: claim.claimUntil,
+      },
+    },
+    { delaySeconds: RETRY_DELAY_SECONDS },
+  );
+  return true;
+}
+
 async function sweepEntry(
   body: PriceListingMessage | PriceDetailMessage,
   env: WorkerEnv,
   deps: QueueBatchDeps,
 ) {
+  if (body.kind === "price.detail" && body.refund) {
+    await deferChargedPsnRead(env.DB, body, { status: "read", ...body.refund }, deps.now());
+    return { result: "skipped_deferred" };
+  }
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
@@ -167,7 +192,17 @@ async function sweepEntry(
       return { result: "skipped_deferred" };
     }
     if (cap !== null) {
-      claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      try {
+        claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      } catch (error) {
+        if (
+          error instanceof PsnRefundPendingError &&
+          (await enqueuePsnRefund(env, body, error.claim))
+        ) {
+          return { result: "skipped_deferred" };
+        }
+        throw error;
+      }
       if (claim.status !== "read") return { result: `skipped_${claim.status}` };
     }
   }
@@ -198,7 +233,14 @@ async function sweepEntry(
       },
     );
     if (body.kind === "price.detail" && claim?.status === "read" && deferredAt !== undefined) {
-      await deferChargedPsnRead(env.DB, body, claim, deferredAt);
+      try {
+        await deferChargedPsnRead(env.DB, body, claim, deferredAt);
+      } catch (error) {
+        if (await enqueuePsnRefund(env, body, claim)) {
+          return { result: "skipped_deferred" };
+        }
+        throw error;
+      }
     }
     if (
       claim?.status === "read" &&

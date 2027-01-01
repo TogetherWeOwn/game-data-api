@@ -19,6 +19,16 @@ interface ChargedRead {
 
 export type PsnReadClaim = ChargedRead | { status: "covered" | "deferred" };
 
+/** Thrown when an unsent charged read could not be refunded in D1 and must be retried durably. */
+export class PsnRefundPendingError extends Error {
+  constructor(
+    readonly claim: ChargedRead,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export function canStartPsnRead(claim: ChargedRead, now: number): boolean {
   return now < claim.claimUntil && utcDay(now) === utcDay(claim.startedAt);
 }
@@ -258,17 +268,26 @@ export async function claimPsnRead(
         .bind(ledgerName(day), region, chargedAt, cap, read, claimId, stagedAt)
         .run()
         .catch(async (error: unknown) => {
-          await db.batch([
-            settleCharge(db, chargedAt, claimId, true),
-            releaseStatement(db, entry.key, claimId),
-          ]);
+          const claim: ChargedRead = { status: "read", claimId, startedAt: chargedAt, claimUntil };
+          try {
+            await db.batch([
+              settleCharge(db, chargedAt, claimId, true),
+              releaseStatement(db, entry.key, claimId),
+            ]);
+          } catch (refundError) {
+            throw new PsnRefundPendingError(claim, refundError);
+          }
           throw error;
         });
       if (charge.meta.changes > 0) {
         const startedAt = now();
         const claim: ChargedRead = { status: "read", claimId, startedAt: chargedAt, claimUntil };
         if (canStartPsnRead(claim, startedAt)) return { ...claim, startedAt };
-        await deferChargedPsnRead(db, message, claim, startedAt);
+        try {
+          await deferChargedPsnRead(db, message, claim, startedAt);
+        } catch (refundError) {
+          throw new PsnRefundPendingError(claim, refundError);
+        }
         return { status: "deferred" };
       }
     }
