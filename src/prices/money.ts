@@ -219,7 +219,11 @@ function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | nul
   return Number(intPart.replace(/\D/g, ""));
 }
 
-export function displayToMinor(formatted: string, currency: string): number | null {
+export function displayToMinor(
+  formatted: string,
+  currency: string,
+  requireCurrencyMark = false,
+): number | null {
   const exponent = currencyExponent(currency);
   if (exponent === null || formatted.length > 40) {
     return null;
@@ -227,6 +231,7 @@ export function displayToMinor(formatted: string, currency: string): number | nu
   const match = /^([^\d]*)(\d(?:[\d.,\s\u00a0\u202f']*\d)?(?:[.,]--)?)([^\d]*)$/.exec(formatted);
   if (
     match === null ||
+    (requireCurrencyMark && match[1].trim() === "" && match[3].trim() === "") ||
     /[-+\u2212()]/.test(match[1]) ||
     /[-+\u2212()]/.test(match[3]) ||
     !isCurrencyAffix(match[1], currency) ||
@@ -274,6 +279,10 @@ export function isValidMinorAmount(value: unknown): value is number {
   );
 }
 
+export function isValidZeroDiscount(initialMinor: number, discountPercent: number | null): boolean {
+  return discountPercent === (initialMinor === 0 ? 0 : 100);
+}
+
 export function isValidPricedOffer(offer: PricedOffer): boolean {
   if (
     currencyExponent(offer.currency) === null ||
@@ -287,10 +296,15 @@ export function isValidPricedOffer(offer: PricedOffer): boolean {
     return false;
   }
   if (offer.finalMinor === 0) {
-    const explicitFree = offer.initialMinor === 0 && offer.discountPercent === 0;
-    const fullGiveaway = offer.initialMinor > 0 && offer.discountPercent === 100;
-    if (!explicitFree && !fullGiveaway) return false;
+    if (!isValidZeroDiscount(offer.initialMinor, offer.discountPercent)) return false;
   } else if (offer.discountPercent === 100) {
+    return false;
+  } else if (
+    // Stores round or truncate their published percentages.
+    Math.abs(
+      offer.discountPercent * offer.initialMinor - 100 * (offer.initialMinor - offer.finalMinor),
+    ) > offer.initialMinor
+  ) {
     return false;
   }
   if (offer.finalMinor === offer.initialMinor && offer.discountPercent !== 0) {

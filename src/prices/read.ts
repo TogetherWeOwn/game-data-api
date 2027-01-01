@@ -7,7 +7,7 @@ import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent, isValidMinorAmount } from "./money";
+import { currencyExponent, isValidMinorAmount, isValidZeroDiscount } from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -89,7 +89,8 @@ function money(
     exponent === null ||
     !isValidMinorAmount(row.initial_minor) ||
     !isValidMinorAmount(row.final_minor) ||
-    row.final_minor > row.initial_minor
+    row.final_minor > row.initial_minor ||
+    (row.final_minor === 0 && !isValidZeroDiscount(row.initial_minor, row.discount_percent))
   ) {
     return null;
   }
@@ -211,7 +212,7 @@ function productPrice(
               unsellableHistory || row.first_unsellable === 1 ? null : iso(row.first_seen_at),
             allTime:
               row.low_currency === lowCurrency &&
-              row.low_minor !== null &&
+              isValidMinorAmount(row.low_minor) &&
               row.low_since !== null &&
               !unsellableHistory
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
