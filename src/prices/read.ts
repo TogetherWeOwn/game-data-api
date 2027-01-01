@@ -365,6 +365,8 @@ const lastResetSql = (serve: boolean) => `(
 
 // When the source snapshot is gone, a matching current observation can
 // still establish eligibility. The cached amount alone cannot do so.
+// A newer internal reset can discard an earlier public minimum. Replay
+// public observations when the shared cache covers only that shorter run.
 const cachedLowSql = (serve: boolean) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
   CASE WHEN coalesce((
     SELECT h.currency = c.low_currency AND h.final_minor = c.low_minor AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
@@ -372,6 +374,7 @@ const cachedLowSql = (serve: boolean) => `CASE WHEN c.low_minor BETWEEN 0 AND ${
       AND h.observed_at = c.low_since
   ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor
       AND ${eligibleLow("c", serve)})
+    ${serve ? "" : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1)`}
     THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
       'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
     ELSE ${replaySql("current", serve)}

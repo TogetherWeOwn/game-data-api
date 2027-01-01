@@ -293,7 +293,15 @@ const repairedLowJoin = (
 ) => `LEFT JOIN game_price_snapshot repaired
   ON repaired.store = price_current.store AND repaired.product_id = price_current.product_id
   AND repaired.region = price_current.region AND repaired.observed_at = CASE
-    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW} THEN (
+    WHEN ${eligible} AND NOT ${VALID_CACHED_LOW}
+      -- Keep the original pointer while its source can still be restored.
+      AND NOT EXISTS (
+        SELECT 1 FROM price_history_gap g
+        WHERE g.store = price_current.store AND g.product_id = price_current.product_id
+          AND g.region = price_current.region AND g.observed_at = price_current.low_since
+          AND g.currency = price_current.low_currency AND g.final_minor = price_current.low_minor
+          AND ${validStoredAmountsSql("g")}
+      ) THEN (
       WITH recent AS MATERIALIZED (
         SELECT h.observed_at, h.currency, h.final_minor,
           (h.status = 'priced' AND ${validStoredAmountsSql("h")}) AS valid

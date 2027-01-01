@@ -1048,3 +1048,95 @@ it("keeps a stale USD low withheld across ordinary refreshes", async () => {
     expect.soft(prices.get(id)?.[0].lows?.allTime).toBeNull();
   }
 });
+
+async function checkViews(id: string, expected: number | null, internal = expected) {
+  for (const windows of [false, true])
+    for (const view of ["omit", "serve"] as const) {
+      const prices = await readCurrentPrices(
+        env,
+        steamAdapter,
+        [id],
+        ["us"],
+        at(10) + 86400000,
+        view,
+        undefined,
+        windows,
+      );
+      const actual = prices.get(id)?.[0].lows?.allTime;
+      expect
+        .soft(actual && actual.finalMinor, id + " " + view + " " + windows)
+        .toBe(view === "serve" ? internal : expected);
+    }
+}
+
+it("recovers a restored cheaper observation after refresh", async () => {
+  const id = "771190";
+  await seed(id, [publicPrice, valid, publicPrice], 1);
+  const restore = snapshot().bind(id, at(1), 2000, 1000, 50, "store_api", "USD");
+  for (const index of [3, 4]) {
+    await prune(id, 1);
+    await refreshUsd(id, index);
+    await refreshUsd(id, index);
+    await checkViews(id, null);
+    await expect(env.DB.batch([restore, restore])).rejects.toThrow(/UNIQUE/);
+    await checkViews(id, null);
+    await restore.run();
+    await checkViews(id, 1000);
+  }
+});
+
+it("ignores an affiliate currency reset only in public history", async () => {
+  const id = "771191";
+  await seed(id, [valid, { ...publicPrice, currency: "CAD", route: "affiliate_feed" }], 1);
+  for (const index of [2, 3]) {
+    await refreshUsd(id, index);
+    await checkViews(id, 1000, 1600);
+  }
+});
+
+it.each([malformed, affiliate, publicPrice])(
+  "bounds predecessor reads after $final",
+  async (row) => {
+    const id = String(771192 + row.final);
+    const start = Date.UTC(2025, 0, 1);
+    await snapshot()
+      .bind(id, start - 2, 2000, 1500, 25, "store_api", "USD")
+      .run();
+    await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<1999)
+      INSERT INTO game_price_snapshot
+        (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+         state_key, source_route, fetch_step, api_sellable, source_ref)
+      SELECT 'steam', ?1, 'us', ?2+i, 'priced', 'USD', 2000, ?3, ?4, 'fixture', ?5, 'direct', 1, 'fixture'
+      FROM seq`)
+      .bind(id, start, row.final, row.discount, "route" in row ? row.route : "store_api")
+      .run();
+    const { meta } = await snapshot()
+      .bind(id, start + 3000, 2000, 1600, 20, "store_api", "USD")
+      .run();
+    console.log("predecessor", row.final, meta.rows_read, meta.rows_written);
+    // A late CAD point must still link to the next eligible USD point in each view.
+    const transition = snapshot().bind(id, start - 1, 2000, 1500, 25, "store_api", "CAD");
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const insert = await transition.run();
+      const links = await env.DB.prepare(
+        "SELECT observed_at FROM price_currency_change WHERE product_id=? AND currency='USD' ORDER BY internal",
+      )
+        .bind(id)
+        .raw();
+      expect(links).toEqual([
+        [row === publicPrice ? start : start + 3000],
+        [row === malformed ? start + 3000 : start],
+      ]);
+      const remove = await env.DB.prepare(
+        "DELETE FROM game_price_snapshot WHERE store='steam' AND product_id=? AND region='us' AND observed_at=?",
+      )
+        .bind(id, start - 1)
+        .run();
+      console.log("late transition", row.final, insert.meta.rows_read, remove.meta.rows_read);
+      expect.soft(insert.meta.rows_read).toBeLessThan(150);
+      expect.soft(remove.meta.rows_read).toBeLessThan(150);
+    }
+    expect(meta.rows_read).toBeLessThan(100);
+    expect(meta.rows_written).toBe(row === malformed ? 6 : row === affiliate ? 5 : 4);
+  },
+);
