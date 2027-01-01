@@ -102,6 +102,27 @@ describe("2Game namesakes", () => {
     expect(await listProduct(redirect)).toBeNull();
   });
 
+  it("keeps a pending review when multiple rejected slug owners do not match sameName", async () => {
+    await importStoreGames(env.DB, "steam", [
+      { external_id: "990000010", name: "Game Finch+" },
+      { external_id: "990000011", name: "Game Finch+" },
+      { external_id: "990000012", name: "Game-Finch" },
+      { external_id: "990000013", name: "Game-Finch" },
+      { external_id: "990000014", name: "Finch Foundry" },
+      { external_id: "990000015", name: "Finch Estuary" },
+    ]);
+    const aliasOne = await resolveExternalGameId(env.DB, "steam", "990000012");
+    const aliasTwo = await resolveExternalGameId(env.DB, "steam", "990000013");
+    const foundry = await resolveExternalGameId(env.DB, "steam", "990000014");
+    const estuary = await resolveExternalGameId(env.DB, "steam", "990000015");
+    await env.DB.batch([
+      env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(foundry, aliasOne),
+      env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(estuary, aliasTwo),
+    ]);
+    expect(await listProduct("game-finch-steam-key")).toBeNull();
+    expect(await review()).toEqual({ decision: null });
+  });
+
   it.each([
     ["990000005", "990000006"],
     ["990000006", "990000005"],

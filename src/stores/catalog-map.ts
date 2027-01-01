@@ -415,22 +415,31 @@ export async function resolveCatalogMatches(
   const slugGames = (title: string, exact: boolean) =>
     (exact ? undefined : bySlug.games.get(catalogSlug(title) ?? "")) ?? new Set();
   const bySlugName = matches(slugNameRows, known).games;
-  const slugNamesakes = (title: string, { exact, slugTitles }: Product) =>
-    slugTitles?.has(title) && slugGames(title, exact).size > 0
-      ? bySlugName.get(catalogSlug(title) ?? "")
+  const matchesSlugName = (title: string, slug: string) => {
+    const name = bySlug.found.get(slug) ?? "";
+    // A store can write the pack "Quillon + Cinder Vale" with any other separator.
+    return (
+      title === slug ||
+      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title))
+    );
+  };
+  const slugNamesakes = (title: string, { exact, slugTitles }: Product) => {
+    const slug = catalogSlug(title) ?? "";
+    return slugTitles?.has(title) &&
+      slugGames(title, exact).size > 0 &&
+      matchesSlugName(title, slug)
+      ? bySlugName.get(slug)
       : undefined;
+  };
   const titleGames = (title: string, product: Product) => {
     const { exact } = product;
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title) ?? "";
-    const name = bySlug.found.get(slug) ?? "";
-    // A store can write the pack "Quillon + Cinder Vale" with any other separator.
-    const sameName =
-      title === slug ||
-      [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
     return [
       ...(byName.games.get(searchName(title)) ?? []),
-      ...(sameName ? (slugNamesakes(title, product) ?? slugGames(title, exact)) : []),
+      ...(matchesSlugName(title, slug)
+        ? (slugNamesakes(title, product) ?? slugGames(title, exact))
+        : []),
     ];
   };
 
