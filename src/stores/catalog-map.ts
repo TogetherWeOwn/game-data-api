@@ -741,16 +741,20 @@ export async function resolveCatalogMatches(
     const first = lists[0].find(hasGames);
     // "Café Lune: Deluxe" and "Café: Lune Deluxe" are both readings of the full
     // title. A match at the release suffix must not hide another possible break.
-    if (first?.method === "respelled") {
-      const subtitle = lists[0].find((tier) => tier.method === "platform");
-      if (subtitle?.names.some((name) => first.names.includes(name) && gamesOf(name).length)) {
-        first.names = [...new Set([...first.names, ...subtitle.names])];
-        first.reviewTitle = subtitle.reviewTitle;
-        for (const name of subtitle.names) subtitles.set(name, []);
-      }
-    }
-    if (first?.method !== "platform") continue;
-    for (const name of first.names) subtitles.set(name, []);
+    const subtitle = lists[0].find((tier) => tier.method === "platform");
+    if (!first || !subtitle?.names.length) continue;
+    if (first.method === "respelled") {
+      if (!subtitle.names.some((name) => first.names.includes(name) && gamesOf(name).length))
+        continue;
+      first.names = [...new Set([...first.names, ...subtitle.names])];
+      first.reviewTitle = subtitle.reviewTitle;
+    } else if (first.method !== "platform" && first.method !== "edition_base") continue;
+
+    // The exact title missed before inference. Even an edition base depends
+    // on every possible subtitle still missing at publication.
+    subtitles.set(searchName(first.title), []);
+    for (const name of subtitle.names) subtitles.set(name, []);
+    if (first.method !== "platform") continue;
     const games = new Set(first.names.flatMap(gamesOf));
     // Over-limit candidates only matter if they can rule out an edition base.
     if (

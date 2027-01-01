@@ -197,19 +197,19 @@ it.each(["metadata", "backfill", "overlap", "competitor"])(
 it("retries a sole edition match when a competing subtitle arrives", async () => {
   await migrate();
   const { DB: db } = env;
-  const edition = game("501", "Flint Heath: Gold Edition");
+  const edition = game("501", "Amber Heath: Gold Edition");
   await importIgdbGames(db, [edition]);
   const id = await resolveExternalGameId(db, "igdb", "501");
   expect(id).toBeTruthy();
 
-  const listing = { productId: "flint", title: "Flint Heath Gold Edition" };
+  const listing = { productId: "amber", title: "Amber Heath Gold Edition" };
   const observe = (at: number, database = db) =>
     linkResellerProducts(database, "gmg", [listing], at);
   const stored = () => resolveExternalGameId(db, "gmg", listing.productId);
   let attempts = 0;
   const racing = onWrites(async (batch) => {
     attempts++;
-    if (attempts === 1) await importIgdbGames(db, [game("502", "Flint: Heath Gold Edition")]);
+    if (attempts === 1) await importIgdbGames(db, [game("502", "Amber: Heath Gold Edition")]);
     return db.batch(batch);
   });
 
@@ -226,3 +226,35 @@ it("retries a sole edition match when a competing subtitle arrives", async () =>
   expect(await observe(4)).toMatchObject({ written: 1 });
   expect(await stored()).toBe(id);
 });
+
+it.each([
+  ["base", "510", "511", "Birch Vale", "Birch: Vale Gold Edition", "Birch Vale Gold Edition"],
+  [
+    "edition",
+    "512",
+    "513",
+    "Slate: Heath Gold Edition",
+    "Slate Heath Gold Edition",
+    "Slate Heath Gold Edition",
+  ],
+  ["plain", "514", "515", "Cedar: Hill", "Cedar Hill", "Cedar Hill"],
+])(
+  "retries %s when a higher priority title arrives",
+  async (scenario, initialId, arrivingId, initial, arriving, title) => {
+    await migrate();
+    const { DB: db } = env;
+    await importIgdbGames(db, [game(initialId, initial)]);
+    const listing = { productId: scenario, title };
+    let attempts = 0;
+    const racing = onWrites(async (batch) => {
+      if (++attempts === 1) await importIgdbGames(db, [game(arrivingId, arriving)]);
+      return db.batch(batch);
+    });
+    const result = await linkResellerProducts(racing, "gmg", [listing], 1);
+    expect(attempts).toBe(2);
+    expect(result.written).toBe(1);
+    const winner = await resolveExternalGameId(db, "igdb", arrivingId);
+    expect(winner).toBeTruthy();
+    expect(await resolveExternalGameId(db, "gmg", scenario)).toBe(winner);
+  },
+);
