@@ -137,8 +137,8 @@ export function observationStatements(
       WHERE excluded.judged_at > reseller_link_judged.judged_at
     `)
       .bind(...page),
-    // Disputed store IDs require manual review, even when the candidate IDs
-    // are unchanged from an earlier automatic decision.
+    // A dispute invalidates automatic decisions. A manual judgment still
+    // answers the same question until the title or candidates change.
     db
       .prepare(`
       ${accepted}
@@ -153,7 +153,8 @@ export function observationStatements(
         decision = excluded.decision, game_id = NULL, confidence = NULL,
         decided_at = excluded.decided_at, decided_by = excluded.decided_by, attempts = 0
       WHERE catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates
-        OR (catalog_map_review.decided_by IS 'disputed_pc_id') != (excluded.decided_by IS 'disputed_pc_id')
+        OR (catalog_map_review.decided_by IS NOT 'manual' AND
+          (catalog_map_review.decided_by IS 'disputed_pc_id') != (excluded.decided_by IS 'disputed_pc_id'))
     `)
       .bind(...page, JSON.stringify(disputed)),
     db

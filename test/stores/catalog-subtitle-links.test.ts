@@ -13,7 +13,7 @@ import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { countD1Usage } from "../../src/d1-usage";
 import type { WorkerEnv } from "../../src/env";
 import { resolveCatalogMatches } from "../../src/stores/catalog-map";
-import { migrate } from "../helpers";
+import { call, createAccount, migrate } from "../helpers";
 
 const pc = "PC (Microsoft Windows)";
 const game = (external_id: string, name: string, platform: string, steam?: string) => ({
@@ -81,6 +81,95 @@ it.each([false, true])(
     await linkResellerProducts(db, "gmg", products, 4);
     expect(await resolveExternalGameId(db, "gmg", "amber")).toBe(ids[1]);
     expect(await resolveExternalGameId(db, "gmg", "copper")).toBeNull();
+  },
+);
+
+it.each([
+  ["gog", false, "Pine", "1801"],
+  ["gog", true, "Oak", "1802"],
+  ["steam", false, "Birch", "1803"],
+  ["steam", true, "Cedar", "1804"],
+] as const)(
+  "uses independent PC evidence despite a %s dispute (reverse import: %s)",
+  async (provider, reverse, name, id) => {
+    await migrate();
+    const { DB: db } = env;
+    const { key } = await createAccount();
+    const product = { productId: id, title: `${name} Hill Gold Edition` };
+    // The same number identifies unrelated products in the two stores.
+    const disputed = { provider, external_id: id };
+    const independent = {
+      provider: provider === "gog" ? "steam" : "gog",
+      external_id: id,
+    } as const;
+    const edition = {
+      ...game(id, `${name}: Hill Gold Edition`, "Dreamcast"),
+      external_ids: [disputed, independent],
+    };
+    const other = { ...game(id + "1", "Other Game", pc), external_ids: [disputed] };
+    const ordered = reverse ? [other, edition] : [edition, other];
+    await importIgdbGames(db, [game(id + "2", `${name} Hill`, pc)]);
+    for (const row of ordered) await importIgdbGames(db, [row]);
+    const igdb = async (externalId: string) =>
+      (await resolveExternalGameId(db, "igdb", externalId))!;
+    const target = await igdb(id);
+    expect(target).toBeTruthy();
+    const owner = await igdb(ordered[0].external_id);
+    const ids = [{ provider: "gmg" as const, external_id: id }, disputed, independent];
+    const check = async (
+      at: number,
+      disputedOwner: string,
+      clean: string | null,
+      candidates: string[] = [],
+    ) => {
+      await linkResellerProducts(db, "gmg", [product], at);
+      const selected = candidates.length ? null : target;
+      const expected = [selected, disputedOwner, clean];
+      const stored = await Promise.all(
+        ids.map((ref) => resolveExternalGameId(db, ref.provider, id)),
+      );
+      expect.soft(stored).toEqual(expected);
+      const response = await call("/v1/games/mappings", {
+        key,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      expect(response.status).toBe(200);
+      expect.soft(await response.json()).toMatchObject({
+        items: expected.map((gameId, i) => ({
+          ...ids[i],
+          ...(gameId ? { mapping: { id: gameId } } : { mapping: null, error: "game_not_found" }),
+        })),
+      });
+      const review = await db
+        .prepare(
+          "SELECT candidates, decision FROM catalog_map_review WHERE provider='gmg' AND external_id=?",
+        )
+        .bind(id)
+        .first();
+      const held = { candidates: JSON.stringify(candidates.sort()), decision: "review" };
+      expect.soft(review).toEqual(selected ? null : held);
+    };
+    await check(1, owner, target);
+    await importIgdbGames(db, ordered.toReversed());
+    await check(2, owner, target);
+
+    // Losing the only reliable ID must not promote the weaker base title.
+    await importIgdbGames(db, [{ ...edition, external_ids: [disputed] }]);
+    await check(3, owner, null, [target]);
+    await importIgdbGames(db, [edition]);
+    await check(4, owner, target);
+
+    const rival = game(id + "3", `${name} – Hill Gold Edition`, "Dreamcast", id + "4");
+    await importIgdbGames(db, [rival]);
+    await check(5, owner, target, [target, await igdb(rival.external_id)]);
+    // Withdraw the competing claim and the rival's PC release, then replay.
+    const withdrawn = [edition, { ...other, external_ids: [] }, { ...rival, external_ids: [] }];
+    for (const at of [6, 7]) {
+      await importIgdbGames(db, withdrawn);
+      await check(at, target, target);
+    }
   },
 );
 

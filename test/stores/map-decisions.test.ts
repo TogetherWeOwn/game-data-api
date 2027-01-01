@@ -536,6 +536,92 @@ const sure = (otherwise: "none" | "g1") =>
     }).ai,
   );
 
+describe("disputed PC decisions", () => {
+  const product = { productId: "river", title: "Silver River Song" };
+  const candidate = igdb("2511", "Silver: River Song", [PC]);
+  const namesake = igdb("2512", "Silver River: Song", [PC]);
+  const other = igdb("2513", "Other Game", [PC]);
+  const claim = (row: typeof candidate) => ({
+    ...row,
+    external_ids: [{ provider: "steam" as const, external_id: "925111" }],
+  });
+  const sweep = (at: number) => linkResellerProducts(env.DB, "fortuna", [product], at);
+
+  beforeEach(async () => {
+    await importIgdbGames(env.DB, [candidate, namesake, other]);
+  });
+
+  it.each([false, true])(
+    "holds a delayed pick when a claim arrives before commit (candidate owns ID: %s)",
+    async (owns) => {
+      const owner = owns ? candidate : other;
+      const claimant = owns ? other : candidate;
+      await importIgdbGames(env.DB, [claim(owner)]);
+      expect(await link("steam", "925111")).toBe(await game(owner.external_id));
+      await sweep(t0);
+      await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+      expect(await review("fortuna", "river")).toMatchObject({ decision: null });
+
+      // Both answers are ready. Change only the catalog, without another listing sweep.
+      const db = onWrites(async (statements) => {
+        await importIgdbGames(env.DB, [claim(claimant)]);
+        return env.DB.batch(statements);
+      });
+      const result = await runMapDecisions({ ...sure("g1"), DB: db }, t0 + 1);
+      expect.soft(result).toMatchObject({ decided: 1, applied: 1 });
+      expect.soft(await link("fortuna", "river")).toBeNull();
+      expect.soft(await review("fortuna", "river")).toMatchObject({
+        decision: "review",
+        decided_by: "disputed_pc_id",
+        game_id: null,
+        confidence: null,
+      });
+      const twin = await link("fortuna", "twin");
+      expect(twin).toBeTruthy();
+      expect(await review("fortuna", "twin")).toMatchObject({ decision: "applied", game_id: twin });
+      expect(await link("steam", "925111")).toBe(await game(owner.external_id));
+      expect(await runMapDecisions(sure("g1"), t0 + 2)).toMatchObject({ result: "nothing_due" });
+
+      await importIgdbGames(env.DB, [claimant]);
+      await sweep(t0 + 3);
+      expect(await review("fortuna", "river")).toMatchObject({ decision: null });
+      expect(await runMapDecisions(sure("g1"), t0 + 4)).toMatchObject({ applied: 1 });
+      expect(await link("fortuna", "river")).toBeTruthy();
+    },
+  );
+
+  it("revokes an automatic pick but preserves a manual override on repeated rematches", async () => {
+    await importIgdbGames(env.DB, [claim(candidate)]);
+    await sweep(t0 - 2);
+    expect(await runMapDecisions(sure("g1"), t0 - 1)).toMatchObject({ applied: 1 });
+    expect(await link("fortuna", "river")).toBeTruthy();
+    await importIgdbGames(env.DB, [claim(other)]);
+    await sweep(t0);
+    expect(await review("fortuna", "river")).toMatchObject({ decided_by: "disputed_pc_id" });
+    expect(await link("fortuna", "river")).toBeNull();
+    const id = await game(candidate.external_id);
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE catalog_map_review SET decision = 'applied', game_id = ?, decided_by = 'manual',
+           decided_at = ? WHERE provider = 'fortuna' AND external_id = 'river'`,
+      ).bind(id, t0 + 1),
+      env.DB.prepare(
+        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('fortuna', 'river', ?)",
+      ).bind(id),
+    ]);
+    const manual = await review("fortuna", "river");
+    for (const at of [t0 + 2, t0 + 3]) {
+      await sweep(at);
+      expect.soft(await review("fortuna", "river")).toEqual(manual);
+      expect.soft(await link("fortuna", "river")).toBe(id);
+    }
+    await importIgdbGames(env.DB, [igdb("2514", "Silver: River Song", [PC])]);
+    await sweep(t0 + 4);
+    expect(await review("fortuna", "river")).toMatchObject({ decided_by: "disputed_pc_id" });
+    expect(await link("fortuna", "river")).toBeNull();
+  });
+});
+
 describe.each(["fortuna", "fanatical"] as const)(
   "a pack that %s also calls by one game",
   (store) => {

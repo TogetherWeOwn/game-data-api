@@ -1,5 +1,12 @@
 import type { WorkerEnv } from "../env";
-import { gamePlatforms, runsOnPlatform, storePlatform, type Platform } from "../stores/catalog-map";
+import {
+  gamePlatforms,
+  pcStoreEvidence,
+  pcStoreSql,
+  runsOnPlatform,
+  storePlatform,
+  type Platform,
+} from "../stores/catalog-map";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
 import { runMeasuredAi } from "../workers-ai";
 
@@ -154,6 +161,10 @@ export async function runMapDecisions(
   if (rows.length === 0) return { result: "nothing_due", decided: 0, applied: 0 };
   const ids = rows.map((row) => JSON.parse(row.candidates) as string[]);
   const details = await candidateDetails(env.DB, [...new Set(ids.flat())]);
+  const pc = await pcStoreEvidence(
+    env.DB,
+    rows.flatMap((row, i) => (storePlatform(row.provider) === "pc" ? ids[i] : [])),
+  );
 
   const decisions: { index: number; applied: boolean }[] = [];
   const statements: D1PreparedStatement[] = [];
@@ -165,7 +176,9 @@ export async function runMapDecisions(
     const found = ids[index].flatMap((id) => details.get(id) ?? []);
     const platform = storePlatform(row.provider);
     const candidates = found.filter(
-      (candidate) => runsOnPlatform(platform, candidate.source, candidate.platforms) !== false,
+      (candidate) =>
+        (platform === "pc" && pc.get(candidate.id)) ||
+        runsOnPlatform(platform, candidate.source, candidate.platforms) !== false,
     );
     const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
     let decision: Decision | null;
@@ -206,6 +219,18 @@ export async function runMapDecisions(
       row.attempts,
       row.judged_at,
     ] as const;
+    // An IGDB import can dispute any candidate without changing the review.
+    // Hold it in the same batch so the guarded model update and its insert both skip it.
+    if (linkable && platform === "pc") {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE catalog_map_review SET decision = 'review', decided_by = 'disputed_pc_id',
+             decided_at = ?8, game_id = NULL, confidence = NULL, attempts = 0
+           WHERE ${currentReview}
+             AND EXISTS (SELECT 1 FROM (${pcStoreSql("?4")}) WHERE disputed)`,
+        ).bind(...same, now),
+      );
+    }
     if (decision === null) {
       console.log({
         event: "map_decision_retry",

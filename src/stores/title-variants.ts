@@ -370,7 +370,7 @@ function respellings(title: string, edition: string | undefined): string[] {
 
 /** Try every break together, preserving numbers and internal apostrophes.
  * At most three breaks, four separators and two apostrophe styles. */
-function subtitleNames(title: string, edition?: string): string[] {
+export function subtitleNames(title: string, edition?: string): string[] {
   const name = searchName(title);
   if (
     name.length > 300 ||

@@ -76,8 +76,9 @@ async function importPage(
   const completed = page.nextCursor === null;
   const now = Date.now();
   const nextAt = completed ? now + REFRESH_INTERVAL[state.source] : now;
-  const progress = db
-    .prepare(`
+  const progress = [
+    db
+      .prepare(`
     UPDATE catalog_refresh SET cursor = ?, next_at = ?, failures = 0, last_error = NULL,
       completed_at = coalesce(?, completed_at),
       mapped_count = CASE WHEN ? = 1 THEN (
@@ -85,19 +86,32 @@ async function importPage(
       ) ELSE mapped_count END
     WHERE source = ?
   `)
-    .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source);
-  const hash = await hashPage(page);
+      .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source),
+  ];
+  if (state.source === "igdb") {
+    // A resumed sweep may have started on the earlier writer. Only advance
+    // the backfill through consecutive pages, in the same guarded batch.
+    progress.push(
+      completed
+        ? db.prepare("DELETE FROM pc_store_backfill WHERE cursor = ?1 OR ?1 = 0").bind(state.cursor)
+        : db
+            .prepare("UPDATE pc_store_backfill SET cursor = ?2 WHERE cursor = ?1 OR ?1 = 0")
+            .bind(state.cursor, page.nextCursor),
+    );
+  }
+  // A rollback can cache a withdrawal without updating pc_store_conflicts.
+  const hash = (state.source === "igdb" ? "pc-claims-v1:" : "") + (await hashPage(page));
   const previous = await db
     .prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
     .bind(state.source, state.cursor)
     .first<string>("hash");
   const guard = guardCatalogLease(db, owner);
   if (previous === hash) {
-    await db.batch([guard, progress]);
+    await db.batch([guard, ...progress]);
   } else {
     const checkpoint: CatalogCheckpoint = {
       guard,
-      progress: [progress],
+      progress,
       storeHash: (hasConflicts) =>
         hasConflicts
           ? db

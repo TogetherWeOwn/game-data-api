@@ -435,6 +435,7 @@ export async function importIgdbGames(
   }
 
   if (!metadataOnly && page.length > 0) {
+    const conflicts = JSON.stringify(pcConflicts);
     const appStoreClaims = JSON.stringify(
       page.map(({ gameId }, index) => ({
         gameId,
@@ -447,16 +448,18 @@ export async function importIgdbGames(
         // Only a full import of the claimant can withdraw its claim. The owner
         // may be on a different page, or skipped because its hash is unchanged.
         db
-          .prepare(
-            "DELETE FROM pc_store_conflicts WHERE game_id IN (SELECT value FROM json_each(?))",
-          )
-          .bind(JSON.stringify(canonicalIds)),
+          .prepare(`DELETE FROM pc_store_conflicts
+            WHERE game_id IN (SELECT value FROM json_each(?))
+              AND (game_id, provider, external_id) NOT IN (
+                SELECT value->>'game_id', value->>'provider', value->>'external_id' FROM json_each(?)
+              )`)
+          .bind(JSON.stringify(canonicalIds), conflicts),
         ...(pcConflicts.length
           ? [
               db
                 .prepare(`INSERT OR IGNORE INTO pc_store_conflicts (game_id, provider, external_id)
             SELECT value->>'game_id', value->>'provider', value->>'external_id' FROM json_each(?)`)
-                .bind(JSON.stringify(pcConflicts)),
+                .bind(conflicts),
             ]
           : []),
         db

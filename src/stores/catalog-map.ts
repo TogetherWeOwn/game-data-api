@@ -12,6 +12,7 @@ import {
   shareOf,
   slugKey,
   slugKeys,
+  subtitleNames,
   tidy,
   titleTiers,
   type VariantMethod,
@@ -102,17 +103,31 @@ export const SLUG_SQL = recordSql("CROSS JOIN games ON games.slug = keys.value")
 /** For games whose id is known already. */
 export const GAME_SQL = recordSql("CROSS JOIN games ON games.id = keys.value");
 // A competing claim makes the store evidence inconclusive for both games,
-// regardless of which one owns the mapping.
-const PC_STORE_SQL = `SELECT keys.value AS game_id, EXISTS (
+// regardless of which one owns the mapping. A null game_id signals an
+// incomplete backfill in the same read as the store evidence.
+export const pcStoreSql = (gameIds: "?1" | "?4") => `SELECT keys.value AS game_id, EXISTS (
     SELECT 1 FROM pc_store_conflicts AS other
     WHERE other.provider = ids.provider AND other.external_id = ids.external_id
   ) AS disputed
-  FROM json_each(?1) AS keys
+  FROM json_each(${gameIds}) AS keys
   CROSS JOIN game_external_ids AS ids INDEXED BY game_external_ids_game ON ids.game_id = keys.value
   WHERE ids.provider IN ('steam', 'gog', 'epic')
   UNION ALL
-  SELECT keys.value, 1 FROM json_each(?1) AS keys
-  WHERE EXISTS (SELECT 1 FROM pc_store_conflicts WHERE game_id = keys.value)`;
+  SELECT keys.value, 1 FROM json_each(${gameIds}) AS keys
+  WHERE EXISTS (SELECT 1 FROM pc_store_conflicts WHERE game_id = keys.value)
+  UNION ALL SELECT NULL, 0 FROM pc_store_backfill`;
+
+/** A disputed store ID is inconclusive, even for its current owner. */
+export async function pcStoreEvidence(db: D1Database, ids: string[]) {
+  const [rows] = await lookUp<{ game_id: string | null; disputed: number }>(db, [
+    pcStoreSql("?1"),
+    ids,
+  ]);
+  const evidence = new Map<string, boolean>(ids.map((id) => [id, false]));
+  for (const { game_id, disputed } of rows)
+    if (game_id !== null && !disputed) evidence.set(game_id, true);
+  return evidence;
+}
 
 export async function terminals(
   db: D1Database,
@@ -329,7 +344,7 @@ async function resolveConsoleTitles(
         return isSameTitle(title, name) && runs !== false ? [{ id, runs }] : [];
       });
     };
-    const own = candidatesFor(names);
+    const own = candidatesFor(names.filter((name) => !subtitles.includes(name)));
     const candidates = own.length ? own : candidatesFor(subtitles);
     if (candidates.length === 1 && candidates[0].runs)
       resolution.mapped.set(productId, { gameId: candidates[0].id, method: "platform" });
@@ -436,18 +451,27 @@ export async function resolveCatalogMatches(
   /** Exact titles are not read as slugs, even if another product of the batch has the same one. */
   const slugGames = (title: string, exact: boolean) =>
     (exact ? undefined : bySlug.games.get(catalogSlug(title) ?? "")) ?? new Set();
-  const titleGames = (title: string, exact: boolean) => {
-    if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
+  // Even a parent known only by name can rule out a guessed title.
+  const canInfer = ({ titles, packs, sources }: Product) =>
+    titles.size === 1 && packs.length === 0 && !sources.some(({ parent }) => parent !== undefined);
+  const titleGames = (title: string, product: Product) => {
+    const { exact, editions } = product;
+    const named = [...(byName.games.get(searchName(title)) ?? [])];
+    if (exact) return named;
     const slug = catalogSlug(title) ?? "";
     const name = bySlug.found.get(slug) ?? "";
+    // The slug loses the position of a separator. Check all such readings together.
+    if (
+      name &&
+      canInfer(product) &&
+      subtitleNames(title, editions?.get(title)).includes(searchName(name))
+    )
+      return named;
     // A store can write the pack "Quillon + Cinder Vale" with any other separator.
     const sameName =
       title === slug ||
       [name, name.replaceAll(" + ", " ")].some((own) => unslugged(own) === unslugged(title));
-    return [
-      ...(byName.games.get(searchName(title)) ?? []),
-      ...(sameName ? slugGames(title, exact) : []),
-    ];
+    return [...named, ...(sameName ? slugGames(title, exact) : [])];
   };
 
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
@@ -483,10 +507,10 @@ export async function resolveCatalogMatches(
   };
   /** Whether a title is exactly the name of this game alone, and the parent is no other game. The page does not outweigh that. */
   const isNamed = (productId: string, id: string, parentIds: string[] | undefined) => {
-    const { titles, exact } = products.get(productId)!;
+    const product = products.get(productId)!;
     return (
       gamesOfSource(parentIds).every((game) => game === id) &&
-      [...titles].some((title) => only(new Set(titleGames(title, exact))) === id)
+      [...product.titles].some((title) => only(new Set(titleGames(title, product))) === id)
     );
   };
   /** Whether the page can be one of this game. "Moss" and "Moss+" share a slug. */
@@ -557,7 +581,7 @@ export async function resolveCatalogMatches(
     }
     const own = [...product.titles].map((title) => ({
       title,
-      games: new Set(titleGames(title, product.exact)),
+      games: new Set(titleGames(title, product)),
       edition: false,
     }));
     if (own.length > 0 && own.every(({ games }) => games.size > 0)) {
@@ -568,13 +592,12 @@ export async function resolveCatalogMatches(
 
   const tiers = new Map(
     unmatched.map((productId) => {
-      const { titles, editions, packs, sources } = products.get(productId)!;
-      const inferSubtitle =
-        titles.size === 1 && packs.length === 0 && !sources.some(({ parent }) => parent?.linkable);
+      const product = products.get(productId)!;
+      const { titles, editions } = product;
       return [
         productId,
         [...titles].map((title) =>
-          titleTiers(title, editions?.get(title), inferSubtitle).map((tier) => ({
+          titleTiers(title, editions?.get(title), canInfer(product)).map((tier) => ({
             ...tier,
             title,
           })),
@@ -594,45 +617,57 @@ export async function resolveCatalogMatches(
   const gamesOf = (name: string) => [...(byTier.games.get(name) ?? byName.games.get(name) ?? [])];
   const hasGames = ({ names }: { names: string[] }) =>
     names.some((name) => gamesOf(name).length > 0);
-  // A console platform list can be incomplete. Check PC stores for every contender
-  // when an inferred subtitle leads, but never let that evidence change a stronger tier.
+  // Check every inferred subtitle before choosing a tier, including titles with no edition base.
   const inferred = new Map<string, Set<string>>();
   for (const [productId, lists] of tiers) {
     if (lists.length !== 1) continue;
     const first = lists[0].find(hasGames);
+    // "Café Lune: Deluxe" and "Café: Lune Deluxe" are both readings of the full
+    // title. A match at the release suffix must not hide another possible break.
+    if (first?.method === "respelled") {
+      const subtitle = lists[0].find((tier) => tier.method === "platform");
+      if (subtitle?.names.some((name) => first.names.includes(name) && gamesOf(name).length))
+        first.names = [...new Set([...first.names, ...subtitle.names])];
+    }
     if (first?.method !== "platform") continue;
     const games = new Set(first.names.flatMap(gamesOf));
-    // The limit bounds reviews. Even a larger set can be ruled out in full
-    // when an edition base would otherwise lose its match.
-    if (
-      games.size <= MAX_CANDIDATES ||
-      lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier))
-    )
-      inferred.set(productId, games);
+    inferred.set(productId, games);
   }
-  const inPcStore = new Map<string, boolean | null>();
+  // A dispute concerns one store ID. Another ID can still prove a PC release.
+  const inPcStore = new Map<string, boolean>();
+  const disputedClaims = new Set<string>();
+  let backfilling = false;
   const checkStores = async (ids: string[]) => {
     if (platform !== "pc") return;
     const needed = ids.filter((id) => !inPcStore.has(id));
-    const [rows] = await lookUp<{ game_id: string; disputed: number }>(db, [PC_STORE_SQL, needed]);
+    const [rows] = await lookUp<{ game_id: string | null; disputed: number }>(db, [
+      pcStoreSql("?1"),
+      needed,
+    ]);
     for (const id of needed) inPcStore.set(id, false);
-    for (const { game_id, disputed } of rows)
-      if (inPcStore.get(game_id) !== null) inPcStore.set(game_id, disputed ? null : true);
+    for (const { game_id, disputed } of rows) {
+      if (game_id === null) backfilling = true;
+      else if (disputed) disputedClaims.add(game_id);
+      else inPcStore.set(game_id, true);
+    }
   };
   await checkStores([...inferred.values()].flatMap((games) => [...games]));
   for (const [productId, lists] of tiers) {
-    const { editions, exact, titles } = products.get(productId)!;
+    const product = products.get(productId)!;
+    const { editions, exact, titles } = product;
     const subtitle = inferred.get(productId);
-    // Drop a disproved inference before choosing both the lead and the winning tier.
+    // Keep the earlier tiers until a full pass has checked for competing claims.
     if (
       subtitle &&
-      [...subtitle].every(
-        (id) => runsHere(id) === false && (platform !== "pc" || inPcStore.get(id) === false),
-      ) &&
-      lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier))
+      (backfilling ||
+        (lists[0].some((tier) => tier.method === "edition_base" && hasGames(tier)) &&
+          [...subtitle].every(
+            (id) =>
+              runsHere(id) === false &&
+              (platform !== "pc" || (!inPcStore.get(id) && !disputedClaims.has(id))),
+          )))
     ) {
       lists[0] = lists[0].filter(({ method }) => method !== "platform");
-      inferred.delete(productId);
     }
     // The closest games of each title. "Veilbound: Ultimate Edition" leads to its own entry first.
     const byTitle = lists.map(
@@ -643,7 +678,7 @@ export async function resolveCatalogMatches(
       productId,
       lists.flatMap((list, n) => {
         const title = [...titles][n];
-        const own = titleGames(title, exact);
+        const own = titleGames(title, product);
         if (own.length > 0) return { title, games: new Set(own), edition: false };
         const tier = list.find(hasGames);
         if (tier === undefined) {
@@ -656,7 +691,7 @@ export async function resolveCatalogMatches(
       }),
     );
     if (takesParent(productId)) continue;
-    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, exact)));
+    const exactGames = new Set([...titles].flatMap((title) => titleGames(title, product)));
     // The slug of "Cinder Vale Remastered 豪華版" does not prove the remaster. It still speaks
     // against "Quillon" next to it, unless every title leads to Quillon.
     const spoken = new Set([
@@ -704,19 +739,18 @@ export async function resolveCatalogMatches(
   }
 
   const open = [...several].filter(([, candidates]) => candidates.size <= MAX_CANDIDATES);
-  await checkStores(open.flatMap(([, candidates]) => only(candidates) ?? []));
+  // A console-only platform list can be incomplete for any namesake.
+  await checkStores(open.flatMap(([, candidates]) => [...candidates]));
   for (const [productId, candidates] of open) {
     const { titles, packs, noPcOffer } = products.get(productId)!;
-    const disputed =
-      inferred.has(productId) && [...candidates].some((id) => inPcStore.get(id) === null);
     const runs = [...candidates].map((id) => {
-      const sold = (candidates.size === 1 || inferred.has(productId)) && inPcStore.get(id);
+      const sold = inPcStore.get(id);
+      if (disputedClaims.has(id) && !sold) return { id, runs: null };
       return { id, runs: sold || runsHere(id) };
     });
-    const game =
-      !disputed && runs.every((candidate) => typeof candidate.runs === "boolean")
-        ? only(new Set(runs.filter((candidate) => candidate.runs).map((candidate) => candidate.id)))
-        : undefined;
+    const game = runs.every((candidate) => typeof candidate.runs === "boolean")
+      ? only(new Set(runs.filter((candidate) => candidate.runs).map((candidate) => candidate.id)))
+      : undefined;
     // A title of another game only gives way if the store cannot sell that game.
     const settled =
       game !== undefined &&
@@ -751,7 +785,7 @@ export async function resolveCatalogMatches(
       title,
       candidates: offered.sort(),
       keep,
-      disputed: disputed || undefined,
+      disputed: [...candidates].some((id) => disputedClaims.has(id)) || undefined,
     });
   }
   return resolution;
