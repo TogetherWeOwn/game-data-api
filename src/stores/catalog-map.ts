@@ -750,10 +750,12 @@ export async function resolveCatalogMatches(
       first.reviewTitle = subtitle.reviewTitle;
     } else if (first.method !== "platform" && first.method !== "edition_base") continue;
 
-    // The exact title missed before inference. Even an edition base depends
-    // on every possible subtitle still missing at publication.
+    // Guard the original lookup and every tier, including cleaned titles and
+    // edition bases that missed before subtitle inference.
     subtitles.set(searchName(first.title), []);
-    for (const name of subtitle.names) subtitles.set(name, []);
+    for (const tier of lists[0]) {
+      for (const name of tier.names) subtitles.set(name, []);
+    }
     if (first.method !== "platform") continue;
     const games = new Set(first.names.flatMap(gamesOf));
     // Over-limit candidates only matter if they can rule out an edition base.
@@ -917,6 +919,10 @@ export async function resolveCatalogMatches(
     // Include candidates whose store evidence was only needed for a tie.
     for (const { key, game_id } of tierRows) {
       if (game_id && pcStores.games.has(game_id)) subtitles.set(key, []);
+    }
+    // gamesOf reuses the initial lookup for keys skipped by the tier query.
+    for (const row of nameRows) {
+      if (!tierNames.has(row.key)) subtitles.get(row.key)?.push(row);
     }
     for (const row of tierRows) subtitles.get(row.key)?.push(row);
     resolution.pcStores = pcStores;
