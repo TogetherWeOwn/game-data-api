@@ -3,7 +3,11 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { PriceDetailMessage } from "../../../src/prices/types";
 import { psnAdapter, PSN_ADAPTER_REGIONS } from "../../../src/stores/psn/adapter";
-import { claimPsnRead, finishPsnRead } from "../../../src/stores/psn/detail-budget";
+import {
+  claimPsnRead,
+  deferChargedPsnRead,
+  finishPsnRead,
+} from "../../../src/stores/psn/detail-budget";
 
 const midnight = Date.parse("2026-12-03T00:00:00Z");
 const noon = midnight - 12 * 60 * 60 * 1000;
@@ -101,5 +105,75 @@ it("retains the charge after a read may have been issued even if its lease expir
   expect(await claimPsnRead(env.DB, detail(2), () => noon + leaseMs, 1)).toEqual({
     status: "deferred",
   });
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+});
+
+it.each([1, 2])(
+  "restores capacity for product %i after losing the charge response at lease expiry",
+  async (id) => {
+    let now = noon;
+    const first = detail(1);
+    const prototype: D1PreparedStatement = Object.getPrototypeOf(env.DB.prepare("SELECT 1"));
+    const run = prototype.run;
+    const spy = vi.spyOn(prototype, "run").mockImplementationOnce(async function (
+      this: D1PreparedStatement,
+    ) {
+      await run.call(this);
+      expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+      now += leaseMs;
+      throw new Error("charge response lost");
+    });
+    try {
+      await expect(claimPsnRead(env.DB, first, () => now, 1)).rejects.toThrow(
+        "charge response lost",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 0, us: 0 }]);
+    expect(await claimPsnRead(env.DB, detail(id), () => now, 1)).toMatchObject({ status: "read" });
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+  },
+);
+
+it("finds the active lease through the UTC day and expiry index", async () => {
+  const first = detail(1);
+  const claim = await claimPsnRead(env.DB, first, () => noon, 1);
+  if (claim.status !== "read") throw new Error("expected a read");
+  const query = `SELECT name FROM listing_dispatch WHERE name GLOB 'psn-read:*'
+    AND payload ->> '$.reservationDay' = ?1 AND payload ->> '$.claimUntil' > ?2`;
+  const args = ["2026-12-02", noon];
+  const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${query}`)
+    .bind(...args)
+    .all<{ detail: string }>();
+  expect(plan.results.map((row) => row.detail).join(" ")).toContain(
+    "SEARCH listing_dispatch USING INDEX listing_dispatch_psn_reservation",
+  );
+  const active = env.DB.prepare(query).bind(...args);
+  expect(await active.first("name")).toBe(`psn-read:${first.entry.key}`);
+  await finishPsnRead(env.DB, first.entry.key, claim.startedAt, claim.claimId);
+  expect(await active.first()).toBeNull();
+});
+
+it("preserves an earlier charge if the next write fails before commit", async () => {
+  expect(await claimPsnRead(env.DB, detail(1), () => noon, 2)).toMatchObject({ status: "read" });
+  const prototype: D1PreparedStatement = Object.getPrototypeOf(env.DB.prepare("SELECT 1"));
+  const spy = vi.spyOn(prototype, "run").mockRejectedValueOnce(new Error("charge failed"));
+  try {
+    await expect(claimPsnRead(env.DB, detail(2), () => noon, 2)).rejects.toThrow("charge failed");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+});
+
+it("cannot refund a replacement charge by repeating a stale refund", async () => {
+  const first = detail(1);
+  const claim = await claimPsnRead(env.DB, first, () => noon, 1);
+  if (claim.status !== "read") throw new Error("expected a read");
+  const now = noon + leaseMs;
+  await deferChargedPsnRead(env.DB, first, claim, now);
+  expect(await claimPsnRead(env.DB, detail(2), () => now, 1)).toMatchObject({ status: "read" });
+  await deferChargedPsnRead(env.DB, first, claim, now);
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });

@@ -165,6 +165,22 @@ function releaseStatement(db: D1Database, key: string, claimId: string) {
     .bind(readName(key), claimId);
 }
 
+// Keep a receipt in the same write as the increment. A lost response can then be
+// refunded exactly once, even if a newer lease has replaced the product claim.
+function settleCharge(db: D1Database, startedAt: number, claimId: string, refund = false) {
+  const payload = refund
+    ? `json_set(payload,
+         '$.total', payload ->> '$.total' - 1,
+         '$.regions.' || (payload ->> ?2), (payload ->> ('$.regions.' || (payload ->> ?2))) - 1)`
+    : "payload";
+  return db
+    .prepare(
+      `UPDATE listing_dispatch SET payload = json_remove(${payload}, ?2)
+     WHERE name = ?1 AND payload ->> ?2 IS NOT NULL`,
+    )
+    .bind(ledgerName(utcDay(startedAt)), `$.charges.${claimId}`);
+}
+
 export async function deferChargedPsnRead(
   db: D1Database,
   message: PriceDetailMessage,
@@ -173,15 +189,7 @@ export async function deferChargedPsnRead(
 ): Promise<void> {
   const { entry, region, sweepAt } = message;
   await db.batch([
-    db
-      .prepare(
-        `UPDATE listing_dispatch SET payload = json_set(
-           payload,
-           '$.total', max(0, payload ->> '$.total' - 1),
-           '$.regions.' || ?2, max(0, coalesce(payload ->> ('$.regions.' || ?2), 0) - 1)
-         ) WHERE name = ?1`,
-      )
-      .bind(ledgerName(utcDay(claim.startedAt)), region),
+    settleCharge(db, claim.startedAt, claim.claimId, true),
     releaseStatement(db, entry.key, claim.claimId),
     openLedger(db, now),
     deferStatement(db, { region, sweepAt, details: [entry] }, askedAt(message)),
@@ -212,11 +220,11 @@ export async function claimPsnRead(
     db
       .prepare(
         `INSERT INTO listing_dispatch (name, payload, created_at)
-         VALUES (?1, json_object('claimId', ?2, 'claimUntil', ?3), ?4)
+         VALUES (?1, json_object('claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6), ?4)
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload
          WHERE (sent_at IS NULL OR sent_at <= ?5) AND coalesce(payload ->> '$.claimUntil', 0) <= ?4`,
       )
-      .bind(read, claimId, claimUntil, reservedAt, stagedAt),
+      .bind(read, claimId, claimUntil, reservedAt, stagedAt, day),
     db
       .prepare(
         `SELECT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1 AND sent_at > ?2) AS covered`,
@@ -232,20 +240,28 @@ export async function claimPsnRead(
       const charge = await db
         .prepare(
           `INSERT INTO listing_dispatch (name, payload, created_at)
-           SELECT ?1, json_object('total', 1, 'regions', json_object(?2, 1)), ?3
+           SELECT ?1, json_object('total', 1, 'regions', json_object(?2, 1), 'charges', json_object(?6, ?2)), ?3
            WHERE ?4 > 0 AND EXISTS (
              SELECT 1 FROM listing_dispatch WHERE name = ?5 AND payload ->> '$.claimId' = ?6
                AND (sent_at IS NULL OR sent_at <= ?7)
            )
            ON CONFLICT (name) DO UPDATE SET payload = json_set(
              payload,
+             '$.charges.' || ?6, ?2,
              '$.total', payload ->> '$.total' + 1,
              '$.regions.' || ?2, coalesce(payload ->> ('$.regions.' || ?2), 0) + 1
            )
-           WHERE payload ->> '$.total' < ?4`,
+           WHERE payload ->> '$.total' < ?4 AND payload ->> ('$.charges.' || ?6) IS NULL`,
         )
         .bind(ledgerName(day), region, chargedAt, cap, read, claimId, stagedAt)
-        .run();
+        .run()
+        .catch(async (error: unknown) => {
+          await db.batch([
+            settleCharge(db, chargedAt, claimId, true),
+            releaseStatement(db, entry.key, claimId),
+          ]);
+          throw error;
+        });
       if (charge.meta.changes > 0) {
         const startedAt = now();
         const claim: ChargedRead = { status: "read", claimId, startedAt: chargedAt, claimUntil };
@@ -254,7 +270,7 @@ export async function claimPsnRead(
         return { status: "deferred" };
       }
     }
-    await releasePsnRead(db, entry.key, claimId);
+    await releaseStatement(db, entry.key, claimId).run();
   }
   await deferPsnRead(db, message, now());
   return { status: "deferred" };
@@ -278,19 +294,28 @@ export async function finishPsnRead(
   startedAt: number,
   claimId: string,
 ): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE listing_dispatch
+  await db.batch([
+    settleCharge(db, startedAt, claimId),
+    db
+      .prepare(
+        `UPDATE listing_dispatch
        SET sent_at = max(coalesce(sent_at, 0), ?2),
            payload = iif(payload ->> '$.claimId' = ?3, '{}', payload)
        WHERE name = ?1`,
-    )
-    .bind(readName(key), startedAt, claimId)
-    .run();
+      )
+      .bind(readName(key), startedAt, claimId),
+  ]);
 }
 
-export async function releasePsnRead(db: D1Database, key: string, claimId: string): Promise<void> {
-  await releaseStatement(db, key, claimId).run();
+export async function releasePsnRead(
+  db: D1Database,
+  key: string,
+  claim: ChargedRead,
+): Promise<void> {
+  await db.batch([
+    settleCharge(db, claim.startedAt, claim.claimId),
+    releaseStatement(db, key, claim.claimId),
+  ]);
 }
 
 /**

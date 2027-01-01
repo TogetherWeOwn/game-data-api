@@ -286,6 +286,7 @@ export class SimulatedPsn {
         },
         now: () => this.now,
         fetchEntry: (entry) => this.fetchEntry(entry),
+        fetchSlug: async () => new Response(null, { status: 404 }),
       },
     );
   }

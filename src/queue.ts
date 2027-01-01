@@ -212,7 +212,7 @@ async function sweepEntry(
   } finally {
     if (claim?.status === "read" && !finished) {
       try {
-        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+        await releasePsnRead(env.DB, body.entry.key, claim);
       } catch {
         // Claim lease expires automatically; preserve the original read failure.
       }
