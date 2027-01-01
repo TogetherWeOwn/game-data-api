@@ -677,7 +677,10 @@ const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
 
 // An older response of a check that has read again since aborts the batch, as a late reading does, so that
 // applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
-const checkSuccessSql = (matchSignals: boolean, twoGameVersioned: boolean) => `${freshIds(matchSignals)}
+const checkSuccessSql = (
+  matchSignals: boolean,
+  twoGameVersioned: boolean,
+) => `${freshIds(matchSignals)}
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
   source_read_at, previous_read${twoGameVersioned ? ", twogame_versioned" : ""})
