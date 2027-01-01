@@ -424,11 +424,11 @@ WITH stored(confirmed) AS MATERIALIZED (
   FROM json_each(?6) AS candidate
   ${
     matchSignals
-      ? `WHERE ${exactListing ? "(?10 ->> candidate.value) IS NULL OR " : ""}EXISTS (
+      ? `WHERE EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
-      AND signal.signal_key = (?10 ->> candidate.value)
-      ${exactListing ? "AND signal.last_listed_at = ?4 AND signal.read_at = ?4" : ""}
+      AND (signal.signal_key = (?10 ->> candidate.value)
+        ${exactListing ? "OR (signal.signal_key = (?11 ->> candidate.value) AND signal.last_listed_at = ?4 AND signal.read_at = ?4)" : ""})
   )`
       : ""
   }
@@ -845,8 +845,7 @@ export async function applyOffers(
       ? refusedIds
       : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
   const hasRejections = unconfirmedIds.length > 0;
-  const signalKeys = input.exactListingKeys ?? input.confirmedSignalKeys;
-  const matchSignals = signalKeys !== undefined;
+  const matchSignals = exactListing || input.confirmedSignalKeys !== undefined;
   const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(unconfirmedIds)] : [];
   if (recordCheck)
     statements.push(
@@ -870,7 +869,8 @@ export async function applyOffers(
           input.readAt === undefined ? null : JSON.stringify(input.readAt),
           lastReadAt,
           ...rejectedBindings,
-          ...(matchSignals ? [JSON.stringify(signalKeys)] : []),
+          ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys ?? {})] : []),
+          ...(exactListing ? [JSON.stringify(input.exactListingKeys)] : []),
         ),
     );
   const checkIndex = recordCheck ? statements.length - 1 : -1;

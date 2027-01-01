@@ -335,6 +335,26 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       });
     }
 
+    it("does not reconfirm a signal changed while a mixed listing was in flight", async () => {
+      if (!win) await salePage("101", start - 1);
+      const sale = card("102", true);
+      await listing([sale], start);
+      await salePage("102", start + 1);
+      const db = beforeCommit(async () => {
+        await listing([sale.replace("10.00", "11.00")], start + 3, env.DB, "hot");
+      });
+      await listing([card("101"), sale], start + 2, db);
+      expect(await confirmed()).toEqual({ "101": start + 2 });
+    });
+
+    it("does not confirm a regular card over a competing price at the same instant", async () => {
+      await salePage("101", start);
+      await listing([card("101")], start);
+      expect(await confirmed()).toEqual({});
+      expect(await prices(start)).toMatchObject([{ price: { finalMinor: 1000 } }]);
+      expect((await listing([card("101")], start + 1)).changes).toBe(1);
+    });
+
     it("keeps a validated sale in a mixed check and does not confirm a newly ambiguous amount", async () => {
       if (!win) await salePage("101", start - 1);
       const regular = card("101");

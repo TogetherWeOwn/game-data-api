@@ -770,7 +770,9 @@ export async function refreshListingEntry(
     after.push(stageHomeFollowup(db, adapter.store, job, fetchedAt));
   }
   const confirmedSignals =
-    identityListing && signals?.confirmed.length ? new Set(signals.confirmed) : null;
+    (identityListing || exactIds !== undefined) && signals?.confirmed.length
+      ? new Set(signals.confirmed)
+      : null;
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
   const bodyHash = await sha256Hex(JSON.stringify(rawResponses));
   const commitOffers = (extraBefore: D1PreparedStatement[]) =>
@@ -790,7 +792,7 @@ export async function refreshListingEntry(
       confirmedSignalKeys:
         confirmedSignals !== null
           ? Object.fromEntries(
-              parsed.offers
+              signalOffers
                 .filter((offer) => confirmedSignals.has(offer.productId))
                 .map((offer) => [offer.productId, listingSignalKey(offer)]),
             )
@@ -1319,11 +1321,10 @@ function validateExactPrices(
          SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at >= ?4
        ) AND NOT EXISTS (
          SELECT 1 FROM price_current WHERE store = ?1 AND region = ?2 AND product_id = card.key
-           AND changed_at > ?4
+           AND changed_at >= ?4
        ) AND (NOT ?6 OR EXISTS (
          SELECT 1 FROM price_current WHERE store = ?1 AND region = ?2 AND product_id = card.key AND status = 'priced'
-       )
-       )
+       ))
        ON CONFLICT (store, region, product_id) DO UPDATE SET
          signal_key = excluded.signal_key,
          signal_since = CASE WHEN signal_key = excluded.signal_key THEN signal_since ELSE ?4 END,
