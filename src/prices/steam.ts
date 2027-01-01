@@ -89,7 +89,10 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   if (typeof finalFormatted !== "string") {
     return "formatted_final_mismatch";
   }
-  if (finalFormatted !== "Free" && displayToMinor(finalFormatted, currency) !== finalMinor) {
+  if (
+    finalFormatted !== "Free" &&
+    displayToMinor(finalFormatted, currency, finalMinor === 0) !== finalMinor
+  ) {
     return "formatted_final_mismatch";
   }
   if (
