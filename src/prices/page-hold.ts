@@ -29,6 +29,9 @@ export async function holdPage(
   if (adapter.mode !== "listing") return null;
   const everyMs = message.sweep === "full" ? adapter.sweepEveryMs : adapter.hotSweepEveryMs;
   if (everyMs === undefined) return null;
+  const slotEndsAt = (Math.floor(message.sweepAt / everyMs) + 1) * everyMs;
+  if (now >= slotEndsAt) return null;
+
   const send = async (delayMs: number) => {
     const delaySeconds = Math.ceil(delayMs / 1000);
     const copy: HeldListingMessage = { ...message, held: true };
@@ -38,7 +41,7 @@ export async function holdPage(
   const health = await getStoreHealth(env.DB, adapter.store);
   if (health?.blocked_until == null || !isBackingOff(health, now)) return send(0);
   const release = now + (health.blocked_until - health.updated_at) + PROBE_LEAD_MS;
-  if (release >= (Math.floor(message.sweepAt / everyMs) + 1) * everyMs) return null;
+  if (release >= slotEndsAt) return null;
 
   const wait = health.blocked_until - now;
   const lease = `held-page:${adapter.store}`;
