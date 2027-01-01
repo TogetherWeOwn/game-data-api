@@ -2,6 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { priceRows } from "../src/exports/data";
+import { CURRENCY_EXPONENT } from "../src/prices/money";
 import { currentPricesRead, readCurrentPrices } from "../src/prices/read";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -801,7 +802,20 @@ it("requires evidence of the currency run across the gap tracking upgrade", asyn
   await remove.run();
   const stale = "771165";
   await seed(stale, currencyHistory(3002, "CAD"), 0, db);
+  const feed = { ...cad, route: "affiliate_feed" };
+  const current = { final: 1600, discount: 20 };
+  await seed("771196", [valid, feed, current], 2, db);
+  await seed("771197", [valid, cad, feed, current], 3, db);
+  await db
+    .prepare("DELETE FROM game_price_snapshot WHERE product_id='771197' AND observed_at=?")
+    .bind(at(1))
+    .run();
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  await seed("771196", [valid, feed, current], 2);
+  await checkViews("771196", 1000, 1600);
+  await checkViews("771196", 1000, 1600, db);
+  // A deleted public CAD reset leaves a lifetime minimum but no replayable point.
+  await checkViews("771197", null, 1600, db);
   for (const windows of [false, true]) {
     const prices = await readCurrentPrices(
       { DB: db },
@@ -1049,11 +1063,11 @@ it("keeps a stale USD low withheld across ordinary refreshes", async () => {
   }
 });
 
-async function checkViews(id: string, expected: number | null, internal = expected) {
+async function checkViews(id: string, expected: number | null, internal = expected, db = env.DB) {
   for (const windows of [false, true])
     for (const view of ["omit", "serve"] as const) {
       const prices = await readCurrentPrices(
-        env,
+        { DB: db },
         steamAdapter,
         [id],
         ["us"],
@@ -1160,6 +1174,8 @@ it.each([malformed, affiliate, publicPrice])(
 );
 
 it("bounds early corrections across alternating currencies in both histories", async () => {
+  // The first EUR insert writes both lifetime and winter sale minima (0028).
+  const first = Date.parse("2026-12-24T00:00:00Z");
   const id = "771193";
   await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<5999)
     INSERT INTO game_price_snapshot
@@ -1196,4 +1212,49 @@ it("bounds early corrections across alternating currencies in both histories", a
       );
     }
   }
+});
+
+it("recovers a cheaper gap after interrupted malformed cache repair", async () => {
+  const id = "771198";
+  await seed(id, [publicPrice, valid, malformed, publicPrice], 2);
+  const restore = snapshot().bind(id, at(1), 2000, 1000, 50, "store_api", "USD");
+  for (const index of [4, 10]) {
+    await prune(id, 1);
+    if (index === 4) {
+      await env.DB.prepare(`CREATE TRIGGER interrupt_repair BEFORE UPDATE ON price_current
+        WHEN NEW.product_id='771198' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`).run();
+      await expect(refreshUsd(id, index)).rejects.toThrow(/interrupted/);
+      await env.DB.prepare("DROP TRIGGER interrupt_repair").run();
+    }
+    await refreshUsd(id, index);
+    await refreshUsd(id, index);
+    await checkViews(id, null);
+    await expect(env.DB.batch([restore, restore])).rejects.toThrow(/UNIQUE/);
+    await checkViews(id, null);
+    await restore.run();
+    await checkViews(id, 1000);
+    const delayed = await readCurrentPrices(env, steamAdapter, [id], ["us"], at(10) + 86400000);
+    expect(delayed.get(id)?.[0].lows).toMatchObject(lows(1000, 1));
+  }
+});
+
+it("ignores unsupported currency resets", async () => {
+  const id = "771195";
+  await seed(id, [valid, { ...publicPrice, currency: "ZZZ" }, publicPrice], 0);
+  await checkViews(id, 1000);
+  await prune(id, 1);
+  await checkViews(id, 1000);
+  await snapshot().bind(id, at(1), 2000, 1500, 25, "store_api", "ZZZ").run();
+  await checkViews(id, 1000);
+});
+
+it("keeps the migration currency filter aligned with price validation", async () => {
+  const sql = await env.DB.prepare(
+    "SELECT sql FROM sqlite_schema WHERE name='price_low_observation'",
+  ).first<string>("sql");
+  expect(sql?.match(/'[A-Z]{3}'/g)?.sort()).toEqual(
+    Object.keys(CURRENCY_EXPONENT)
+      .map((code) => `'${code}'`)
+      .sort(),
+  );
 });

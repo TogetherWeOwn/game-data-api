@@ -307,7 +307,9 @@ export function validStoredAmountsSql(row: string): string {
   const initial = `${row}.initial_minor`;
   const final = `${row}.final_minor`;
   const discount = `${row}.discount_percent`;
-  return `(${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
+  return `(${row}.currency IN (${Object.keys(CURRENCY_EXPONENT)
+    .map((code) => `'${code}'`)
+    .join(",")}) AND ${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
     AND ${discount} BETWEEN 0 AND 100 AND CASE
       WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
       WHEN ${final} = ${initial} THEN ${discount} = 0

@@ -314,18 +314,20 @@ const repairedLowJoin = (
           MAX(CASE WHEN valid AND currency != ${currency} THEN observed_at END) AS reset_at
         FROM recent
       ), winner AS (
-        SELECT observed_at FROM recent CROSS JOIN bounds
+        SELECT observed_at, final_minor, reset_at FROM recent CROSS JOIN bounds
         WHERE valid AND currency = ${currency} AND (observed_at > reset_at OR
           (reset_at IS NULL AND first_at = price_current.first_seen_at))
         ORDER BY final_minor, observed_at DESC LIMIT 1
       )
       SELECT CASE WHEN winner.observed_at < price_current.low_replay_from OR (
-        -- A missing reset can disprove the winner, never establish a replacement.
-        SELECT count(*) > ${PERIOD_LOOKBACK} OR max(g.currency != ${currency} AND ${validStoredAmountsSql("g")})
+        -- Do not cache a winner that a restored price or reset could disprove.
+        SELECT count(*) > ${PERIOD_LOOKBACK} OR max(${validStoredAmountsSql("g")} AND CASE
+          WHEN g.currency = ${currency} THEN g.final_minor <= winner.final_minor
+          ELSE g.observed_at > winner.observed_at END)
         FROM (
           SELECT * FROM price_history_gap
           WHERE store = price_current.store AND product_id = price_current.product_id
-            AND region = price_current.region AND observed_at > winner.observed_at AND observed_at <= ${at}
+            AND region = price_current.region AND observed_at > coalesce(winner.reset_at, -1) AND observed_at <= ${at}
           LIMIT ${PERIOD_LOOKBACK + 1}
         ) g
       ) THEN NULL ELSE winner.observed_at END FROM winner

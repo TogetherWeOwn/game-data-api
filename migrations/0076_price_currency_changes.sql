@@ -4,7 +4,8 @@ CREATE VIEW price_low_observation AS
 SELECT store, product_id, region, observed_at, currency,
        api_sellable = 1 AND source_route != 'affiliate_feed' AS public
 FROM game_price_snapshot
-WHERE status = 'priced' AND initial_minor BETWEEN 0 AND 10000000000
+WHERE currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF', 'PLN', 'CNY', 'RUB', 'KRW', 'INR', 'MXN', 'SEK', 'NOK', 'DKK', 'TRY', 'CZK', 'HUF', 'UAH', 'HKD', 'TWD', 'SGD', 'MYR', 'IDR', 'PHP', 'THB', 'ARS', 'CLP', 'COP', 'PEN', 'UYU', 'CRC')
+  AND status = 'priced' AND initial_minor BETWEEN 0 AND 10000000000
   AND final_minor BETWEEN 0 AND initial_minor AND discount_percent BETWEEN 0 AND 100
   AND CASE
     WHEN final_minor = 0 THEN discount_percent = CASE WHEN initial_minor = 0 THEN 0 ELSE 100 END

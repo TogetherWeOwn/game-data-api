@@ -364,6 +364,20 @@ const lastResetSql = (serve: boolean) => `(
   ORDER BY h.observed_at DESC LIMIT 1
 )`;
 
+// A retained internal-only reset can explain the legacy floor for public reads.
+// 0028 keeps a lifetime minimum for every public currency even after deletion.
+// Any foreign entry leaves open the possibility of a deleted public reset.
+const replayFloorSql = (serve: boolean) =>
+  serve
+    ? "c.low_replay_from"
+    : `CASE
+  WHEN c.low_replay_from IS NOT NULL AND ${lastResetSql(true)} < c.low_replay_from
+    AND ${lastResetSql(false)} IS NULL AND NOT EXISTS (
+      SELECT 1 FROM price_history_minimum m
+      WHERE m.store=c.store AND m.product_id=c.product_id AND m.region=c.region
+        AND m.scope='all-time' AND m.currency != c.low_currency
+    ) THEN NULL ELSE c.low_replay_from END`;
+
 // A pruned feed reset disappears from the transition index but may still
 // have shortened the shared cache. Larger gap sets are withheld by lowBounds.
 const hiddenResetSql = (windows: boolean) => `EXISTS (
@@ -513,7 +527,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           c.first_seen_at, ${replayFloorSql(serve)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
