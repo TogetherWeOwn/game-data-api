@@ -50,17 +50,27 @@ interface ArchiveTotals {
 }
 
 // Read one bounded page of outstanding work, never the history of completed days.
-// A later reopen has a higher count and its own key.
+// Moves are recorded in the same D1 batch as the replacement snapshot.
 export async function listArchiveRepairs(env: WorkerEnv): Promise<Map<string, Set<string>>> {
   const repairs = new Map<string, Set<string>>();
+  const moves = await env.DB.prepare("SELECT store, day FROM price_archive_move LIMIT ?1")
+    .bind(REPAIRS_PER_TICK)
+    .all<{ store: string; day: string }>();
+  const add = (store: string, day: string) => {
+    const days = repairs.get(store) ?? new Set<string>();
+    days.add(day);
+    repairs.set(store, days);
+  };
+  for (const { store, day } of moves.results) add(store, day);
   const bucket = env.DATA;
   const page = await bucket.list({ prefix: REPAIR_PREFIX, limit: REPAIRS_PER_TICK });
   for (const { key } of page.objects) {
-    const [day, store, requestedRows] = key.slice(REPAIR_PREFIX.length).split("/");
+    const [day, store] = key.slice(REPAIR_PREFIX.length).split("/");
     const indexed = archiveMarkerKey(store, day);
     const marker = await bucket.get(indexed);
     const totals = await marker?.json<ArchiveTotals>();
-    if (marker && totals && totals.rows >= Number(requestedRows)) {
+    // A move can lower the count after the repair was requested. Verify against D1.
+    if (marker && totals) {
       const retired = await withPublicationLease(env, store, day, async () => {
         // A publisher can still withdraw the marker, or have stopped before its final count.
         if ((await bucket.head(indexed))?.version !== marker.version) return false;
@@ -71,9 +81,7 @@ export async function listArchiveRepairs(env: WorkerEnv): Promise<Map<string, Se
       });
       if (retired === null || retired) continue;
     }
-    const days = repairs.get(store) ?? new Set<string>();
-    days.add(day);
-    repairs.set(store, days);
+    add(store, day);
   }
   return repairs;
 }
@@ -218,8 +226,14 @@ async function withPublicationLease<T>(
   }
 }
 
-// Snapshots are append-only. A later insert can sort anywhere in the day, even at
-// an already exported timestamp. Never replace a larger archive from a shorter D1 history.
+function moveRevision(db: D1Database, store: string, day: string) {
+  return db
+    .prepare("SELECT revision FROM price_archive_move WHERE store = ?1 AND day = ?2")
+    .bind(store, day)
+    .first<number>("revision");
+}
+
+// Keep larger archives when D1 has less history, unless a known move withdrew a snapshot.
 export async function checkArchiveCoverage(
   env: WorkerEnv,
   store: string,
@@ -241,11 +255,12 @@ export async function checkArchiveCoverage(
   if (promote && (count === null || !Number.isSafeInteger(rows) || rows < 0)) {
     throw new Error(`Cannot verify archive coverage for ${store} ${day}`);
   }
-  if (count !== null && count > rows) {
+  const moved = (await moveRevision(env.DB, store, day)) !== null;
+  if (count !== null && (count > rows || moved)) {
     // The archive job rechecks coverage under the publication lease before changing markers.
     if (operation === "archive") return null;
     // Persist the repair before invalidation, even if the day is about to leave the lookback.
-    await requestArchiveRepair(env, store, day, count);
+    if (!moved) await requestArchiveRepair(env, store, day, count);
     if (operation === "publication") {
       await env.DATA.delete([legacy, indexed]);
     } else {
@@ -265,7 +280,8 @@ export async function checkArchiveCoverage(
       // Refresh can append rows while promotion holds the lease and then defer invalidation.
       const current = await snapshotCount(env.DB, store, start);
       if (current === null) throw new Error(`Cannot verify archive coverage for ${store} ${day}`);
-      if (current <= rows) return { parts, rows };
+      if (current <= rows && (await moveRevision(env.DB, store, day)) === null)
+        return { parts, rows };
       await requestArchiveRepair(env, store, day, current);
     } catch (error) {
       await env.DATA.delete(indexed);
@@ -304,6 +320,8 @@ async function publishArchiveDay(
   start: number,
 ): Promise<ArchiveTotals> {
   const prefix = archivePrefix(store, day);
+  const partKey = (part: number) => `${prefix}part-${String(part).padStart(5, "0")}.ndjson`;
+  const revision = await moveRevision(env.DB, store, day);
   let cursor: [string, string, number] = ["", "", 0];
   let parts = 0;
   let rows = 0;
@@ -319,7 +337,7 @@ async function publishArchiveDay(
       .all<SnapshotRow>();
     if (page.results.length > 0) {
       await env.DATA.put(
-        `${prefix}part-${String(parts).padStart(5, "0")}.ndjson`,
+        partKey(parts),
         await gzip(`${page.results.map((row) => JSON.stringify(row)).join("\n")}\n`),
         { httpMetadata: gzipped("application/x-ndjson") },
       );
@@ -333,6 +351,11 @@ async function publishArchiveDay(
     const last = page.results[page.results.length - 1];
     cursor = [last.product_id, last.region, last.observed_at];
   }
+  // Moving the last row out of a part can leave an obsolete file, even on an empty day.
+  if (revision !== null) {
+    for (let part = parts; await env.DATA.head(partKey(part)); part++)
+      await env.DATA.delete(partKey(part));
+  }
   await env.DB.prepare(STORED_CHANGES_SQL).bind(day, store, JSON.stringify(changes)).run();
   const marker = JSON.stringify({ store, day, parts, rows });
   const legacy = legacyArchiveMarkerKey(store, day);
@@ -345,7 +368,8 @@ async function publishArchiveDay(
     } finally {
       // A refresh can miss both markers or remove the first while the second is in flight.
       // Even a failed index PUT leaves a legacy marker that a retry could promote.
-      count = await snapshotCount(env.DB, store, start);
+      if ((await moveRevision(env.DB, store, day)) === revision)
+        count = await snapshotCount(env.DB, store, start);
     }
   } finally {
     if (count !== rows) {
@@ -356,6 +380,13 @@ async function publishArchiveDay(
     }
   }
   if (count !== rows) throw new Error(`Archive changed during publication for ${store} ${day}`);
+  // A move racing this export must remain scheduled for another pass.
+  if (revision !== null)
+    await env.DB.prepare(
+      "DELETE FROM price_archive_move WHERE store = ?1 AND day = ?2 AND revision = ?3",
+    )
+      .bind(store, day, revision)
+      .run();
   console.log({ event: "price_archive_done", store, day, parts, rows });
   return { parts, rows };
 }

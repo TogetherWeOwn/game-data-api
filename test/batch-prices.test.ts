@@ -78,8 +78,9 @@ async function check(
   confirmed: Record<string, number>,
 ) {
   await env.DB.prepare(
-    `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
-     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)`,
+    `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count,
+       previous_success_at, source_read_at)
+     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, 0, ?4)`,
   )
     .bind(store, region, checkKey, now, JSON.stringify(confirmed), Object.keys(confirmed).length)
     .run();
@@ -471,8 +472,9 @@ describe("batch current prices", () => {
     await check("gog", "us", "page:older", { [fresh]: now - 2 * HOUR_MS, [expired]: expiredAt });
     await check("gog", "us", "hot:detail", { [fresh]: newest });
     await check("gog", "de", "page:other-region", { [expired]: now, [missing]: now });
-    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed)
-      VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2)`)
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at,
+        confirmed, previous_success_at, source_read_at)
+      VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2, 0, ?1)`)
       .bind(
         now,
         `{"${fresh}":${newest}.0,"${expired}":${now},"${expired}":"${now}","${missing}":true}`,
