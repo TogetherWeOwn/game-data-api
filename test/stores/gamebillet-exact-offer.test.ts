@@ -192,6 +192,17 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
     await expectCachedPriceReplaced(soldOut);
   });
 
+  it("ignores sold-out text that only appears inside HTML attributes", async () => {
+    const leadingAttr = '<div data-tip="a > b" data-sold-out-text="Sold Out"></div>';
+    const offerAttr = '<span data-sold-out-label="Out of stock"></span>';
+    const html = page(leadingAttr, us + offerAttr, canada);
+    expect(parseGamebilletProduct(html, region, detailEntry)).toMatchObject({
+      offers: [{ status: "priced", finalMinor: 1999 }],
+      rejected: [],
+    });
+    expect(await refresh(html)).toMatchObject([{ status: "priced", price: { finalMinor: 1999 } }]);
+  });
+
   it("replaces a cached price when the enabled offer is sold out without activation", async () => {
     const soldOut = page(offer(123, "19.99"), "<p>Sold Out</p>", disabledLink(canada));
     await expectCachedPriceReplaced(soldOut);

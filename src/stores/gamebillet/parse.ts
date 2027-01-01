@@ -155,6 +155,11 @@ const ACTIVATES =
 const ACTIVATION_STATUS =
   /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/gi;
 const SOLD_OUT_BLOCK = /Sold\s*Out|Out of stock/i;
+const MARKUP_TAG = /<\/?[a-z][\w:.-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+
+function hasSoldOutText(fragment: string): boolean {
+  return SOLD_OUT_BLOCK.test(decodeXmlText(fragment.replace(MARKUP_TAG, " ")));
+}
 const BUY_BUTTON =
   /^<a\s[^<>]*>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
@@ -335,7 +340,7 @@ export function parseGamebilletProduct(
   // A sold-out message before the first cart link applies to the whole buy block.
   const soldOutEnd =
     buttons.length <= 1 || buttons.every(({ enabled }) => !enabled) ? blockEnd : buttons[0].start;
-  if (SOLD_OUT_BLOCK.test(html.slice(blockStart, soldOutEnd))) return unavailable;
+  if (hasSoldOutText(html.slice(blockStart, soldOutEnd))) return unavailable;
   const offers = [];
   for (const [index, { start, enabled }] of buttons.entries()) {
     if (!enabled) continue;
@@ -363,7 +368,7 @@ export function parseGamebilletProduct(
       if (usedLegacyPageActivation) continue;
       usedLegacyPageActivation = true;
     }
-    if (SOLD_OUT_BLOCK.test(offerBlock)) continue;
+    if (hasSoldOutText(offerBlock)) continue;
     const regions = new Set<string>();
     for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
       regions.add(match[1].trim());
