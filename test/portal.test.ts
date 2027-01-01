@@ -3222,7 +3222,7 @@ describe("Stripe live switch and display prices", () => {
           billing: unknown;
         }
       ).billing,
-    ).toEqual({ mode: "off" });
+    ).toEqual({ mode: "off", deploy: env.DEPLOY_ID ?? env.BUILD_COMMIT });
   });
 
   describe("concurrent deliveries of a deploy's webhook probe", () => {
