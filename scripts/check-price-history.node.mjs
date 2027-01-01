@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import examples from "../test/fixtures/two/examples.json" with { type: "json" };
 import { checkHistory, rebuild } from "./check-price-history.mjs";
 
@@ -14,11 +18,77 @@ const start = "2026-12-01T00:00:00.000Z";
 const midnight = "2026-12-02T00:00:00.000Z";
 const end = "2026-12-03T00:00:00.000Z";
 
-function incomplete(files, expected, reason, from = start, until = midnight) {
-  const report = checkHistory(files, expected);
-  assert.equal(report.state, "incomplete");
-  assert.equal(report.compared, 0);
-  assert.deepEqual(report.uncovered[0], { case: "B", from, until, reason });
+function replay(t, files, expected, exit) {
+  const dir = mkdtempDisposableSync(join(tmpdir(), "price-history-"));
+  t.after(() => dir.remove());
+  const paths = [files, expected].map((data, i) => {
+    const path = join(dir.path, `${i}.json`);
+    writeFileSync(path, JSON.stringify(data));
+    return path;
+  });
+  const script = fileURLToPath(new URL("./check-price-history.mjs", import.meta.url));
+  const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...paths], {
+    encoding: "utf8",
+  });
+  assert.equal(status, exit, stderr || stdout);
+  return stdout.trim();
+}
+
+test("the CLI rejects inexact labels even when JSON rounding would match a price or free offer", (t) => {
+  for (const [name, index, value] of [
+    ["B", 1, JSON.rawJSON("1800.0000000000001")],
+    ["B", 1, "1800.0000000000001"],
+    ["D", 2, JSON.rawJSON("1e-400")],
+    ["D", 2, "0"],
+    ["B", 1, "1800"],
+  ]) {
+    const expected = labels();
+    const row = expected.series[name][index];
+    row[4] = value;
+    const report = JSON.parse(replay(t, exports(), expected, 2));
+    assert.deepEqual(report, { state: "invalid", compared: 0, error: "Invalid label for " + name });
+  }
+});
+
+test("the CLI skips comparison for inexact or unsupported exported minor units", (t) => {
+  for (const value of [
+    JSON.rawJSON("2399.9999999999999"),
+    JSON.rawJSON("24000000000000001E-13"),
+    "2400",
+    10_000_000_001,
+    -1,
+    null,
+  ]) {
+    const files = exports();
+    files[0].pages[0].history.changes[0].price.initialMinor = value;
+    const report = JSON.parse(replay(t, files, labels(), 3));
+    assert.equal(report.state, "incomplete");
+    assert.equal(report.compared, labels().series.D.length);
+    assert.equal(report.uncovered[0].reason, "invalid_amount");
+  }
+});
+
+test("the CLI accepts exact whole minor units including exponents, the public limit and zero", (t) => {
+  const files = exports();
+  const expected = labels();
+  files[0].pages[0].history.changes[0].price.initialMinor = 10_000_000_000;
+  expected.series.B[1][3] = JSON.rawJSON("100000000000e-1");
+  expected.series.B[1][4] = JSON.rawJSON("1.8000e3");
+  expected.series.D[2][4] = JSON.rawJSON("0.0e-400");
+  assert.deepEqual(JSON.parse(replay(t, files, expected, 0)), {
+    state: "pass",
+    compared: 6,
+    mismatches: [],
+  });
+});
+
+function incomplete(files, expected, reason, from = start, until = midnight, cases = ["B"]) {
+  const covered = Object.keys(expected.series).filter((name) => !cases.includes(name));
+  assert.deepEqual(checkHistory(files, expected), {
+    state: "incomplete",
+    compared: covered.reduce((sum, name) => sum + expected.series[name].length, 0),
+    uncovered: cases.map((name) => ({ case: name, from, until, reason })),
+  });
 }
 
 test("rebuilds B and D independently by observation time, even with shuffled deliveries and pages", () => {
@@ -33,6 +103,37 @@ test("rebuilds B and D independently by observation time, even with shuffled del
     rebuild(files, labels(), "D").rows.map((r) => r[4]),
     [1500, 1200, 0],
   );
+});
+
+test("a covered mismatch fails even when another series has a missing day", () => {
+  const files = exports();
+  files[0].pages.pop();
+  const expected = labels();
+  expected.series.B[1][4] = 1799;
+  assert.deepEqual(checkHistory(files, expected), {
+    state: "fail",
+    compared: 2,
+    mismatches: [
+      { case: "B", index: 1, expected: expected.series.B[1], actual: labels().series.B[1] },
+    ],
+    uncovered: [{ case: "D", from: start, until: midnight, reason: "missing_page" }],
+  });
+});
+
+test("a labeled case with no pages stays uncovered while both covered cases match", () => {
+  const expected = labels();
+  expected.series.C = [];
+  assert.deepEqual(checkHistory(exports(), expected), {
+    state: "incomplete",
+    compared: 6,
+    uncovered: [{ case: "C", from: start, until: end, reason: "missing_page" }],
+  });
+});
+
+test("missing coverage cannot hide malformed labels", () => {
+  const expected = labels();
+  expected.series.C = null;
+  assert.throws(() => checkHistory(exports(), expected), /Expected an array of labels/);
 });
 
 test("wrong prices, omitted labels and extra labels cannot pass on a common prefix", () => {
@@ -70,23 +171,123 @@ test("a terminal cursor cannot prove a clipped prefix, even when every labeled r
     capture(at);
     assert.equal(checkHistory(files, expected).state, "pass");
     capture(at + 1);
-    incomplete(files, expected, "plan_window", start, "2026-12-01T00:00:00.001Z");
+    incomplete(files, expected, "plan_window", start, "2026-12-01T00:00:00.001Z", ["B", "D"]);
     capture(at + 12 * 3_600_000);
-    incomplete(files, expected, "plan_window", start, "2026-12-01T12:00:00.000Z");
+    // The D response cannot include its 11:00 row once the plan floor reaches noon.
+    const d = first.pages[2].history.changes;
+    const excluded = d.pop();
+    assert.equal(excluded.observedAt, "2026-12-01T11:00:00.000Z");
+    incomplete(files, expected, "plan_window", start, "2026-12-01T12:00:00.000Z", ["B", "D"]);
+    d.push(excluded);
+    assert.equal(checkHistory(files, expected).uncovered.at(-1).reason, "out_of_window");
     first.plan = "business";
     assert.equal(checkHistory(files, expected).state, "pass");
   }
 });
 
-test("late files cannot fill an earlier as-of run, and absent dates coalesce", () => {
+test("CLI checks the final page's retention window even when every visible price matches", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "price-history-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("./check-price-history.mjs", import.meta.url));
+  const exportsPath = join(dir, "exports.json");
+  const labelsPath = join(dir, "labels.json");
+  const [file] = exports();
+  file.plan = "free";
+  file.exportedAt = "2026-12-07T23:59:59.999Z";
+  file.arrivedAt = "2026-12-08T00:00:00.001Z";
+  const [first, last] = file.pages;
+  file.pages = [last, first];
+  first.readAt = file.exportedAt;
+  const B = labels().series.B.slice(0, 2);
+  const expected = { from: file.day, until: "2026-12-02", asOf: file.arrivedAt, series: { B } };
+  function run(status) {
+    writeFileSync(exportsPath, JSON.stringify([file]));
+    writeFileSync(labelsPath, JSON.stringify(expected));
+    const result = spawnSync(process.execPath, [script, exportsPath, labelsPath], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, status, result.stderr || result.stdout);
+    return JSON.parse(result.stdout);
+  }
+
+  // Both pages completed in time, even though delivery crossed the cutoff.
+  last.readAt = "2026-12-08T00:00:00.000Z";
+  assert.deepEqual(run(0), { state: "pass", compared: 2, mismatches: [] });
+  B[0][4]--;
+  assert.equal(run(1).mismatches[0].index, 0);
+  B[0][4]++;
+
+  // With a midnight snapshot aged out, limit=1 still returns noon, limit=2 returns nothing.
+  const gap = { case: "B", from: start, until: "2026-12-01T00:00:00.001Z", reason: "plan_window" };
+  const clipped = { state: "incomplete", compared: 0, uncovered: [gap] };
+  last.readAt = file.arrivedAt;
+  assert.deepEqual(run(3), clipped);
+  last.readAt = "2026-12-08T00:00:00.002Z";
+  assert.match(run(2).error, /Invalid page timing/);
+  delete last.readAt;
+  assert.deepEqual(run(3), clipped);
+  first.history.changes.push(last.history.changes.pop());
+  last.before = first.history.next = Date.parse(B[0][0]);
+  assert.deepEqual(run(3), clipped);
+
+  // A returned midnight row itself proves the page reached the inclusive lower bound.
+  last.history.changes.push({
+    observedAt: start,
+    status: "no_price",
+    price: null,
+    saleEndsAt: null,
+  });
+  B.unshift([start, "no_price", null, null, null, null]);
+  assert.equal(run(0).compared, 3);
+});
+
+test("a delayed delivery is indistinguishable from a missing day until it arrives", () => {
+  const [delayed, onTime] = exports();
   const expected = labels();
   expected.asOf = "2026-12-03T01:59:59.999Z";
-  incomplete(exports(), expected, "late");
-  incomplete([], expected, "missing_day", start, end);
-  incomplete(exports().slice(0, 1), labels(), "missing_day", midnight, end);
-  const files = exports();
-  const future = { ...files[0], arrivedAt: "2026-12-04T00:00:00.000Z" };
-  assert.equal(checkHistory([...files, future], labels()).state, "pass");
+  incomplete([onTime], expected, "missing_day", start, midnight, ["B", "D"]);
+  const before = checkHistory([onTime], expected);
+  for (const files of [
+    [delayed, onTime],
+    [onTime, delayed, delayed],
+  ]) {
+    assert.deepEqual(checkHistory(files, expected), before);
+  }
+  incomplete([], expected, "missing_day", start, end, ["B", "D"]);
+  incomplete([delayed], expected, "missing_day", start, end, ["B", "D"]);
+
+  expected.asOf = delayed.arrivedAt;
+  incomplete([delayed], expected, "missing_day", midnight, end, ["B", "D"]);
+  const future = { ...delayed, arrivedAt: "2026-12-04T00:00:00.000Z" };
+  assert.deepEqual(checkHistory([future, onTime, delayed], expected), {
+    state: "pass",
+    compared: 6,
+    mismatches: [],
+  });
+  incomplete([delayed, onTime, delayed], expected, "duplicate_day", start, midnight, ["B", "D"]);
+});
+
+test("an early arrival stamp cannot make a later export available or duplicate a day", () => {
+  const [first, second] = exports();
+  const expected = labels();
+  const later = { ...first, exportedAt: "2026-12-03T02:00:00.001Z" };
+  assert.deepEqual(checkHistory([second, later], expected), checkHistory([second], expected));
+  assert.deepEqual(
+    checkHistory([later, second, first], expected),
+    checkHistory([first, second], expected),
+  );
+  expected.asOf = later.exportedAt;
+  assert.throws(() => checkHistory([later, second], expected), /Invalid export timing/);
+});
+
+test("requires explicit dates for delivered history", () => {
+  for (const field of ["day", "exportedAt", "arrivedAt"]) {
+    const files = exports();
+    delete files[0][field];
+    const expected =
+      field === "day" ? /Expected a YYYY-MM-DD date/ : /Expected an ISO UTC timestamp/;
+    assert.throws(() => checkHistory(files, labels()), expected);
+  }
 });
 
 test("rebuilds the shared Steam alert without using its expected values as input", () => {
@@ -127,6 +328,56 @@ test("a missing continuation leaves the prefix up to the exclusive cursor uncove
   incomplete(files, labels(), "invalid_cursor");
 });
 
+test("a continuation must start strictly before the previous page's last observation", () => {
+  const files = exports();
+  const [first, second] = files[0].pages;
+  const boundary = first.history.next;
+  second.before = boundary - 1;
+  incomplete(files, labels(), "missing_page", start, "2026-12-01T12:15:00.000Z");
+  second.before = boundary;
+  const change = second.history.changes[0];
+  change.observedAt = new Date(boundary).toISOString();
+  incomplete(files, labels(), "duplicate");
+  change.observedAt = new Date(boundary + 1).toISOString();
+  incomplete(files, labels(), "out_of_order");
+});
+
+test("the plan floor may end a page but cannot promise another observation", () => {
+  const files = exports();
+  const expected = labels();
+  const first = files[0];
+  first.plan = "free";
+  expected.asOf = first.exportedAt = first.arrivedAt = "2026-12-08T00:00:00.000Z";
+  const last = first.pages[1].history;
+  last.changes[0].observedAt = expected.series.B[0][0] = start;
+  assert.equal(checkHistory(files, expected).state, "pass");
+  last.next = Date.parse(start);
+  incomplete(files, expected, "invalid_cursor", start, "2026-12-01T12:15:00.000Z");
+  first.plan = "business";
+  assert.equal(checkHistory(files, expected).state, "pass");
+});
+
+test("even ignored rows from the preceding date must be inside the plan window", () => {
+  const files = exports();
+  const expected = labels();
+  const second = files[1];
+  second.plan = "free";
+  expected.asOf = second.exportedAt = second.arrivedAt = "2026-12-08T12:15:00.000Z";
+  incomplete(files, expected, "invalid_cursor", midnight, end);
+  second.pages[0].history.next = null;
+  assert.equal(checkHistory(files, expected).state, "pass");
+  expected.asOf = second.exportedAt = second.arrivedAt = "2026-12-08T12:15:00.001Z";
+  incomplete(files, expected, "out_of_window", midnight, end);
+});
+
+test("an empty first page with no next cursor is an unknown day", () => {
+  const files = exports();
+  const history = files[1].pages[0].history;
+  history.changes = [];
+  history.next = null;
+  incomplete(files, labels(), "unknown", midnight, end);
+});
+
 test("never borrows a different title, store, edition or region", () => {
   for (const key of ["gameId", "store", "productId", "region"]) {
     const files = exports();
@@ -165,7 +416,7 @@ test("refuses expired observations at the boundary, stale offers and currency ch
 
 test("duplicate dates, pages and conflicting observations cannot win by array order", () => {
   const files = exports();
-  incomplete([...files, files[0]], labels(), "duplicate_day");
+  incomplete([...files, files[0]], labels(), "duplicate_day", start, midnight, ["B", "D"]);
   const pages = files[0].pages;
   pages.push(pages[0]);
   incomplete(files, labels(), "duplicate_page");
@@ -176,3 +427,65 @@ test("duplicate dates, pages and conflicting observations cannot win by array or
   changes[1].price.finalMinor++;
   incomplete(files, labels(), "duplicate");
 });
+
+const cli = fileURLToPath(new URL("./check-price-history.mjs", import.meta.url));
+const invalid = [2, "invalid", 0];
+
+for (const [name, outcome, change] of [
+  ["match", [0, "pass", 6]],
+  ["different price", [1, "fail", 5], ({ row }) => row[4]--],
+  ["missing evidence", [3, "incomplete", 0], (c) => (c.files = [])],
+  ["late override", [3, "incomplete", 0], (c) => c.args.push(end)],
+  ["exports string", invalid, (c) => (c.files = "")],
+  ["labels array", invalid, (c) => (c.expected = [])],
+  ["empty series", invalid, ({ expected }) => (expected.series = {})],
+  [
+    "bad series with missing evidence",
+    invalid,
+    ({ files, expected }) => {
+      files.length = 0;
+      expected.series.D = null;
+    },
+  ],
+  ["null tuple", invalid, ({ expected }) => (expected.series.D[0] = null)],
+  ["bad sale end", invalid, ({ row }) => (row[5] = "tomorrow")],
+  ["short tuple", invalid, ({ row }) => row.pop()],
+  ["bad time", invalid, ({ row }) => (row[0] = "yesterday")],
+  ["bad status", invalid, ({ row }) => (row[1] = "unknown")],
+  ["wrong currency", invalid, ({ row }) => (row[2] = "CAD")],
+  ["fractional price", invalid, ({ row }) => (row[4] = 1.5)],
+  ["price above initial", invalid, ({ row }) => (row[4] = 2401)],
+  ["expired sale", invalid, ({ row }) => (row[5] = row[0])],
+  ["priced absence", invalid, ({ expected }) => (expected.series.B[2][4] = 0)],
+  ["array from", invalid, ({ expected }) => (expected.from = [expected.from])],
+  ["array until", invalid, ({ expected }) => (expected.until = [expected.until])],
+  ["impossible until", invalid, ({ expected }) => (expected.until = "2026-12-32")],
+  ["empty interval", invalid, ({ expected }) => (expected.until = expected.from)],
+  ["reversed interval", invalid, ({ expected }) => (expected.from = "2026-12-04")],
+  ["array export day", invalid, ({ files }) => (files[0].day = [files[0].day])],
+  ["bad cutoff", invalid, (c) => c.args.push("bad")],
+  ["extra argument", invalid, (c) => c.args.push(end, "extra")],
+]) {
+  test(`CLI: ${name}`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "price-history-"));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const paths = ["exports.json", "labels.json"].map((file) => join(dir, file));
+    const expected = labels();
+    const input = { files: exports(), expected, row: expected.series.B[1], args: [] };
+    change?.(input);
+    writeFileSync(paths[0], JSON.stringify(input.files));
+    writeFileSync(paths[1], JSON.stringify(input.expected));
+    const result = spawnSync(process.execPath, [cli, ...paths, ...input.args], {
+      encoding: "utf8",
+    });
+    const [status, state, compared] = outcome;
+    assert.equal(result.status, status, result.stderr || result.stdout);
+    assert.match(result.stdout, /^.+\n$/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.state, state);
+    assert.equal(report.compared, compared);
+    if (state === "invalid") assert.ok(report.error);
+    if (state === "fail") assert.equal(report.mismatches[0].index, 1);
+    if (state === "incomplete") assert.ok(report.uncovered.length);
+  });
+}
