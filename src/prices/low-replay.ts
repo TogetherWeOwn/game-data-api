@@ -128,6 +128,14 @@ export function replayLow(
 // Leave room for the replay and reset lookups in the 100-product read budget.
 const AMOUNT_LOOKBACK = 4;
 
+export const foreignGapsSql = (match: string, currency: string) =>
+  ["<", ">"]
+    .map(
+      (op) => `SELECT * FROM price_history_gap INDEXED BY price_gap_amount
+      WHERE ${match} AND currency ${op} ${currency}`,
+    )
+    .join(" UNION ALL ");
+
 // A deletion can be invisible in both the replay prefix and the candidate
 // index. Bound the raw gaps before checking eligibility, just as for replay.
 // A price in effect at a window boundary can also constrain that window.
@@ -137,12 +145,7 @@ export function lowBoundsSql(pair: "c" | "m", serve = false, windows = true) {
   // Without windows we only need gaps that can beat or tie the retained low.
   // Seek both sides of the currency index separately. A second foreign
   // gap signals incomplete reset evidence, regardless of eligibility.
-  const foreign = ["<", ">"]
-    .map(
-      (op) => `SELECT * FROM price_history_gap INDEXED BY price_gap_amount
-      WHERE ${match} AND currency ${op} ${currency}`,
-    )
-    .join(" UNION ALL ");
+  const foreign = foreignGapsSql(match, currency);
   const recent = `SELECT *, NULL AS ceiling FROM price_history_gap
     WHERE ${match} ORDER BY observed_at DESC LIMIT ${PERIOD_LOOKBACK + 1}`;
   const cheapest = `SELECT *, final_minor AS ceiling FROM price_history_gap INDEXED BY price_gap_amount

@@ -95,9 +95,21 @@ BEGIN
       WHERE r.store=NEW.store AND r.product_id=NEW.product_id AND r.region=NEW.region
         AND r.observed_at<NEW.observed_at ORDER BY r.observed_at DESC LIMIT 1
     ));
+  -- Only the first later transition per mode can span this point.
   DELETE FROM price_currency_change
   WHERE store=NEW.store AND product_id=NEW.product_id AND region=NEW.region
-    AND internal IN (0, 1) AND observed_at >= NEW.observed_at AND previous_at <= NEW.observed_at;
+    AND internal=0 AND observed_at=(
+      SELECT observed_at FROM price_currency_change
+      WHERE store=NEW.store AND product_id=NEW.product_id AND region=NEW.region
+        AND internal=0 AND observed_at>NEW.observed_at ORDER BY observed_at LIMIT 1
+    ) AND previous_at<=NEW.observed_at;
+  DELETE FROM price_currency_change
+  WHERE store=NEW.store AND product_id=NEW.product_id AND region=NEW.region
+    AND internal=1 AND observed_at=(
+      SELECT observed_at FROM price_currency_change
+      WHERE store=NEW.store AND product_id=NEW.product_id AND region=NEW.region
+        AND internal=1 AND observed_at>NEW.observed_at ORDER BY observed_at LIMIT 1
+    ) AND previous_at<=NEW.observed_at;
   INSERT INTO price_currency_change SELECT * FROM price_currency_link
   WHERE store=NEW.store AND product_id=NEW.product_id AND region=NEW.region AND observed_at=NEW.observed_at;
   INSERT INTO price_currency_change SELECT * FROM price_currency_link
@@ -134,7 +146,22 @@ BEGIN
     ));
   DELETE FROM price_currency_change
   WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
-    AND internal IN (0, 1) AND observed_at >= OLD.observed_at AND previous_at <= OLD.observed_at;
+    AND internal IN (0, 1) AND observed_at=OLD.observed_at;
+  -- Only the first later transition per mode can span this point.
+  DELETE FROM price_currency_change
+  WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
+    AND internal=0 AND observed_at=(
+      SELECT observed_at FROM price_currency_change
+      WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
+        AND internal=0 AND observed_at>OLD.observed_at ORDER BY observed_at LIMIT 1
+    ) AND previous_at<=OLD.observed_at;
+  DELETE FROM price_currency_change
+  WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
+    AND internal=1 AND observed_at=(
+      SELECT observed_at FROM price_currency_change
+      WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
+        AND internal=1 AND observed_at>OLD.observed_at ORDER BY observed_at LIMIT 1
+    ) AND previous_at<=OLD.observed_at;
   INSERT INTO price_currency_change SELECT * FROM price_currency_link
   WHERE store=OLD.store AND product_id=OLD.product_id AND region=OLD.region
     AND observed_at=coalesce((

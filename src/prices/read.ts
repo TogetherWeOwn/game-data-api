@@ -8,6 +8,7 @@ import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import {
   eligibleLow,
+  foreignGapsSql,
   lowBounds,
   lowBoundsSql,
   lowSource,
@@ -363,18 +364,28 @@ const lastResetSql = (serve: boolean) => `(
   ORDER BY h.observed_at DESC LIMIT 1
 )`;
 
+// A pruned feed reset disappears from the transition index but may still
+// have shortened the shared cache. Larger gap sets are withheld by lowBounds.
+const hiddenResetSql = (windows: boolean) => `EXISTS (
+  SELECT 1 FROM (${foreignGapsSql("store=c.store AND product_id=c.product_id AND region=c.region", "c.low_currency")} LIMIT ${windows ? PERIOD_LOOKBACK : 1}) g
+  WHERE g.observed_at < c.low_since AND NOT (${lowSource("g", false)})
+)`;
+
 // When the source snapshot is gone, a matching current observation can
 // still establish eligibility. The cached amount alone cannot do so.
 // A newer internal reset can discard an earlier public minimum. Replay
 // public observations when the shared cache covers only that shorter run.
-const cachedLowSql = (serve: boolean) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
+const cachedLowSql = (
+  serve: boolean,
+  windows: boolean,
+) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
   CASE WHEN coalesce((
     SELECT h.currency = c.low_currency AND h.final_minor = c.low_minor AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
       AND h.observed_at = c.low_since
   ), c.changed_at = c.low_since AND c.currency = c.low_currency AND c.final_minor = c.low_minor
       AND ${eligibleLow("c", serve)})
-    ${serve ? "" : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1)`}
+    ${serve ? "" : `AND coalesce(${lastResetSql(true)}, -1) <= coalesce(${lastResetSql(false)}, -1) AND NOT ${hiddenResetSql(windows)}`}
     THEN json_object('finalMinor', c.low_minor, 'at', c.low_since, 'exact', json('true'),
       'period', CASE WHEN c.low_since < c.changed_at THEN json(${cachedPeriodSql(serve)}) END)
     ELSE ${replaySql("current", serve)}
@@ -502,7 +513,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_replay_from, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           c.first_seen_at, c.low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable

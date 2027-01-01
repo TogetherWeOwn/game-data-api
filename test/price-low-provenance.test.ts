@@ -1094,6 +1094,24 @@ it("ignores an affiliate currency reset only in public history", async () => {
   }
 });
 
+it("preserves the public low across pruning and interrupted affiliate restores", async () => {
+  const id = "771194";
+  await seed(id, [valid, { ...publicPrice, currency: "CAD", route: "affiliate_feed" }], 1);
+  await refreshUsd(id, 2);
+  const restore = snapshot().bind(id, at(1), 2000, 1500, 25, "affiliate_feed", "CAD");
+  await checkViews(id, 1000, 1600);
+  for (const index of [3, 10]) {
+    await prune(id, 1);
+    await checkViews(id, 1000, 1600);
+    await refreshUsd(id, index);
+    await refreshUsd(id, index);
+    await expect(env.DB.batch([restore, restore])).rejects.toThrow(/UNIQUE/);
+    await checkViews(id, 1000, 1600);
+    await restore.run();
+    await checkViews(id, 1000, 1600);
+  }
+});
+
 it.each([malformed, affiliate, publicPrice])(
   "bounds predecessor reads after $final",
   async (row) => {
@@ -1140,3 +1158,42 @@ it.each([malformed, affiliate, publicPrice])(
     expect(meta.rows_written).toBe(row === malformed ? 6 : row === affiliate ? 5 : 4);
   },
 );
+
+it("bounds early corrections across alternating currencies in both histories", async () => {
+  const id = "771193";
+  await env.DB.prepare(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<5999)
+    INSERT INTO game_price_snapshot
+      (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+       state_key, source_route, fetch_step, api_sellable, source_ref)
+    SELECT 'steam', ?1, 'us', ?2+2*i, 'priced', CASE i%2 WHEN 0 THEN 'USD' ELSE 'CAD' END,
+      2000, 1500, 25, 'fixture', 'store_api', 'direct', 1, 'fixture' FROM seq`)
+    .bind(id, first)
+    .run();
+  const insert = snapshot().bind(id, first + 1, 2000, 1500, 25, "store_api", "EUR");
+  const remove = env.DB.prepare(
+    "DELETE FROM game_price_snapshot WHERE store='steam' AND product_id=? AND region='us' AND observed_at=?",
+  ).bind(id, first + 1);
+  const links = env.DB.prepare(
+    "SELECT internal, observed_at, previous_at FROM price_currency_change WHERE store='steam' AND product_id=? AND region='us' AND observed_at<=? ORDER BY internal, observed_at",
+  ).bind(id, first + 2);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await expect(env.DB.batch([insert, insert])).rejects.toThrow(/UNIQUE/);
+    expect(await links.raw()).toEqual([0, 1].map((mode) => [mode, first + 2, first]));
+    for (const op of [insert, remove]) {
+      const { meta } = await op.run();
+      console.log("correction", meta.rows_read, meta.rows_written);
+      expect(meta.rows_written).toBe(op === remove ? 9 : cycle === 0 ? 12 : 10);
+      expect.soft(meta.rows_read).toBeLessThan(150);
+      expect(await links.raw()).toEqual(
+        [0, 1].flatMap((mode) =>
+          op === insert
+            ? [
+                [mode, first + 1, first],
+                [mode, first + 2, first + 1],
+              ]
+            : [[mode, first + 2, first]],
+        ),
+      );
+    }
+  }
+});
