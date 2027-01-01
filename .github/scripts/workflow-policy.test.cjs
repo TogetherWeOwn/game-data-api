@@ -331,6 +331,58 @@ test("a job gets the production environment only on a production- tag", () => {
   }
 });
 
+test("production rollback refuses an active deploy before planning", () => {
+  const all = steps(jobs(workflow("rollback.yml")).rollback);
+  const plan = all.findIndex((step) => /ci-rollback\.mjs plan/.test(step));
+  const guard = all.findIndex((step) => /deploy-production\.yml\/runs/.test(step));
+  assert.ok(guard >= 0 && plan > guard, "rollback can plan while a production deploy is active");
+  assert.match(all[guard], /^ {8}if: inputs\.environment == 'production'$/m);
+  assert.match(all[guard], /^ {8}shell: bash$/m);
+  assert.doesNotMatch(all[guard], /^ {8}continue-on-error:/m);
+
+  const run = all[guard].split(/^ {8}run: \|\n/m)[1];
+  assert.ok(run, "the deploy check has a shell body");
+  const mock = `gh() {
+    if [[ $# != 2 || $1 != api || $2 != 'repos/o/r/actions/workflows/deploy-production.yml/runs?status=in_progress&per_page=1' ]]; then
+      echo 'blocked unexpected request' >&2
+      return 99
+    fi
+    echo 'mocked Actions request' >&2
+    printf '%s\\n' "$RESPONSE"
+    return "$API_STATUS"
+  }
+  `;
+  const check = (response, status = 0, repository = "o/r") =>
+    spawnSync("bash", ["-e", "-o", "pipefail", "-c", mock + run], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: repository,
+        RESPONSE: response,
+        API_STATUS: String(status),
+      },
+    });
+
+  const sentinel = check('{"total_count":0}', 0, "unexpected/repository");
+  assert.equal(sentinel.status, 1);
+  assert.equal(sentinel.stderr.trim(), "blocked unexpected request");
+
+  const clear = check('{"total_count":0}');
+  assert.equal(clear.status, 0);
+  assert.equal(clear.stderr.trim(), "mocked Actions request");
+
+  const active = check('{"total_count":1}');
+  assert.equal(active.status, 1);
+  assert.equal(active.stderr.trim(), "mocked Actions request");
+  assert.match(active.stdout, /Deploy production is in progress/);
+
+  for (const result of [check('{"total_count":0}', 22), check("not JSON"), check("{}")]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.match(/mocked Actions request/g)?.length, 1);
+    assert.match(result.stdout, /Could not check for a running Deploy production/);
+  }
+});
+
 test("a rollback or Stripe sync on the wrong ref fails instead of being skipped", () => {
   for (const [file, job] of [
     ["rollback.yml", "rollback"],

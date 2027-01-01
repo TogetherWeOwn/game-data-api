@@ -18,8 +18,10 @@ A deploy broke something users see (errors, wrong prices, closed Checkout) and t
 
    For `staging`, run it on `main` with `-f environment=staging`. Any other ref fails and rolls nothing back.
 
-2. The job plans first and stops, with the reasons in its summary, if the rollback is not safe. It then re-reads the live version and the applied migrations, so a deploy that ran in between stops it, and runs `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
-3. A rollback does not stop the next deploy: the next run of **Deploy production** puts `main` back. Merge the fix or a revert before anyone starts one, and cancel a queued **Deploy production** run of the bad commit (`gh run cancel`) so it does not redeploy it ([10_deployments.md](operations/10_deployments.md)).
+2. For production, the job first checks GitHub Actions for an in-progress **Deploy production** run. If it finds one, **Rollback** fails immediately with `Deploy production is in progress` before planning or changing the Worker. Let the deploy finish or cancel it, then retry **Rollback** once the deploy ends. The job also fails if it cannot check the deploy status.
+3. The job plans the rollback and stops with the reasons in its summary if the rollback is unsafe. It then re-reads the live version and the applied migrations before running `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
+
+Cancel any queued **Deploy production** runs of the bad commit (`gh run cancel`) before starting **Rollback**. Keep production deploys paused until the rollback finishes and a fix or revert is merged. A deploy started after the initial check can still publish after the rollback. See [production deployments](operations/10_deployments.md).
 
 Every deploy's job summary names its own Worker version and `BUILD_COMMIT` and the previous ones, so the target is known before it is needed. The previous version is the newest earlier 100% deployment of a different version, the one `wrangler rollback` itself would pick. Running Rollback again returns to the version you left, which is a roll forward.
 
@@ -33,7 +35,7 @@ A refusal means roll forward with a fixed commit. There is no override input.
 
 The earlier version carries the vars and secrets it was deployed with, so a rollback also restores any secret rotated since then. Wrangler asks for confirmation when a secret changed, and CI answers yes, so the job lists the restored names in its summary and fails when there are any, or when the list cannot be read: nothing re-checks a restored secret, not even the Stripe pair, because the webhook proof row is keyed on the deploy id and secrets the rollback restores together and reads as already verified. Rotate the secret again or roll forward. The Stripe step still confirms that the restored Worker serves a verified webhook for its own deploy: the job fails unless `/v1/health` reports the target `commit` and `billing.webhook: verified` (or billing off where no Stripe key is set). The workflow never calls `wrangler secret put`, and it runs no migration and deploys no code.
 
-It serializes with other rollbacks of the same environment but not with deploys, so a queued deploy never holds a rollback back during an incident.
+Rollback runs serialize by environment. A production rollback checks for a running deploy and fails during that check, so it never waits in the production deploy queue.
 
 ## Measuring it
 
