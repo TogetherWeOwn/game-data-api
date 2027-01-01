@@ -116,13 +116,19 @@ function checkedAgoSeconds(checkedAt: number, now: number): number {
 }
 
 function currentPrice(
+  store: string,
   row: DisplayPriceRow,
   confirmed: number,
   now: number,
   unsellable: UnsellablePrices,
 ) {
   const confirmedAt = Math.max(confirmed, row.changed_at);
-  const expiresAt = Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
+  // Older 2Game Workers omitted the book horizon for giveaways. A later
+  // check cannot recover it, including during a rolling upgrade.
+  const unknownEnd = store === "2game" && row.final_minor === 0 && row.sale_ends_at === null;
+  const expiresAt = unknownEnd
+    ? 0
+    : Math.min(confirmedAt + STALE_AFTER_MS + 1, row.sale_ends_at ?? Infinity);
   const stale = expiresAt <= now;
   const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
   const changedAt = iso(row.changed_at);
@@ -207,7 +213,7 @@ function productPrice(
             history.length > 0 && history[0].observed_at === row.first_seen_at,
           )
         : { months12: null, months3: null };
-  const current = currentPrice(row, confirmed, now, unsellable);
+  const current = currentPrice(adapter.store, row, confirmed, now, unsellable);
   return {
     region: row.region,
     ...current,
@@ -812,7 +818,13 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
   const items = (
     rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]
   ).map((row) => {
-    const price = currentPrice(row, confirmedById.get(row.product_id) ?? 0, now, unsellable);
+    const price = currentPrice(
+      adapter.store,
+      row,
+      confirmedById.get(row.product_id) ?? 0,
+      now,
+      unsellable,
+    );
     expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
       productId: row.product_id,

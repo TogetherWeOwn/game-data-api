@@ -466,6 +466,35 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  // Order books in the price transaction. A retry of the same book still
+  // evaluates its price windows at the time the response arrived.
+  if (parsed.twoGameRelease) {
+    const { shard, manifest, generatedAt, revision } = parsed.twoGameRelease;
+    before.push(
+      db
+        .prepare(
+          `INSERT INTO twogame_shard_release (region, shard, manifest, generated_at, revision)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT (region, shard) DO UPDATE SET manifest = excluded.manifest,
+             generated_at = excluded.generated_at, revision = excluded.revision
+           WHERE twogame_shard_release.manifest <> excluded.manifest`,
+        )
+        .bind(region.code, shard, manifest, generatedAt, revision),
+    );
+    // A changed release must commit with its prices. If a concurrent read
+    // would suppress them, abort the batch and retry with a fresh observation.
+    if (parsed.offers.length > 0) {
+      before.push(
+        db
+          .prepare(
+            `SELECT json('2game_shard_read_too_early') FROM price_check
+             WHERE store = '2game' AND region = ?1 AND check_key = ?2
+               AND last_success_at >= ?3 AND changes() > 0`,
+          )
+          .bind(region.code, entry.key, fetchedAt),
+      );
+    }
+  }
   if (region.code === adapter.regions[0]?.code)
     before.push(...slugStatements(db, adapter.store, parsed.offers, fetchedAt));
   if (adapter.store === "psn" && message.kind === "price.listing")
@@ -785,6 +814,7 @@ export async function refreshListingEntry(
       region: region.code,
       checkKey: checkKey ?? entry.key,
       recordCheck: !productPage && !nothingJudged,
+      twoGameVersioned: parsed.twoGameRelease !== undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
         signals === null
@@ -831,7 +861,9 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
-      if (splittingDispatch && String(error).includes("followup_budget:")) return null;
+      if (parsed.twoGameRelease && String(error).includes("superseded_2game_shard")) return null;
+      if (splittingDispatch && String(error).includes("followup_budget:"))
+        return "followup_budget" as const;
       if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
         throw error;
       // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
@@ -844,13 +876,15 @@ export async function refreshListingEntry(
           .run();
       throw new CanaryGateClosed(adapter.store);
     });
-  if (applied === null)
+  if (applied === "followup_budget")
     return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
-  outcome.changes = applied.changes;
-  outcome.priceRowsWritten = applied.priceRowsWritten;
-  outcome.rejected += applied.rejected.length;
-  reportPriceRejections(adapter.store, region.code, entry.key, applied.rejected);
-  outcome.result = applied.changes > 0 ? "written" : "unchanged";
+  outcome.changes = applied?.changes ?? 0;
+  outcome.priceRowsWritten = applied?.priceRowsWritten ?? 0;
+  if (applied !== null) {
+    outcome.rejected += applied.rejected.length;
+    reportPriceRejections(adapter.store, region.code, entry.key, applied.rejected);
+  }
+  outcome.result = outcome.changes > 0 ? "written" : "unchanged";
   // Counted before the follow-up work, which can throw: the retry finds these changes already stored.
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
@@ -861,11 +895,12 @@ export async function refreshListingEntry(
     rejected: outcome.rejected,
     failures: 0,
     priceRowsWritten: outcome.priceRowsWritten,
-    checkRowsWritten: applied.checkRowsWritten,
+    checkRowsWritten: applied?.checkRowsWritten ?? 0,
     bookkeepingBatches: 1,
     notModifiedReads,
   });
 
+  if (applied === null) return outcome;
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);

@@ -415,6 +415,7 @@ const checkSuccessSql = (
   keepRefused: boolean,
   keepOmitted: boolean,
   exactListing: boolean,
+  twoGameVersioned: boolean,
 ) => `
 WITH stored(confirmed) AS MATERIALIZED (
   SELECT confirmed FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND checked_at > ?4
@@ -437,8 +438,8 @@ WITH stored(confirmed) AS MATERIALIZED (
   WHERE later.value > ?4 AND later.key NOT IN (SELECT value FROM json_each(?6))
 )
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
-  confirmed_count, last_error)
-SELECT ?1, ?2, ?3, ?8, ?4, ?5, json_group_object(id, at), COUNT(*) FILTER (WHERE at > 0), NULL FROM ${
+  confirmed_count, last_error${twoGameVersioned ? ", twogame_versioned" : ""})
+SELECT ?1, ?2, ?3, ?8, ?4, ?5, json_group_object(id, at), COUNT(*) FILTER (WHERE at > 0), NULL${twoGameVersioned ? ", 1" : ""} FROM ${
   keepRefused ? "(SELECT id, at FROM fresh UNION ALL SELECT value, 0 FROM json_each(?9))" : "fresh"
 } WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
@@ -667,6 +668,7 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
+  twoGameVersioned?: boolean;
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
@@ -857,6 +859,7 @@ export async function applyOffers(
             hasRejections && ownsProduct !== undefined,
             usEshopListing && input.checkKey.startsWith("eshop:deals:"),
             exactListing,
+            input.twoGameVersioned === true,
           ),
         )
         .bind(
