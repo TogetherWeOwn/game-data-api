@@ -5,6 +5,7 @@ export type FetchStep = "direct" | "home_proxy";
 export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
+  psnConceptId?: string;
   title?: string;
   otherTitles?: { title: string; edition?: string }[];
   slug?: string;

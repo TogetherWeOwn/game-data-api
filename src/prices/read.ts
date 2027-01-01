@@ -354,20 +354,19 @@ const cachedPeriodSql = (serve: boolean) => `(
 )`;
 
 // A deleted USD low before a switch to CAD cannot constrain a new USD run.
-// Seek only a bounded suffix when gaps exist. Without a witnessed reset,
+// Restoration clears the gap but can expose a reset after a cached low.
+// Seek a bounded suffix even then. Without a witnessed reset,
 // keep the conservative bound. Rolling and dedicated lows span all runs.
 // Leave room for the 51-row replay and point lookups in the same statement.
 const RESET_LOOKBACK = 25;
-const lastResetSql = (serve: boolean) => `CASE WHEN EXISTS (
-  SELECT 1 FROM price_history_gap g WHERE g.store=c.store AND g.product_id=c.product_id AND g.region=c.region
-) THEN (
+const lastResetSql = (serve: boolean) => `(
   SELECT h.observed_at FROM (
     SELECT * FROM game_price_snapshot s WHERE s.store=c.store AND s.product_id=c.product_id
       AND s.region=c.region AND s.observed_at <= c.changed_at
     ORDER BY s.observed_at DESC LIMIT ${RESET_LOOKBACK}
   ) h WHERE h.currency != c.low_currency AND ${eligibleLow("h", serve)}
   ORDER BY h.observed_at DESC LIMIT 1
-) END`;
+)`;
 
 // When the source snapshot is gone, a matching current observation can
 // still establish eligibility. The cached amount alone cannot do so.

@@ -686,27 +686,31 @@ it("withholds even a sellable-marked affiliate-only price on public reads", asyn
   }
 });
 
-it("repairs a malformed cache within the latest currency run on refresh", async () => {
-  const id = "771154";
-  await seed(id, [valid, { ...publicPrice, currency: "CAD" }, malformed, publicPrice], 2);
-  await applyOffers(env, steamAdapter, {
+function refreshUsd(id: string, index: number, finalMinor = 1600) {
+  return applyOffers(env, steamAdapter, {
     region: "us",
     checkKey: "product:" + id,
-    fetchedAt: at(4),
+    fetchedAt: at(index),
     offers: [
       {
         productId: id,
         status: "priced",
         currency: "USD",
         initialMinor: 2000,
-        finalMinor: 1600,
-        discountPercent: 20,
+        finalMinor,
+        discountPercent: 100 - finalMinor / 20,
       },
     ],
     unconfirmedIds: [],
     rawResponses: [],
-    bodyHash: id,
+    bodyHash: id + index,
   });
+}
+
+it("repairs a malformed cache within the latest currency run on refresh", async () => {
+  const id = "771154";
+  await seed(id, [valid, { ...publicPrice, currency: "CAD" }, malformed, publicPrice], 2);
+  await refreshUsd(id, 4);
   expect(
     await env.DB.prepare("SELECT low_minor,low_since FROM price_current WHERE product_id=?")
       .bind(id)
@@ -861,5 +865,73 @@ it("requires evidence of the currency run across the gap tracking upgrade", asyn
       windows,
     );
     expect(prices.get(id)?.[0].lows?.allTime).toEqual(lows(500, 6).allTime);
+  }
+});
+
+it("keeps a pruned reset from poisoning refresh through repeated recovery", async () => {
+  const id = "771159";
+  const retained = "771160";
+  const cad = { ...publicPrice, currency: "CAD" };
+  for (const product of [id, retained])
+    await seed(product, [valid, cad, publicPrice, malformed, publicPrice], 3);
+  const cache = env.DB.prepare("SELECT low_minor, low_since FROM price_current WHERE product_id=?");
+  const recovered = lows(1500, 4).allTime;
+  const rolling = lows(1000, 0).months3;
+  async function check(restored: boolean) {
+    for (const windows of [false, true]) {
+      const prices = await readCurrentPrices(
+        env,
+        steamAdapter,
+        [id, retained],
+        ["us"],
+        at(5) + 86400000,
+        "omit",
+        undefined,
+        windows,
+      );
+      for (const product of [id, retained])
+        expect.soft(prices.get(product)?.[0].lows).toMatchObject({
+          allTime: restored || product === retained ? recovered : null,
+          months3: windows ? rolling : null,
+          months12: windows ? rolling : null,
+        });
+    }
+  }
+
+  await prune(id, 1);
+  await refreshUsd(id, 5);
+  await refreshUsd(retained, 5);
+  expect.soft(await cache.bind(retained).first()).toEqual({ low_minor: 1500, low_since: at(4) });
+  expect.soft(await cache.bind(id).first()).toEqual({ low_minor: 0, low_since: at(3) });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await prune(id, 1);
+    await check(false);
+    await snapshot().bind(id, at(1), 2000, 1500, 25, "store_api", "CAD").run();
+    await check(true);
+  }
+  await refreshUsd(id, 6, 1700);
+  expect(await cache.bind(id).first()).toEqual({ low_minor: 1500, low_since: at(4) });
+  await check(true);
+});
+
+it("withholds a previously repaired cache that predates a restored reset", async () => {
+  const id = "771161";
+  await seed(
+    id,
+    [valid, { ...publicPrice, currency: "CAD" }, publicPrice, malformed, publicPrice],
+    0,
+  );
+  for (const windows of [false, true]) {
+    const prices = await readCurrentPrices(
+      env,
+      steamAdapter,
+      [id],
+      ["us"],
+      at(5) + 86400000,
+      "omit",
+      undefined,
+      windows,
+    );
+    expect.soft(prices.get(id)?.[0].lows?.allTime).toBeNull();
   }
 });
