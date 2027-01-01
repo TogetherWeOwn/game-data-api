@@ -503,7 +503,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve)} AS bounds,
+           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable

@@ -125,13 +125,32 @@ export function replayLow(
   return low;
 }
 
+// Leave room for the replay and reset lookups in the 100-product read budget.
+const AMOUNT_LOOKBACK = 4;
+
 // A deletion can be invisible in both the replay prefix and the candidate
 // index. Bound the raw gaps before checking eligibility, just as for replay.
 // A price in effect at a window boundary can also constrain that window.
-export function lowBoundsSql(pair: "c" | "m", serve = false) {
+export function lowBoundsSql(pair: "c" | "m", serve = false, windows = true) {
   const currency = pair === "c" ? "coalesce(c.currency, c.low_currency)" : "m.currency";
-  return `(
-    SELECT json_group_array(json_array(observed_at, amount, discounted, next_at, sale_ends_at))
+  const match = `store = ${pair}.store AND product_id = ${pair}.product_id AND region = ${pair}.region`;
+  // Without windows we only need gaps that can beat or tie the retained low.
+  // Seek by amount for single-currency gaps. Keep the chronological check
+  // for mixed currencies so a deleted reset cannot hide behind higher prices.
+  const mixed = ["<", ">"]
+    .map(
+      (op) => `EXISTS (
+    SELECT 1 FROM price_history_gap INDEXED BY price_gap_amount WHERE ${match} AND currency ${op} ${currency}
+  )`,
+    )
+    .join(" OR ");
+  const recent = `SELECT *, NULL AS ceiling FROM price_history_gap
+    WHERE ${match} ORDER BY observed_at DESC LIMIT ${PERIOD_LOOKBACK + 1}`;
+  const cheapest = `SELECT *, final_minor AS ceiling FROM price_history_gap INDEXED BY price_gap_amount
+    WHERE ${match} AND currency = ${currency}
+    ORDER BY final_minor LIMIT ${AMOUNT_LOOKBACK}`;
+  const bounds = (gaps: string) => `(
+    SELECT json_group_array(json_array(observed_at, amount, discounted, next_at, sale_ends_at, reset, ceiling))
     FROM (
       SELECT g.observed_at, CASE WHEN g.currency = ${currency} AND ${lowSource("g", serve)}
         AND ${validStoredAmountsSql("g")} THEN g.final_minor END amount,
@@ -139,14 +158,12 @@ export function lowBoundsSql(pair: "c" | "m", serve = false) {
           SELECT s.observed_at FROM game_price_snapshot s
           WHERE s.store = g.store AND s.product_id = g.product_id AND s.region = g.region
             AND s.observed_at > g.observed_at ORDER BY s.observed_at LIMIT 1
-        ) next_at, g.sale_ends_at
-      FROM (
-        SELECT * FROM price_history_gap
-        WHERE store = ${pair}.store AND product_id = ${pair}.product_id AND region = ${pair}.region
-        ORDER BY observed_at DESC LIMIT ${PERIOD_LOOKBACK + 1}
-      ) g
+        ) next_at, g.sale_ends_at,
+        g.currency != ${currency} AND ${lowSource("g", serve)} AND ${validStoredAmountsSql("g")} AS reset,
+        g.ceiling
+      FROM (${gaps}) g
       UNION ALL
-      SELECT c.changed_at, c.final_minor, c.final_minor < c.initial_minor, NULL, c.sale_ends_at
+      SELECT c.changed_at, c.final_minor, c.final_minor < c.initial_minor, NULL, c.sale_ends_at, 0, NULL
       WHERE c.currency = ${currency} AND ${eligibleLow("c", serve)} AND EXISTS (
         SELECT 1 FROM game_price_snapshot h
         WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
@@ -155,6 +172,9 @@ export function lowBoundsSql(pair: "c" | "m", serve = false) {
       )
     )
   )`;
+  return windows
+    ? bounds(recent)
+    : `CASE WHEN ${mixed} THEN ${bounds(recent)} ELSE ${bounds(cheapest)} END`;
 }
 
 type Bound = [
@@ -163,6 +183,8 @@ type Bound = [
   discounted: number,
   next: number | null,
   expiry: number | null,
+  reset: number,
+  ceiling: number | null,
 ];
 
 // Neither a gap nor a contradictory current row proves a replacement low.
@@ -170,15 +192,21 @@ type Bound = [
 export function lowBounds(value: string) {
   const gaps = JSON.parse(value) as Bound[];
   const overflow = gaps.length > PERIOD_LOOKBACK;
+  // The last raw amount bounds every unexamined gap, even if the row
+  // itself is ineligible. An unseen tie could extend the retained run.
+  const ceiling = gaps[AMOUNT_LOOKBACK - 1]?.[6];
   return function check<T extends { finalMinor: number; at: number }>(
     low: T | null,
     start = -Infinity,
     end = Infinity,
     scope: "current" | "sale" | "window" = "window",
   ): T | null {
-    if (low === null || (overflow && low.finalMinor > 0)) return null;
+    if (low === null || (overflow && (scope === "current" || low.finalMinor > 0))) return null;
     if (scope === "current" && low.at < start) return null;
-    for (const [at, amount, discounted, next, expiry] of gaps) {
+    if (ceiling != null && low.finalMinor > ceiling) return null;
+    if (low.finalMinor === ceiling && "exact" in low) low = { ...low, exact: false };
+    for (const [at, amount, discounted, next, expiry, reset] of gaps) {
+      if (scope === "current" && reset && at > low.at) return null;
       if (
         amount === null ||
         amount > low.finalMinor ||

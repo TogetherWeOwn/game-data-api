@@ -744,3 +744,37 @@ it("keeps historical and rolling USD lows across a reset while an interrupted co
     });
   }
 });
+
+it("does not revive an earlier USD low after pruning the currency transition", async () => {
+  const id = "771156";
+  const cad = { ...publicPrice, currency: "CAD" };
+  await seed(id, [valid, cad, publicPrice, malformed, publicPrice], 3);
+  const rolling = lows(1000, 0).months3;
+  for (const delay of [0, 60_000]) {
+    await prune(id, 1);
+    for (const windows of [true, false]) {
+      const prices = await readCurrentPrices(
+        env,
+        steamAdapter,
+        [id],
+        ["us"],
+        Date.now() + delay,
+        "omit",
+        undefined,
+        windows,
+      );
+      expect.soft(prices.get(id)?.[0].lows).toMatchObject({
+        allTime: null,
+        months3: windows ? rolling : null,
+        months12: windows ? rolling : null,
+      });
+    }
+  }
+  await snapshot().bind(id, at(1), 2000, cad.final, cad.discount, "store_api", cad.currency).run();
+  const restored = await readCurrentPrices(env, steamAdapter, [id], ["us"], Date.now());
+  expect(restored.get(id)?.[0].lows).toMatchObject({
+    allTime: lows(1500, 4).allTime,
+    months3: rolling,
+    months12: rolling,
+  });
+});

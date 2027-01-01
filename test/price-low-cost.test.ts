@@ -45,22 +45,38 @@ it("bounds malformed all-time reads for 100 IDs without rolling windows", async 
     undefined,
     false,
   );
-  const results = await env.DB.batch(read.statements);
-  const reads = results.reduce((sum, r) => sum + r.meta.rows_read, 0);
-  console.log(
-    "batch reads",
-    reads,
-    results.map((r) => r.meta.rows_read),
-  );
-  expect.soft(reads).toBeLessThan(10_000);
-  const prices = read.parse(results);
-  expect(prices.size).toBe(100);
-  for (const id of ids)
-    expect(prices.get(id)?.[0].lows).toMatchObject({
-      allTime: { finalMinor: 1000, since: new Date(first + 1).toISOString(), sinceExact: true },
-      months12: null,
-      months3: null,
-    });
+  for (const removed of [0, 10, 50, 51]) {
+    if (removed)
+      await env.DB.prepare(`DELETE FROM game_price_snapshot
+      WHERE store='steam' AND product_id IN (SELECT value FROM json_each(?1)) AND region='us'
+        AND observed_at BETWEEN ?2 AND ?3`)
+        .bind(JSON.stringify(ids), first + 2, first + 1 + removed)
+        .run();
+    const results = await env.DB.batch(read.statements);
+    const reads = results.reduce((sum, r) => sum + r.meta.rows_read, 0);
+    console.log(
+      "batch reads",
+      removed,
+      reads,
+      results.map((r) => r.meta.rows_read),
+    );
+    expect.soft(reads).toBeLessThan(10_000);
+    const prices = read.parse(results);
+    expect(prices.size).toBe(100);
+    for (const id of ids)
+      expect(prices.get(id)?.[0].lows).toMatchObject({
+        allTime: { finalMinor: 1000, since: new Date(first + 1).toISOString(), sinceExact: true },
+        months12: null,
+        months3: null,
+      });
+  }
+  // The oldest gap is now the cheapest, outside the chronological suffix.
+  await env.DB.prepare(
+    "DELETE FROM game_price_snapshot WHERE store='steam' AND product_id=? AND region='us' AND observed_at=?",
+  )
+    .bind(ids[0], first + 1)
+    .run();
+  expect(await current(ids[0], false)).toBeNull();
 });
 
 it("bounds dedicated all-time, 90-day and sale lows over 20,000 changes", async () => {
