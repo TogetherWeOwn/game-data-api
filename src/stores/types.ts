@@ -15,6 +15,7 @@ export interface NormalizedOffer {
   store: "psn" | "battlenet";
   storeProductId: string;
   storeGroupId?: string;
+  psnConceptId?: string;
   title: string;
   edition?: string;
   kind: OfferKind;

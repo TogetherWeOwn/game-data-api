@@ -2,7 +2,7 @@ import { PROVIDERS } from "../catalog/model";
 import { BLEND_SIZE, blendTop, snapshots } from "../global/blend";
 import { storeName } from "../offers/stores";
 import { ADAPTERS, DAY_MS } from "../prices/engine";
-import { currencyExponent } from "../prices/money";
+import { currencyExponent, validStoredAmountsSql } from "../prices/money";
 
 const PAGE = 1_000;
 const RECENT_DROP_LIMIT = 4 * PAGE;
@@ -19,11 +19,12 @@ interface PriceDropRow {
   changed_at: number;
 }
 
-const DIRECT_PRICE =
-  "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
+const DIRECT_PRICE = `p.status = 'priced' AND p.api_sellable = 1
+  AND p.source_route IN ('store_api', 'scrape') AND ${validStoredAmountsSql("p")}`;
 const previousPrice = (amount: string) => `
   SELECT CASE WHEN h.status = 'priced' AND h.api_sellable = 1 AND h.currency = p.currency
     AND h.source_route IN ('store_api', 'scrape') AND h.final_minor > p.final_minor
+    AND ${validStoredAmountsSql("h")}
     THEN ${amount} END
   FROM game_price_snapshot h
   WHERE h.store = p.store AND h.product_id = p.product_id AND h.region = p.region AND h.observed_at < p.changed_at
@@ -110,6 +111,8 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
   const name = storeName(store);
   const adapter = ADAPTERS[store];
   for await (const row of priceDropRows(db, now, usage)) {
+    const exponent = currencyExponent(row.currency);
+    if (exponent === null) continue;
     yield {
       game_id: row.game_id,
       store,
@@ -118,7 +121,7 @@ export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_r
       store_url: adapter.productUrl(row.product_id, row.region, null),
       region: row.region,
       currency: row.currency,
-      exponent: currencyExponent(row.currency),
+      exponent,
       previous_minor: row.previous_minor,
       final_minor: row.final_minor,
       drop_minor: row.previous_minor - row.final_minor,

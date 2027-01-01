@@ -115,7 +115,7 @@ function isRejection(reason: string, known: string) {
   return known.endsWith("*") ? reason.startsWith(known.slice(0, -1)) : reason === known;
 }
 
-export function countRejections(rejected: { reason: string }[]) {
+export function countRejections(rejected: readonly { reason: string }[]) {
   return countBy(
     rejected.map(({ reason }) => reason),
     (reason) =>
@@ -123,6 +123,23 @@ export function countRejections(rejected: { reason: string }[]) {
         REJECTIONS[code].some((known) => isRejection(reason, known)),
       ),
   );
+}
+
+export function reportPriceRejections(
+  store: string,
+  region: string,
+  checkKey: string,
+  rejected: readonly { reason: string }[],
+) {
+  if (rejected.length === 0) return;
+  console.warn({
+    event: "price_rejected",
+    store,
+    region,
+    checkKey,
+    rejected: countRejections(rejected),
+    count: rejected.length,
+  });
 }
 
 export function countCanaryFailures(failures: string[]) {

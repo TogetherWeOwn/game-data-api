@@ -202,13 +202,14 @@ try {
     });
     const { pages } = await collect("gamersgate", { type: "due" });
     const page = (sweep) => pages.find(({ entry }) => entry.key === `gamersgate:us:${sweep}:p1`);
-    await relay("gamersgate", page("full"), JSON.stringify(saved));
+    const full = await relay("gamersgate", page("full"), JSON.stringify(saved));
     const hot = await relay(
       "gamersgate",
       page("hot"),
       JSON.stringify({ ...saved, catalog: edited }),
     );
-    const replies = { edited: [hot.result, hot.changes, hot.rejected] };
+    const counts = ({ result, changes, rejected }) => [result, changes, rejected];
+    const replies = { saved: counts(full), edited: counts(hot) };
 
     const origin = "https://zapagames.com";
     const card = (id) =>
@@ -221,16 +222,17 @@ try {
       This version of the product can be activated in <strong>United States</strong>
       <div class="product-price">${price}</div></html>`;
     const [list] = (await collect("zapagames", { type: "due" })).pages;
-    const { next } = await relay(
+    const listing = await relay(
       "zapagames",
       list,
       `<html><link rel="canonical" href="${list.entry.url}">"currency":"USD"${card(1)}${card(2)}</html>`,
     );
-    for (const detail of next) {
+    replies.list = counts(listing);
+    for (const detail of listing.next) {
       const id = detail.entry.key.split(":").at(-1);
       const price = { 1: "$1,234.50", 2: "$1234,567.00" }[id];
       const reply = await relay("zapagames", detail, product(id, price));
-      replies[id] = [reply.result, reply.changes, reply.rejected];
+      replies[id] = counts(reply);
     }
 
     const { DB } = await server.getWorker().getEnv();
@@ -253,7 +255,13 @@ try {
         alerts: alerts.sort(),
       },
       {
-        replies: { 1: ["written", 1, 0], 2: ["unchanged", 0, 1], edited: ["written", 2, 2] },
+        replies: {
+          saved: ["written", 11, 0],
+          edited: ["written", 2, 2],
+          list: ["unchanged", 0, 0],
+          1: ["written", 1, 0],
+          2: ["unchanged", 0, 1],
+        },
         gamersgate: { ...regular, 17089236: 0, 15188810: 499 },
         zapagames: { 1: 123450 },
         alerts: [

@@ -29,11 +29,13 @@ Run `env -i PATH="$PATH" "$verify" offers`. The helper signs store pages and pos
 
 The other seven GamersGate offers keep their saved prices.
 
-The helper compares the three ingest replies below. It does not check the counts on the initial GamersGate page or the ZapaGames list. A missing reply means that the API never asked for that page.
+The helper compares all five page replies. The ZapaGames list schedules two product pages without writing prices. Each product must have its own reply.
 
 | Page sent              | `result`    | `changes` | `rejected` |
 | ---------------------- | ----------- | --------- | ---------- |
+| Saved GamersGate page  | `written`   | 11        | 0          |
 | Edited GamersGate page | `written`   | 2         | 2          |
+| ZapaGames list         | `unchanged` | 0         | 0          |
 | ZapaGames product `1`  | `written`   | 1         | 0          |
 | ZapaGames product `2`  | `unchanged` | 0         | 1          |
 

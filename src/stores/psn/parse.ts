@@ -1,3 +1,4 @@
+import { normalizeNumericExternalId } from "../../catalog/model";
 import { discountPercent, displayPriceToMinor, isValidMinor } from "../money";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import {
@@ -22,6 +23,7 @@ interface GridPrice {
 }
 
 interface GridProduct {
+  concept?: { id: string } | null;
   id: string;
   name: string;
   storeDisplayClassification?: string | null;
@@ -319,6 +321,8 @@ function gridOffer(
     isFree: isFree || (base === 0 && now === 0),
     url: productUrl(r, p.id),
   };
+  const conceptId = normalizeNumericExternalId(p.concept?.id);
+  if (conceptId) offer.psnConceptId = conceptId;
   const subs = gridSubscriptions(price, r.currency);
   if (subs) offer.subscriptions = subs;
   const upsell = memberUpsell(price);
@@ -597,6 +601,8 @@ export function parseProduct(
     isFree: p.isFree === true || (base === 0 && now === 0),
     url: productUrl(r, prod.id),
   };
+  const conceptId = normalizeNumericExternalId(prod.concept?.id);
+  if (conceptId) offer.psnConceptId = conceptId;
   const edition = hint.edition ?? editionFromName(prod.name, kind);
   if (edition) offer.edition = edition;
   const saleEnd = epochMs(p.endTime);
