@@ -95,6 +95,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       arrives = requestedAt,
       DB = env.DB,
       activation = "US",
+      price = "10.00",
     ) =>
       refreshListingEntry(
         { ...testEnv(), DB },
@@ -112,12 +113,12 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
           return new Response(
             win
               ? `<script type="application/ld+json">{"@type":"Product","sku":"${id}","name":"Sample",
-           "offers":{"availability":"InStock","priceCurrency":"USD","price":"10.00"}}</script>
-           <div id="price-bar"><span class="price"><span class="was"><i>$</i>20.00</span><em><i>$</i>10.00</em></span></div>
+           "offers":{"availability":"InStock","priceCurrency":"USD","price":"${price}"}}</script>
+           <div id="price-bar"><span class="price"><span class="was"><i>$</i>20.00</span><em><i>$</i>${price}</em></span></div>
            <div id="time-bar"><span class="countdown-timer" data-ets="${end / 1000}"></span></div>`
               : `<title>Sample</title><span class="activate-product">ACTIVATES IN ${activation}</span>
-           <div class="buy-block"><a id="add-to-cart-button-${id}">Add to cart <ins>-50%</ins></a>
-           <span>$10.00</span><del>$20.00</del><span class="countdown-timer"></span>
+           <div class="buy-block"><a id="add-to-cart-button-${id}">Add to cart <ins>-${100 - Number(price) * 5}%</ins></a>
+           <span>$${price}</span><del>$20.00</del><span class="countdown-timer"></span>
            <script>ConvertUTCTimeToLocalTime('12/02/2026 00:00:00 UTC')</script></div>`,
           );
         },
@@ -250,9 +251,9 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       },
     );
 
-    it("blocks a tied legacy detail and accepts the next millisecond", async () => {
-      // Restore main's strict read_at comparison in both preflight and snapshot SQL.
-      const legacy = new Proxy(env.DB, {
+    // Restore main's strict read_at comparison in both preflight and snapshot SQL.
+    const legacyDB = () =>
+      new Proxy(env.DB, {
         get(target, key) {
           if (key === "prepare")
             return (sql: string) =>
@@ -263,6 +264,35 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
+
+    it.each(["legacy", "current"])(
+      "protects a reconfirmation through a pending sale (%s detail)",
+      async (handler) => {
+        const db = handler === "legacy" ? legacyDB() : env.DB;
+        const at = start + 3;
+        await salePage("101", at - 3);
+        await listing([card("101")], at - 2);
+        await listing([card("101")], at);
+        const sale = card("101", true).replace("10.00", "12.00").replace("50", "40");
+        await listing([sale], at + 1);
+        const pending = await signal();
+        const delayed = await salePage("101", at, at + 2, db);
+        expect(pending).toMatchObject({
+          signal_key: "priced|USD|1200|1200|40|",
+          signal_since: at + 1,
+          attempts: 1,
+        });
+        expect(delayed.changes).toBe(0);
+        expect(await signal()).toEqual(pending);
+        expect(await prices(at + 2)).toMatchObject([{ price: { finalMinor: 2000 } }]);
+        expect((await salePage("101", at + 1, at + 3, db, "US", "12.00")).changes).toBe(1);
+        expect(await prices(at + 3)).toMatchObject([{ price: { finalMinor: 1200 } }]);
+        expect(await signal()).toMatchObject({ read_at: at + 1, read_offset: 0 });
+      },
+    );
+
+    it("blocks a tied legacy detail and accepts the next millisecond", async () => {
+      const legacy = legacyDB();
       const state = async () => {
         const tables = [
           "listing_signal",
@@ -571,7 +601,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       const next = await listing([unclear, sale], start + 3);
       expect(next.details).toEqual([adapter.detailRequest!("101", us)]);
       expect(await confirmed()).toEqual({ "102": start + 3 });
-      expect(await signal()).toMatchObject({ read_at: start + 2, attempts: 1 });
+      expect(await signal()).toMatchObject({ read_at: start + 3, read_offset: 1, attempts: 1 });
     });
 
     it("leaves ambiguous cards and discounts to the existing detail budget", async () => {

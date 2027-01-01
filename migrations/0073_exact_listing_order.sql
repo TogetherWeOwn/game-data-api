@@ -20,14 +20,12 @@ END;
 -- offset separately because a real detail can arrive at that very millisecond.
 ALTER TABLE listing_signal ADD COLUMN read_offset INTEGER NOT NULL DEFAULT 0;
 
--- A detail supplies its own request time. A pending listing inherits the
--- previous validation time, without the offset, even on a legacy worker.
-CREATE TRIGGER consume_exact_read_offset AFTER UPDATE OF read_at, signal_key ON listing_signal
-WHEN OLD.read_offset = 1 AND NEW.read_offset = 1
-  AND (NEW.signal_key NOT GLOB 'exact:*' OR NEW.last_listed_at = OLD.last_listed_at)
+-- Pending signals change the key but inherit the exact cutoff. Only a detail
+-- writes read_at without advancing last_listed_at, even when its request
+-- time equals the stored cutoff and the numeric value does not change.
+CREATE TRIGGER consume_exact_read_offset AFTER UPDATE OF read_at ON listing_signal
+WHEN OLD.read_offset = 1 AND NEW.read_offset = 1 AND NEW.last_listed_at = OLD.last_listed_at
 BEGIN
-  UPDATE listing_signal
-  SET read_at = CASE WHEN NEW.signal_key GLOB 'exact:*' THEN NEW.read_at ELSE OLD.last_listed_at END,
-      read_offset = 0
+  UPDATE listing_signal SET read_offset = 0
   WHERE store = NEW.store AND region = NEW.region AND product_id = NEW.product_id;
 END;

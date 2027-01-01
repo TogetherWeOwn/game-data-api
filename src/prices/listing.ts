@@ -1478,7 +1478,7 @@ export async function recordAttempts(
       `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
        WHERE store = ?1 AND region = ?2 AND (attempted_at IS NULL OR attempted_at < ?4)
          AND signal_key NOT GLOB 'exact:*' AND last_listed_at <= ?4
-         AND (?5 = 0 OR (signal_since <= ?4 AND (read_at IS NULL OR read_at < ?4)))
+         AND (?5 = 0 OR (signal_since <= ?4 AND (read_at IS NULL OR read_at - read_offset < ?4)))
          AND product_id IN (SELECT key FROM json_each(?3))
          AND (signal_key NOT GLOB 'uuid:*' OR (
            signal_since <= ?4 AND signal_key GLOB ('uuid:' || (?3 ->> product_id) || '|*')
