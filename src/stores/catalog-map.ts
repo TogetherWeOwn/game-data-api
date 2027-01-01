@@ -130,7 +130,7 @@ const PC_STORE_DISPUTED = 2;
 interface PcStoreEvidence {
   games: Map<string, number>;
   backfill: Set<boolean>;
-  subtitles: Map<string, Pick<Row, "source" | "platforms">>;
+  subtitles: Map<string, Row[]>;
 }
 
 export function soldOnPc(flags = 0): boolean {
@@ -161,7 +161,7 @@ export function guardPcStoreEvidence(
   { games, backfill, subtitles }: PcStoreEvidence,
 ): D1PreparedStatement[] {
   const entries = [...games];
-  return Array.from({ length: Math.ceil(entries.length / BATCH) }, (_, n) => {
+  const guards = Array.from({ length: Math.ceil(entries.length / BATCH) }, (_, n) => {
     const batch = entries.slice(n * BATCH, (n + 1) * BATCH);
     // As with the catalog lease guard, inserting the singleton key aborts the transaction.
     return db
@@ -178,22 +178,38 @@ export function guardPcStoreEvidence(
           LEFT JOIN flags ON flags.game_id = expected.key
           WHERE coalesce(flags.value, 0) != expected.value
         )
-        OR EXISTS (
-          SELECT 1 FROM json_each(?5) AS expected
-          LEFT JOIN games AS g ON g.id = expected.key
-          WHERE g.display_source IS NOT expected.value->>'source'
-             OR g.display_metadata->>'$.platforms' IS NOT expected.value->>'platforms'
-             OR g.merged_into IS NOT NULL
-        )
     `)
       .bind(
         JSON.stringify(batch.map(([id]) => id)),
         JSON.stringify(Object.fromEntries(batch)),
         backfill.size,
         Number(backfill.has(true)),
-        JSON.stringify(Object.fromEntries(batch.map(([id]) => [id, subtitles.get(id)]))),
       );
   });
+  // Recheck even the spellings that missed. A new match can change the winner
+  // without changing any of the previously known games.
+  const names = [...subtitles.keys()];
+  for (let start = 0; start < names.length; start += BATCH) {
+    const keys = names.slice(start, start + BATCH);
+    const expected = keys.flatMap((key) =>
+      subtitles.get(key)!.map(({ game_id, source, platforms }) => [key, game_id, source, platforms]),
+    );
+    guards.push(
+      db
+        .prepare(`
+          WITH current AS MATERIALIZED (
+            SELECT key, game_id, source, platforms FROM (${tierSql(keys.length)})
+          ), expected AS MATERIALIZED (
+            SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?2)
+          )
+          INSERT INTO catalog_refresh_lock (id) SELECT 1 WHERE
+            EXISTS (SELECT * FROM current EXCEPT SELECT * FROM expected)
+            OR EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM current)
+        `)
+        .bind(JSON.stringify(keys), JSON.stringify(expected)),
+    );
+  }
+  return guards;
 }
 
 export async function terminals(
@@ -718,6 +734,7 @@ export async function resolveCatalogMatches(
   const hasGames = ({ names }: { names: string[] }) =>
     names.some((name) => gamesOf(name).length > 0);
   // Check every inferred subtitle before choosing a tier, including titles with no edition base.
+  const subtitles = new Map<string, Row[]>();
   const inferred = new Map<string, Set<string>>();
   for (const [productId, lists] of tiers) {
     if (lists.length !== 1) continue;
@@ -729,9 +746,11 @@ export async function resolveCatalogMatches(
       if (subtitle?.names.some((name) => first.names.includes(name) && gamesOf(name).length)) {
         first.names = [...new Set([...first.names, ...subtitle.names])];
         first.reviewTitle = subtitle.reviewTitle;
+        for (const name of subtitle.names) subtitles.set(name, []);
       }
     }
     if (first?.method !== "platform") continue;
+    for (const name of first.names) subtitles.set(name, []);
     const games = new Set(first.names.flatMap(gamesOf));
     // Over-limit candidates only matter if they can rule out an edition base.
     if (
@@ -740,7 +759,7 @@ export async function resolveCatalogMatches(
     )
       inferred.set(productId, games);
   }
-  const pcStores: PcStoreEvidence = { games: new Map(), backfill: new Set(), subtitles: new Map() };
+  const pcStores: PcStoreEvidence = { games: new Map(), backfill: new Set(), subtitles };
   if (platform === "pc" && tierNames.size > 0) {
     pcStores.backfill.add(tierRows.some(({ key }) => key === ""));
   }
@@ -754,11 +773,6 @@ export async function resolveCatalogMatches(
     for (const [id, flags] of games) pcStores.games.set(id, flags);
   };
   await checkStores([...inferred.values()].flatMap((games) => [...games]));
-  // Capture the same platform evidence used to select or reject the subtitle.
-  for (const { game_id, source, platforms } of tierRows) {
-    if (game_id && pcStores.games.has(game_id))
-      pcStores.subtitles.set(game_id, { source, platforms });
-  }
   for (const [productId, lists] of tiers) {
     const product = products.get(productId)!;
     const { editions, exact, titles } = product;
@@ -895,6 +909,13 @@ export async function resolveCatalogMatches(
       disputed: [...candidates].some((id) => disputedOnPc(storeFlags(id))) || undefined,
     });
   }
-  if (pcStores.games.size > 0) resolution.pcStores = pcStores;
+  if (pcStores.games.size > 0) {
+    // Include candidates whose store evidence was only needed for a tie.
+    for (const { key, game_id } of tierRows) {
+      if (game_id && pcStores.games.has(game_id)) subtitles.set(key, []);
+    }
+    for (const row of tierRows) subtitles.get(row.key)?.push(row);
+    resolution.pcStores = pcStores;
+  }
   return resolution;
 }

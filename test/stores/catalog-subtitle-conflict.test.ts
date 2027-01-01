@@ -113,17 +113,26 @@ it("checks every break before Deluxe on a tagged publisher listing and still pre
   });
 });
 
-it.each(["metadata", "backfill"])(
+it.each(["metadata", "backfill", "overlap", "competitor"])(
   "rechecks subtitle publication during %s changes",
   async (scenario) => {
     await migrate();
     const { DB: db } = env;
     const { key } = await createAccount();
     const pending = scenario === "backfill";
-    const edition = pending
-      ? game("421", "Flint: Heath Gold Edition")
-      : game("422", "Saffron: Hollow Tide");
-    await importIgdbGames(db, [game("420", "Flint Heath"), game("423", "Winter Sky"), edition]);
+    const overlap = scenario === "overlap";
+    const competitor = game("424", "Copper Hollow: Tide");
+    const edition =
+      pending || overlap
+        ? game("421", "Flint: Heath Gold Edition")
+        : game("422", scenario === "competitor" ? "Copper: Hollow Tide" : "Saffron: Hollow Tide");
+    const consoleGame = game("425", "Flint Heath: Gold Edition");
+    consoleGame.metadata.platforms = ["Dreamcast"];
+    await importIgdbGames(db, [
+      overlap ? consoleGame : game("420", "Flint Heath"),
+      game("423", "Winter Sky"),
+      edition,
+    ]);
     const id = await resolveExternalGameId(db, "igdb", edition.external_id);
     expect(id).toBeTruthy();
     const exact = pending ? id : await resolveExternalGameId(db, "igdb", "423");
@@ -162,12 +171,15 @@ it.each(["metadata", "backfill"])(
       const racing = onWrites(async (batch) => {
         if (!changed) {
           changed = true;
-          await importIgdbGames(
-            db,
-            [{ ...edition, metadata: { ...edition.metadata, platforms: ["Dreamcast"] } }],
-            {},
-            { metadataOnly: true },
-          );
+          if (scenario === "competitor") await importIgdbGames(db, [competitor]);
+          else {
+            await importIgdbGames(
+              db,
+              [{ ...edition, metadata: { ...edition.metadata, platforms: ["Dreamcast"] } }],
+              {},
+              { metadataOnly: true },
+            );
+          }
         }
         return db.batch(batch);
       });
@@ -176,6 +188,7 @@ it.each(["metadata", "backfill"])(
     }
     for (const at of [1, 2]) await observe(at, null);
     if (pending) await db.prepare("DELETE FROM pc_store_backfill").run();
+    else if (scenario === "competitor") await importIgdbGames(db, [game("424", "Other Game")]);
     else await importIgdbGames(db, [edition]);
     for (const at of [3, 4]) await observe(at, id);
   },
