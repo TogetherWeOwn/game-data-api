@@ -174,6 +174,75 @@ it.each([
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });
 
+it.each([
+  { queueFailures: 1, expectedReads: 0 },
+  { queueFailures: 2, expectedReads: 0 },
+])(
+  "recovers capacity after $queueFailures pre-acceptance refund enqueue failure(s)",
+  async ({ queueFailures, expectedReads }) => {
+    await SimulatedPsn.reset();
+    const psn = new SimulatedPsn(noon, { us: 2 }, 1);
+    const first = detail(1);
+    const charge = detailBudget.claimPsnRead;
+    const claimSpy = vi
+      .spyOn(detailBudget, "claimPsnRead")
+      .mockImplementationOnce(async (...args) => {
+        const claim = await charge(...args);
+        if (claim.status !== "read") throw new Error("expected a charged read");
+        psn.now = claim.claimUntil;
+        return claim;
+      });
+    const batch = env.DB.batch.bind(env.DB);
+    let d1Failures = 0;
+    const refundSpy = vi.spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.length === 4 && d1Failures < 2) {
+        d1Failures += 1;
+        throw new Error("refund batch failed before commit");
+      }
+      return batch(statements);
+    });
+    const send = psn.env.REFRESH_QUEUE.send.bind(psn.env.REFRESH_QUEUE);
+    let sendFailures = 0;
+    psn.env.REFRESH_QUEUE.send = async (body, options) => {
+      if (sendFailures < queueFailures) {
+        sendFailures += 1;
+        throw new Error("queue send failed before acceptance");
+      }
+      return send(body, options);
+    };
+    const readLedger = () =>
+      env.DB.prepare(
+        `SELECT payload ->> '$.total' AS total, payload ->> '$.regions.us' AS us,
+                (SELECT count(*) FROM json_each(payload, '$.charges')) AS receipts
+         FROM listing_dispatch WHERE name = 'psn-budget:2026-12-02'`,
+      ).first();
+    try {
+      psn.deliver(first);
+      await psn.runUntil(noon);
+      // Close PSN canary gate while services recover to verify capacity settles without reading.
+      if (queueFailures >= 2) {
+        await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'psn'").run();
+      }
+      await psn.runUntil(psn.now + 300_000);
+    } finally {
+      refundSpy.mockRestore();
+      claimSpy.mockRestore();
+    }
+
+    expect(psn.reads).toHaveLength(expectedReads);
+    expect(await readLedger()).toEqual({ total: 0, us: 0, receipts: 0 });
+    expect(sendFailures).toBe(queueFailures);
+    expect(await psn.deferred()).toEqual(new Set([first.entry.key]));
+
+    await env.DB.prepare("UPDATE store_canary SET enabled_at = 0 WHERE store = 'psn'").run();
+    const second = detail(2);
+    psn.deliver(second);
+    await psn.runUntil(psn.now);
+    expect(psn.reads).toMatchObject([{ key: second.entry.key, saved: true }]);
+    expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+  },
+);
+
 it.each([1, 2])(
   "restores capacity for product %i after losing the charge response at lease expiry",
   async (id) => {

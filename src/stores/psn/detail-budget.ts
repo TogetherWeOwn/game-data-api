@@ -4,11 +4,16 @@ import { getStoreHealth, isBackingOff } from "../../prices/health";
 import type { PlanEntry, PriceDetailMessage } from "../../prices/types";
 
 const MAX_COVERED_BATCHES_PER_TICK = 25;
+const MAX_PENDING_REFUNDS = 256;
 const IN_FLIGHT_LEASE_MS = 60_000;
 const PENDING = "name GLOB 'psn-detail:*' AND sent_at IS NULL";
 
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
+const pendingPsnRefunds = new WeakMap<
+  D1Database,
+  Map<string, { message: PriceDetailMessage; claim: ChargedRead }>
+>();
 
 interface ChargedRead {
   status: "read";
@@ -118,6 +123,7 @@ export async function dispatchWithinCap(
   cap: number | null,
   send: (messages: PriceDetailMessage[]) => Promise<void>,
 ): Promise<{ sent: number; waitedMs?: number; more: boolean }> {
+  await drainPendingPsnRefunds(db, now);
   if (cap !== null) await openLedger(db, now).run();
   if (isBackingOff(await getStoreHealth(db, "psn"), now)) return { sent: 0, more: false };
   const day = utcDay(now);
@@ -206,6 +212,46 @@ export async function deferChargedPsnRead(
   ];
   // The receipt makes the debit reversal safe to retry even if D1 committed the first batch.
   await db.batch(statements).catch(() => db.batch(statements));
+}
+
+/**
+ * Fallback for simultaneous D1 + queue outages where neither store accepted the refund.
+ * Retries on the next delivery or dispatch tick in the same isolate; cold-start loss remains fail-closed.
+ */
+export function rememberPendingPsnRefund(
+  db: D1Database,
+  message: PriceDetailMessage,
+  claim: ChargedRead,
+): void {
+  let pending = pendingPsnRefunds.get(db);
+  if (!pending) {
+    pending = new Map();
+    pendingPsnRefunds.set(db, pending);
+  }
+  pending.set(claim.claimId, { message, claim });
+  while (pending.size > MAX_PENDING_REFUNDS) {
+    const oldest = pending.keys().next().value;
+    if (oldest === undefined) break;
+    pending.delete(oldest);
+  }
+}
+
+export async function drainPendingPsnRefunds(db: D1Database, now: number): Promise<void> {
+  const pending = pendingPsnRefunds.get(db);
+  if (!pending || pending.size === 0) return;
+  for (const [claimId, item] of [...pending]) {
+    try {
+      await deferChargedPsnRead(db, item.message, item.claim, now);
+      pending.delete(claimId);
+    } catch {
+      // Keep for a later delivery or dispatch tick once D1 recovers.
+    }
+  }
+  if (pending.size === 0) pendingPsnRefunds.delete(db);
+}
+
+export function clearPendingPsnRefunds(db: D1Database): void {
+  pendingPsnRefunds.delete(db);
 }
 
 /** Messages queued before any cap carry no `stagedAt`. Every recorded read is newer than those, so their sweep will do. */

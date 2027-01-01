@@ -9,6 +9,7 @@ import {
 } from "../../../src/prices/types";
 import { handleQueue } from "../../../src/queue";
 import { PSN_ADAPTER_REGIONS, psnAdapter } from "../../../src/stores/psn/adapter";
+import { clearPendingPsnRefunds } from "../../../src/stores/psn/detail-budget";
 import { parseKey } from "../../../src/stores/psn/plan";
 
 const CONSUMER_BATCH = 40;
@@ -99,6 +100,7 @@ export class SimulatedPsn {
   }
 
   static async reset(): Promise<void> {
+    clearPendingPsnRefunds(env.DB);
     await env.DB.batch([
       ...["price_current", "game_price_snapshot", "price_check", "store_health", "job_lease"].map(
         (table) => env.DB.prepare(`DELETE FROM ${table}`),

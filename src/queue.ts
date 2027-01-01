@@ -64,10 +64,12 @@ import {
   claimPsnRead,
   deferChargedPsnRead,
   deferPsnRead,
+  drainPendingPsnRefunds,
   finishPsnRead,
   psnDetailDailyCap,
   PsnRefundPendingError,
   releasePsnRead,
+  rememberPendingPsnRefund,
   type PsnReadClaim,
 } from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
@@ -123,19 +125,30 @@ async function enqueuePsnRefund(
   body: PriceDetailMessage,
   claim: { claimId: string; startedAt: number; claimUntil: number },
 ): Promise<boolean> {
-  if (!env.REFRESH_QUEUE) return false;
-  await env.REFRESH_QUEUE.send(
-    {
-      ...body,
-      refund: {
-        claimId: claim.claimId,
-        startedAt: claim.startedAt,
-        claimUntil: claim.claimUntil,
+  const charged = { status: "read" as const, ...claim };
+  if (!env.REFRESH_QUEUE) {
+    rememberPendingPsnRefund(env.DB, body, charged);
+    return false;
+  }
+  const send = () =>
+    env.REFRESH_QUEUE.send(
+      {
+        ...body,
+        refund: {
+          claimId: claim.claimId,
+          startedAt: claim.startedAt,
+          claimUntil: claim.claimUntil,
+        },
       },
-    },
-    { delaySeconds: RETRY_DELAY_SECONDS },
-  );
-  return true;
+      { delaySeconds: RETRY_DELAY_SECONDS },
+    );
+  try {
+    await send().catch(() => send());
+    return true;
+  } catch {
+    rememberPendingPsnRefund(env.DB, body, charged);
+    return false;
+  }
 }
 
 async function sweepEntry(
@@ -143,9 +156,12 @@ async function sweepEntry(
   env: WorkerEnv,
   deps: QueueBatchDeps,
 ) {
-  if (body.kind === "price.detail" && body.refund) {
-    await deferChargedPsnRead(env.DB, body, { status: "read", ...body.refund }, deps.now());
-    return { result: "skipped_deferred" };
+  if (body.kind === "price.detail") {
+    await drainPendingPsnRefunds(env.DB, deps.now());
+    if (body.refund) {
+      await deferChargedPsnRead(env.DB, body, { status: "read", ...body.refund }, deps.now());
+      return { result: "skipped_deferred" };
+    }
   }
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
