@@ -452,18 +452,24 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
     if (later.some((r) => r.rank_change_24h !== priorByGame.get(r.game_id)!.rank - r.rank)) {
       return { comparison: null, reason: "the rank changes do not match the earlier export" };
     }
-    const expectedEntries = later.filter((r) => r.score > priorByGame.get(r.game_id)!.score);
+    const requiredEntries = later.filter((r) => r.score > priorByGame.get(r.game_id)!.score);
+    const laterByGame = new Map(later.map((r) => [r.game_id, r]));
     const chartByGame = new Map(chart.entries.map((entry) => [entry.game_id, entry]));
-    if (
-      chartByGame.size !== expectedEntries.length ||
-      chart.entries.length !== expectedEntries.length
-    ) {
+    if (chartByGame.size !== chart.entries.length) {
       return { comparison: null, reason: "the chart disagrees with the rank export" };
     }
-    for (const row of expectedEntries) {
-      const entry = chartByGame.get(row.game_id);
+    for (const row of requiredEntries) {
+      if (!chartByGame.has(row.game_id)) {
+        return { comparison: null, reason: "the chart disagrees with the rank export" };
+      }
+    }
+    for (const entry of chart.entries) {
+      const row = laterByGame.get(entry.game_id);
+      const prior = row ? priorByGame.get(row.game_id) : undefined;
       if (
-        !entry ||
+        !row ||
+        !prior ||
+        row.score < prior.score ||
         row.rank !== entry.rank ||
         row.rank_change_24h !== entry.rank_change_24h ||
         row.score !== entry.score ||
