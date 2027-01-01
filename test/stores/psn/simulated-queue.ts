@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { WorkerEnv } from "../../../src/env";
 import { HOUR_MS, utcDay } from "../../../src/prices/engine";
-import { defaultFetcher } from "../../../src/prices/refresh";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import {
   MissingRelayBody,
@@ -10,6 +9,7 @@ import {
 } from "../../../src/prices/types";
 import { handleQueue } from "../../../src/queue";
 import { PSN_ADAPTER_REGIONS, psnAdapter } from "../../../src/stores/psn/adapter";
+import { clearPendingPsnRefunds } from "../../../src/stores/psn/detail-budget";
 import { parseKey } from "../../../src/stores/psn/plan";
 
 const CONSUMER_BATCH = 40;
@@ -59,6 +59,8 @@ function fraction(text: string): number {
 
 /** Runs the real queue handler on local D1 against a synthetic PSN store and a queue on a simulated clock. */
 export class SimulatedPsn {
+  conceptId?: string;
+  title = "Synthetic";
   readonly reads: Read[] = [];
   /** When each product was last asked for, by the first listing read of the newest sweep that showed it. */
   readonly wanted = new Map<string, number>();
@@ -100,11 +102,14 @@ export class SimulatedPsn {
   }
 
   static async reset(): Promise<void> {
+    clearPendingPsnRefunds(env.DB);
     await env.DB.batch([
       ...["price_current", "game_price_snapshot", "price_check", "store_health", "job_lease"].map(
         (table) => env.DB.prepare(`DELETE FROM ${table}`),
       ),
       env.DB.prepare("DELETE FROM listing_dispatch"),
+      env.DB.prepare("DELETE FROM psn_product_grids"),
+      env.DB.prepare("DELETE FROM psn_product_concepts"),
       env.DB.prepare(
         `INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at)
          VALUES ('psn', 0, 0, 0, 9, 9, 0)`,
@@ -183,8 +188,9 @@ export class SimulatedPsn {
             isLast: key.offset + 1000 >= total,
           },
           products: ids.map((id) => ({
+            concept: this.conceptId ? { id: this.conceptId } : null,
             id,
-            name: "Synthetic",
+            name: this.title,
             storeDisplayClassification: "FULL_GAME",
             price: {
               basePrice: SHOWN[region],
@@ -193,8 +199,8 @@ export class SimulatedPsn {
               isFree: false,
               isTiedToSubscription: false,
               serviceBranding: ["NONE"],
-              upsellServiceBranding: ["PS_PLUS"],
-              upsellText: "Save 10%",
+              upsellServiceBranding: this.conceptId ? ["NONE"] : ["PS_PLUS"],
+              upsellText: this.conceptId ? null : "Save 10%",
             },
           })),
         },
@@ -207,8 +213,9 @@ export class SimulatedPsn {
     return {
       data: {
         productRetrieve: {
+          concept: this.conceptId ? { id: this.conceptId } : null,
           id,
-          name: "Synthetic",
+          name: this.title,
           webctas: [
             {
               type: "ADD_TO_CART",
@@ -252,6 +259,12 @@ export class SimulatedPsn {
   }
 
   private async consume(batch: Queued[]) {
+    for (const { body } of batch) {
+      const kind = (body as { kind?: string }).kind;
+      if (kind !== "price.detail" && kind !== "price.listing" && kind !== "price.psn_dispatch") {
+        throw new Error(`Unexpected synthetic PSN message: ${kind}`);
+      }
+    }
     await handleQueue(
       {
         queue: "refresh",
@@ -276,15 +289,18 @@ export class SimulatedPsn {
       } as unknown as MessageBatch<unknown>,
       this.env,
       {
-        fetcher: defaultFetcher,
+        fetcher: async () => {
+          throw new Error("Unexpected network read in synthetic PSN queue");
+        },
         now: () => this.now,
         fetchEntry: (entry) => this.fetchEntry(entry),
+        fetchSlug: async () => new Response(null, { status: 404 }),
       },
     );
   }
 
   async deferred(): Promise<Set<string>> {
-    const { results } = await env.DB.prepare(
+    const { results } = await this.env.DB.prepare(
       `SELECT DISTINCT detail.value ->> '$.key' AS key FROM listing_dispatch, json_each(payload, '$.details') AS detail
        WHERE name GLOB 'psn-detail:*' AND sent_at IS NULL`,
     ).all<{ key: string }>();
