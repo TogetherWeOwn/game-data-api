@@ -799,7 +799,22 @@ it("requires evidence of the currency run across the gap tracking upgrade", asyn
     .prepare("DELETE FROM game_price_snapshot WHERE product_id=? AND observed_at=?")
     .bind(id, at(1));
   await remove.run();
+  const stale = "771165";
+  await seed(stale, currencyHistory(3002, "CAD"), 0, db);
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  for (const windows of [false, true]) {
+    const prices = await readCurrentPrices(
+      { DB: db },
+      steamAdapter,
+      [stale],
+      ["us"],
+      at(3004),
+      "omit",
+      undefined,
+      windows,
+    );
+    expect.soft(prices.get(stale)?.[0].lows?.allTime).toBeNull();
+  }
   const rolling = lows(1000, 0).months3;
   const recovered = lows(1500, 4).allTime;
   async function check(restored: boolean, delay: number) {
@@ -928,6 +943,104 @@ it("withholds a previously repaired cache that predates a restored reset", async
       [id],
       ["us"],
       at(5) + 86400000,
+      "omit",
+      undefined,
+      windows,
+    );
+    expect.soft(prices.get(id)?.[0].lows?.allTime).toBeNull();
+  }
+});
+
+function currencyHistory(count: number, currency: string) {
+  const tail = Array.from({ length: count - 3 }, (_, i) =>
+    i % 2 ? { final: 1700, discount: 15 } : { final: 1600, discount: 20 },
+  );
+  return [valid, { ...publicPrice, currency }, publicPrice, malformed, publicPrice, ...tail];
+}
+
+it("ignores an invalid observation between currencies even when removed", async () => {
+  const id = "771166";
+  await seed(id, [valid, malformed, { ...publicPrice, currency: "CAD" }, publicPrice], 0);
+  await prune(id, 1);
+  const prices = await readCurrentPrices(
+    env,
+    steamAdapter,
+    [id],
+    ["us"],
+    at(4),
+    "omit",
+    undefined,
+    false,
+  );
+  expect(prices.get(id)?.[0].lows?.allTime).toBeNull();
+});
+
+it.each([24, 25, 26, 51, 512, 3002])(
+  "remembers a restored CAD reset after %i newer observations",
+  async (count) => {
+    const id = String(800000 + count);
+    const control = String(810000 + count);
+    const db = env.DB;
+    for (const product of [id, control]) {
+      await seed(product, currencyHistory(count, product === id ? "CAD" : "USD"), 0);
+    }
+    const remove = db
+      .prepare("DELETE FROM game_price_snapshot WHERE product_id=? AND observed_at=?")
+      .bind(id, at(1));
+    const restore = snapshot(db).bind(id, at(1), 2000, 1500, 25, "store_api", "CAD");
+    async function check(stage: string) {
+      for (const windows of [false, true]) {
+        const prices = await readCurrentPrices(
+          { DB: db },
+          steamAdapter,
+          [id, control],
+          ["us"],
+          at(count + 2) + 86400000,
+          "omit",
+          undefined,
+          windows,
+        );
+        expect.soft(prices.get(id)?.[0].lows?.allTime, stage + " windows=" + windows).toBeNull();
+        expect.soft(prices.get(control)?.[0].lows?.allTime?.finalMinor).toBe(1000);
+        if (windows && count <= 512)
+          expect
+            .soft(prices.get(id)?.[0].lows)
+            .toMatchObject({ months3: lows(1000, 0).months3, months12: lows(1000, 0).months12 });
+      }
+    }
+    await check("initial");
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await remove.run();
+      await check("pruned");
+      await expect(db.batch([restore, restore])).rejects.toThrow(/UNIQUE/);
+      expect(
+        await db
+          .prepare("SELECT 1 FROM price_history_gap WHERE product_id=? AND observed_at=?")
+          .bind(id, at(1))
+          .first(),
+      ).not.toBeNull();
+      await check("interrupted");
+      await restore.run();
+      await check("restored " + cycle);
+    }
+  },
+);
+
+it("keeps a stale USD low withheld across ordinary refreshes", async () => {
+  const id = "771164";
+  await seed(
+    id,
+    [valid, { ...publicPrice, currency: "CAD" }, publicPrice, malformed, publicPrice],
+    0,
+  );
+  for (let i = 5; i <= 53; i++) await refreshUsd(id, i, i % 2 ? 1600 : 1700);
+  for (const windows of [false, true]) {
+    const prices = await readCurrentPrices(
+      env,
+      steamAdapter,
+      [id],
+      ["us"],
+      at(54),
       "omit",
       undefined,
       windows,

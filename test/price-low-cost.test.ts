@@ -238,6 +238,18 @@ it("bounds reads before and after a correction removes the cheapest valid change
     currencies: [{ allTime: { finalMinor: 1000 } }],
   });
 
+  // A delayed correction outside even the rolling history limit invalidates the cache.
+  await env.DB.prepare("DELETE FROM game_price_snapshot WHERE product_id=? AND observed_at=?")
+    .bind(normal, first + 2)
+    .run();
+  await env.DB.prepare(`INSERT INTO game_price_snapshot
+    (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
+     state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?, 'us', ?, 'priced', 'CAD', 2000, 1500, 25, 'fixture', 'store_api', 'direct', 1, 'fixture')`)
+    .bind(normal, first + 2)
+    .run();
+  for (const windows of [false, true]) expect.soft(await current(normal, windows)).toBeNull();
+
   const productId = "9400001";
   await append(productId, 3000, [1500]);
   for (const corrected of [false, true]) {

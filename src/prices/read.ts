@@ -353,18 +353,13 @@ const cachedPeriodSql = (serve: boolean) => `(
   )
 )`;
 
-// A deleted USD low before a switch to CAD cannot constrain a new USD run.
-// Restoration clears the gap but can expose a reset after a cached low.
-// Seek a bounded suffix even then. Without a witnessed reset,
-// keep the conservative bound. Rolling and dedicated lows span all runs.
-// Leave room for the 51-row replay and point lookups in the same statement.
-const RESET_LOOKBACK = 25;
+// The last transition into the cached currency ends the preceding run.
+// A transition away from it is itself evidence against the cached low.
 const lastResetSql = (serve: boolean) => `(
-  SELECT h.observed_at FROM (
-    SELECT * FROM game_price_snapshot s WHERE s.store=c.store AND s.product_id=c.product_id
-      AND s.region=c.region AND s.observed_at <= c.changed_at
-    ORDER BY s.observed_at DESC LIMIT ${RESET_LOOKBACK}
-  ) h WHERE h.currency != c.low_currency AND ${eligibleLow("h", serve)}
+  SELECT CASE WHEN h.currency = c.low_currency THEN h.previous_at ELSE h.observed_at END
+  FROM price_currency_change h
+  WHERE h.store=c.store AND h.product_id=c.product_id AND h.region=c.region
+    AND h.internal=${serve ? 1 : 0} AND h.observed_at <= c.changed_at
   ORDER BY h.observed_at DESC LIMIT 1
 )`;
 
