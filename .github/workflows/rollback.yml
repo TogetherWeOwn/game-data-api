@@ -10,6 +10,7 @@ on:
         required: true
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -17,8 +18,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    outputs:
+      snapshot: ${{ steps.deploys.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-')
+        with:
+          persist-credentials: false
+      - name: Check production deploys before joining the production queue
+        id: deploys
+        if: inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-')
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=100" |
+            node .github/scripts/rollback-deploys.cjs >> "$GITHUB_OUTPUT"
+
   rollback:
-    if: github.ref == 'refs/heads/main'
+    needs: preflight
+    concurrency:
+      group: ${{ inputs.environment == 'production' && 'game-data-api-production' || 'game-data-api-staging-rollback' }}
+      cancel-in-progress: false
+    # The production environment admits only production- tags, the staging environment only main.
+    if: inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -36,6 +64,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Recheck deploys under the production lock
+        if: inputs.environment == 'production'
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFLIGHT: ${{ needs.preflight.outputs.snapshot }}
+        run: |
+          set -eo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=100" |
+            node .github/scripts/rollback-deploys.cjs verify
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -117,15 +156,15 @@ jobs:
             echo "| Job start to commit serving and webhook verified | $confirmed |"
             echo "| Job start to end | $(( now - ROLLBACK_STARTED )) s |"
             echo
-            echo "The clock starts when the job starts, after any environment approval; the approval wait is the gap between the run's creation and this job's start."
+            echo "The clock starts with this job. Earlier time includes queueing, preflight and environment approval."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A run from another branch skips the job above, which reads as a quiet success. Say so instead.
-  not-main:
-    if: github.ref != 'refs/heads/main'
+  # A run from another ref skips the job above, which reads as a quiet success. Say so instead.
+  wrong-ref:
+    if: (!(inputs.environment == 'production' && startsWith(github.ref, 'refs/tags/production-') || inputs.environment == 'staging' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
       - run: |
-          echo "::error::Run the Rollback workflow on main; nothing was rolled back."
+          echo "::error::Run this on a production- tag for production, or on main for staging. Nothing was rolled back."
           exit 1

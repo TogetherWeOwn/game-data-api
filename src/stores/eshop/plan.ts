@@ -188,9 +188,10 @@ export function algoliaRequests(region: EshopRegion, slices: readonly Slice[]): 
   const { index, code } = algoliaRegion(region);
   const plan: PlanEntry[] = [];
   for (let i = 0; i < slices.length; i += ALGOLIA_QUERIES_PER_REQUEST) {
+    const start = slices[i];
     const group = slices.slice(i, i + ALGOLIA_QUERIES_PER_REQUEST);
     plan.push({
-      key: `eshop:${group[0].scope}:${code}:${sliceKey(group[0])}`,
+      key: `eshop:${start.scope}:${code}:${sliceKey(start)}`,
       url: ALGOLIA_URL,
       init: {
         method: "POST",

@@ -27,8 +27,13 @@ export const OVERLOAD_RETRIES = 2;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function retryOverloaded<T>(read: () => Promise<T>, waitMs: number): Promise<T> {
+async function retryOverloaded<T>(
+  read: () => Promise<T>,
+  waitMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
   for (let retried = 0; ; retried += 1) {
+    signal?.throwIfAborted();
     try {
       return await read();
     } catch (error) {
@@ -123,18 +128,24 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
 export async function observeSaleWindows(
   db: D1Reader,
   now: number,
-  { confirmOnly = false, pauseMs = STORE_READ_PAUSE_MS, retryWaitMs = OVERLOAD_RETRY_WAIT_MS } = {},
+  {
+    confirmOnly = false,
+    pauseMs = STORE_READ_PAUSE_MS,
+    retryWaitMs = OVERLOAD_RETRY_WAIT_MS,
+    signal,
+  }: { confirmOnly?: boolean; pauseMs?: number; retryWaitMs?: number; signal?: AbortSignal } = {},
 ): Promise<ObservationSummary> {
   const [recent, open] = await retryOverloaded(
     () =>
       db.batch([
         db
           .prepare(`SELECT store, sampled_at, priced, discounted, elevated, in_window FROM store_discount_sample
-      WHERE sampled_at >= ?1 AND sampled_at <= ?2`)
-          .bind(now - BASELINE_MS, now),
+      WHERE sampled_at >= ?1`)
+          .bind(now - BASELINE_MS),
         db.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL"),
       ]),
     retryWaitMs,
+    signal,
   );
   const samplesBy = new Map<string, Sample[]>();
   for (const sample of recent.results as Sample[]) {
@@ -165,9 +176,11 @@ export async function observeSaleWindows(
   };
   let lastRead = 0;
   for (const [store, region] of defaultRegions) {
-    if (confirmOnly && !openBy.has(store) && latest(store)?.elevated !== 1) continue;
+    const window = openBy.get(store);
+    if (window !== undefined && now < window.opened_at) continue;
+    if (confirmOnly && window === undefined && latest(store)?.elevated !== 1) continue;
     const samples = samplesBy.get(store) ?? [];
-    if (samples.some((sample) => sample.sampled_at === now)) continue;
+    if (samples.some((sample) => sample.sampled_at >= now)) continue;
     if (lastRead >= PACE_AFTER_ROWS) await sleep(pauseMs);
     const result = await retryOverloaded(
       () =>
@@ -177,11 +190,11 @@ export async function observeSaleWindows(
           .bind(store, region)
           .all<StoreCounts>(),
       retryWaitMs,
+      signal,
     );
     reads.push(result);
     lastRead = result.meta.rows_read ?? 0;
     const { priced, discounted } = result.results[0];
-    const window = openBy.get(store);
     if (priced < MIN_PRICED) {
       if (window !== undefined) close(window, priced > 0 ? discounted / priced : 0);
       continue;
@@ -210,6 +223,7 @@ export async function observeSaleWindows(
               .bind(store, region, since)
               .all<{ reconfirmed: number }>(),
           retryWaitMs,
+          signal,
         );
         reads.push(confirmed);
         lastRead += confirmed.meta.rows_read ?? 0;
@@ -237,6 +251,7 @@ export async function observeSaleWindows(
   writes.push(
     db.prepare("DELETE FROM store_discount_sample WHERE sampled_at < ?1").bind(now - KEEP_MS),
   );
+  signal?.throwIfAborted();
   const results = await db.batch(writes);
   for (const { meta } of [...reads, ...results]) {
     summary.d1_rows_read += meta.rows_read ?? 0;

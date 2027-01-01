@@ -39,7 +39,6 @@ import {
   billingConfig,
   checkoutInvoiceStatus,
   endUnpaidSubscription,
-  proofSessionExpired,
   TERMINAL_STATUSES,
   checkoutEnabled,
   fetchSubscription,
@@ -50,14 +49,17 @@ import {
   parseSignatureHeader,
   stripeMode,
   verifyStripeSignature,
-  webhookProofId,
   priceSettled,
   type SubscriptionState,
-  PROOF_SESSION_PURPOSE,
   type BillingChange,
-  type BillingConfig,
   type StripeEvent,
 } from "./billing";
+import {
+  billingDeployId,
+  checkoutAdvertised,
+  recordWebhookProof,
+  webhookProven,
+} from "./billing-proof";
 import { billingUpgradeAvailable } from "./billing-portal";
 import {
   battleNetIngestEnabled,
@@ -85,7 +87,7 @@ import { gameNewsRoute } from "./news/routes";
 import { newsTakedownRoutes } from "./news/takedowns";
 import { publisherTakedownRoutes } from "./news/publisher-takedowns";
 import { openApiDocument } from "./openapi";
-import { isPlanId, PLANS, publicPlans, type PlanId } from "./plans";
+import { isPlanId, PLANS, publicPlans, type Limits, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
@@ -214,13 +216,17 @@ async function health(c: BaseContext): Promise<Response> {
 
 async function billingHealth(
   env: WorkerEnv,
-): Promise<{ mode: string; deploy: string; webhook: "verified" | "unverified" } | { mode: "off" }> {
+): Promise<
+  | { mode: string; deploy: string; webhook: "verified" | "unverified" }
+  | { mode: "off"; deploy: string }
+> {
   const config = billingConfig(env);
   const mode = checkoutEnabled(config) ? stripeMode(config) : null;
-  if (!mode) return { mode: "off" };
+  const deploy = billingDeployId(env);
+  if (!mode) return { mode: "off", deploy };
   return {
     mode,
-    deploy: deployIdOf(env),
+    deploy,
     webhook: (await webhookProven(env, config)) ? "verified" : "unverified",
   };
 }
@@ -312,7 +318,7 @@ async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Respo
         ? account.plan === "starter" && billingUpgradeAvailable(env)
           ? "subscription"
           : "contact"
-        : checkoutEnabled(billingConfig(env))
+        : (await checkoutAdvertised(env))
           ? "checkout"
           : "contact";
       upgrade = { ...nudge, action };
@@ -340,9 +346,28 @@ const MAX_WEBHOOK_BYTES = 256 * 1024;
 // SQLite reads the previous plan on the RHS.
 const PAID_FUNNEL_FLAG =
   "CASE WHEN funnel_day IS NOT NULL AND plan = 'free' AND ?1 IN ('starter', 'pro', 'business') THEN 1 ELSE funnel_paid END";
+const planLimitSql = (limit: keyof Limits, plan: string) =>
+  `CASE ${plan} ${Object.values(PLANS)
+    .map(({ id, [limit]: value }) => `WHEN '${id}' THEN ${value}`)
+    .join(" ")} END`;
+/**
+ * Sets a hand-set limit from the row's values at write time. ?1 is the new plan. An ended subscription
+ * removes it; an upgrade (as in isUpgrade) removes it when it is lower than the new plan's limit.
+ */
+const billedLimitSql = (column: string, limit: keyof Limits, ended: "?2" | "0") =>
+  `${column} = CASE WHEN ${ended} OR (${planLimitSql("monthlyQuota", "?1")} > ${planLimitSql("monthlyQuota", "plan")}
+     AND ${column} < ${planLimitSql(limit, "?1")}) THEN NULL ELSE ${column} END`;
+const billedLimitsSql = (ended: "?2" | "0") =>
+  `${billedLimitSql("rpm_override", "requestsPerMinute", ended)},
+   ${billedLimitSql("quota_override", "monthlyQuota", ended)}`;
 /** A few minutes above Stripe's 30-minute minimum to allow for network time. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
 const UNRESOLVED_CHECKOUT = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
+/**
+ * Advances on every account write except limit and status edits. Billing never touches the status, and it
+ * settles hand-set limits from the row it writes (billedLimitSql), so neither edit makes its Stripe read stale.
+ */
+const BILLING_REVISION = "(revision - limit_edits)";
 const CAN_START_CHECKOUT =
   "id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL";
 const checkoutChanged = () =>
@@ -420,7 +445,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     });
   }
   const db = c.env.DB;
-  await recordWebhookProof(c.env, config, event);
+  await recordWebhookProof(c, config, event);
   let change: BillingChange = billingChangeFor(config, event);
   let checkoutInvoicePaid = false;
   if (change.kind === "ignore") return json({ received: true, applied: false });
@@ -574,7 +599,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   };
   const revisionOf = () =>
     db
-      .prepare("SELECT revision FROM accounts WHERE id = ?")
+      .prepare(`SELECT ${BILLING_REVISION} AS revision FROM accounts WHERE id = ?`)
       .bind(accountId)
       .first<number>("revision");
   const ATTEMPTS = 4;
@@ -597,12 +622,31 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     return settled as PlanId;
   };
 
+  // Runs in the transaction of the account write, so it sees the row that write replaces.
+  type LimitsBefore = Pick<AccountRow, "plan" | "rpm_override" | "quota_override">;
+  const limitsBefore = () =>
+    db
+      .prepare("SELECT plan, rpm_override, quota_override FROM accounts WHERE id = ?")
+      .bind(accountId);
+  const reportKeptLimits = (before: LimitsBefore, plan: PlanId | null) => {
+    if (!plan || plan === "free" || !isUpgrade(plan, before.plan)) return;
+    if (before.rpm_override === null && before.quota_override === null) return;
+    console.warn({
+      code: "billing_hand_set_limits_kept",
+      subscriptionId,
+      from: before.plan,
+      to: plan,
+    });
+  };
+
   const applyCurrent = async (): Promise<
     { wrote: boolean; changed: boolean } | "no_access_change"
   > => {
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const row = await db
-        .prepare("SELECT plan, revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?")
+        .prepare(
+          `SELECT plan, ${BILLING_REVISION} AS revision FROM accounts WHERE id = ? AND stripe_subscription_id = ?`,
+        )
         .bind(accountId, subscriptionId)
         .first<{ plan: string; revision: number }>();
       if (!row) return { wrote: false, changed: false };
@@ -610,7 +654,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       if (!access) {
         const bumped = await db
           .prepare(
-            "UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND revision = ?",
+            `UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND ${BILLING_REVISION} = ?`,
           )
           .bind(accountId, subscriptionId, row.revision)
           .run();
@@ -619,13 +663,15 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         continue;
       }
       const plan = await entitled(row.plan, subscription, access);
-      const [result] = await db.batch([
+      const [before, result] = await db.batch<LimitsBefore>([
+        limitsBefore(),
         db
           .prepare(
-            `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+            `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ?2 THEN NULL ELSE stripe_subscription_id END,
+             ${billedLimitsSql("?2")},
              funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
-           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
+           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ?`,
           )
           .bind(
             plan,
@@ -638,8 +684,10 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
           ),
         quotaPaid(db, accountId, subscriptionId, plan, Date.now()),
       ]);
-      if (result.meta.changes === 1)
+      if (result.meta.changes === 1) {
+        reportKeptLimits(before.results[0], plan);
         return { wrote: true, changed: access.ended || plan !== row.plan };
+      }
       if ((await revisionOf()) === row.revision) return { wrote: false, changed: false };
     }
     throw busy();
@@ -683,13 +731,15 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
           return json({ received: true, applied: false, reason: "subscription_not_active" });
         }
         const grant = access ? await entitled(session.plan, subscription, access) : null;
-        const [linked] = await db.batch([
+        const [before, linked] = await db.batch<LimitsBefore>([
+          limitsBefore(),
           db
             .prepare(
               `UPDATE accounts SET plan = COALESCE(?1, plan), stripe_customer_id = ?, stripe_subscription_id = ?,
+                 ${billedLimitsSql("0")},
                  funnel_paid = ${PAID_FUNNEL_FLAG},
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
-               WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+               WHERE id = ? AND plan != 'internal' AND ${BILLING_REVISION} = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
                    AND (expires_at IS NULL OR expires_at > 0 OR (expires_at = ${HELD_SESSION} AND ?)))`,
@@ -716,6 +766,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
           quotaLinkCheckout(db, accountId, sessionId, subscriptionId, grant),
         ]);
         applied = linked.meta.changes === 1;
+        if (applied) reportKeptLimits(before.results[0], grant);
         settled = applied;
         if (!applied && (await revisionOf()) === revision) {
           const pending = await db
@@ -772,48 +823,6 @@ const checkoutOnHold = () =>
     "checkout_on_hold",
     "An earlier payment for this account needs to be checked before a new checkout can open.",
   );
-
-const provenWebhooks = new Set<string>();
-
-const deployIdOf = (env: WorkerEnv) => env.DEPLOY_ID ?? env.BUILD_COMMIT;
-
-async function recordWebhookProof(
-  env: WorkerEnv,
-  config: BillingConfig,
-  event: StripeEvent,
-): Promise<void> {
-  const object = event.data.object;
-  const metadata = object.metadata as { purpose?: unknown } | null | undefined;
-  if (
-    event.type !== "checkout.session.expired" ||
-    metadata?.purpose !== PROOF_SESSION_PURPOSE ||
-    typeof object.id !== "string"
-  )
-    return;
-  if (await webhookProven(env, config)) return;
-  if (!(await proofSessionExpired(config, object.id, deployIdOf(env)))) {
-    console.error({ code: "webhook_proof_rejected" });
-    return;
-  }
-  const id = await webhookProofId(config, deployIdOf(env));
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)",
-  )
-    .bind(id, new Date().toISOString())
-    .run();
-  provenWebhooks.add(id);
-}
-
-async function webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean> {
-  if (!config.webhookSecret || !config.secretKey) return false;
-  const id = await webhookProofId(config, deployIdOf(env));
-  if (provenWebhooks.has(id)) return true;
-  const seen =
-    (await env.DB.prepare("SELECT 1 AS n FROM billing_events WHERE id = ?").bind(id).first("n")) !==
-    null;
-  if (seen) provenWebhooks.add(id);
-  return seen;
-}
 
 function isUpgrade(from: string, to: PlanId): boolean {
   return isPlanId(from) && PLANS[to].monthlyQuota > PLANS[from].monthlyQuota;

@@ -4,7 +4,13 @@ import { earliestPriceExpiry } from "../prices/read";
 import { cachedRead, readParams } from "../read-cache";
 import type { Route, RouteContext } from "../routes";
 import { listDeals } from "./deals";
-import { pricesForGames, resolveGameBatch, resolveGames, readBatchGameIds } from "./game";
+import {
+  checkBatchOfferLimit,
+  pricesForGames,
+  resolveGameBatch,
+  resolveGames,
+  readBatchGameIds,
+} from "./game";
 import { ALL_REGIONS } from "./stores";
 
 function parseRegion(value: unknown): string | null {
@@ -46,9 +52,10 @@ async function readGamePriceBatch(
   region: string,
   now: number,
 ) {
-  const { games, unique } = await resolveGameBatch(c.db, requested, region);
+  const { games, unique } = await resolveGameBatch(c.db, requested);
   const prices = await pricesForGames({ DB: c.db }, unique, region, now, false);
   const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
+  checkBatchOfferLimit(games, region, (id) => byGame.get(id)!.offers.length);
   return {
     body: {
       region,

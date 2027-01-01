@@ -9,6 +9,7 @@ import {
   refreshListingEntry,
   type EntryFetcher,
 } from "../../src/prices/listing";
+import { runScheduler } from "../../src/prices/scheduler";
 import { priceHandlers } from "../../src/prices/read";
 import type { PriceDetailMessage, PriceListingMessage } from "../../src/prices/types";
 import {
@@ -35,6 +36,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DATA.delete(["ingest/outstanding/gmg.json", "ingest/outstanding-canary/gmg.json"]);
+  await clearPrices();
+});
+
+async function clearPrices() {
   await env.DB.batch(
     [
       "price_current",
@@ -45,10 +50,11 @@ beforeEach(async () => {
       "job_lease",
       "store_product_slug",
       "listing_dispatch",
+      "ingest_followup",
       "listing_signal",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
-});
+}
 
 function listing(sweepAt: number): PriceListingMessage {
   return {
@@ -125,6 +131,503 @@ describe("gmg responses", () => {
 });
 
 describe("gmg signal-only sweeps", () => {
+  const slice = (from: number, count = GMG_DETAILS_PER_SLICE + 1) => {
+    const hits = Array.from({ length: count }, (_, i) => ({
+      GameVariantId: from + i,
+      Url: `/games/game-${from + i}/`,
+      Regions: { US: { CurrencyCode: "USD", Rrp: 10, Drp: 9 } },
+    }));
+    return serve(JSON.stringify({ hits, nbHits: hits.length, exhaustiveNbHits: true }));
+  };
+  const requests = (from: number, count = GMG_DETAILS_PER_SLICE) =>
+    Array.from({ length: count }, (_, i) => gmgDetailEntry(`game-${from + i}`, region));
+  const dispatch = () =>
+    env.DB.prepare("SELECT payload, planned, sent_at FROM listing_dispatch").first();
+
+  // Accounting runs after staging and committing signals, before claiming the dispatch.
+  async function interrupt(fetch: EntryFetcher, at = t0, adapter = gmgAdapter, sweepAt = t0) {
+    await expect(
+      refreshListingEntry(env, adapter, listing(sweepAt), fetch, () => at, {
+        recordDay: async () => {
+          throw new Error("interrupted");
+        },
+      }),
+    ).rejects.toThrow("interrupted");
+  }
+
+  it.each(["changed", "unchanged"])(
+    "replays the staged slice once with %s candidates after an interruption",
+    async (candidates) => {
+      const message = listing(t0);
+      const expected = requests(58_000);
+      await interrupt(slice(58_000));
+      const staged = await dispatch();
+      expect(staged).toEqual({
+        payload: JSON.stringify({ next: [], details: expected }),
+        planned: GMG_DETAILS_PER_SLICE,
+        sent_at: null,
+      });
+
+      const retry = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        message,
+        slice(candidates === "changed" ? 59_000 : 58_000),
+        () => t0 + 1000,
+      );
+      expect(retry.details).toHaveLength(GMG_DETAILS_PER_SLICE);
+      expect(retry.details).toEqual(expected);
+      const accepted = { ...staged, sent_at: t0 + 1000 };
+      expect(await dispatch()).toEqual(accepted);
+
+      const again = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        message,
+        slice(59_000),
+        () => t0 + 2000,
+      );
+      expect(again.details).toEqual([]);
+      expect(await dispatch()).toEqual(accepted);
+      expect((await signal("game-58000"))?.attempts).toBe(1);
+      expect((await signal("game-59000"))?.attempts).toBe(0);
+    },
+  );
+
+  it.each(["empty", "superseded"])(
+    "caps a legacy unsent dispatch on %s input and leaves the rest for the next sweep",
+    async (retry) => {
+      const count = 2 * GMG_DETAILS_PER_SLICE;
+      await interrupt(slice(58_000, count), t0 + 1000);
+      // Before the per-slice cap, two interrupted reads could stage both sets of details.
+      const legacy = requests(58_000, count);
+      await env.DB.prepare("UPDATE listing_dispatch SET payload = ?1, planned = ?2")
+        .bind(JSON.stringify({ next: [], details: legacy }), count)
+        .run();
+
+      const empty = retry === "empty";
+      const at = empty ? t0 + HOUR_MS : t0;
+      const body = empty ? slice(58_000, 0) : slice(59_000);
+      const result = await refreshListingEntry(env, gmgAdapter, listing(t0), body, () => at);
+      const kept = legacy.slice(0, GMG_DETAILS_PER_SLICE);
+      expect(result.details).toHaveLength(GMG_DETAILS_PER_SLICE);
+      expect(result.details).toEqual(kept);
+      expect(await dispatch()).toEqual({
+        payload: JSON.stringify({ next: [], details: kept }),
+        planned: kept.length,
+        sent_at: at,
+      });
+      const { results } = await env.DB.prepare(
+        "SELECT product_id, attempts FROM listing_signal ORDER BY product_id",
+      ).all();
+      expect(results).toEqual(
+        legacy.map((_, i) => ({
+          product_id: `game-${58000 + i}`,
+          attempts: i < kept.length ? 1 : 0,
+        })),
+      );
+
+      const later = t0 + gmgAdapter.sweepEveryMs;
+      const next = await refreshListingEntry(
+        env,
+        gmgAdapter,
+        listing(later),
+        slice(58_000, count),
+        () => later,
+      );
+      expect(next.details).toEqual(legacy.slice(kept.length));
+    },
+  );
+
+  it("drains staged details omitted from later listings once per sweep across interruptions", async () => {
+    const legacy = requests(58_000, 24);
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    expect(await dispatch()).toMatchObject({ planned: 24, sent_at: null });
+    await interrupt(slice(59_000), t0 + 1000);
+    const run = (sweep: number, at = sweep) =>
+      refreshListingEntry(env, gmgAdapter, listing(sweep), slice(59_000, 0), () => at);
+    expect((await run(t0, t0 + 2000)).details).toEqual(legacy.slice(0, 12));
+    expect((await run(t0, t0 + 3000)).details).toEqual([]);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    expect((await run(later)).details).toEqual(legacy.slice(12));
+    expect((await run(later, later + 1000)).details).toEqual([]);
+    expect((await run(later + gmgAdapter.sweepEveryMs)).details).toEqual([]);
+    const { results } = await env.DB.prepare(
+      "SELECT planned FROM listing_dispatch WHERE sent_at IS NOT NULL ORDER BY created_at",
+    ).all();
+    expect(results).toEqual([{ planned: 12 }, { planned: 12 }]);
+    expect((await signal("game-58023"))?.attempts).toBe(1);
+    expect((await signal("game-59000"))?.attempts).toBe(0);
+  });
+
+  it("replays the accepted relay reply without advancing the deferred slice", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gmg', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    const empty = slice(58_000, 0);
+    const due = await ingest({ type: "due" }, empty);
+    const { ticket } = (due.body.pages as Issued[]).find(
+      (page) => page.entry.key === sliceEntry.key,
+    )!;
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const relay = (at: number) => ingest({ type: "page", ticket }, empty, at);
+    const accepted = await relay(t0 + 1000);
+    expect((accepted.body.next as Issued[]).map((page) => page.entry)).toEqual(requests(58_000));
+    // The response was lost after acceptance. The collector repeats the same ticket.
+    expect(await relay(t0 + 2000)).toEqual(accepted);
+    expect((await signal("game-58000"))?.attempts).toBe(1);
+    expect((await signal("game-58012"))?.attempts).toBe(0);
+  });
+
+  it("recovers an unsent relay after repeated reply failures and parent expiry", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gmg', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    const empty = slice(58_000, 0);
+    const due = async (at: number) => {
+      const pages = (await ingest({ type: "due" }, empty, at)).body.pages as Issued[];
+      return pages.find((page) => page.entry.key === sliceEntry.key)?.ticket;
+    };
+    const first = await due(t0);
+    await interrupt(slice(58_100, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const relay = async (ticket: string | undefined, at: number) => {
+      const reply = await ingest({ type: "page", ticket }, empty, at);
+      return (reply.body.next as Issued[]).map((page) => page.entry);
+    };
+    expect(await relay(first, t0 + 1000)).toEqual(requests(58_100));
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const ticket = await due(later);
+    const failing = new Proxy(env.DATA, {
+      get: (target, property) =>
+        property === "put"
+          ? (key: string, ...rest: unknown[]) =>
+              key.startsWith("ingest/replies/")
+                ? Promise.reject(new Error("reply interrupted"))
+                : target.put(key, ...(rest as [string]))
+          : Reflect.get(target, property).bind(target),
+    });
+    for (const delay of [1000, 2000]) {
+      await expect(ingest({ type: "page", ticket }, empty, later + delay, failing)).rejects.toThrow(
+        "reply interrupted",
+      );
+    }
+    const expired = later + 31 * 60_000;
+    expect(await due(expired)).toBeUndefined();
+    expect((await ingest({ type: "page", ticket }, empty, expired)).status).toBe(400);
+    expect(
+      await env.DB.prepare(
+        "SELECT settled_at FROM ingest_followup WHERE store = 'gmg' AND job ->> '$.entry.key' = ?",
+      )
+        .bind(sliceEntry.key)
+        .first("settled_at"),
+    ).toBe(later + 1000);
+    expect.soft((await signal("game-58112"))?.attempts).toBe(0);
+    const next = later + gmgAdapter.sweepEveryMs;
+    expect(await relay(await due(next), next + 1000)).toEqual(requests(58_112));
+    expect((await signal("game-58112"))?.attempts).toBe(1);
+    expect(
+      await env.DB.prepare("SELECT count(*) n FROM listing_dispatch WHERE sent_at IS NULL").first(
+        "n",
+      ),
+    ).toBe(0);
+  });
+
+  it("drains a retired slice after backoff without repeating a newer cross-page read", async () => {
+    await interrupt(slice(58_200, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const empty = slice(58_000, 0);
+    await refreshListingEntry(env, gmgAdapter, listing(t0), empty, () => t0 + 1000);
+    const other = (at: number) => ({
+      ...listing(at),
+      entry: gmgSliceEntry(region, 58_000, 59_000),
+    });
+    const at = t0 + 2000;
+    const overlap = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      other(t0),
+      slice(58_212, 2),
+      () => at,
+    );
+    expect(overlap.details).toEqual(requests(58_212, 2));
+    const page = detail("game-58212", t0);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...page, requestedAt: at },
+      serve(castlevaniaPage.replaceAll(CASTLEVANIA, "game-58212")),
+      () => at + 1000,
+    );
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...page, requestedAt: at - 1 },
+      serve("gone", 404),
+      () => at + 2000,
+    );
+    expect((await signal("game-58212"))?.read_at).toBe(at);
+    const run = async (when: number, body = empty) =>
+      (await refreshListingEntry(env, gmgAdapter, other(when), body, () => when)).details;
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    expect(await run(later, slice(58_300, 12))).toEqual([
+      ...requests(58_214, 10),
+      ...requests(58_300, 2),
+    ]);
+    const ledger = () => env.DB.prepare("SELECT * FROM listing_dispatch ORDER BY name").all();
+    const before = (await ledger()).results;
+    expect(await run(later + gmgAdapter.sweepEveryMs)).toEqual([]);
+    expect((await ledger()).results).toEqual(before);
+    expect(await run(at + DAY_MS)).toEqual(requests(58_213, 1));
+    expect(await run(at + 9 * DAY_MS)).toEqual([]);
+    expect(
+      await env.DB.prepare("SELECT count(*) n FROM listing_dispatch WHERE sent_at IS NULL").first(
+        "n",
+      ),
+    ).toBe(0);
+  });
+
+  it("retains deferred weekly reads behind pending changes, then drains them", async () => {
+    await interrupt(slice(58_400, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    await env.DB.prepare("UPDATE listing_signal SET signal_since = ?1, read_at = ?1")
+      .bind(t0 - 8 * DAY_MS)
+      .run();
+    await refreshListingEntry(env, gmgAdapter, listing(t0), slice(58_000, 0), () => t0 + 1000);
+    await env.DB.prepare(
+      "UPDATE listing_signal SET signal_since = ? WHERE product_id BETWEEN 'game-58400' AND 'game-58411'",
+    )
+      .bind(t0 + 2000)
+      .run();
+    const later = t0 + 2 * DAY_MS;
+    const due = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(later),
+      slice(58_400, 12),
+      () => later,
+    );
+    expect(due.details).toEqual(requests(58_400));
+    const next = later + gmgAdapter.sweepEveryMs;
+    const rest = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(next),
+      slice(58_000, 0),
+      () => next,
+    );
+    expect(rest.details).toEqual(requests(58_412));
+  });
+
+  async function interruptWeekly() {
+    const start = t0 - 7 * DAY_MS;
+    const products = slice(58_000, 12);
+    await refreshListingEntry(env, gmgAdapter, listing(start), products, () => start);
+    await env.DB.prepare(
+      "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL",
+    )
+      .bind(start)
+      .run();
+    await interrupt(products);
+  }
+
+  it("shares the first due sweep and later sweeps with staged weekly reads", async () => {
+    await interruptWeekly();
+    const run = (at: number, from: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(at), slice(from), () => at);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const first = await run(later, 59_000);
+    expect(first.details).toHaveLength(12);
+    expect(first.details).toEqual(
+      expect.arrayContaining([...requests(58_000, 8), ...requests(59_000, 4)]),
+    );
+    const second = await run(later + gmgAdapter.sweepEveryMs, 59_100);
+    expect(second.details).toHaveLength(12);
+    expect(second.details).toEqual(
+      expect.arrayContaining([...requests(58_008, 4), ...requests(59_100, 8)]),
+    );
+  });
+
+  it("bounds expired dispatches across interruptions without losing a one-sweep arrival", async () => {
+    await interruptWeekly();
+    const restart = (i: number) => t0 + i * 31 * 60_000;
+    const counts = [];
+    for (let i = 1; i <= 8; i++) {
+      const at = restart(i);
+      await interrupt(slice(59_000 + 12 * i, 12), at, gmgAdapter, at);
+      counts.push(
+        await env.DB.prepare(
+          `SELECT count(*) AS batches, sum(json_array_length(payload, '$.details')) AS products
+         FROM listing_dispatch WHERE sent_at IS NULL`,
+        ).first(),
+      );
+    }
+    expect(counts).toEqual(Array(8).fill({ batches: 2, products: 16 }));
+    expect((await signal("game-59012"))?.attempts).toBe(0);
+    const resume = (i: number) => {
+      const at = restart(i);
+      return refreshListingEntry(
+        env,
+        gmgAdapter,
+        listing(at),
+        slice(59_000 + 12 * i, 12),
+        () => at,
+      );
+    };
+    const first = await resume(9);
+    expect(first.details).toHaveLength(12);
+    expect(first.details).toEqual(
+      expect.arrayContaining([...requests(58_000, 8), ...requests(59_012, 4)]),
+    );
+    expect((await resume(9)).details).toEqual([]);
+    expect((await signal("game-59012"))?.attempts).toBe(1);
+    const second = await resume(10);
+    expect(second.details).toHaveLength(12);
+    expect(second.details).toEqual(expect.arrayContaining(requests(58_008, 4)));
+  });
+
+  it("leaves a live batch available to its ticket until expiry", async () => {
+    await interruptWeekly();
+    const empty = slice(58_000, 0);
+    const run = (at: number) => refreshListingEntry(env, gmgAdapter, listing(at), empty, () => at);
+    expect((await run(t0 + 30 * 60_000 - 1)).details).toEqual([]);
+    expect((await run(t0 + 30 * 60_000)).details).toEqual(requests(58_000));
+  });
+
+  it("bounds dispatch cleanup and keeps an expired unsent batch until it drains", async () => {
+    await interrupt(slice(58_500, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    await env.DB.prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at, sent_at)
+       SELECT 'listing:gmg:done:' || key, '{}', ?1, ?1 FROM json_each(?2)`,
+    )
+      .bind(t0, JSON.stringify(Array(1001).fill(0)))
+      .run();
+    const at = t0 + 3 * DAY_MS;
+    const queue = { send: async () => undefined, sendBatch: async () => undefined };
+    const cleanup = () =>
+      runScheduler({ ...env, REFRESH_QUEUE: queue as unknown as Queue }, at, null);
+    const count = () => env.DB.prepare("SELECT count(*) n FROM listing_dispatch").first("n");
+    await cleanup();
+    expect(await count()).toBe(2);
+    await cleanup();
+    expect(await count()).toBe(1);
+    const run = async (when: number) =>
+      (await refreshListingEntry(env, gmgAdapter, listing(when), slice(58_000, 0), () => when))
+        .details;
+    expect(await run(at)).toEqual(requests(58_500));
+    expect(await run(at + gmgAdapter.sweepEveryMs)).toEqual(requests(58_512));
+    expect(await count()).toBe(2);
+  });
+
+  it("honors fresh reads and backoff as a smaller budget drains the remaining keys", async () => {
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    const run = async (at: number) =>
+      (
+        await refreshListingEntry(
+          env,
+          { ...gmgAdapter, detailsPerPage: 8 },
+          listing(at),
+          slice(58_000, 0),
+          () => at + 1000,
+        )
+      ).details;
+    expect(await run(t0)).toEqual(requests(58_000, 8));
+    await env.DB.batch([
+      env.DB.prepare("UPDATE listing_signal SET read_at = ? WHERE product_id = 'game-58008'").bind(
+        t0 + 2000,
+      ),
+      env.DB.prepare(
+        "UPDATE listing_signal SET attempts = 1, attempted_at = ? WHERE product_id = 'game-58009'",
+      ).bind(t0 + 2000),
+    ]);
+    expect(await run(t0 + gmgAdapter.sweepEveryMs)).toEqual(requests(58_010, 8));
+    expect(await run(t0 + 2 * gmgAdapter.sweepEveryMs)).toEqual(requests(58_018, 6));
+    expect((await signal("game-58008"))?.attempts).toBe(0);
+    expect((await signal("game-58009"))?.attempts).toBe(1);
+  });
+
+  it("refreshes a deferred request in place and ignores older observations", async () => {
+    const old = {
+      ...gmgAdapter,
+      detailsPerPage: 24,
+      detailRequest: (id: string) => ({
+        ...gmgDetailEntry(id, region),
+        url: "https://example.test/old",
+        known: { old: { id: "old" } },
+      }),
+    };
+    const empty = slice(58_000, 0);
+    await interrupt(slice(58_000, 24), t0, old);
+    await interrupt(empty, t0 + 1000);
+    await interrupt(slice(58_023, 1), t0 + 3000);
+    await interrupt(slice(58_023, 1), t0 + 2000, { ...old, detailsPerPage: 12 });
+    const run = (at: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(at), empty, () => at + 4000);
+    expect((await run(t0)).details).toHaveLength(12);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const tail = await run(later);
+    expect(tail.details).toHaveLength(12);
+    expect(tail.details.at(-1)).toEqual(gmgDetailEntry("game-58023", region));
+  });
+
+  it("keeps overflow pending through stale, gated and over-budget sweeps", async () => {
+    const empty = slice(58_000, 0);
+    await interrupt(slice(58_000, 24), t0, { ...gmgAdapter, detailsPerPage: 24 });
+    await refreshListingEntry(env, gmgAdapter, listing(t0), empty, () => t0 + 1000);
+    const later = t0 + gmgAdapter.sweepEveryMs;
+    const run = (sweep: number, at: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(sweep), empty, () => at, {
+        gateOpenedBy: sweep,
+      });
+    await expect(run(later, later)).rejects.toThrow("canary_gate_closed");
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gmg', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    expect((await run(later, t0)).details).toEqual([]);
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sweep, planned) VALUES ('other', '{}', ?1, ?2, 2989)",
+    )
+      .bind(later, `gmg:us:full:${later}`)
+      .run();
+    expect(await run(later, later)).toMatchObject({ result: "broken", details: [] });
+    expect((await signal("game-58012"))?.attempts).toBe(0);
+    const next = later + gmgAdapter.sweepEveryMs;
+    expect((await run(next, next)).details).toEqual(requests(58_012));
+  });
+
+  it("refreshes matching staged entries in place before a delayed claim", async () => {
+    await interrupt(slice(58_001));
+    // The first staged key ranks just outside the retry's top 12, the second is in both.
+    const expected = requests(58_001).reverse();
+    const outdated = expected.map((entry) => ({
+      ...entry,
+      url: "https://example.test/old",
+      init: { method: "POST" },
+      known: { old: { id: "old" } },
+    }));
+    await env.DB.prepare("UPDATE listing_dispatch SET payload = ?")
+      .bind(JSON.stringify({ next: [], details: outdated }))
+      .run();
+
+    await interrupt(slice(58_000), t0 + 1000);
+    expect(await dispatch()).toEqual({
+      payload: JSON.stringify({ next: [], details: expected }),
+      planned: expected.length,
+      sent_at: null,
+    });
+    const claim = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0),
+      slice(58_000, 0),
+      () => t0 + HOUR_MS,
+    );
+    expect(claim.details).toEqual(expected);
+  });
+
   it("writes no price from the index and asks for product pages within the budget, Steam-linked first", async () => {
     const outcome = await refreshListingEntry(
       env,
@@ -589,6 +1092,93 @@ describe("gmg signal-only sweeps", () => {
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(goneAt + 12 * HOUR_MS);
   });
 
+  describe.each([
+    { product: "a validated product", validated: true },
+    { product: "a product no page has validated", validated: false },
+  ])("an unreadable page of $product asked for after a readable one", ({ validated }) => {
+    const asked = t0 + 6 * HOUR_MS;
+    const minute = 60_000;
+    const readable = (body: string, arrives: number) => () =>
+      refreshListingEntry(
+        env,
+        gmgAdapter,
+        { ...detail(CASTLEVANIA, t0), requestedAt: asked },
+        serve(body),
+        () => asked + arrives * minute,
+      );
+    const unreadable = (arrives: number) => () =>
+      refreshListingEntry(
+        env,
+        gmgAdapter,
+        { ...detail(CASTLEVANIA, t0), requestedAt: asked + 10 * minute },
+        serve(dawnwalkerPage),
+        () => asked + arrives * minute,
+      );
+    const served = async (now: number) => {
+      vi.useFakeTimers({ toFake: ["Date"], now });
+      try {
+        const url = new URL(`https://game-data-api.test/v1/prices/gmg/${CASTLEVANIA}?region=us`);
+        const response = await priceHandlers.product({
+          request: new Request(url),
+          env,
+          ctx: {} as ExecutionContext,
+          url,
+          params: { store: "gmg", productId: CASTLEVANIA },
+          requestId: "test",
+        });
+        const { prices } = await response.json<{
+          prices: { status: string; price: { finalMinor: number } | null }[];
+        }>();
+        return { status: prices[0].status, finalMinor: prices[0].price?.finalMinor ?? null };
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it.each([
+      { price: "a new price", body: castlevaniaPage.replaceAll("22.49", "19.99"), minor: 1999 },
+      { price: "the same price", body: castlevaniaPage, minor: 2249 },
+    ])(
+      "keeps $price from the readable page and stops confirming it, in either arrival order",
+      async ({ body, minor }) => {
+        for (const [order, pages] of Object.entries({
+          "readable first": [readable(body, 1), unreadable(11)],
+          "unreadable first": [unreadable(11), readable(body, 20)],
+        })) {
+          await clearPrices();
+          await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
+          if (validated)
+            await refreshListingEntry(
+              env,
+              gmgAdapter,
+              detail(CASTLEVANIA, t0),
+              serve(castlevaniaPage),
+              () => t0 + minute,
+            );
+          for (const relay of pages) await relay();
+          expect(await served(asked + 21 * minute), order).toEqual({
+            status: "priced",
+            finalMinor: minor,
+          });
+
+          const later = t0 + 4 * DAY_MS;
+          const next = await refreshListingEntry(
+            env,
+            gmgAdapter,
+            listing(later),
+            serve(sliceBody),
+            () => later,
+          );
+          expect(await served(later), order).toEqual({ status: "stale", finalMinor: null });
+          expect(
+            next.details.map((entry) => entry.key),
+            order,
+          ).toContain(gmgDetailEntry(CASTLEVANIA, region).key);
+        }
+      },
+    );
+  });
+
   it("serves a discount past its stored end without an amount, on both price endpoints", async () => {
     // The fixture's sale ends on 2026-12-31.
     const now = t0;
@@ -662,7 +1252,7 @@ const ingestEnv = {
 };
 let clock = 0;
 
-async function ingest(body: unknown, direct: EntryFetcher, at = t0) {
+async function ingest(body: unknown, direct: EntryFetcher, at = t0, DATA = ingestEnv.DATA) {
   const text = JSON.stringify(body);
   const signedAt = at + (clock += 1);
   const headers = {
@@ -674,7 +1264,7 @@ async function ingest(body: unknown, direct: EntryFetcher, at = t0) {
     headers,
     body: text,
   });
-  const response = await handleIngest(request, ingestEnv, "gmg", at, direct);
+  const response = await handleIngest(request, { ...ingestEnv, DATA }, "gmg", at, direct);
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 

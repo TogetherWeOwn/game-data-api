@@ -1,3 +1,4 @@
+import { isCurrencyAffix } from "../../prices/money";
 import {
   FetchFailure,
   type Offer,
@@ -28,6 +29,7 @@ const MAX_MINOR = 100_000_000;
 interface GogMoney {
   amount: string;
   currency: string;
+  discount?: string;
 }
 
 interface GogProduct {
@@ -71,12 +73,33 @@ export function decimalToMinor(amount: string, currency: string): number | null 
 }
 
 export function displayToMinor(text: string, currency: string): number | null {
-  if (typeof text !== "string" || text.length > 32) return null;
-  const number = text.replace(/[^\d.,]/g, "");
-  const match = /^(\d[\d.,]*?)(?:[.,](\d{1,2}))?$/.exec(number);
-  if (!match) return null;
-  const whole = match[1].replace(/[.,]/g, "");
-  return decimalToMinor(match[2] === undefined ? whole : `${whole}.${match[2]}`, currency);
+  const exponent = Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null;
+  if (
+    exponent === null ||
+    typeof text !== "string" ||
+    text.length > 32 ||
+    /[-+\u2212()]/.test(text)
+  ) {
+    return null;
+  }
+  const match = /^([^\d]*)(\d(?:[\d.,\s\u00a0\u202f']*\d)?)([^\d]*)$/.exec(text);
+  if (!match || !isCurrencyAffix(match[1], currency) || !isCurrencyAffix(match[3], currency)) {
+    return null;
+  }
+  const token = match[2];
+  let intPart = token;
+  let frac = "";
+  const dec = /([.,])(\d{1,2})$/.exec(token);
+  if (dec && exponent > 0) {
+    intPart = token.slice(0, dec.index);
+    frac = dec[2];
+  }
+  if (!/^(?:0|[1-9]\d*)$/.test(intPart)) {
+    const group = /^[1-9]\d{0,2}([.,\s\u00a0\u202f'])\d{3}(?:\1\d{3})*$/.exec(intPart);
+    if (!group || (frac !== "" && group[1] === dec![1])) return null;
+  }
+  const whole = intPart.replace(/\D/g, "");
+  return decimalToMinor(frac === "" ? whole : `${whole}.${frac}`, currency);
 }
 
 const KIND: Readonly<Record<string, OfferMeta["kind"]>> = {
@@ -116,14 +139,49 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
     return { reject: "bad_amount" };
   }
   if (finalMinor > initialMinor) return { reject: "final_above_base" };
+  if (finalMinor === 0 && (typeof p.price.final !== "string" || typeof p.price.base !== "string")) {
+    return { reject: "display_mismatch" };
+  }
   if (
     (p.price.final !== undefined && displayToMinor(p.price.final, final.currency) !== finalMinor) ||
     (p.price.base !== undefined && displayToMinor(p.price.base, base.currency) !== initialMinor)
   ) {
     return { reject: "display_mismatch" };
   }
+  if (
+    final.discount !== undefined &&
+    decimalToMinor(final.discount, final.currency) !== initialMinor - finalMinor
+  ) {
+    return { reject: "discount_mismatch" };
+  }
   const discountPercent =
-    initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+    initialMinor === 0 || finalMinor === initialMinor
+      ? 0
+      : finalMinor === 0
+        ? 100
+        : Math.min(99, Math.max(1, Math.round(((initialMinor - finalMinor) * 100) / initialMinor)));
+  const statedDiscount = p.price.discount;
+  if (finalMinor === 0 && initialMinor > 0 && statedDiscount !== "-100%") {
+    return { reject: "unconfirmed_free_price" };
+  }
+  if (
+    initialMinor === 0 &&
+    finalMinor === 0 &&
+    statedDiscount !== null &&
+    statedDiscount !== undefined
+  ) {
+    return { reject: "discount_mismatch" };
+  }
+  if (statedDiscount !== null && statedDiscount !== undefined) {
+    const pct = /^-([1-9]\d?|100)%$/.exec(statedDiscount);
+    if (
+      !pct ||
+      (finalMinor > 0 && Number(pct[1]) === 100) ||
+      Math.abs(Number(pct[1]) - discountPercent) > 1
+    ) {
+      return { reject: "discount_mismatch" };
+    }
+  }
   return {
     productId: p.id,
     status: "priced",
@@ -256,7 +314,14 @@ export function parseGogPrices(
     ) {
       throw new FetchFailure("gog prices: expected one valid regional quote per product", false);
     }
-    if (initialMinor !== null && finalMinor !== null) out.set(key, { initialMinor, finalMinor });
+    if (
+      initialMinor !== null &&
+      finalMinor !== null &&
+      initialMinor <= MAX_MINOR &&
+      finalMinor <= initialMinor
+    ) {
+      out.set(key, { initialMinor, finalMinor });
+    }
   }
   return out;
 }

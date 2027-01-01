@@ -1,3 +1,5 @@
+import type { Rejected } from "../prices/types";
+
 export interface FetchRequest {
   url: string;
   method?: "GET" | "POST";
@@ -13,6 +15,7 @@ export interface NormalizedOffer {
   store: "psn" | "battlenet";
   storeProductId: string;
   storeGroupId?: string;
+  psnConceptId?: string;
   title: string;
   edition?: string;
   kind: OfferKind;
@@ -38,5 +41,5 @@ export interface ParseResult {
   next: FetchRequest[];
   seen: number;
   parsed: number;
-  rejected?: { productId: string; reason: string }[];
+  rejected?: Rejected[];
 }

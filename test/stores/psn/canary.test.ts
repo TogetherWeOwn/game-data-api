@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "../../../src/prices/types";
 import { PSN_CANARY_GRID, psnAdapter, psnCanary } from "../../../src/stores/psn/adapter";
+import { gridKey, PSN_CATEGORIES } from "../../../src/stores/psn/plan";
 import grid from "../../fixtures/psn/grid-en-us-deals-newhash.json";
 import sale from "../../fixtures/psn/product-en-us-sale.json";
 
@@ -71,7 +72,18 @@ describe("psnCanary", () => {
   it("is registered with a daily full sweep and a 3 h deals sweep", () => {
     expect(psnAdapter.sweepEveryMs).toBe(24 * 3_600_000);
     expect(psnAdapter.hotSweepEveryMs).toBe(3 * 3_600_000);
-    expect(psnAdapter.hotListingPlan?.({ code: "us", currency: "USD" })).toHaveLength(1);
+    expect(psnAdapter.hotListingPlan?.({ code: "us", currency: "USD" })).toMatchObject([
+      {
+        key: gridKey("US", PSN_CATEGORIES.allDeals, 0),
+        init: { headers: { "x-psn-store-locale-override": "en-US" } },
+      },
+    ]);
+    expect(psnAdapter.hotListingPlan?.({ code: "de", currency: "EUR" })).toMatchObject([
+      {
+        key: gridKey("DE", PSN_CATEGORIES.allDeals, 0),
+        init: { headers: { "x-psn-store-locale-override": "de-DE" } },
+      },
+    ]);
   });
 });
 

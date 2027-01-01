@@ -12,6 +12,7 @@ import {
   type StoreGame,
   type StoreSource,
 } from "./model";
+import { derivedPsnLink, psnCatalogStatements } from "./psnlinks";
 import { retainXbox360Mappings, xbox360Mappings } from "./xbox360-mappings";
 
 interface Game {
@@ -41,12 +42,26 @@ async function readLinks(db: D1Database, ids: ExternalId[]): Promise<Map<string,
       .prepare(`
       SELECT ids.* FROM (${keyRows}) AS keys
       JOIN game_external_ids AS ids USING (provider, external_id)
+      WHERE NOT (${derivedPsnLink})
     `)
       .bind(JSON.stringify(ids.slice(offset, offset + LINK_BATCH_SIZE)))
       .all<Link>();
     for (const link of results) links.set(externalKey(link), link);
   }
   return links;
+}
+
+/** The eShop products that a title, not IGDB, was last matched for. */
+async function readTitleJudged(db: D1Database, ids: ExternalId[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const { results } = await db
+    .prepare(`
+    SELECT judged.external_id FROM json_each(?) AS keys
+    CROSS JOIN reseller_link_judged AS judged ON judged.provider = 'eshop' AND judged.external_id = keys.value
+  `)
+    .bind(JSON.stringify(ids.map(({ external_id }) => external_id)))
+    .all<{ external_id: string }>();
+  return new Set(results.map(({ external_id }) => externalKey({ provider: "eshop", external_id })));
 }
 
 export async function resolveExternalGameId(
@@ -113,8 +128,8 @@ function writeLinks(
     onConflict === "preserve"
       ? "DO NOTHING"
       : `DO UPDATE SET
-    game_id=excluded.game_id, store_game_id=excluded.store_game_id
-    WHERE game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id`;
+    game_id=excluded.game_id, store_game_id=excluded.store_game_id, psn_derived=0
+    WHERE game_external_ids.psn_derived = 1 OR game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id`;
   return db
     .prepare(`
     INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
@@ -325,11 +340,20 @@ export async function importIgdbGames(
     SELECT * FROM game_external_ids
     WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
       AND provider NOT IN (SELECT value FROM json_each(?))
+      AND NOT (${derivedPsnLink})
+      AND NOT (provider = 'eshop' AND EXISTS (
+        SELECT 1 FROM reseller_link_judged AS judged
+        WHERE judged.provider = 'eshop' AND judged.external_id = game_external_ids.external_id
+      ))
   `)
           .bind(JSON.stringify(canonicalIds), JSON.stringify(LISTING_LINKED_PROVIDERS))
           .all<Link>()
       ).results;
   const previousByGame = Map.groupBy(previous, (link) => link.game_id);
+  const eshopIds = metadataOnly
+    ? []
+    : rows.flatMap((game) => game.external_ids.filter(({ provider }) => provider === "eshop"));
+  const madeByTitle = await readTitleJudged(db, eshopIds);
 
   const imageIds = new Set<string>();
   const changes: Changes = { games: [], links: new Map(), aliases: new Map(), imageIds };
@@ -396,8 +420,10 @@ export async function importIgdbGames(
     for (const mapping of ids) {
       const key = externalKey(mapping);
       const current = links.get(key);
+      // The first game that IGDB gives the product takes it from the title. A second one is a conflict.
+      const byTitle = madeByTitle.delete(key);
       if (current?.game_id === gameId) continue;
-      if (current && current.game_id !== current.store_game_id) {
+      if (current && !byTitle && current.game_id !== current.store_game_id) {
         hasConflicts = true;
         continue;
       }
@@ -437,6 +463,22 @@ export async function importIgdbGames(
       ],
     };
   }
+  if (eshopIds.length > 0) {
+    // From here on IGDB decides about these products, so a link it drops later has to go.
+    const claimed = JSON.stringify(eshopIds.map(({ external_id }) => external_id));
+    // Keep refusals as evidence for twins even if IGDB later withdraws this ID.
+    const forget = db
+      .prepare(`DELETE FROM reseller_link_judged
+        WHERE provider = 'eshop' AND external_id IN (SELECT value FROM json_each(?))`)
+      .bind(claimed);
+    checkpoint = { ...checkpoint, progress: [forget, ...(checkpoint.progress ?? [])] };
+  }
+  const recheck = metadataOnly
+    ? changes.games.flatMap(({ id }) => (existing.has(id) ? [id] : []))
+    : canonicalIds;
+  const psn = await psnCatalogStatements(db, page, recheck, metadataOnly, previous);
+  if (psn.length)
+    checkpoint = { ...checkpoint, progress: [...psn, ...(checkpoint.progress ?? [])] };
   await writeChanges(db, changes, checkpoint, hasConflicts);
 }
 

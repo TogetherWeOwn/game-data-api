@@ -1,4 +1,4 @@
-import { cronErrorClass, cronErrorPhrase } from "../cron-error";
+import { cronErrorClass, cronErrorPhrase, withinCronBudget } from "../cron-error";
 import type { WorkerEnv } from "../env";
 import { planGogPilot } from "../stores/gog/pilot";
 import {
@@ -12,7 +12,12 @@ import {
   utcDay,
   type ProductManifest,
 } from "./engine";
-import { checkArchiveMarker, listArchiveMarkers, promoteArchiveMarker } from "./archive";
+import {
+  checkArchiveMarker,
+  listArchiveMarkers,
+  listArchiveRepairs,
+  promoteArchiveMarker,
+} from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
 import {
   dueSteamHeatMessages,
@@ -23,10 +28,17 @@ import {
   STEAM_OPENING_SLOT,
 } from "./heat";
 import { acquireLease } from "./lease";
+import { GMG_REPLY_DISPATCH_OWNER } from "./followups";
 import { dueSteamOpeningMessages } from "./opening";
+import {
+  observePrices,
+  priceFreshness,
+  regionsWithoutFreshPrices,
+  type PriceSnapshot,
+} from "./overview";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
-import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
+import { canaryGateOpen, dueListingMessages, getCanaryState, releaseLeases } from "./listing";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
@@ -40,6 +52,7 @@ import type {
 const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
 const SEED_LEASE_MS = 2 * HOUR_MS;
 const STALE_ALERT_MS = DAY_MS;
+const REGIONAL_FRESHNESS_WAIT_MS = 500;
 const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
@@ -135,15 +148,20 @@ export interface ScheduleSummary {
 
 export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
   try {
-    const listed = await env.DATA.list({
-      prefix: "ingest/",
-      limit: 1000,
-      include: ["customMetadata"],
-    });
-    const expired = listed.objects
-      .filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now)
-      .map((object) => object.key);
-    if (expired.length > 0) await env.DATA.delete(expired);
+    let cursor: string | undefined;
+    do {
+      const listed = await env.DATA.list({
+        prefix: "ingest/",
+        limit: 1000,
+        include: ["customMetadata"],
+        cursor,
+      });
+      const expired = listed.objects
+        .filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now)
+        .map((object) => object.key);
+      if (expired.length > 0) await env.DATA.delete(expired);
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor !== undefined);
   } catch (error) {
     console.error({
       event: "ingest_prune_failed",
@@ -152,10 +170,18 @@ export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Pr
   }
 }
 
-export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
+export async function runScheduler(
+  env: WorkerEnv,
+  now: number,
+  snapshot?: PriceSnapshot | null,
+): Promise<ScheduleSummary[]> {
+  if (snapshot === undefined) snapshot = (await observePrices(env.DB, now)).snapshot;
   const summaries: ScheduleSummary[] = [];
-  await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1")
-    .bind(now)
+  await env.DB.prepare(
+    `DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1
+     AND (owner IS NULL OR owner NOT GLOB ?2)`,
+  )
+    .bind(now, GMG_REPLY_DISPATCH_OWNER)
     .run();
   await pruneExpiredIngestObjects(env, now);
   await wakeListingDispatch(env, now).catch(() =>
@@ -171,13 +197,26 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     console.error({ event: "price_archive_list_failed" });
     return null;
   });
+  const repairs = await listArchiveRepairs(env).catch(() => {
+    console.error({ event: "price_archive_repair_list_failed" });
+    return null;
+  });
   const promotions: ArchivePromotion[] = [];
   const failed: string[] = [];
   let firstFailure: unknown;
   for (const adapter of Object.values(ADAPTERS)) {
     try {
       summaries.push(
-        await scheduleStore(env, adapter, now, archiveDays, archiveMarkers, promotions),
+        await scheduleStore(
+          env,
+          adapter,
+          now,
+          archiveDays,
+          archiveMarkers,
+          promotions,
+          snapshot,
+          repairs?.get(adapter.store),
+        ),
       );
     } catch (error) {
       failed.push(adapter.store);
@@ -191,7 +230,7 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
   }
   for (const { store, day } of promotions) {
     try {
-      await promoteArchiveMarker(env.DATA, store, day);
+      await promoteArchiveMarker(env, store, day);
     } catch (error) {
       console.error({
         event: "price_archive_promotion_failed",
@@ -374,6 +413,8 @@ async function scheduleStore(
   archiveDays: readonly string[],
   archiveMarkers: ReadonlySet<string> | null,
   promotions: ArchivePromotion[],
+  snapshot: PriceSnapshot | null,
+  repairs?: ReadonlySet<string>,
 ): Promise<ScheduleSummary> {
   const summary: ScheduleSummary = {
     store: adapter.store,
@@ -388,15 +429,41 @@ async function scheduleStore(
   const listingLeases: string[] = [];
   let slotPlanned = false;
   if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
-    await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
-      .bind(`listing:${adapter.store}:%`, now - 2 * DAY_MS)
+    // An expired relay can still own unsent details after its parent settled.
+    const retainDetails =
+      adapter.mode === "listing" &&
+      adapter.fetchStep === "home_proxy" &&
+      adapter.listingIsSignalOnly &&
+      Number.isFinite(adapter.detailsPerPage);
+    await env.DB.prepare(
+      retainDetails
+        ? `DELETE FROM listing_dispatch WHERE name IN (
+           SELECT name FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2
+             AND (sent_at IS NOT NULL OR coalesce(json_array_length(payload, '$.details'), 0) = 0)
+             AND name NOT IN (
+               SELECT substr(owner, instr(owner, '|') + 1) FROM job_lease
+               WHERE name GLOB 'ingest-ticket:*' AND owner GLOB ?3
+             )
+           LIMIT 1000
+         )`
+        : "DELETE FROM listing_dispatch WHERE name GLOB ?1 AND created_at < ?2",
+    )
+      .bind(
+        `listing:${adapter.store}:*`,
+        now - 2 * DAY_MS,
+        ...(retainDetails ? [GMG_REPLY_DISPATCH_OWNER] : []),
+      )
       .run();
   }
 
+  const days = repairs ? [...new Set([...archiveDays, ...repairs])] : archiveDays;
   const completion = await Promise.all(
-    archiveDays.map(async (day) => ({
+    days.map(async (day) => ({
       day,
-      state: await checkArchiveMarker(env.DATA, adapter.store, day, archiveMarkers),
+      // Invalidation can be interrupted with a stale marker still present.
+      state: repairs?.has(day)
+        ? "missing"
+        : await checkArchiveMarker(env.DATA, adapter.store, day, archiveMarkers),
     })),
   );
   for (const { day, state } of completion) {
@@ -552,10 +619,11 @@ async function scheduleStore(
     await markSlot(env, adapter.store, now, outgoing.length, true);
   }
 
+  const canary = await getCanaryState(env.DB, adapter.store);
   if (adapter.mode === "listing") {
-    if (await canaryGateOpen(env.DB, adapter)) {
+    if (adapter.canary === undefined || canary?.enabled_at != null) {
       const stale = await env.DB.prepare(
-        `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) < ?2
+        `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) <= ?2
              AND (?3 IS NULL OR substr(check_key, 1, length(?3)) <> ?3)`,
       )
         .bind(adapter.store, now - STALE_ALERT_MS, adapter.detailKeyPrefix ?? null)
@@ -601,14 +669,43 @@ async function scheduleStore(
         }),
       );
   }
-  if (summary.staleRegions.length > 0) {
+  const freshness = priceFreshness(snapshot, now, adapter.store, canary?.enabled_at);
+  const candidates = summary.staleRegions.filter((code) =>
+    adapter.regions.some((region) => region.code === code),
+  );
+  let stalePriceRegions: string[] | null = null;
+  if (freshness === "stale") stalePriceRegions = candidates;
+  if (freshness === "fresh") {
+    try {
+      stalePriceRegions =
+        candidates.length > 0
+          ? await withinCronBudget(
+              regionsWithoutFreshPrices(env.DB, adapter.store, candidates, now),
+              "regional price freshness",
+              REGIONAL_FRESHNESS_WAIT_MS,
+            )
+          : [];
+    } catch (error) {
+      console.warn({
+        event: "price_stale_check_degraded",
+        store: adapter.store,
+        error_class: cronErrorClass(error),
+      });
+    }
+  }
+  if (freshness === "stale" && candidates.length > 0) {
     console.error({
       event: "price_stale_alert",
       store: adapter.store,
-      regions: summary.staleRegions,
+      regions: candidates,
     });
   }
-  console.log({ event: "price_schedule", ...summary });
+  console.log({
+    event: "price_schedule",
+    ...summary,
+    priceFreshness: freshness,
+    stalePriceRegions,
+  });
   if (openingDispatchFailed)
     throw new Error("Steam sale opening dispatch failed", { cause: openingDispatchError });
   return summary;

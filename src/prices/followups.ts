@@ -2,6 +2,9 @@ import type { PlanEntry, SweepKind } from "./types";
 
 export const PAGE_TICKET_MS = 30 * 60_000;
 
+// A failed GMG reply's lease owner ends with the dispatch it still owns.
+export const GMG_REPLY_DISPATCH_OWNER = "*|listing:gmg:*";
+
 export type FollowupJob = {
   region: string;
   sweep: SweepKind;
@@ -11,11 +14,16 @@ export type FollowupJob = {
   candidates?: number;
 };
 
+export type SweepScope = Pick<FollowupJob, "region" | "sweep" | "sweepAt">;
+
 const namePrefix = (store: string, region: string, sweep: SweepKind, sweepAt: number) =>
   `${store}:${region}:${sweep}:${sweepAt}:`;
 
 export const followupName = (store: string, job: FollowupJob) =>
   namePrefix(store, job.region, job.sweep, job.sweepAt) + job.entry.key;
+
+const NEWER_SWEEP =
+  "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
 
 export function settleFollowup(
   db: D1Database,
@@ -31,23 +39,24 @@ export function settleFollowup(
 export async function unsettledPages(
   db: D1Database,
   store: string,
-  sweep: Omit<FollowupJob, "entry">,
-  pages: PlanEntry[],
+  sweep: SweepScope,
+  pages: readonly PlanEntry[],
 ): Promise<PlanEntry[]> {
-  if (pages.length === 0) return pages;
+  if (pages.length === 0) return [];
   const names = pages.map((entry) => followupName(store, { ...sweep, entry }));
   const { results } = await db
     .prepare(
-      "SELECT name FROM ingest_followup WHERE name IN (SELECT value FROM json_each(?1)) AND settled_at IS NOT NULL",
+      `SELECT name, 0 AS superseded FROM ingest_followup
+       WHERE name IN (SELECT value FROM json_each(?1)) AND settled_at IS NOT NULL
+       UNION ALL
+       SELECT '', 1 WHERE ${NEWER_SWEEP}`,
     )
-    .bind(JSON.stringify(names))
-    .all<{ name: string }>();
+    .bind(JSON.stringify(names), store, sweep.region, sweep.sweep, sweep.sweepAt)
+    .all<{ name: string; superseded: number }>();
+  if (results.some((row) => row.superseded === 1)) return [];
   const settled = new Set(results.map((row) => row.name));
   return pages.filter((_, index) => !settled.has(names[index]));
 }
-
-const NEWER_SWEEP =
-  "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
 
 export function stageHomeFollowup(
   db: D1Database,
@@ -108,7 +117,7 @@ export function sweepStartStatements(
 export function followupClaimStatements(
   db: D1Database,
   store: string,
-  job: Omit<FollowupJob, "entry">,
+  job: SweepScope,
   dispatchName: string,
   parent: PlanEntry,
   now: number,

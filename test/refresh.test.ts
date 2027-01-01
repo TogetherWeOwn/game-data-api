@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { archivedText } from "./archived-text";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,10 +10,11 @@ import {
   DAY_MS,
   HOUR_MS,
   sha256Hex,
+  stateKey,
 } from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
-import { priceHandlers } from "../src/prices/read";
+import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import {
   addRefreshDay,
   applyOffers,
@@ -138,8 +140,8 @@ describe("refreshBucket", () => {
       () => at,
     );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    // D1 counts the snapshot/current rows, deal, region-count and history indexes, and history trigger writes.
-    expect(outcome.priceRowsWritten).toBe(11);
+    // D1 counts the snapshot/current rows, deal, region, history and archive indexes, and trigger writes.
+    expect(outcome.priceRowsWritten).toBe(12);
 
     const current = await env.DB.prepare(
       "SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'",
@@ -191,6 +193,44 @@ describe("refreshBucket", () => {
     ).rejects.toThrow("body_too_large");
     expect(calls).toHaveLength(1);
   });
+
+  it.each(["declared", "streamed"])(
+    "keeps a %s oversize Steam response retryable when cancellation rejects",
+    async (mode) => {
+      const size = MAX_BATCH_READ_BYTES + 1;
+      const cancel = vi.fn(async () => {
+        throw new Error("cleanup failed");
+      });
+      const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+        controller.enqueue(new Uint8Array(size));
+      });
+      const response = new Response(
+        new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 }),
+        { headers: mode === "declared" ? { "Content-Length": String(size) } : {} },
+      );
+      const bucket = mode === "declared" ? 952 : 953;
+      const at = t0 + 2 * DAY_MS;
+      await expect(
+        refreshBucket(
+          env,
+          steamAdapter,
+          message(ids, "us", bucket),
+          async () => response,
+          () => at,
+        ),
+      ).rejects.toMatchObject({ signal: "body_too_large", blocked: false });
+      expect(pull).toHaveBeenCalledTimes(mode === "declared" ? 0 : 1);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await getStoreHealth(env.DB, "steam")).toBeNull();
+      expect(
+        await env.DB.prepare(
+          "SELECT last_error, checked_at, last_success_at FROM price_check WHERE store = 'steam' AND region = 'us' AND check_key = ?",
+        )
+          .bind(bucketCheckKey(bucket))
+          .first(),
+      ).toEqual({ last_error: "body_too_large", checked_at: at, last_success_at: null });
+    },
+  );
 
   it("ignores a read older than the stored change", async () => {
     const outcome = await refreshBucket(
@@ -572,13 +612,14 @@ describe("refreshBucket", () => {
       changes: 6,
       unchanged_bodies: 1,
     });
-    expect(day?.price_rows_written).toBe(39);
+    expect(day?.price_rows_written).toBe(45);
   });
 
   it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
     const productId = "181234567";
     const body = structuredClone(us["620"]);
     body.data.price_overview.currency = "GBP";
+    body.data.price_overview.final_formatted = "£9.99";
     const work = message([productId], "gb", 940);
     const beforeMidnight = Date.parse("2026-12-10T23:59:00Z");
     const midnight = beforeMidnight + 60_000;
@@ -632,7 +673,7 @@ describe("refreshBucket", () => {
     ] as const) {
       const { objects } = await archived(day);
       expect(objects).toHaveLength(1);
-      const row = await (await env.DATA.get(objects[0].key))!.json();
+      const row = JSON.parse(await archivedText(objects[0].key));
       expect(row).toMatchObject({
         productIds: [productId],
         fetchedAt,
@@ -710,6 +751,7 @@ describe("refreshBucket", () => {
     const work = message(products, "br", 941);
     const priced = structuredClone(us["620"]);
     priced.data.price_overview.currency = "BRL";
+    priced.data.price_overview.final_formatted = "R$ 9,99";
     const isFirst = (url: string) => new URL(url).searchParams.get("appids")!.includes(products[0]);
     const answer = (url: string, entry: unknown = priced) =>
       Object.fromEntries(
@@ -1193,6 +1235,68 @@ describe("sale end inheritance", () => {
 });
 
 describe("stored all-time low", () => {
+  it.each([
+    { productId: "8200002", finalMinor: 1900, discountPercent: 5, legacyDiscount: 90, low: 1900 },
+    { productId: "8200003", finalMinor: 1950, discountPercent: 3, legacyDiscount: 90, low: 1950 },
+    { productId: "8200004", finalMinor: 1950, discountPercent: 3, legacyDiscount: 5, low: 1900 },
+  ])(
+    "keeps a valid cached low when the old discount was $legacyDiscount% and the new price is $finalMinor",
+    async ({ productId, finalMinor, discountPercent, legacyDiscount, low }) => {
+      const offer: PricedOffer = {
+        productId,
+        status: "priced",
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1900,
+        discountPercent: 5,
+      };
+      const replacementAt = t0 + HOUR_MS;
+      const observe = (fetchedAt: number, price = offer) =>
+        applyOffers(env, steamAdapter, {
+          region: "us",
+          checkKey: `bucket:lows:${productId}`,
+          offers: [price],
+          unconfirmedIds: [],
+          rawResponses: [],
+          bodyHash: String(fetchedAt),
+          fetchedAt,
+        });
+      const read = async (now: number) => {
+        const prices = await readCurrentPrices(env, steamAdapter, [offer.productId], ["us"], now);
+        return prices.get(offer.productId)?.[0];
+      };
+
+      await observe(t0);
+      // Simulate an observation stored before discount validation was enforced.
+      await env.DB.batch(
+        ["price_current", "game_price_snapshot"].map((table) =>
+          env.DB.prepare(`UPDATE ${table} SET discount_percent = ?, state_key = ?
+          WHERE store = 'steam' AND product_id = ? AND region = 'us'`).bind(
+            legacyDiscount,
+            stateKey({ ...offer, discountPercent: legacyDiscount }),
+            offer.productId,
+          ),
+        ),
+      );
+      if (legacyDiscount === 90)
+        expect(await read(t0)).toMatchObject({ price: null, lows: { allTime: null } });
+
+      const next = { ...offer, finalMinor, discountPercent };
+      expect(await observe(replacementAt, next)).toMatchObject({ changes: 1 });
+      expect(await read(replacementAt)).toMatchObject({
+        price: { finalMinor, discountPercent },
+        lows: {
+          allTime: {
+            finalMinor: low,
+            since: new Date(legacyDiscount === 90 ? replacementAt : t0).toISOString(),
+            sinceExact: true,
+          },
+        },
+      });
+      expect(await observe(replacementAt, next)).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    },
+  );
+
   it("keeps the start of a low across a list-price-only change and moves it for a new lower price", async () => {
     const offer = (initialMinor: number, finalMinor: number): PricedOffer => ({
       productId: "8200001",
@@ -1539,7 +1643,7 @@ describe("archive", () => {
     expect(expected).toBeGreaterThan(0);
     const result = await archiveDay(env, "steam", "2026-12-02");
     expect(result.rows).toBe(expected);
-    const part = await (await env.DATA.get("history/steam/2026/12/02/part-00000.ndjson"))!.text();
+    const part = await archivedText("history/steam/2026/12/02/part-00000.ndjson");
     expect(part.trim().split("\n")).toHaveLength(Math.min(expected!, 5_000));
     const marker = await (await env.DATA.get("history/steam/2026/12/02/_complete.json"))!.json<{
       rows: number;
@@ -1823,16 +1927,20 @@ describe("read path", () => {
       checkRowsWritten: 0,
       bookkeepingBatches: 1,
     };
+    // Other tests write Steam counters using the current date in this shared database.
+    const key = ["2026-12-30", "batch-304-fixture", "ca"] as const;
     const batch = collectRefreshDays(env.DB);
-    await batch.record("2026-12-30", "steam", "ca", counters);
-    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
-    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
-    await batch.record("2026-12-30", "steam", "ca", counters);
+    await batch.record(...key, counters);
+    await batch.record(...key, { ...counters, notModifiedReads: 1 });
+    await batch.record(...key, { ...counters, notModifiedReads: 1 });
+    await batch.record(...key, counters);
     await batch.flush();
     expect(
       await env.DB.prepare(
-        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = '2026-12-30' AND store = 'steam' AND region = 'ca'",
-      ).first(),
+        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = ? AND store = ? AND region = ?",
+      )
+        .bind(...key)
+        .first(),
     ).toMatchObject({ store_calls: 4, not_modified_reads: 2 });
   });
 

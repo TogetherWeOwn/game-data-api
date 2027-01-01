@@ -11,6 +11,7 @@ export async function planSteamSaleRefresh(
   db: D1Database,
   events: OfficialSteamSale[],
   now: number,
+  observedAt = now,
 ) {
   const query = await db
     .prepare(`SELECT id, store, region, cancelled_at, name, starts_at, ends_at, source_url
@@ -44,9 +45,11 @@ export async function planSteamSaleRefresh(
       review.push(event.id);
       continue;
     }
+    const lastRead = `steam-sale-last-read:${event.id}`;
     const statement = db
       .prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at, name, source_url)
       SELECT ?1, 'steam', ?2, ?3, ?4, ?5 WHERE ?2 > unixepoch('subsec') * 1000
+        AND NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?10 AND leased_until > ?11)
       ON CONFLICT(id) DO UPDATE SET starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         name = excluded.name, source_url = excluded.source_url
       WHERE price_sale_event.store = 'steam' AND price_sale_event.region IS NULL
@@ -63,8 +66,16 @@ export async function planSteamSaleRefresh(
         row?.ends_at ?? null,
         row?.name ?? null,
         row?.source_url ?? null,
+        lastRead,
+        observedAt,
       );
-    changes.push({ id: event.id, statement });
+    // changes() counts only the preceding sale write in this batch.
+    const recordObservation = db
+      .prepare(`INSERT INTO job_lease (name, leased_until) SELECT ?1, ?2 WHERE changes() = 1
+      ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until
+      WHERE leased_until < excluded.leased_until`)
+      .bind(lastRead, observedAt);
+    changes.push({ id: event.id, statement, recordObservation });
   }
   return { changes, review };
 }

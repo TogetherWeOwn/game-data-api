@@ -7,7 +7,7 @@ import {
   type Region,
   type ResponseClass,
 } from "../../prices/types";
-import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
+import { editionFromTitle, isRecord, parseJson, pricedOffer, readSaleFlag } from "../shared";
 import {
   JOYBUGGY_MAX_PAGES,
   JOYBUGGY_PAGE_SIZE,
@@ -57,8 +57,10 @@ function parseRow(row: Record<string, unknown>, region: Region): Offer | Rejecti
     return { productId, status: "unavailable", meta };
   const { price, salePrice } = row;
   if (typeof price !== "number" || !(price > 0)) return { productId, reason: "bad_price" };
+  const onSale = readSaleFlag(row.isSaleActive, salePrice);
+  if (onSale === undefined) return { productId, reason: "bad_sale_flag" };
   let sale: { major: number } | null = null;
-  if (row.isSaleActive === true) {
+  if (onSale) {
     if (typeof salePrice !== "number" || salePrice < 0)
       return { productId, reason: "bad_sale_price" };
     sale = { major: salePrice };

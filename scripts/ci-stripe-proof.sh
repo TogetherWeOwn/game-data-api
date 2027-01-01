@@ -5,6 +5,9 @@ set +x
 base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
 deploy_id="${PROOF_DEPLOY_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}}"
+# Rollback targets a specific Worker version, which may predate the deploy field in off responses.
+legacy_off_rollback=false
+[[ -n "${PROOF_DEPLOY_ID:-}" && -n "${GITHUB_SHA:-}" ]] && legacy_off_rollback=true
 
 # Prints this deploy's webhook state from /v1/health: verified, unverified or off. A health answer
 # for another commit or deploy is stale; an error answer, or one without billing, is unknown; no
@@ -16,10 +19,12 @@ billing_state() {
     return
   }
   status="${answer##*$'\n'}"
-  jq -rs --arg status "$status" --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
+  jq -rs --arg status "$status" --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" --argjson legacy_off_rollback "$legacy_off_rollback" '
     .[0] as $h
     | if $status != "200" or ($h.billing.mode | type) != "string" then "unknown (HTTP \($status)\(($h.error.code? // null) as $code | if $code then " \($code)" elif $status == "200" then " without billing" else "" end))"
-      elif ($commit != "" and $h.commit != $commit) or ($h.billing.mode != "off" and $h.billing.deploy != $deploy) then "stale"
+      elif ($commit != "" and $h.commit != $commit) then "stale"
+      elif $h.billing.deploy != $deploy and
+        ($legacy_off_rollback and $h.billing.mode == "off" and ($h.billing | has("deploy") | not) | not) then "stale"
       else $h.billing.webhook // $h.billing.mode end' <<<"${answer%$'\n'*}" 2>/dev/null ||
     echo "unknown (HTTP $status)"
 }

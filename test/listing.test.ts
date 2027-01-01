@@ -2,8 +2,15 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
-import { DAY_MS, HOUR_MS } from "../src/prices/engine";
-import { MAX_BODY_BYTES, type DayCounters, type RecordRefreshDay } from "../src/prices/refresh";
+import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { BLOCK_BACKOFF_MS, getStoreHealth } from "../src/prices/health";
+import { priceHealth } from "../src/prices/overview";
+import {
+  applyOffers,
+  MAX_BODY_BYTES,
+  type DayCounters,
+  type RecordRefreshDay,
+} from "../src/prices/refresh";
 import {
   CANARY_GATE_RUNS,
   canaryGateOpen,
@@ -30,6 +37,7 @@ import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
 import { handleQueue } from "../src/queue";
+import { discoverCanary } from "../src/stores/discover/adapter";
 import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
 import { pageEntry as dreamgamePage } from "../src/stores/dreamgame/plan";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
@@ -358,6 +366,29 @@ describe("refreshListingEntry (GOG)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
   });
 
+  it("counts one outage once when two reads overlap, and a failure after the back-off again", async () => {
+    const { env: queued } = capturingEnv();
+    const outage: EntryFetcher = async () => new Response("", { status: 503 });
+    const read = (at: number, fetcher: EntryFetcher) =>
+      refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => at);
+    const outer = await read(t0 + 1_000, async (entry) => {
+      expect((await read(t0, outage)).result).toBe("blocked");
+      return outage(entry);
+    });
+    expect(outer.result).toBe("blocked");
+    const until = t0 + BLOCK_BACKOFF_MS[0];
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 1,
+      blocked_until: until,
+    });
+
+    expect((await read(until, outage)).result).toBe("blocked");
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 2,
+      blocked_until: until + BLOCK_BACKOFF_MS[1],
+    });
+  });
+
   it("fails a truncated page instead of ending the sweep, and accepts an empty partition", async () => {
     const { env: queued } = capturingEnv();
     const short = { ...gamePage1, products: gamePage1.products.slice(0, 40) };
@@ -645,6 +676,40 @@ function canaryFixtures(n: number) {
   return { page, prices: { _embedded: { items } } };
 }
 
+it("skips Discover's USD-only cards but fails a mostly USD page", async () => {
+  const canary = (usdCards: number, malformed = false, foreignCurrency = "USD") =>
+    discoverCanary(async ({ productUuid }) => {
+      if (productUuid) {
+        return JSON.stringify({
+          sellableProductDetail: {
+            productId: productUuid,
+            skus: [
+              {
+                availableCountries: ["DE"],
+                pricing: { currency: "EUR", price: 999, finalPrice: 999 },
+              },
+            ],
+          },
+        });
+      }
+      return JSON.stringify({
+        totalElements: 600,
+        size: 120,
+        content: Array.from({ length: 120 }, (_, i) => ({
+          alias: `game-${i}`,
+          name: malformed && i === 119 ? "" : `Game ${i}`,
+          productId: `12345678-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          pricing: i < usdCards ? { currency: foreignCurrency, discount: 50 } : { currency: "EUR" },
+        })),
+      });
+    }, t0);
+
+  expect(await canary(5)).toEqual({ failures: [], storeCalls: 4, productsChecked: 120 });
+  expect((await canary(65)).failures).not.toEqual([]);
+  expect((await canary(5, true)).failures).not.toEqual([]);
+  expect((await canary(5, false, "CAD")).failures).toEqual(["5 rejected: currency CAD for EUR"]);
+});
+
 describe("runCanary (GOG)", () => {
   it("passes when the listing agrees with GOG's price API", async () => {
     const { page, prices } = canaryFixtures(60);
@@ -674,6 +739,37 @@ describe("runCanary (GOG)", () => {
     ).toEqual({
       passes: 1,
       streak_started_at: t0,
+    });
+  });
+
+  it("counts an outage shared with a listing read once, and a failure after the back-off again", async () => {
+    const { env: queued } = capturingEnv();
+    const outage: EntryFetcher = async () => new Response("", { status: 503 });
+    const canary = (scheduledAt: number, fetcher: EntryFetcher) =>
+      runCanary(
+        env,
+        gogAdapter,
+        { kind: "price.canary", store: "gog", scheduledAt },
+        fetcher,
+        () => scheduledAt + 1_000,
+      );
+    const shared = await canary(t0, async (entry) => {
+      await refreshListingEntry(queued, gogAdapter, firstPage(), outage, () => t0);
+      return outage(entry);
+    });
+    expect(shared.failures).toEqual(["http_503"]);
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 1,
+      blocked_until: t0 + BLOCK_BACKOFF_MS[0],
+      last_signal: "http_503",
+    });
+
+    const next = t0 + HOUR_MS;
+    expect((await canary(next, outage)).failures).toEqual(["http_503"]);
+    expect(await getStoreHealth(env.DB, "gog")).toMatchObject({
+      consecutive_blocks: 2,
+      blocked_until: next + 1_000 + BLOCK_BACKOFF_MS[1],
+      last_signal: "canary_http_503",
     });
   });
 
@@ -840,6 +936,162 @@ const priced = (productId: string, finalMinor: number) => ({
   initialMinor: 1999,
   finalMinor,
   discountPercent: Math.round(((1999 - finalMinor) * 100) / 1999),
+});
+
+describe("price_stale_alert", () => {
+  async function schedule(now: number) {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
+    await runScheduler(capturingEnv().env, now);
+    return error.mock.calls
+      .map(([entry]) => entry)
+      .filter((entry) => entry.event === "price_stale_alert");
+  }
+
+  async function confirm(
+    adapter: ListingAdapter | BatchAdapter,
+    checkKey: string,
+    productId: string,
+  ) {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES (?1, ?2, ?2)",
+    )
+      .bind(adapter.store, t0 - 2 * DAY_MS)
+      .run();
+    await applyOffers(env, adapter, {
+      region: "us",
+      checkKey,
+      fetchedAt: t0,
+      offers: [{ ...priced(productId, 999), status: "priced" }],
+      unconfirmedIds: [],
+      rawResponses: [],
+      bodyHash: "confirmed",
+    });
+  }
+
+  it("stays quiet with a leftover check and a confirmed current price", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:game:us:retired/game', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    expect((await priceHealth(env, t0)).ea.price_freshness).toBe("fresh");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("distinguishes dead regions from leftover checks in a fresh region", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:game:us:retired/game', ?1, ?1),
+             ('ea', 'de', 'ea:list:de:0', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    expect(await schedule(t0)).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "price_schedule",
+        store: "ea",
+        priceFreshness: "fresh",
+        staleRegions: expect.arrayContaining(["de", "us"]),
+        stalePriceRegions: ["de"],
+      }),
+    );
+  });
+
+  it("keeps scheduling other stores when the regional diagnosis hangs", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'de', 'ea:list:de:0', ?1, ?1)`)
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const pending = Promise.withResolvers<{ results: { region: string }[] }>();
+    const db = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "prepare")
+          return (sql: string) =>
+            sql.includes("SELECT region.value AS region")
+              ? { bind: () => ({ all: () => pending.promise }) }
+              : target.prepare(sql);
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const tick = runScheduler({ ...capturingEnv().env, DB: db }, t0);
+    let completed = false;
+    void tick.then(() => {
+      completed = true;
+    });
+    try {
+      await vi.waitFor(() => expect(completed).toBe(true), { timeout: 2_500 });
+      expect(await tick).toEqual(
+        expect.arrayContaining([expect.objectContaining({ store: "xbox" })]),
+      );
+      expect(warn).toHaveBeenCalledWith({
+        event: "price_stale_check_degraded",
+        store: "ea",
+        error_class: "timeout",
+      });
+    } finally {
+      pending.resolve({ results: [] });
+      await tick;
+    }
+  });
+
+  it("does not emit a stale alert without a stale region", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('ea', ?1, ?1)",
+    )
+      .bind(t0 - 2 * DAY_MS)
+      .run();
+    expect((await priceHealth(env, t0)).ea.price_freshness).toBe("stale");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("stays quiet when Steam has a fresh price and overdue buckets", async () => {
+    await confirm(steamAdapter, bucketCheckKey(bucketOf("620")), "620");
+    const key = "manifests/steam/top.json";
+    await env.DATA.put(
+      key,
+      JSON.stringify({
+        store: "steam",
+        generatedAt: t0,
+        firstGeneratedAt: t0 - 2 * DAY_MS,
+        productIds: ["620", "730"],
+        sources: [],
+      }),
+    );
+    onTestFinished(() => env.DATA.delete(key));
+    expect((await priceHealth(env, t0)).steam.price_freshness).toBe("fresh");
+    expect(await schedule(t0)).toEqual([]);
+  });
+
+  it("alerts when prices stop for a day even if an empty page still succeeds", async () => {
+    await confirm(eaAdapter, "ea:list:us:0", "alchemy/alchemy");
+    const now = t0 + DAY_MS;
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+      VALUES ('ea', 'us', 'ea:list:us:20', ?1, ?1),
+             ('ea', 'retired', 'ea:list:retired:0', ?2, ?2)`)
+      .bind(now, t0 - DAY_MS)
+      .run();
+    expect((await priceHealth(env, now)).ea.price_freshness).toBe("stale");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    expect(await schedule(now)).toEqual([
+      { event: "price_stale_alert", store: "ea", regions: ["us"] },
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "price_schedule",
+        store: "ea",
+        staleRegions: expect.arrayContaining(["us", "retired"]),
+        stalePriceRegions: ["us"],
+      }),
+    );
+  });
 });
 
 function fakeMessage(): PriceListingMessage {
@@ -1975,7 +2227,16 @@ describe("round-3 follow-ups", () => {
 });
 
 describe("PSN detail follow-ups", () => {
+  async function enablePsnCanary() {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('psn', ?1, ?2, ?2, 9, 9, ?2)",
+    )
+      .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
+      .run();
+  }
+
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
+    await enablePsnCanary();
     const sent: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[] = [];
     const wake = vi.fn(async () => {});
     const queue = {
@@ -2024,6 +2285,7 @@ describe("PSN detail follow-ups", () => {
   });
 
   it("retains deferred details after a send failure and restarts the dispatcher from cron", async () => {
+    await enablePsnCanary();
     const wake = vi.fn(async () => {});
     const sendBatch = vi.fn<Queue["sendBatch"]>().mockRejectedValueOnce(new Error("queue down"));
     const runtime = { ...env, REFRESH_QUEUE: { send: wake, sendBatch } as unknown as Queue };
@@ -2094,11 +2356,7 @@ describe("PSN detail follow-ups", () => {
 
   it("leaves on-change detail checks out of the stale-region alert", async () => {
     const { env: queued } = capturingEnv();
-    await env.DB.prepare(
-      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('psn', ?1, ?2, ?2, 9, 9, ?2)",
-    )
-      .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
-      .run();
+    await enablePsnCanary();
     const check = (key: string, at: number) =>
       env.DB.prepare(
         "INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('psn', 'us', ?1, ?2, ?2)",

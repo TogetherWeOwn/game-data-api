@@ -1,4 +1,16 @@
 import type { ResponseClass } from "../prices/types";
+import { isRecord, parseJson } from "./shared";
+
+export function ldJson(html: string, type: string): Record<string, unknown>[] {
+  const models: Record<string, unknown>[] = [];
+  for (const [, body] of html.matchAll(
+    /<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    const data = parseJson(body);
+    if (isRecord(data) && data["@type"] === type) models.push(data);
+  }
+  return models;
+}
 
 export function classifyHomePage({
   status,

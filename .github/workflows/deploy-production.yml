@@ -1,9 +1,7 @@
 name: Deploy production
+run-name: Deploy production ${{ github.ref }}
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -17,10 +15,11 @@ concurrency:
 jobs:
   deploy_production:
     name: Deploy production
-    if: github.repository == 'TogetherWeOwn/game-data-api' && github.ref == 'refs/heads/main'
+    if: github.repository == 'TogetherWeOwn/game-data-api' && startsWith(github.ref, 'refs/tags/production-')
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
+      checks: read
       contents: read
       statuses: write
     environment:
@@ -31,6 +30,11 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+
+      - name: Check the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-gate.sh
 
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -83,6 +87,7 @@ jobs:
           INGEST_STORES: ${{ vars.INGEST_STORES }}
           GOG_US_HOT_PILOT_DAY: ${{ vars.GOG_US_HOT_PILOT_DAY }}
           EA_SUBSCRIPTION_WRITE_PILOT: ${{ vars.EA_SUBSCRIPTION_WRITE_PILOT }}
+          PSN_DETAIL_DAILY_CAP: ${{ vars.PSN_DETAIL_DAILY_CAP }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
           INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
           INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}

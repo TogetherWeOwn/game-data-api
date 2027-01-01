@@ -1,6 +1,8 @@
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { createBenchmarkWorker } from "../scripts/benchmark-sale-end-writes-worker";
+import { archiveDay } from "../src/prices/archive";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { refreshListingEntry } from "../src/prices/listing";
 import { applyOffers } from "../src/prices/refresh";
@@ -14,6 +16,124 @@ const end = t0 + 10 * DAY_MS;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+async function benchmarkWrites(write: (db: D1Database) => Promise<unknown>) {
+  const worker = createBenchmarkWorker(async ({ DB }) => {
+    await write(DB);
+    return {
+      changes: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      changedProductIds: [],
+      rejected: [],
+    };
+  }, archiveDay);
+  const response = await worker.fetch!(
+    new Request("https://local.test/", {
+      method: "POST",
+      body: JSON.stringify({ kind: "apply", side: "base", store: "psn" }),
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    {
+      ...env,
+      DB_base: env.DB,
+      DB_ordered: env.DB,
+      DATA_ordered: env.DATA,
+      DB_candidate: env.UNMIGRATED_DB,
+      DATA_base: env.DATA,
+      DATA_candidate: env.DATA,
+      PRICE_ALERT_QUEUE: env.PRICE_ALERT_QUEUE!,
+    },
+    createExecutionContext(),
+  );
+  return response.json();
+}
+
+const update = "UPDATE price_check SET last_error = NULL WHERE check_key = 'bench'";
+
+it("includes standalone D1 writes alongside the batch in the benchmark report", async () => {
+  const insert =
+    "INSERT INTO price_check (store, region, check_key, checked_at) VALUES ('psn', 'us', 'bench', ?)";
+  const returning =
+    "UPDATE price_check SET checked_at = ? WHERE check_key = 'bench' RETURNING checked_at";
+  const report = await benchmarkWrites(async (db) => {
+    await db.batch([db.prepare(insert).bind(t0)]);
+    await db.prepare(update).run();
+    const { results } = await db.prepare(returning).bind(end).all();
+    expect(results).toEqual([{ checked_at: end }]);
+  });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: insert, written: 1 },
+      { sql: update, written: 1 },
+      { sql: returning, written: 1 },
+    ],
+  });
+});
+
+it("counts each first() write once, including a committed write with a missing column", async () => {
+  const insert =
+    "INSERT INTO price_check (store, region, check_key, checked_at) VALUES ('psn', 'us', 'bench-first', ?) RETURNING checked_at";
+  const increment =
+    "UPDATE price_check SET checked_at = checked_at + 1 WHERE check_key = 'bench-first' RETURNING checked_at";
+  const report = await benchmarkWrites(async (db) => {
+    expect(await db.prepare(insert).bind(t0).first()).toEqual({ checked_at: t0 });
+    expect(await db.prepare(increment).first("checked_at")).toBe(t0 + 1);
+    await expect(db.prepare(increment).first("missing")).rejects.toMatchObject({
+      message: "D1_COLUMN_NOTFOUND: Column not found (missing)",
+      cause: new Error("Column not found"),
+    });
+  });
+  expect(
+    await env.DB.prepare(
+      "SELECT checked_at FROM price_check WHERE check_key = 'bench-first'",
+    ).first(),
+  ).toEqual({ checked_at: t0 + 2 });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: insert, written: 1 },
+      { sql: increment, written: 1 },
+      { sql: increment, written: 1 },
+    ],
+  });
+});
+
+it("preserves first() results and SQL errors without counting failed statements", async () => {
+  const rows = "SELECT NULL AS value UNION ALL SELECT 1";
+  const empty = "SELECT 1 WHERE 0";
+  const report = await benchmarkWrites(async (db) => {
+    expect(await db.prepare(rows).first("value")).toBeNull();
+    expect(await db.prepare(empty).first("missing")).toBeNull();
+    await expect(db.prepare("SELECT nonexistent_column").first()).rejects.toThrow("D1_ERROR");
+  });
+  expect(report).toMatchObject({
+    statements: [
+      { sql: rows, written: 0 },
+      { sql: empty, written: 0 },
+    ],
+  });
+});
+
+it("measures statements prepared through Promise.all only when executed", async () => {
+  const sql = "SELECT ? AS value";
+  const report = await benchmarkWrites(async (db) => {
+    const [prepared, bound, database] = await Promise.all([
+      db.prepare(update),
+      db.prepare(sql).bind(42),
+      db,
+    ]);
+    const results = await database.batch([prepared, bound]);
+    expect(results[1].results).toEqual([{ value: 42 }]);
+  });
+  expect(report).toMatchObject({ statements: [{ sql: update }, { sql }] });
+});
+
+it("rejects D1 calls that would bypass the benchmark's write counts", async () => {
+  await expect(benchmarkWrites((db) => db.exec(update))).rejects.toThrow(TypeError);
+  await expect(benchmarkWrites((db) => db.prepare(update).raw())).rejects.toThrow(TypeError);
+  await expect(benchmarkWrites((db) => db.withSession().prepare(update).run())).rejects.toThrow(
+    TypeError,
+  );
 });
 
 const id = (n: number) => `UP0001-PPSA${String(n).padStart(5, "0")}_00-SALEENDWRITES001`;
@@ -84,20 +204,21 @@ describe("a sale end learned without a price change", () => {
       );
     await read({}, t0);
 
-    // Per product: 2 for the history row, 3 for its lows, then the current row and its recency entry.
+    // Each snapshot writes the row, public history and archive indexes, three low entries,
+    // the current row and its recency entry.
     const learned = await read({ saleEndsAt: end }, t0 + HOUR_MS);
     expect(learned).toMatchObject({ changes: 10, changedProductIds: products.map(id) });
-    expect(learned.priceRowsWritten).toBeLessThanOrEqual(70);
+    expect(learned.priceRowsWritten).toBe(80);
     const extended = await read({ saleEndsAt: end + DAY_MS }, t0 + 2 * HOUR_MS);
     expect(extended.changes).toBe(10);
-    expect(extended.priceRowsWritten).toBeLessThanOrEqual(70);
+    expect(extended.priceRowsWritten).toBe(80);
 
     expect(await read({ saleEndsAt: end + DAY_MS }, t0 + 3 * HOUR_MS)).toMatchObject({
       changes: 0,
       priceRowsWritten: 0,
     });
     const cheaper = { finalMinor: 1500, discountPercent: 75, saleEndsAt: end };
-    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(70);
+    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(80);
   });
 
   it("stores the end, time and source, and keeps the low and first sighting", async () => {
@@ -138,6 +259,40 @@ describe("a sale end learned without a price change", () => {
     await apply([sale(2, { saleEndsAt: end })], t0 + HOUR_MS);
     expect(await current(2)).toMatchObject({ low_minor: 3000, low_since: t0 });
   });
+
+  it.each([
+    { n: 7, legacyDiscount: 90, olderValidPrice: false, low: 1950, age: 2 },
+    { n: 8, legacyDiscount: 5, olderValidPrice: false, low: 1900, age: 0 },
+    { n: 9, legacyDiscount: 90, olderValidPrice: true, low: 1925, age: 0.5 },
+  ])(
+    "learns a sale end and keeps the valid $low low",
+    async ({ n, legacyDiscount, olderValidPrice, low, age }) => {
+      await apply([sale(n, { initialMinor: 2000, finalMinor: 1900, discountPercent: 5 })], t0);
+      if (olderValidPrice) {
+        await apply(
+          [sale(n, { initialMinor: 2000, finalMinor: 1925, discountPercent: 4 })],
+          t0 + HOUR_MS / 2,
+        );
+      }
+      const higher = sale(n, { initialMinor: 2000, finalMinor: 1950, discountPercent: 3 });
+      await apply([higher], t0 + HOUR_MS);
+      await env.DB.prepare(
+        "UPDATE game_price_snapshot SET discount_percent = ? WHERE store = 'psn' AND region = 'us' AND product_id = ? AND observed_at = ?",
+      )
+        .bind(legacyDiscount, id(n), t0)
+        .run();
+
+      const learnedAt = t0 + 2 * HOUR_MS;
+      const dated = { ...higher, saleEndsAt: end };
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 1, priceRowsWritten: 7 });
+      expect(await current(n)).toMatchObject({
+        sale_ends_at: end,
+        low_minor: low,
+        low_since: t0 + age * HOUR_MS,
+      });
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    },
+  );
 
   it("fills a missing low", async () => {
     await apply([sale(3)], t0);
@@ -237,7 +392,7 @@ describe("a Fanatical request that extends its sale by a week", () => {
 
     const later = await read(t0 + HOUR_MS, () => ({ until: end + week }));
     expect(later).toMatchObject({ result: "written", changes: products });
-    expect(later.priceRowsWritten).toBeLessThanOrEqual(7 * products);
+    expect(later.priceRowsWritten).toBe(8 * products);
 
     const same = await read(t0 + 2 * HOUR_MS, () => ({ until: end + week }));
     expect(same).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
@@ -305,15 +460,15 @@ describe("a PlayStation product page read after its listing", () => {
       () => t0 + HOUR_MS,
     );
     expect(read).toMatchObject({ result: "written", changes: 1 });
-    expect(read.priceRowsWritten).toBeLessThanOrEqual(7);
+    expect(read.priceRowsWritten).toBe(8);
     expect(await current(20)).toMatchObject({ final_minor: 3000, sale_ends_at: end });
   });
 });
 
 describe("a sale end that arrives with another change", () => {
   it.each([
-    ["lower price", 10, { finalMinor: 1500 }, [1500, 50]],
-    ["higher price", 13, { finalMinor: 4500 }, [4500, 50]],
+    ["lower price", 10, { initialMinor: 3000, finalMinor: 1500 }, [1500, 50]],
+    ["higher price", 13, { initialMinor: 9000, finalMinor: 4500 }, [4500, 50]],
     ["discount label", 11, { discountPercent: 51 }, [3000, 51]],
     ["currency", 12, { currency: "CAD" }, [3000, 50]],
   ])("moves every index for a new %s", async (_label, n, fields, [final, discount]) => {

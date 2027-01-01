@@ -1,4 +1,6 @@
+import { parsePriceJson } from "../../prices/money";
 import { currencyScale, displayPriceToMinor, isValidMinor } from "../money";
+import { selectByIdentity } from "../select";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import { bnetRegion, decodeKey, familyRequest, productRequest } from "./plan";
 
@@ -48,7 +50,7 @@ export function* flightRows(text: string): Generator<unknown> {
     const m = /^[0-9a-f]+:([[{].*)$/.exec(line);
     if (!m) continue;
     try {
-      yield JSON.parse(m[1]);
+      yield parsePriceJson(m[1]);
     } catch {
       // text/module rows that happen to start with a bracket
     }
@@ -148,11 +150,14 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (priceMinor === null) return "invalid";
   const pct = p.discountPercentage ?? 0;
   if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0 || pct > 100) return "invalid";
+  const EXPLICIT_FREE_WORD = /^(?:free|gratis|kostenlos|gratuit|무료|免費|無料)$/i;
   const shown = (s: unknown): number | null | undefined => {
     if (s === null || s === undefined) return undefined;
     if (typeof s !== "string") return null;
-    const text = unescapeRsc(s)!;
-    return /\d/.test(text) ? displayPriceToMinor(text, currency) : undefined;
+    const text = unescapeRsc(s)!.trim();
+    if (/\d/.test(text)) return displayPriceToMinor(text, currency);
+    if (priceMinor === 0 && text.length > 0 && !EXPLICIT_FREE_WORD.test(text)) return null;
+    return undefined;
   };
   const full = shown(p.fullAmount);
   const sale = shown(p.discountAmount);
@@ -164,6 +169,12 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (off === null) return "invalid";
   // The sale display, when shown, always shows `raw`.
   if (sale !== undefined && sale !== priceMinor) return "invalid";
+  // A zero sale needs a stated 100%. A blank sale display counts as omitted only when the amount
+  // off also equals the full price.
+  if (priceMinor === 0 && pct > 0) {
+    const blankSale = unescapeRsc(p.discountAmount)?.trim() === "";
+    if (pct !== 100 || (blankSale && (off === undefined || off !== full))) return "invalid";
+  }
   let basePriceMinor = priceMinor;
   let statedOnly = false;
   if (pct > 0) {
@@ -183,9 +194,14 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
     return "invalid";
   }
   if (!isValidMinor(basePriceMinor)) return "invalid";
-  const implied = basePriceMinor > 0 ? Math.round((1 - priceMinor / basePriceMinor) * 100) : 0;
+  const implied =
+    basePriceMinor === 0 || priceMinor === basePriceMinor
+      ? 0
+      : priceMinor === 0
+        ? 100
+        : Math.min(99, Math.round((100 * (basePriceMinor - priceMinor)) / basePriceMinor));
   // A stated percentage must agree with the amounts (the shop rounds: 1 point).
-  if (!statedOnly && pct > 0 && Math.abs(implied - pct) > 1) return "invalid";
+  if (!statedOnly && pct > 0 && (pct < implied - 1 || pct > implied + 1)) return "invalid";
   return {
     currency,
     priceMinor,
@@ -212,6 +228,7 @@ export function exactMinor(amount: unknown, currency: string): number | null {
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return null;
   const scaled = amount * 10 ** currencyScale(currency);
   const minor = Math.round(scaled);
+  if (amount > 0 && minor === 0) return null;
   return Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) &&
     isValidMinor(minor)
     ? minor
@@ -229,6 +246,7 @@ function familiesFrom(dest: Iterable<string>): string[] {
 }
 
 interface Candidate {
+  id: string;
   fields: PriceFields | "invalid";
   title?: string;
   slug: string;
@@ -272,12 +290,7 @@ export function parseBattlenet(
   const family = key.family;
   const rejected: { productId: string; reason: string }[] = [];
 
-  const candidates = new Map<string, Candidate[]>();
-  const add = (id: string, fields: PriceFields | "invalid", c: Omit<Candidate, "fields">) => {
-    const list = candidates.get(id) ?? [];
-    list.push({ ...c, fields });
-    candidates.set(id, list);
-  };
+  const candidates: Candidate[] = [];
 
   if (key.page === "family") {
     for (const it of items) {
@@ -304,7 +317,7 @@ export function parseBattlenet(
       }
       const id = productIdOf(ids[0]);
       if (id === null) continue;
-      add(id, fields, { title: it.title, slug: it.slug, expiresAtMs: it.expiresAtMs });
+      candidates.push({ id, fields, title: it.title, slug: it.slug, expiresAtMs: it.expiresAtMs });
     }
   } else {
     // Product page: one purchase option per productId, repeated for Buy Now and Gift.
@@ -316,7 +329,9 @@ export function parseBattlenet(
       const fields = priceFields(it.price);
       if (fields === "skip") continue;
       const action = typeof it.id === "string" ? it.id : "";
-      add(id, fields, {
+      candidates.push({
+        id,
+        fields,
         title: it.name,
         slug: key.slug,
         buy: /\.buy$/.test(action),
@@ -325,9 +340,9 @@ export function parseBattlenet(
     }
   }
 
-  for (const [id, list] of candidates) {
+  for (const [id, list] of Map.groupBy(candidates, (c) => c.id)) {
     seen++;
-    const pick = choose(list);
+    const pick = choose(id, list);
     if (typeof pick === "string") {
       rejected.push({ productId: id, reason: pick });
       continue;
@@ -377,6 +392,7 @@ export function parseBattlenet(
   }
 
   function choose(
+    id: string,
     list: Candidate[],
   ): (Candidate & { fields: PriceFields }) | "invalid_amount" | "conflicting_prices" {
     const buys = list.filter((c) => c.buy);
@@ -392,6 +408,23 @@ export function parseBattlenet(
       a.currency === b.currency &&
       a.priceMinor === b.priceMinor &&
       a.basePriceMinor === b.basePriceMinor;
-    return pool.every((c) => same(c.fields, pool[0].fields)) ? pool[0] : "conflicting_prices";
+    const price = selectByIdentity(
+      pool,
+      id,
+      (c) => c.id,
+      (a, b) => same(a.fields, b.fields),
+    );
+    if (price.kind !== "match") return "conflicting_prices";
+    if (price.value.fields.discountPercent === 0) return price.value;
+    const expiry = selectByIdentity(
+      pool.filter((c) => plausibleMs(c.expiresAtMs)),
+      id,
+      (c) => c.id,
+      (a, b) => a.expiresAtMs === b.expiresAtMs,
+    );
+    return {
+      ...price.value,
+      expiresAtMs: expiry.kind === "match" ? expiry.value.expiresAtMs : undefined,
+    };
   }
 }

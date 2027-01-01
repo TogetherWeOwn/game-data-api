@@ -7,7 +7,12 @@ import { adapterFor, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { productCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
-import { currencyExponent } from "./money";
+import {
+  validStoredAmountsSql,
+  currencyExponent,
+  isValidDiscount,
+  isValidMinorAmount,
+} from "./money";
 import { operatorStoreStatus } from "./store-status";
 import type { OfferStatus, StoreAdapter } from "./types";
 
@@ -58,6 +63,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   low_minor: number | null;
   low_since: number | null;
+  low_initial_minor: number | null;
+  low_discount_percent: number | null;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -95,7 +102,14 @@ interface PairHistoryRow {
   points: string;
 }
 
-type HistoryTuple = [number, string, string | null, number | null];
+type HistoryTuple = [
+  observedAt: number,
+  status: string,
+  currency: string | null,
+  finalMinor: number | null,
+  initialMinor: number | null,
+  discountPercent: number | null,
+];
 
 const WINDOW_HISTORY_LIMIT = 2_000;
 const PERIOD_LOOKBACK = 50;
@@ -109,9 +123,18 @@ function money(
   if (row.currency === null) {
     return null;
   }
+  const exponent = currencyExponent(row.currency);
+  if (
+    exponent === null ||
+    !isValidMinorAmount(row.initial_minor) ||
+    !isValidMinorAmount(row.final_minor) ||
+    !isValidDiscount(row.initial_minor, row.final_minor, row.discount_percent)
+  ) {
+    return null;
+  }
   return {
     currency: row.currency,
-    exponent: currencyExponent(row.currency),
+    exponent,
     initialMinor: row.initial_minor,
     finalMinor: row.final_minor,
     discountPercent: row.discount_percent,
@@ -133,10 +156,16 @@ function currentPrice(
   const stale = expiresAt <= now;
   const withheld = unsellable !== "serve" && row.api_sellable !== 1 && row.status === "priced";
   const changedAt = iso(row.changed_at);
+  const amount = stale || withheld ? null : money(row);
+  const status = stale
+    ? "stale"
+    : row.status === "priced" && amount === null
+      ? "no_price"
+      : row.status;
   return {
     [priceExpiry]: expiresAt,
-    status: stale ? "stale" : withheld ? "no_price" : row.status,
-    price: stale || withheld ? null : money(row),
+    status,
+    price: amount,
     changedAt,
     checkedAt: confirmedAt === row.changed_at ? changedAt : iso(confirmedAt),
     fetched_at: changedAt,
@@ -196,19 +225,22 @@ function productPrice(
 ) {
   const unsellableHistory = row.unsellable_history === 1;
   let allTime =
-    row.low_minor !== null && row.low_since !== null
+    isValidMinorAmount(row.low_minor) &&
+    isValidMinorAmount(row.low_initial_minor) &&
+    isValidDiscount(row.low_initial_minor, row.low_minor, row.low_discount_percent) &&
+    row.low_since !== null
       ? { finalMinor: row.low_minor, at: row.low_since, exact: true }
       : null;
   if (row.unsellable_low !== null) {
     const [finalMinor, at] = JSON.parse(row.unsellable_low) as [number, number];
-    if (allTime !== null && finalMinor < allTime.finalMinor)
+    if (allTime === null || finalMinor < allTime.finalMinor)
       allTime = { finalMinor, at, exact: true };
   }
   const lowCurrency =
     unsellable === "omit" && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
   const withheld = unsellable === "withhold" && row.api_sellable === 0;
   const lows =
-    lowCurrency === null
+    lowCurrency === null || currencyExponent(lowCurrency) === null
       ? null
       : windows && !withheld
         ? computeLows(
@@ -325,15 +357,15 @@ export function currentPricesRead(
          FROM price_current c
          WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} AND ${readable})
        SELECT b.product_id, b.region, (
-         SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
+         SELECT json_group_array(json_array(observed_at, status, currency, final_minor, initial_minor, discount_percent))
          FROM (
-           SELECT g.observed_at, g.status, g.currency, g.final_minor
+           SELECT g.observed_at, g.status, g.currency, g.final_minor, g.initial_minor, g.discount_percent
            FROM game_price_snapshot g
            WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
              AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
            ${
              serve
-               ? `UNION ALL SELECT p.observed_at, p.status, p.currency, p.final_minor
+               ? `UNION ALL SELECT p.observed_at, p.status, p.currency, p.final_minor, p.initial_minor, p.discount_percent
            FROM ${unsellablePoints("b")} AND p.observed_at >= b.since`
                : ""
            }
@@ -361,22 +393,26 @@ export function currentPricesRead(
   const currentScope = singleRegionBatch
     ? "c.product_id = wanted.value AND c.region = ?3"
     : scope("?2", "?3", "?4");
+  // The cached low has only a final amount. Look up its observation by the snapshot primary key.
   const statements = [
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
            ${serve ? `COALESCE(MIN(c.first_seen_at, (SELECT MIN(p.observed_at) FROM ${unsellablePoints("c")})), c.first_seen_at)` : "c.first_seen_at"} AS first_seen_at,
-           c.low_currency, c.low_minor, c.low_since,
+           c.low_currency, c.low_minor, c.low_since, low.initial_minor AS low_initial_minor, low.discount_percent AS low_discount_percent,
            ${
              serve
                ? `(SELECT json_array(p.final_minor, p.observed_at) FROM ${unsellablePoints("c")}
-             AND p.status = 'priced' AND p.currency = c.low_currency
+             AND p.status = 'priced' AND p.currency = c.low_currency AND ${validStoredAmountsSql("p")}
              ORDER BY p.final_minor, p.observed_at DESC LIMIT 1)`
                : "NULL"
            } AS unsellable_low,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
            FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
+           LEFT JOIN game_price_snapshot low ON low.store = c.store AND low.product_id = c.product_id
+             AND low.region = c.region AND low.observed_at = c.low_since AND low.status = 'priced'
+             AND low.currency = c.low_currency AND low.final_minor = c.low_minor
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
            WHERE c.store = ?1 AND ${currentScope} AND ${readable}
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
@@ -424,11 +460,15 @@ function parseCurrentPrices(
     for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
-        .map(([observed_at, status, currency, final_minor]) => ({
+        .map(([observed_at, status, currency, final_minor, initial_minor, discount_percent]) => ({
           observed_at,
           status,
           currency,
-          final_minor,
+          final_minor:
+            status === "priced"
+              ? (money({ currency, final_minor, initial_minor, discount_percent })?.finalMinor ??
+                null)
+              : null,
         }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
@@ -632,12 +672,15 @@ async function getProductHistory(
     result.results.at(-1)?.observed_at ?? Infinity,
     pointRows.results.at(-1)?.observed_at ?? Infinity,
   );
-  const observation = (row: SnapshotRow | PointRow) => ({
-    observedAt: iso(row.observed_at),
-    status: row.status,
-    price: money(row),
-    saleEndsAt: iso(row.sale_ends_at),
-  });
+  const observation = (row: SnapshotRow | PointRow) => {
+    const price = money(row);
+    return {
+      observedAt: iso(row.observed_at),
+      status: row.status === "priced" && price === null ? "no_price" : row.status,
+      price,
+      saleEndsAt: iso(row.sale_ends_at),
+    };
+  };
   return {
     body: {
       store: adapter.store,
@@ -917,7 +960,8 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
          SUM(MAX(0, stored_changes - changes)) AS uncountedChanges, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
          SUM(check_rows_written) AS checkRowsWritten,
-         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
+         SUM(bookkeeping_batches - counter_rows_saved + observation_counter_rows) AS counterRowsWritten,
+         SUM(observation_rows_written) AS observationRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
     env.DB.prepare(
@@ -936,13 +980,16 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   ]);
   return json({
     d1RowsWrittenIsEstimate: true,
-    days: (daily.results as Record<string, number | string>[]).map((row) => ({
-      ...row,
-      d1RowsWritten:
-        Number(row.priceRowsWritten) +
-        Number(row.checkRowsWritten) +
-        Number(row.counterRowsWritten),
-    })),
+    days: (daily.results as Record<string, number | string>[]).map(
+      ({ observationRowsWritten, ...row }) => ({
+        ...row,
+        d1RowsWritten:
+          Number(row.priceRowsWritten) +
+          Number(row.checkRowsWritten) +
+          Number(row.counterRowsWritten) +
+          Number(observationRowsWritten),
+      }),
+    ),
     health: health.results,
     freshness: (freshness.results as Record<string, number | string | null>[]).map((row) => ({
       ...row,

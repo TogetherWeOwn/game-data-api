@@ -1500,7 +1500,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       },
       "/v1/keys/{keyId}/rotate": {
         post: managementOp(
-          "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
+          "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace. Price alerts and news webhooks move to the replacement; the old key can manage them until its deadline.",
           {
             type: "object",
             required: ["key", "previousKey"],

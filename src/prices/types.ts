@@ -5,7 +5,9 @@ export type FetchStep = "direct" | "home_proxy";
 export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
+  psnConceptId?: string;
   title?: string;
+  otherTitles?: { title: string; edition?: string }[];
   slug?: string;
   kind?: "game" | "dlc" | "bundle" | "edition" | "software" | "currency";
   edition?: string;
@@ -39,6 +41,8 @@ export interface CatalogHint {
   steamAppId?: string;
   igdbId?: string;
   title?: string;
+  /** The store gave only a slug spelling of the title. */
+  titleFromSlug?: true;
   exactTitle?: boolean;
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
@@ -78,6 +82,10 @@ export interface Rejected {
   reason: string;
   /** The entry is sound apart from an unconfirmed price, so a refresh leaves it out of the page's parse rate. */
   priceOnly?: true;
+  /** The entry was refused as an unconfirmed zero, kept for operator warnings even when counted toward a pause. */
+  unconfirmedZero?: true;
+  /** What the product is, where the store states that apart from the price it was refused for. */
+  meta?: OfferMeta;
 }
 
 export interface ParseResult {
@@ -103,6 +111,8 @@ interface AdapterBase {
   productUrlById?: true;
   maxBodyBytes?: number;
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** An "empty" redirect with a body over the size cap fails the read, as an unread challenge page must not count as a recovery. */
+  emptyRedirectNeedsBody?: true;
   replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   hotListingPlan?(region: Region): PlanEntry[];
   hotSweepEveryMs?: number;
@@ -155,6 +165,8 @@ export interface KnownProduct {
   title?: string;
   slug?: string;
   kind?: OfferMeta["kind"];
+  /** The listing shows the product at zero. */
+  free?: true;
 }
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";
@@ -214,6 +226,10 @@ export interface PriceDetailMessage {
   entry: PlanEntry;
   sweepAt: number;
   requestedAt?: number;
+  /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
+  stagedAt?: number;
+  /** Set only when an unsent charged PSN read failed to refund before commit, so queue retry settles it once D1 recovers. */
+  refund?: { claimId: string; startedAt: number; claimUntil: number };
 }
 
 export interface PriceCanaryMessage {

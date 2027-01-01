@@ -83,8 +83,17 @@ describe("ubisoftListingPlan", () => {
   });
 
   it("refuses a region whose currency does not match its site", () => {
-    expect(() => ubisoftListingPlan({ code: "nz", currency: "AUD" })).toThrow();
-    expect(() => ubisoftIndexEntries({ code: "zz", currency: "USD" }, FAKE_KEY)).toThrow();
+    expect(() => ubisoftListingPlan({ code: "nz", currency: "AUD" })).toThrow(
+      /^ubisoft: no site for region nz\/AUD$/,
+    );
+    expect(ubisoftListingPlan({ code: "nz", currency: "NZD" })).toEqual([UBISOFT_CONFIG_ENTRY]);
+
+    expect(() => ubisoftIndexEntries({ code: "zz", currency: "USD" }, FAKE_KEY)).toThrow(
+      /^ubisoft: no site for region zz\/USD$/,
+    );
+    expect(
+      ubisoftIndexEntries({ code: "us", currency: "USD" }, FAKE_KEY).map((entry) => entry.key),
+    ).toEqual(["ubisoft:us:Games", "ubisoft:us:DLCs"]);
   });
 });
 

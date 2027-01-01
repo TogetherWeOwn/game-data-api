@@ -1,12 +1,16 @@
+import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { archiveDay, archiveMarkerKey, archivePrefix } from "../src/prices/archive";
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { runScheduler } from "../src/prices/scheduler";
 import type { PriceArchiveMessage } from "../src/prices/types";
-import { migrate } from "./helpers";
+import { archivedText } from "./archived-text";
 
-beforeAll(migrate);
+beforeEach(async () => {
+  await reset();
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
 
 function dataWith(overrides: Partial<R2Bucket>): R2Bucket {
   return new Proxy(env.DATA, {
@@ -64,17 +68,86 @@ it("checks seven completed days for every store with one LIST and queues a day w
   const [day, legacyDay] = days;
   await env.DATA.delete([archiveMarkerKey("steam", day), archiveMarkerKey("steam", legacyDay)]);
   await env.DATA.put(`${archivePrefix("steam", day)}part-00000.ndjson`, "partial\n");
+  const legacy = `${archivePrefix("steam", legacyDay)}_complete.json`;
   const marker = "legacy marker with unreadable metadata";
-  await env.DATA.put(`${archivePrefix("steam", legacyDay)}_complete.json`, marker);
+  await env.DATA.put(legacy, marker);
 
   const archive = { kind: "price.archive", store: "steam", day };
   await runScheduler(scheduledEnv, now + HOUR_MS);
   expect(archives).toEqual([archive]);
-  expect(await (await env.DATA.get(archiveMarkerKey("steam", legacyDay)))?.text()).toBe(marker);
+  expect(await env.DATA.head(archiveMarkerKey("steam", legacyDay))).toBeNull();
+  expect(await (await env.DATA.get(legacy))?.text()).toBe(marker);
   await runScheduler(scheduledEnv, now + 2 * HOUR_MS);
   expect(archives).toEqual([archive]);
   await runScheduler(scheduledEnv, now + 3 * HOUR_MS);
   expect(archives).toEqual([archive, archive]);
+});
+
+const failAt = (failedKey: string) =>
+  dataWith({
+    put: ((key, value, options) => {
+      if (key === failedKey) return Promise.reject(new Error("interrupted write"));
+      return env.DATA.put(key, value, options);
+    }) as R2Bucket["put"],
+  });
+
+it.each([
+  ["longer", "2026-12-10"],
+  ["equal", "2026-12-11"],
+  ["shorter", "2026-12-12"],
+  ["unavailable", "2026-12-13"],
+])("resumes marker publication when D1 history is %s", async (history, day) => {
+  const store = "steam";
+  const at = Date.parse(`${day}T12:00:00Z`);
+  const prefix = archivePrefix(store, day);
+  const part = `${prefix}part-00000.ndjson`;
+  const legacy = `${prefix}_complete.json`;
+  const indexed = archiveMarkerKey(store, day);
+  const add = (time: number) =>
+    env.DB.prepare(
+      `INSERT INTO game_price_snapshot
+       (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+       VALUES ('steam', '1', 'us', ?1, 'no_price', 'test', 'store_api', 'direct', 1, 'test')`,
+    )
+      .bind(time)
+      .run();
+  await add(at);
+  await expect(archiveDay({ ...env, DATA: failAt(indexed) }, store, day)).rejects.toThrow(
+    "interrupted write",
+  );
+  expect(await env.DATA.head(indexed)).toBeNull();
+  const original = (await env.DATA.head(part))!.version;
+  const body = await (await env.DATA.get(legacy))!.text();
+
+  if (history === "shorter") {
+    await env.DB.prepare("DELETE FROM game_price_snapshot WHERE observed_at = ?").bind(at).run();
+  }
+  const late = history === "longer" || history === "unavailable";
+  if (late) await add(at + 60_000);
+  if (history === "unavailable") {
+    const DB = {
+      prepare(sql: string) {
+        if (sql.includes("SELECT COUNT(*)")) throw new Error("D1 unavailable");
+        return env.DB.prepare(sql);
+      },
+    } as D1Database;
+    await expect(archiveDay({ ...env, DB }, store, day)).rejects.toThrow("D1 unavailable");
+    expect(await env.DATA.head(indexed)).toBeNull();
+    expect(await (await env.DATA.get(legacy))!.text()).toBe(body);
+    expect((await env.DATA.head(part))!.version).toBe(original);
+  }
+
+  const rows = late ? 2 : 1;
+  expect(await archiveDay(env, store, day)).toEqual({ parts: 1, rows });
+  for (const key of [legacy, indexed]) {
+    expect(await (await env.DATA.get(key))!.json()).toEqual({ store, day, parts: 1, rows });
+  }
+  const times = (await archivedText(part))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line).observed_at);
+  expect(times).toEqual(late ? [at, at + 60_000] : [at]);
+  if (!late) expect((await env.DATA.head(part))!.version).toBe(original);
 });
 
 it("publishes markers after the parts and resumes publication after an interrupted retry", async () => {
@@ -93,13 +166,6 @@ it("publishes markers after the parts and resumes publication after an interrupt
   const lastPart = `${archivePrefix(store, day)}part-00001.ndjson`;
   const legacy = `${archivePrefix(store, day)}_complete.json`;
   const marker = archiveMarkerKey(store, day);
-  const failAt = (failedKey: string) =>
-    dataWith({
-      put: ((key, value, options) => {
-        if (key === failedKey) return Promise.reject(new Error("interrupted write"));
-        return env.DATA.put(key, value, options);
-      }) as R2Bucket["put"],
-    });
 
   await expect(archiveDay({ ...env, DATA: failAt(lastPart) }, store, day)).rejects.toThrow(
     "interrupted write",
@@ -115,12 +181,24 @@ it("publishes markers after the parts and resumes publication after an interrupt
   expect(await env.DATA.head(lastPart)).not.toBeNull();
   expect(await env.DATA.head(legacy)).not.toBeNull();
   expect(await env.DATA.head(marker)).toBeNull();
+  const { results: rows } = await env.DB.prepare(
+    "SELECT * FROM game_price_snapshot WHERE store = 'steam' AND observed_at = ?1 ORDER BY product_id",
+  )
+    .bind(start)
+    .all();
+  const text = (await archivedText(part)) + (await archivedText(lastPart));
+  expect(text).toBe(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  const stored = await env.DATA.head(part);
+  expect(stored!.httpMetadata?.contentEncoding).toBe("gzip");
+  expect(stored!.size).toBeLessThan(text.length / 10);
 
   const db = {
-    prepare: () => {
-      throw new Error("archive rows already exported");
+    prepare(sql: string) {
+      if (sql.includes("SELECT * FROM game_price_snapshot"))
+        throw new Error("archive rows already exported");
+      return env.DB.prepare(sql);
     },
-  } as unknown as D1Database;
+  } as D1Database;
   await expect(archiveDay({ ...env, DB: db }, store, day)).resolves.toEqual({
     parts: 2,
     rows: 5_001,
@@ -156,12 +234,12 @@ it("bounds promotion of legacy-only archives and visits every store before copyi
   expect(first.map(({ store }) => store)).toEqual(stores);
   expect(first.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
   expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(
-    stores.length * days.length,
+    stores.length * days.length + 8,
   );
-  expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(8);
+  expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(16);
   const archivePuts = () => put.mock.calls.filter(([key]) => key.startsWith("history/"));
   expect(archivePuts()).toHaveLength(8);
-  expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(
+  expect(head.mock.invocationCallOrder[stores.length * days.length - 1]).toBeLessThan(
     put.mock.invocationCallOrder[put.mock.calls.findIndex(([key]) => key.startsWith("history/"))],
   );
 

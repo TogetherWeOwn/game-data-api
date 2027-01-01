@@ -15,6 +15,7 @@ import {
 } from "../../src/stores/ea";
 import { ubisoftAdapter } from "../../src/stores/ubisoft";
 import { migrate } from "../helpers";
+import { onWrites } from "./write-batches";
 
 const US = { code: "us", currency: "USD" };
 const PRICE = {
@@ -102,6 +103,7 @@ beforeEach(async () => {
     [
       "DELETE FROM game_external_ids WHERE provider IN ('ea', 'ubisoft')",
       "DELETE FROM reseller_link_judged",
+      "DELETE FROM reseller_link_confirmed",
       "DELETE FROM catalog_map_review",
     ].map((sql) => env.DB.prepare(sql)),
   );
@@ -150,15 +152,24 @@ describe("console games that EA lists without a price", () => {
     expect(await reviewOf(PRODUCT)).toMatchObject({ candidates: JSON.stringify([nettle]) });
   });
 
+  it("keeps the link when a page with a price comes after a newer page without one", async () => {
+    const nettle = await game("2027");
+    await setLink("ea", PRODUCT, nettle);
+    await list(t0, { price: null });
+    await list(t0 + 2, { price: null });
+    await list(t0 + 1, { price: PRICE });
+    expect(await linkOf("ea", PRODUCT)).toBe(nettle);
+    expect(await reviewOf(PRODUCT)).toBeNull();
+    await list(t0 + 3, { price: PRICE });
+    expect(await linkOf("ea", PRODUCT)).toBeNull();
+  });
+
   it("does not bring back a link that a page with a price removed during matching", async () => {
     await setLink("ea", PRODUCT, await game("2027"));
-    const DB = {
-      prepare: (sql: string) => env.DB.prepare(sql),
-      batch: async (statements: D1PreparedStatement[]) => {
-        await list(t0 + 1, { price: PRICE });
-        return env.DB.batch(statements);
-      },
-    } as unknown as D1Database;
+    const DB = onWrites(async (statements) => {
+      await list(t0 + 1, { price: PRICE });
+      return env.DB.batch(statements);
+    });
     await linkResellerPage({ ...env, DB }, eaAdapter, offersOf({ price: null }), t0 + 2);
     expect(await linkOf("ea", PRODUCT)).toBeNull();
   });
@@ -264,8 +275,8 @@ it("reads no more for a page without such a game", async () => {
   const mapped = new Map(ids.map((id) => [id, { gameId: saffron, method: "title" as const }]));
   const { db, usage } = countD1Usage(env.DB);
   await publishCatalogLinks(db, "ea", ids, { mapped, ambiguous: new Map() }, () => t0);
-  // Twelve rows for each link. An insert that also reads its own table copies each row first.
-  expect(usage().d1_rows_read).toBeLessThan(12.5 * ids.length);
+  // Twelve rows for each link, and two to confirm it. An insert that also reads its own table copies each row first.
+  expect(usage().d1_rows_read).toBeLessThan(14.5 * ids.length);
 });
 
 it("drops the link of an unavailable game in a store that only sells for PC", async () => {

@@ -21,6 +21,7 @@ import {
   entrySkip,
   nextContinuation,
   PRODUCT_ID,
+  skipsToTotal,
   XBOX_SUBSCRIPTION_ORDERS,
   XBOX_SUBSCRIPTION_SKU,
   xboxMarket,
@@ -174,7 +175,8 @@ async function scanXboxCatalog(
     if (next === null) {
       const gap = total - skip - products.length;
       insist(
-        total - skip <= EMERALD_PAGE_SIZE && gap <= XBOX_MAX_CONTINUATION_GAP,
+        (total - skip <= EMERALD_PAGE_SIZE || skipsToTotal(encodedCT, total)) &&
+          gap <= XBOX_MAX_CONTINUATION_GAP,
         "xbox_subscription_truncated",
       );
     } else {

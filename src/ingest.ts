@@ -13,20 +13,25 @@ import { recordHomeLineUsage } from "./prices/home-line-usage";
 import { acquireLease } from "./prices/lease";
 import {
   canaryGateOpen,
+  canaryGateOpenedAt,
   defaultEntryFetcher,
   dueListingWork,
   readEntry,
+  recordAttempts,
   refreshListingEntry,
   releaseLeases,
   runCanary,
   type EntryFetcher,
+  type ListingOutcome,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
 import {
+  GMG_REPLY_DISPATCH_OWNER,
   PAGE_TICKET_MS,
   sweepStartStatements,
   unsettledPages,
   type FollowupJob,
+  type SweepScope,
 } from "./prices/followups";
 import { CanaryGateClosed, readBounded } from "./prices/refresh";
 import { planSteamSaleRefresh } from "./prices/steam-sale-ingest";
@@ -50,6 +55,10 @@ import {
 const MAX_SKEW_MS = 5 * 60_000;
 /** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
+/** Bodies this isolate holds before their signature is checked. It also serves the public API. */
+const MAX_UNVERIFIED_BYTES = 32 * 1024 * 1024;
+/** The collectors give up on a request after 60 s. */
+const BODY_READ_MS = 60_000;
 const CANARY_TICKET_MS = 2 * 3_600_000;
 const BODYLESS = [204, 205, 304];
 const MAX_CANARY_RESPONSES = 16;
@@ -104,6 +113,16 @@ const toHex = (bytes: ArrayBuffer) =>
 const fromHex = (hex: string) =>
   new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
 
+async function verifyHmac(
+  secret: string,
+  signature: string,
+  signed: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
+  // crypto.subtle.verify compares in constant time.
+  return crypto.subtle.verify("HMAC", await hmacKey(secret), fromHex(signature), signed);
+}
+
+/** The first collectors' signature. It does not name the host, so it is only accepted meanwhile. */
 export async function signIngest(
   secret: string,
   timestamp: number,
@@ -117,6 +136,97 @@ export async function signIngest(
       encoder.encode(`${timestamp}.${store}.${body}`),
     ),
   );
+}
+
+interface HeldBody {
+  bytes: number;
+  until: number;
+}
+
+const heldBodies = new Set<HeldBody>();
+
+/**
+ * Raises the buffer `body` holds to `size`, unless this isolate would then hold too much. When a
+ * connection is reset, the runtime drops its request without running `finally`, so each body also
+ * stops counting at `until`, just after its read must have ended.
+ */
+function holdUnverified(body: HeldBody, size: number): boolean {
+  const now = Date.now();
+  let total = size;
+  for (const other of heldBodies) {
+    if (other.until <= now) heldBodies.delete(other);
+    else if (other !== body) total += other.bytes;
+  }
+  if (total > MAX_UNVERIFIED_BYTES) return false;
+  body.bytes = size;
+  heldBodies.add(body);
+  return true;
+}
+
+/** How a request body is proven to come from the holder of the store's key. */
+interface BodyProof {
+  /** Checked together with the body, and read in front of it. */
+  prefix: string;
+  /** The headers already proved the sender, so the body takes no share of MAX_UNVERIFIED_BYTES. */
+  senderKnown: boolean;
+  matches: (bytes: Uint8Array<ArrayBuffer>) => Promise<boolean>;
+}
+
+/**
+ * Reads a request body and returns its text once it matches its proof. The check runs on the buffer
+ * the body was read into, so it needs no second copy, and nothing decodes a body that fails it.
+ */
+async function readSigned(
+  request: Request,
+  { prefix, senderKnown, matches }: BodyProof,
+  limit: number,
+): Promise<{ text: string } | { refused: "too_large" | "busy" | "incomplete" | "bad_signature" }> {
+  if (Number(request.headers.get("Content-Length") ?? "0") > limit) {
+    await request.body?.cancel();
+    return { refused: "too_large" };
+  }
+  const start = encoder.encode(prefix);
+  const end = start.byteLength + limit;
+  let bytes = start;
+  let total = start.byteLength;
+  const held: HeldBody = { bytes: 0, until: Date.now() + BODY_READ_MS + 5_000 };
+  const reader = request.body?.getReader();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"incomplete">((resolve) => {
+    deadline = setTimeout(resolve, BODY_READ_MS, "incomplete");
+  });
+  try {
+    while (reader !== undefined) {
+      const chunk = await Promise.race([reader.read(), late]).catch(() => "incomplete" as const);
+      if (chunk === "incomplete") {
+        void reader.cancel().catch(() => {});
+        return { refused: chunk };
+      }
+      if (chunk.done) break;
+      const needed = total + chunk.value.byteLength;
+      if (needed > end) {
+        await reader.cancel();
+        return { refused: "too_large" };
+      }
+      if (needed > bytes.byteLength) {
+        const size = Math.min(end, Math.max(bytes.byteLength * 2, needed));
+        if (!senderKnown && !holdUnverified(held, size)) {
+          await reader.cancel();
+          return { refused: "busy" };
+        }
+        const grown = new Uint8Array(size);
+        grown.set(bytes.subarray(0, total));
+        bytes = grown;
+      }
+      bytes.set(chunk.value, total);
+      total = needed;
+    }
+    if (!(await matches(bytes.subarray(0, total)))) return { refused: "bad_signature" };
+    return { text: new TextDecoder().decode(bytes.subarray(start.byteLength, total)) };
+  } finally {
+    clearTimeout(deadline);
+    heldBodies.delete(held);
+  }
 }
 
 function base64url(text: string): string {
@@ -239,6 +349,7 @@ async function outstandingPages(
   secret: string,
   store: string,
   issued: IssuedPage[],
+  gateOpenedAt: number,
   now: number,
 ): Promise<IssuedPage[]> {
   const key = `ingest/outstanding/${store}.json`;
@@ -250,6 +361,7 @@ async function outstandingPages(
       store,
       stored === null ? [] : await stored.json<IssuedPage[]>(),
       issued,
+      gateOpenedAt,
       now,
     );
     const written = await env.DATA.put(key, JSON.stringify(pending), {
@@ -266,18 +378,30 @@ async function livePages(
   store: string,
   earlier: IssuedPage[],
   issued: IssuedPage[],
+  gateOpenedAt: number,
   now: number,
 ): Promise<IssuedPage[]> {
   const live: { page: IssuedPage; nonce: string }[] = [];
   for (const page of [...earlier, ...issued]) {
     const ticket = await openTicket(secret, store, page.ticket, now).catch(() => null);
-    if (ticket !== null) live.push({ page, nonce: ticket.n });
+    if (ticket !== null && ticket.t !== "canary" && ticket.i >= gateOpenedAt)
+      live.push({ page, nonce: ticket.n });
   }
+  return unusedPages(env.DB, live, now);
+}
+
+async function unusedPages(
+  db: D1Database,
+  live: readonly { page: IssuedPage; nonce: string }[],
+  now: number,
+): Promise<IssuedPage[]> {
+  if (live.length === 0) return [];
   const used = new Set(
     (
-      await env.DB.prepare(
-        "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
-      )
+      await db
+        .prepare(
+          "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
+        )
         .bind(JSON.stringify(live.map((item) => `ingest-ticket:${item.nonce}`)), now)
         .all<{ name: string }>()
     ).results.map((row) => row.name),
@@ -310,7 +434,10 @@ async function handleDue(
   let pages: IssuedPage[];
   try {
     canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
-    if (canaryOnly) return json({ canary, pages: [] });
+    // Sweep work waits in ingest_followup while the gate is closed. A page read then could be
+    // relayed after the gate opens.
+    if (canaryOnly || work.gateOpenedAt === null) return json({ canary, pages: [] });
+    if (adapter.store === "gmg") await recoverExpiredGmgReplies(env, secret, now);
     const starts = work.pages.map((page) => ({
       region: page.region,
       sweep: page.sweep,
@@ -325,7 +452,7 @@ async function handleDue(
     );
     if (starts.length > 0)
       await env.DB.batch(sweepStartStatements(env.DB, adapter.store, starts, now));
-    pages = await outstandingPages(env, secret, adapter.store, issued, now);
+    pages = await outstandingPages(env, secret, adapter.store, issued, work.gateOpenedAt, now);
   } catch (error) {
     await releaseLeases(env.DB, work.leases);
     throw error;
@@ -436,11 +563,9 @@ async function outstandingCanary(
         const open = await openTicket(secret, store, kept.ticket, now).catch(() => null);
         if (open !== null && open.a > now) break;
       }
-      const put = await env.DATA.put(
-        key,
-        JSON.stringify({ ticket }),
-        current === null ? undefined : { onlyIf: { etagMatches: current.etag } },
-      );
+      const put = await env.DATA.put(key, JSON.stringify({ ticket }), {
+        onlyIf: current === null ? { etagDoesNotMatch: "*" } : { etagMatches: current.etag },
+      });
       if (put !== null) break;
     }
     return { ticket };
@@ -519,12 +644,151 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
   };
 }
 
-function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Promise<unknown> {
-  const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
+interface PageReply {
+  result: ListingOutcome["result"];
+  changes: number;
+  rejected: number;
+  next: IssuedPage[];
+}
+
+function isListingTicket(ticket: string): boolean {
+  const payload = ticket.split(".")[0];
+  if (!payload) return false;
+  try {
+    const parsed: unknown = JSON.parse(fromBase64url(payload));
+    return typeof parsed === "object" && parsed !== null && "t" in parsed && parsed.t === "listing";
+  } catch {
+    return false;
+  }
+}
+
+async function unsettledForReply(
+  db: D1Database,
+  store: string,
+  sweep: SweepScope,
+  pages: readonly PlanEntry[],
+): Promise<PlanEntry[]> {
+  return unsettledPages(db, store, sweep, pages).catch((error: unknown) => {
+    console.error({
+      event: "ingest_settled_lookup_failed",
+      store,
+      error: String(error).slice(0, 200),
+    });
+    return [...pages];
+  });
+}
+
+async function filterCachedReply(
+  db: D1Database,
+  store: string,
+  secret: string,
+  sweep: SweepScope,
+  cached: PageReply,
+  now: number,
+  relayDetails: boolean,
+): Promise<PageReply> {
+  const listing = new Set(cached.next.filter((page) => isListingTicket(page.ticket)));
+  if (listing.size === 0 && (!relayDetails || cached.next.length === 0)) return cached;
+  const keep = new Set(
+    (
+      await unsettledForReply(
+        db,
+        store,
+        sweep,
+        [...listing].map((page) => page.entry),
+      )
+    ).map((entry) => entry.key),
+  );
+  const next = cached.next.filter((page) => !listing.has(page) || keep.has(page.entry.key));
+  if (!relayDetails) return { ...cached, next };
+
+  const details = await recordReplyAttempts(
+    db,
+    store,
+    secret,
+    next.filter((page) => !listing.has(page)),
+    now,
+  );
+  const unused = new Set(await unusedPages(db, details, now));
+  return { ...cached, next: next.filter((page) => listing.has(page) || unused.has(page)) };
+}
+
+async function recordReplyAttempts(
+  db: D1Database,
+  store: string,
+  secret: string,
+  pages: IssuedPage[],
+  at: number,
+) {
+  const details = [];
+  for (const page of pages) {
+    const ticket = await openTicket(secret, store, page.ticket, at).catch(() => null);
+    if (ticket?.t === "detail") details.push({ page, nonce: ticket.n, ticket });
+  }
+  if (details.length) {
+    // All details in a reply were issued at the original parent read time.
+    await recordAttempts(
+      db,
+      store,
+      details[0].ticket.r,
+      details.map(({ ticket }) => ticket.e),
+      details[0].ticket.i,
+      { requireCurrentSignal: true },
+    );
+  }
+  return details;
+}
+
+/** Gives back the claim this relay made at `now`, never one that another relay of the page made. */
+function unclaimDispatch(
+  db: D1Database,
+  dispatch: string,
+  now: number,
+  failed?: { name: string; owner: string },
+): D1PreparedStatement {
   return db
-    .prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1")
-    .bind(dispatch)
-    .run();
+    .prepare(
+      `UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND sent_at = ?2
+       AND (?3 IS NULL OR ?3 = (SELECT owner FROM job_lease WHERE name = ?4))`,
+    )
+    .bind(dispatch, now, failed?.owner ?? null, failed?.name ?? null);
+}
+
+async function recoverExpiredGmgReplies(
+  env: WorkerEnv,
+  secret: string,
+  now: number,
+): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT name, owner FROM job_lease
+     WHERE name GLOB 'ingest-ticket:*' AND leased_until <= ?1 AND owner GLOB ?2
+     ORDER BY leased_until LIMIT ?3`,
+  )
+    .bind(now + MAX_SKEW_MS, GMG_REPLY_DISPATCH_OWNER, MAX_FOLLOWUPS_PER_DUE)
+    .all<{ name: string; owner: string }>();
+  for (const failed of results) {
+    const nonce = failed.name.slice("ingest-ticket:".length);
+    const claimedAt = Number(failed.owner.split(":")[0]);
+    const dispatch = failed.owner.slice(failed.owner.indexOf("|") + 1);
+    try {
+      const stored = await env.DATA.get(`ingest/replies/gmg/${nonce}.json`);
+      const clear = env.DB.prepare(
+        "UPDATE job_lease SET owner = NULL WHERE name = ?1 AND owner = ?2",
+      ).bind(failed.name, failed.owner);
+      if (stored === null) {
+        await env.DB.batch([unclaimDispatch(env.DB, dispatch, claimedAt, failed), clear]);
+      } else {
+        const reply = await stored.json<PageReply>();
+        await recordReplyAttempts(env.DB, "gmg", secret, reply.next, claimedAt);
+        await clear.run();
+      }
+    } catch (error) {
+      console.error({
+        event: "ingest_gmg_reply_recovery_failed",
+        error: String(error).slice(0, 200),
+      });
+    }
+  }
 }
 
 async function handlePage(
@@ -539,15 +803,53 @@ async function handlePage(
 ): Promise<Response> {
   const gateClosed = () =>
     fail(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
-  if (!(await canaryGateOpen(env.DB, adapter))) {
-    return gateClosed();
-  }
+  const gateOpenedAt = await canaryGateOpenedAt(env.DB, adapter);
+  if (gateOpenedAt === null) return gateClosed();
+  if (ticket.i < gateOpenedAt)
+    return fail(409, "stale_ticket", "This read was issued before the store's gate last opened");
+  const sweep: SweepScope = { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a };
+  const lease = `ingest-ticket:${ticket.n}`;
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
+  const dispatch =
+    ticket.t === "listing"
+      ? `listing:${adapter.store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`
+      : null;
+  const gmg = adapter.store === "gmg";
+  const relayDetails =
+    adapter.mode === "listing" &&
+    adapter.listingIsSignalOnly === true &&
+    Number.isFinite(adapter.detailsPerPage);
+  const respond = async (reply: PageReply) =>
+    json(await filterCachedReply(env.DB, adapter.store, secret, sweep, reply, now, relayDetails));
+  const alreadyRelayed = () => fail(409, "ticket_used", "This read was already relayed");
   if (!(await consumeTicket(env.DB, ticket, now))) {
     const stored = await env.DATA.get(replyKey);
-    return stored === null
-      ? fail(409, "ticket_used", "This read was already relayed")
-      : json(await stored.json());
+    if (stored !== null) return respond(await stored.json<PageReply>());
+    const failedOwner = gmg
+      ? await env.DB.prepare("SELECT owner FROM job_lease WHERE name = ?")
+          .bind(lease)
+          .first<string>("owner")
+      : null;
+    if (failedOwner === null) return alreadyRelayed();
+
+    // The failed writer left its claim because R2 could not confirm the outcome.
+    // Observe the reply again after reading the marker, then release only that claim.
+    const rechecked = await env.DATA.get(replyKey);
+    if (rechecked !== null) return respond(await rechecked.json<PageReply>());
+    const failedAt = Number(failedOwner.split(":")[0]);
+    await env.DB.batch([
+      ...(dispatch !== null
+        ? [unclaimDispatch(env.DB, dispatch, failedAt, { name: lease, owner: failedOwner })]
+        : []),
+      env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND owner = ?2").bind(
+        lease,
+        failedOwner,
+      ),
+    ]);
+    if (!(await consumeTicket(env.DB, ticket, now))) {
+      const winner = await env.DATA.get(replyKey);
+      return winner === null ? alreadyRelayed() : respond(await winner.json<PageReply>());
+    }
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
@@ -581,7 +883,8 @@ async function handlePage(
       relayFetcher(source, relayed, {}, direct),
       () => now,
       {
-        requireOpenGate: true,
+        gateOpenedBy: ticket.i,
+        deferDetailAttempts: relayDetails,
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
@@ -590,54 +893,35 @@ async function handlePage(
       },
     );
   } catch (error) {
-    if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
-      await unclaimDispatch(env.DB, adapter.store, ticket);
+    if (dispatch !== null && !(error instanceof FetchFailure)) {
+      await unclaimDispatch(env.DB, dispatch, now).run();
     }
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
-      .bind(`ingest-ticket:${ticket.n}`)
-      .run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     if (error instanceof CanaryGateClosed) return gateClosed();
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
-  const planned = outcome.next;
-  const pages = await unsettledPages(
-    env.DB,
-    adapter.store,
-    { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a },
-    planned,
-  ).catch((error: unknown) => {
-    console.error({
-      event: "ingest_settled_lookup_failed",
-      store: adapter.store,
-      error: String(error).slice(0, 200),
-    });
-    return planned;
-  });
+  const pages = await unsettledForReply(env.DB, adapter.store, sweep, outcome.next);
   const next = await pageTickets(
     secret,
     adapter,
     [
       ...pages.map((entry) => ({
         kind: "listing" as const,
-        region: ticket.r,
-        sweep: ticket.w,
-        sweepAt: ticket.a,
+        ...sweep,
         first: false,
         entry,
       })),
       ...outcome.details.map((entry) => ({
         kind: "detail" as const,
-        region: ticket.r,
-        sweep: ticket.w,
-        sweepAt: ticket.a,
+        ...sweep,
         first: false,
         entry,
       })),
     ],
     now,
   );
-  const reply = {
+  const reply: PageReply = {
     result: outcome.result,
     changes: outcome.changes,
     rejected: outcome.rejected,
@@ -648,13 +932,27 @@ async function handlePage(
       customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) },
     });
   } catch (error) {
-    if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
-      .bind(`ingest-ticket:${ticket.n}`)
-      .run();
+    // A lost write acknowledgement can leave a published reply. Release the
+    // dispatch only when R2 confirms there is no reply for this ticket.
+    if (gmg) {
+      const stored = await env.DATA.get(replyKey).catch(() => undefined);
+      if (stored === undefined) {
+        const marker = `${now}:${crypto.randomUUID()}`;
+        await env.DB.prepare("UPDATE job_lease SET owner = ?2 WHERE name = ?1")
+          .bind(
+            lease,
+            dispatch !== null && outcome.details.length ? `${marker}|${dispatch}` : marker,
+          )
+          .run();
+        throw error;
+      }
+      if (stored !== null) return respond(await stored.json<PageReply>());
+    }
+    if (dispatch !== null) await unclaimDispatch(env.DB, dispatch, now).run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     throw error;
   }
-  return json(reply);
+  return relayDetails ? respond(reply) : json(reply);
 }
 
 export function enabledIngestStores(env: WorkerEnv): string[] {
@@ -719,26 +1017,43 @@ export async function handleIngest(
       return fail(429, "rate_limited", "Too many ingest requests");
     }
   }
-  let text: string;
-  try {
-    text = await readBounded(
-      new Response(request.body),
-      snapshotCollector ? 2_048 : MAX_REQUEST_BYTES,
-    );
-  } catch {
-    return fail(413, "too_large", "Body too large");
+  const digest = request.headers.get("X-GDA-Content-SHA256");
+  if (digest !== null) {
+    // See scripts/ingest-signature.mjs. The headers prove the sender before any body is read.
+    const { host } = new URL(request.url);
+    const text = ["gda-ingest-v2", host, timestamp, store, digest].join("\n");
+    if (!(await verifyHmac(key, signature, encoder.encode(text))))
+      return fail(401, "bad_signature", "Missing, stale or malformed signature");
   }
+  const signed = await readSigned(
+    request,
+    digest === null
+      ? {
+          prefix: `${timestamp}.${store}.`,
+          senderKnown: false,
+          matches: (bytes) => verifyHmac(key, signature, bytes),
+        }
+      : {
+          prefix: "",
+          senderKnown: true,
+          matches: async (bytes) => toHex(await crypto.subtle.digest("SHA-256", bytes)) === digest,
+        },
+    snapshotCollector ? 2_048 : MAX_REQUEST_BYTES,
+  );
+  if ("refused" in signed) {
+    if (signed.refused === "too_large") return fail(413, "too_large", "Body too large");
+    if (signed.refused === "busy") return fail(429, "rate_limited", "Too many ingest requests");
+    if (signed.refused === "incomplete")
+      return fail(408, "body_incomplete", "The body did not arrive in time");
+    return fail(401, "bad_signature", "Missing, stale or malformed signature");
+  }
+  const { text } = signed;
+  // Once a run of every collector is free of this event, the old signature can go.
+  if (digest === null && (snapshotCollector || text === '{"type":"due"}'))
+    console.log({ event: "ingest_legacy_signature", store });
   const now = time();
   if (Math.abs(now - timestamp) > MAX_SKEW_MS)
     return fail(401, "bad_signature", "Missing, stale or malformed signature");
-  // crypto.subtle.verify compares in constant time.
-  const valid = await crypto.subtle.verify(
-    "HMAC",
-    await hmacKey(key),
-    fromHex(signature),
-    encoder.encode(`${timestamp}.${store}.${text}`),
-  );
-  if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
   if (saleCalendar) {
     let input: unknown;
     try {
@@ -748,13 +1063,15 @@ export async function handleIngest(
     }
     const observed = steamSaleFacts(input);
     if (!observed) return fail(400, "bad_body", "Invalid Steamworks seasonal sale dates");
-    const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now);
+    const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now, timestamp);
     if (!changes.length) return json({ changed: 0, review });
     if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
       return fail(409, "replayed", "This signed request was already received");
     }
-    const results = await env.DB.batch(changes.map(({ statement }) => statement));
-    const skipped = changes.filter((_, index) => results[index].meta.changes === 0);
+    const results = await env.DB.batch(
+      changes.flatMap(({ statement, recordObservation }) => [statement, recordObservation]),
+    );
+    const skipped = changes.filter((_, index) => results[2 * index].meta.changes === 0);
     return json({
       changed: changes.length - skipped.length,
       review: [...review, ...skipped.map(({ id }) => id)],

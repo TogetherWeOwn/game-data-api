@@ -39,6 +39,10 @@ function epoch(value: unknown): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
+export function currencyMismatch(currency: unknown, region: Region): string {
+  return `currency ${String(currency)} for ${region.currency}`;
+}
+
 export function discoverOffer(
   productId: string,
   pricing: unknown,
@@ -47,17 +51,17 @@ export function discoverOffer(
   readAt: number,
 ): PricedOffer | string {
   if (!isRecord(pricing)) return "no pricing";
-  if (pricing.currency !== region.currency)
-    return `currency ${String(pricing.currency)} for ${region.currency}`;
+  if (pricing.currency !== region.currency) return currencyMismatch(pricing.currency, region);
   const regular = major(pricing.price, region.currency);
   const final = major(pricing.finalPrice, region.currency);
   if (regular === null || final === null) return "unreadable price";
   const endsAt = epoch(pricing.promotionEndDate);
   // The listing keeps showing a promotion for a while after its end; the product's SKU is back at
   // the regular price by then (15 of 15 checked on 2026-12-03), so an ended promotion is ignored.
-  const sale =
-    final < regular && (endsAt === null || endsAt > readAt) ? { major: final, endsAt } : null;
-  return pricedOffer(productId, region.currency, regular, sale, meta);
+  const activeSale = final < regular && (endsAt === null || endsAt > readAt);
+  const sale = activeSale ? { major: final, endsAt } : null;
+  const allowFree = activeSale && final === 0 && regular > 0 && pricing.discount === 100;
+  return pricedOffer(productId, region.currency, regular, sale, meta, { allowFree });
 }
 
 /**
@@ -77,8 +81,7 @@ export function discoverSignal(
   readAt: number,
 ): PricedOffer | string {
   if (!isRecord(pricing)) return "no pricing";
-  if (pricing.currency !== region.currency)
-    return `currency ${String(pricing.currency)} for ${region.currency}`;
+  if (pricing.currency !== region.currency) return currencyMismatch(pricing.currency, region);
   const discount = pricing.discount ?? 0;
   if (typeof discount !== "number" || !Number.isFinite(discount) || discount < 0 || discount > 100)
     return "unreadable discount";

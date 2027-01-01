@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isValidPricedOffer } from "../../src/prices/money";
 import { FetchFailure, type Offer, type PlanEntry, type PricedOffer } from "../../src/prices/types";
 import { GMG_CANARY_ENTRY, gmgAdapter, gmgCanary } from "../../src/stores/gmg/adapter";
 import {
@@ -105,6 +106,25 @@ describe("gmg index slices", () => {
       kind: "dlc",
       steamAppId: "2593290",
     });
+  });
+
+  it("keeps a paid price at 99.5% off or more, in the index and on the product page", () => {
+    const deep = structuredClone(us);
+    Object.assign(deep.hits[1].Regions!.US, { Rrp: 19.99, Drp: 0.09 });
+    const listed = offer(slice(deep, "us"), "final-fantasy-resonance-pc") as PricedOffer;
+    const html = dawnwalkerPage.replaceAll(
+      '"Price": 61.59, "OldPrice": 69.99',
+      '"Price": 0.09, "OldPrice": 19.99',
+    );
+    const [read] = parseGmgProductPage(
+      html,
+      region("us"),
+      gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us")),
+    ).offers as PricedOffer[];
+    for (const paid of [listed, read]) {
+      expect(paid).toMatchObject({ initialMinor: 1999, finalMinor: 9, discountPercent: 99 });
+      expect(isValidPricedOffer(paid)).toBe(true);
+    }
   });
 
   it("never prices a free-to-play hit", () => {

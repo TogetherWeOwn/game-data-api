@@ -10,6 +10,7 @@ import type {
   ResponseClass,
 } from "../../prices/types";
 import type { FetchRequest, NormalizedOffer, ParseResult as StoreParse } from "../types";
+import { parsePriceJson } from "../../prices/money";
 import { FetchFailure } from "../../prices/types";
 import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } from "./parse";
 import {
@@ -46,6 +47,7 @@ const META_KINDS = new Set(["game", "dlc", "bundle", "edition", "currency"]);
 function meta(n: NormalizedOffer): OfferMeta {
   const m: OfferMeta = { title: n.title };
   if (META_KINDS.has(n.kind)) m.kind = n.kind as OfferMeta["kind"];
+  if (n.psnConceptId) m.psnConceptId = n.psnConceptId;
   if (n.edition) m.edition = n.edition;
   if (n.subscriptions?.length) m.subscriptions = n.subscriptions;
   return m;
@@ -90,10 +92,11 @@ export function validOffer(o: Offer): boolean {
   if (!Number.isSafeInteger(discountPercent) || discountPercent < 0 || discountPercent > 100)
     return false;
   // The stated discount must match the amounts (the store rounds, so within 1 point).
-  const implied = initialMinor === 0 ? 0 : Math.round((1 - finalMinor / initialMinor) * 100);
+  const implied =
+    initialMinor === 0 ? 0 : Math.round((100 * (initialMinor - finalMinor)) / initialMinor);
   const consistent =
     Math.abs(implied - discountPercent) <= 1 ||
-    Math.abs(finalMinor - initialMinor * (1 - discountPercent / 100)) <= 1;
+    Math.abs(100 * finalMinor - initialMinor * (100 - discountPercent)) <= 100;
   if (!consistent || discountPercent > 0 !== finalMinor < initialMinor) return false;
   if (saleEndsAt != null && !Number.isSafeInteger(saleEndsAt)) return false;
   if (member) {
@@ -185,7 +188,7 @@ function listingParse(
 
 function parseJson(body: string): unknown {
   try {
-    return JSON.parse(body);
+    return parsePriceJson(body);
   } catch {
     return null;
   }
@@ -230,7 +233,7 @@ export async function psnCanary(
 }
 
 export const psnAdapter: ListingAdapter & {
-  detailRequest(productId: string, region: Region): PlanEntry;
+  detailRequest(productId: string, region: Region, meta?: OfferMeta): PlanEntry;
   parseDetail(body: string, region: Region, entry: PlanEntry): ParseResult;
 } = {
   store: "psn",
@@ -268,8 +271,10 @@ export const psnAdapter: ListingAdapter & {
   parseListing: (body, region, entry) => listingParse(body, region, entry, true),
   parseHotListing: (body, region, entry) => listingParse(body, region, entry, false),
 
-  detailRequest(productId, region) {
-    return toEntry(productRequests(region.code, [productId])[0]);
+  detailRequest(productId, region, meta?: OfferMeta) {
+    const entry = toEntry(productRequests(region.code, [productId])[0]);
+    if (meta) entry.known = { [productId]: { id: productId, title: meta.title, kind: meta.kind } };
+    return entry;
   },
 
   detailKeyPrefix: "psn:product:",
