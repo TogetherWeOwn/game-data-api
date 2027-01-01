@@ -1,3 +1,4 @@
+import { finishPsnReplay } from "./psnlinks";
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
 import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import type { CatalogSource, IgdbGame } from "./model";
@@ -86,18 +87,25 @@ async function importPage(
     WHERE source = ?
   `)
     .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source);
-  const hash = await hashPage(page);
+  // Legacy IGDB page hashes predate PSN claim tracking.
+  const hash = (state.source === "igdb" ? "psn-claims-v1:" : "") + (await hashPage(page));
   const previous = await db
     .prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
     .bind(state.source, state.cursor)
     .first<string>("hash");
   const guard = guardCatalogLease(db, owner);
+  if (state.source === "igdb" && !completed && state.cursor === 0 && state.completed_at === null) {
+    // A fresh database has no legacy claims, but its first page is still incomplete.
+    await db.batch([guard, db.prepare("INSERT OR IGNORE INTO psn_claim_replay VALUES (1)")]);
+  }
+  const advance = [progress];
+  if (state.source === "igdb" && completed) advance.push(...finishPsnReplay(db));
   if (previous === hash) {
-    await db.batch([guard, progress]);
+    await db.batch([guard, ...advance]);
   } else {
     const checkpoint: CatalogCheckpoint = {
       guard,
-      progress: [progress],
+      progress: advance,
       storeHash: (hasConflicts) =>
         hasConflicts
           ? db
