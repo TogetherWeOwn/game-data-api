@@ -202,6 +202,103 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       });
     }
 
+    it.each([0, 1])("keeps a pending legacy hot sale ahead by %i ms", async (offset) => {
+      await salePage("101", start - 1);
+      const sale = card("101", true);
+      await listing([sale], start);
+      const at = start + 1;
+      const db = beforeCommit(async () => {
+        await listing([sale], at + offset, env.DB, "hot");
+        // Main leaves an unchanged pending signal untouched, with no confirmation.
+        await env.DB.prepare("UPDATE listing_signal SET last_listed_at = ?").bind(start).run();
+        const hot = await env.DB.prepare("SELECT confirmed FROM price_check WHERE check_key = ?")
+          .bind(adapter.hotListingPlan!(us)[0].key)
+          .first("confirmed");
+        expect(hot).toBe("{}");
+      });
+      expect((await listing([card("101")], at, db)).changes).toBe(0);
+      expect(await signal()).toMatchObject({ read_at: null, attempts: 1, attempted_at: start });
+      expect(await confirmed()).toEqual({});
+      expect((await listing([sale], at + 2)).details).toEqual([]);
+      expect((await listing([sale], end)).details).toHaveLength(1);
+    });
+
+    it.each(["after", "in flight", "interrupted"])(
+      "rejects a tied detail %s reconfirmation",
+      async (mode) => {
+        await salePage("101", start - 1);
+        await listing([card("101")], start);
+        const at = start + 1;
+        const exact = () => listing([card("101")], at);
+        if (mode === "after") await exact();
+        if (mode === "interrupted") {
+          await expect(
+            listing(
+              [card("101")],
+              at,
+              beforeCommit(async () => {}, true),
+            ),
+          ).rejects.toThrow("interrupted");
+          await exact();
+        }
+        const db = mode === "in flight" ? beforeCommit(exact) : env.DB;
+        expect((await salePage("101", at, at + 1, db)).changes).toBe(0);
+        expect((await salePage("101", at, at + 2)).changes).toBe(0);
+        expect(await prices(at + 2)).toMatchObject([{ price: { finalMinor: 2000 } }]);
+        expect((await listing([card("101", true)], at + 3)).details).toHaveLength(1);
+        expect((await salePage("101", at + 3, at + 4)).changes).toBe(1);
+      },
+    );
+
+    it("guards a reconfirmed exact key against a delayed legacy signal and attempt", async () => {
+      await salePage("101", start - 1);
+      await listing([card("101")], start);
+      await listing([card("101")], start + 2, env.DB, "hot");
+      // Main can still dispatch a staged job and charge its attempt without checking the key.
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE listing_signal SET signal_key = 'sale', signal_since = ? WHERE signal_since < ?",
+        ).bind(start + 1, start + 1),
+        env.DB.prepare("UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?").bind(
+          start + 1,
+        ),
+      ]);
+      expect(await signal()).toMatchObject({
+        signal_key: expect.stringMatching(/^exact:/),
+        attempts: 0,
+        attempted_at: null,
+        read_at: start + 2,
+      });
+      expect((await salePage("101", start + 1, start + 3)).changes).toBe(0);
+      expect(await prices(start + 3)).toMatchObject([{ price: { finalMinor: 2000 } }]);
+    });
+
+    it.each([0, 1000])("bounds validation reads with %i older checks", async (count) => {
+      await salePage("101", start - 1);
+      await listing([card("101", true)], start);
+      await env.DB.prepare(`INSERT INTO price_check(store,region,check_key,checked_at,last_success_at,confirmed,confirmed_count)
+        SELECT ?1,'us',?1||':us:hot:p'||(key+2),1,1,'{"101":1}',1 FROM json_each(?2)`)
+        .bind(store, JSON.stringify(Array(count).fill(0)))
+        .run();
+      let reads: number[] | undefined;
+      const db = new Proxy(env.DB, {
+        get(target, key) {
+          if (key === "batch")
+            return async (statements: D1PreparedStatement[]) => {
+              const results = await target.batch(statements);
+              reads ??= results.map((r) => r.meta.rows_read);
+              return results;
+            };
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      expect((await listing([card("101")], start + 1, db)).changes).toBe(1);
+      console.log(store, count, "price batch rows read", reads);
+      // The exact validation follows the slug write in the first batch.
+      expect(reads?.[1]).toBeLessThanOrEqual(10);
+    });
+
     it.each([0, 1])("respects a legacy hot sale confirmation ahead by %i ms", async (offset) => {
       const sale = card("101", true);
       await listing([sale], start);

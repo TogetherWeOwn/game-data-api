@@ -234,6 +234,8 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 
 ¹³ GameBillet (checked 2026-12-03) answers our server only with a Cloudflare challenge and has no feed or search JSON, so its public pages are scraped through the home line (`page-read`, caller `game-data-api:PRICE-GAMEBILLET`), which it prices in USD ("ACTIVATES IN US"). A plain Buy Now price or an undiscounted price summary with an Add button supplies the regular price. Listing cards do not confirm activation. Only a previously priced US product qualifies. New and unavailable products require a product-page read. Discounts remain change signals for the product page, which shows the activation region, the regular price and a UTC end for timed sales. A product page that redirects elsewhere is treated as missing. Untimed discounts (a standing -15% to -17%, about 4 in 10 discounted products) publish only the sale price and a percentage, so those products are not priced until the store shows a regular price (as for DLGamer³).
 
+During a mixed-version rollout, a legacy GameBillet or WinGameStore worker can still dispatch a detail it planned before an exact card won. The database ignores stale signal changes and attempts against the exact key. Updated workers discard details requested at or before that exact observation. A legacy listing can repeat a pending sale without recording its product ID in the check, so a concurrent page can defer an existing signal's replacement until the next listing.
+
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
 ## No adapter yet

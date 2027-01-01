@@ -270,7 +270,7 @@ const snapshotSql = (
     }
     AND (?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
-        AND (read_at > ?10 OR (
+        AND (read_at > ?10 OR (last_listed_at = ?10 AND signal_key GLOB 'exact:*') OR (
           ?12 IS NOT NULL AND signal_key GLOB 'uuid:*' AND signal_key NOT GLOB ('uuid:' || ?12 || '|*')
         ))
     )) END

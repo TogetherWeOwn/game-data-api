@@ -1348,7 +1348,8 @@ async function pricedListingProducts(
 
 // Validate in the price batch, before the snapshot and check. A newer page may have
 // committed since planning, even if it left price_current.changed_at untouched.
-// During rollout an older worker only records unchanged sale confirmations in price_check.
+// A legacy page can repeat a pending sale without confirming it or touching the
+// signal. Defer exact cards on a tie or newer page, even if its membership is unknown.
 function validateExactPrices(
   db: D1Database,
   store: string,
@@ -1363,11 +1364,8 @@ function validateExactPrices(
       `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at, last_listed_at)
        SELECT ?1, ?2, card.key, card.value, ?4, ?4, ?4 FROM json_each(?3) AS card
        WHERE NOT EXISTS (
-         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at >= ?4
-       ) AND card.key NOT IN (
-         SELECT confirmed.key FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS confirmed
-         WHERE checks.store = ?1 AND checks.region = ?2 AND checks.last_success_at >= ?4
-           AND confirmed.value >= ?4
+         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND last_success_at >= ?4
+           AND check_key IN (?5, ?1 || ':' || ?2 || ':product:' || card.key)
        ) AND NOT EXISTS (
          SELECT 1 FROM price_current WHERE store = ?1 AND region = ?2 AND product_id = card.key
            AND changed_at >= ?4
@@ -1379,7 +1377,13 @@ function validateExactPrices(
          signal_since = CASE WHEN signal_key = excluded.signal_key THEN signal_since ELSE ?4 END,
          read_at = ?4, attempts = 0, attempted_at = NULL, last_listed_at = ?4
        WHERE last_listed_at < ?4 AND signal_since <= ?4
-         AND COALESCE(read_at, 0) < ?4 AND COALESCE(attempted_at, 0) < ?4`,
+         AND COALESCE(read_at, 0) < ?4 AND COALESCE(attempted_at, 0) < ?4
+         AND NOT EXISTS (
+           SELECT 1 FROM price_check INDEXED BY price_check_listing_time
+           WHERE store = ?1 AND region = ?2 AND last_success_at >= ?4
+             AND store IN ('gamebillet', 'wingamestore')
+             AND (check_key GLOB '*:hot:p*' OR check_key GLOB '*:full:p*')
+         )`,
     )
     .bind(store, region, JSON.stringify(keys), at, pageKey, Number(requireActivation));
 }
@@ -1472,7 +1476,8 @@ async function pageReadSuperseded(
   if (productId === undefined) return false;
   const newer = await db
     .prepare(
-      "SELECT 1 AS newer FROM listing_signal WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at > ?4",
+      `SELECT 1 AS newer FROM listing_signal WHERE store = ?1 AND region = ?2 AND product_id = ?3
+         AND (read_at > ?4 OR (last_listed_at = ?4 AND signal_key GLOB 'exact:*'))`,
     )
     .bind(store, region, productId, readAt)
     .first<number>("newer");
