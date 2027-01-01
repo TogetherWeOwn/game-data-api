@@ -1,0 +1,114 @@
+import { env } from "cloudflare:workers";
+import { expect, it } from "vitest";
+import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
+import { linkResellerProducts } from "../../src/catalog/resellerlinks";
+import { resolveCatalogMatches } from "../../src/stores/catalog-map";
+import { call, createAccount, migrate } from "../helpers";
+import { onWrites } from "./write-batches";
+
+const game = (external_id: string, name: string) => ({
+  external_id,
+  name,
+  metadata: { first_release_date: null, genres: [], platforms: ["PC (Microsoft Windows)"] },
+  external_ids: [],
+});
+
+it("keeps a disputed subtitle ahead of the base across cosmetic listing changes", async () => {
+  await migrate();
+  const { DB: db } = env;
+  const { key } = await createAccount();
+  const title = "Brûme du Lac Deluxe";
+  const productId = "brume";
+  const observe = (at: number, name: string, database = db) =>
+    linkResellerProducts(database, "gmg", [{ productId, title: name }], at);
+  const check = async (expected: string | null, review: unknown) => {
+    const stored = await resolveExternalGameId(db, "gmg", productId);
+    const row = await db
+      .prepare(
+        "SELECT candidates, decision, game_id, decided_by FROM catalog_map_review WHERE provider='gmg' AND external_id='brume'",
+      )
+      .first();
+    const response = await call("/v1/games/mappings", {
+      key,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [{ provider: "gmg", external_id: productId }] }),
+    });
+    expect(response.status).toBe(200);
+    expect.soft(await response.json()).toMatchObject({
+      items: [
+        expected ? { mapping: { id: expected } } : { mapping: null, error: "game_not_found" },
+      ],
+    });
+    expect({ stored, row }).toEqual({ stored: expected, row: review });
+  };
+
+  await importIgdbGames(db, [game("400", "Brûme du Lac"), game("401", "Brûme: du Lac Deluxe")]);
+  const first = await resolveExternalGameId(db, "igdb", "401");
+  expect(first).toBeTruthy();
+  await observe(1, title);
+  await check(first, null);
+
+  await importIgdbGames(db, [game("402", "Brûme du: Lac Deluxe")]);
+  const second = await resolveExternalGameId(db, "igdb", "402");
+  expect(second).toBeTruthy();
+  const candidates = JSON.stringify([first, second].sort());
+  const pending = { candidates, decision: null, game_id: null, decided_by: null };
+  await observe(2, title);
+  await check(null, pending);
+
+  const tagged = title + " (PC)";
+  const interrupted = onWrites((batch) =>
+    db.batch([...batch, db.prepare("SELECT * FROM missing_table")]),
+  );
+  await expect(observe(4, tagged, interrupted)).rejects.toThrow("missing_table");
+  await check(null, pending);
+  for (const at of [4, 4, 5]) {
+    await observe(at, tagged);
+    await check(null, pending);
+  }
+  await observe(3, "Brûme du Lac");
+  await check(null, pending);
+
+  await db.batch([
+    db
+      .prepare(`UPDATE catalog_map_review SET decision='applied', decided_by='manual', game_id=?, decided_at=6
+      WHERE provider='gmg' AND external_id='brume'`)
+      .bind(second),
+    db
+      .prepare(
+        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('gmg','brume',?)",
+      )
+      .bind(second),
+  ]);
+  await observe(7, title + "™ (Ubisoft Connect)");
+  await check(second, { candidates, decision: "applied", game_id: second, decided_by: "manual" });
+
+  await importIgdbGames(db, [game("402", "Another Game")]);
+  await observe(8, tagged);
+  await check(first, null);
+  await observe(9, "Another Game");
+  await check(second, null);
+});
+
+it("checks every break before Deluxe on a tagged publisher listing and still prefers exact titles", async () => {
+  await migrate();
+  const { DB: db } = env;
+  const title = "Café Lune Deluxe";
+  await importIgdbGames(db, [
+    game("410", "Café: Lune Deluxe"),
+    game("411", "Café Lune: Deluxe"),
+    game("412", "Quiet Bay (EA app)"),
+    game("413", "Quiet Bay"),
+  ]);
+  const { mapped, ambiguous } = await resolveCatalogMatches(db, [
+    { productId: "cafe", title: title + " (EA app)", exactTitle: true },
+    { productId: "bay", title: "Quiet Bay (EA app)", exactTitle: true },
+  ]);
+  const id = (value: string) => resolveExternalGameId(db, "igdb", value);
+  expect([...mapped]).toEqual([["bay", { gameId: await id("412"), method: "title" }]]);
+  expect(ambiguous.get("cafe")).toMatchObject({
+    title,
+    candidates: [await id("410"), await id("411")].sort(),
+  });
+});

@@ -227,7 +227,7 @@ const serve: EntryFetcher = async ({ url }) => catalogPage(url);
 async function consume(
   body: Page,
   at: number,
-  { attempts = 1, fetchEntry = refuse, sendFails = false } = {},
+  { attempts = 1, fetchEntry = refuse, sendFails = false, now = () => at } = {},
 ) {
   const ack = vi.fn();
   const retry = vi.fn<(options: { delaySeconds: number }) => void>();
@@ -246,7 +246,7 @@ async function consume(
       messages: [{ id: "page", body, attempts, ack, retry }],
     } as unknown as MessageBatch<unknown>,
     { ...env, REFRESH_QUEUE: { send, sendBatch } as unknown as Queue },
-    { fetcher: async () => new Response(), now: () => at, fetchEntry },
+    { fetcher: async () => new Response(), now, fetchEntry },
   );
   expect(ack.mock.calls.length + retry.mock.calls.length).toBe(1);
   return { sent, retrySeconds: retry.mock.calls[0]?.[0].delaySeconds ?? null };
@@ -516,6 +516,65 @@ describe("holding one listing page", () => {
     expect(
       await deliver(page(2, { sweepAt: NEXT_SWEEP }), NEXT_SWEEP + MINUTE + 1000),
     ).not.toBeNull();
+  });
+
+  it.each([
+    ["just before the slot ends", -1, 0],
+    ["when the slot ends", 0, null],
+    ["after the slot ends", 1, null],
+  ] as const)("handles a back-off that expires %s during consumption", async (_, offset, delay) => {
+    const expires = NOON + 6 * HOUR_MS + offset;
+    await recordBlock(env.DB, "gog", "http_429", expires - 15 * MINUTE);
+    // The alert check and the listing health check run before the back-off expires.
+    const now = vi
+      .fn(() => expires)
+      .mockReturnValueOnce(expires - 1)
+      .mockReturnValueOnce(expires - 1);
+    const fetchEntry = vi.fn<EntryFetcher>(serve);
+    const { sent, retrySeconds } = await consume(page(2), expires, { now, fetchEntry });
+    expect(fetchEntry).not.toHaveBeenCalled();
+    expect(retrySeconds).toBeNull();
+    expect(sent).toEqual(delay === null ? [] : [{ body: heldPage(2), delaySeconds: delay }]);
+  });
+
+  it("drops the page when the slot ends while reading store health", async () => {
+    const slotEndsAt = NOON + 6 * HOUR_MS;
+    await recordBlock(env.DB, "gog", "http_429", slotEndsAt - 15 * MINUTE);
+    // Alert check, listing health check, and holdPage entry all see slotEndsAt - 1;
+    // by the time getStoreHealth returns, the slot cutoff has been reached and back-off has expired.
+    const now = vi
+      .fn(() => slotEndsAt)
+      .mockReturnValueOnce(slotEndsAt - 1)
+      .mockReturnValueOnce(slotEndsAt - 1)
+      .mockReturnValueOnce(slotEndsAt - 1);
+    const fetchEntry = vi.fn<EntryFetcher>(serve);
+    const { sent, retrySeconds } = await consume(page(2), slotEndsAt, { now, fetchEntry });
+    expect(fetchEntry).not.toHaveBeenCalled();
+    expect(retrySeconds).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ["keeps the first page due at back-off expiry", false, 2000, 897],
+    ["keeps a later page due before the slot ends", true, 1000, 959],
+    ["drops a page if rounding the delay would miss the cutoff", true, 500, null],
+  ] as const)("%s after the lease lookup", async (_, reserved, elapsed, delay) => {
+    const slotEndsAt = NOON + 6 * HOUR_MS;
+    const at = slotEndsAt - 16 * MINUTE - 1;
+    await recordBlock(env.DB, "gog", "http_429", at - 1000);
+    if (reserved) expect(await deliver(page(3), at - 1000)).toBe(15 * 60);
+    // The health check still allows the hold. Time advances during the lease lookup.
+    const now = vi
+      .fn(() => at + elapsed)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at);
+    const fetchEntry = vi.fn<EntryFetcher>(serve);
+    const { sent, retrySeconds } = await consume(page(2), at, { now, fetchEntry });
+    expect(fetchEntry).not.toHaveBeenCalled();
+    expect(retrySeconds).toBeNull();
+    expect(sent).toEqual(delay === null ? [] : [{ body: heldPage(2), delaySeconds: delay }]);
   });
 
   it("acks the page once its marked copy is queued, and never holds the copy again", async () => {

@@ -1,4 +1,4 @@
-import type { Resolution } from "../stores/catalog-map";
+import { guardPcStoreEvidence, type Resolution } from "../stores/catalog-map";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -215,13 +215,26 @@ export async function publishCatalogLinks(
   db: D1Database,
   provider: ResellerLinkedProvider | StoreLinkedProvider,
   ids: readonly string[],
-  resolution: Resolution,
+  source: Resolution | (() => Promise<Resolution>),
   observedAt: (productId: string) => number,
   evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
-    catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence),
-  );
+  const publish = async (resolution: Resolution) => {
+    const guards = resolution.pcStores ? guardPcStoreEvidence(db, resolution.pcStores) : [];
+    const writes = catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence);
+    return (await db.batch<{ linked: number }>([...guards, ...writes])).slice(guards.length);
+  };
+  const [, , , written, unlinked, counts] =
+    typeof source === "function"
+      ? await publish(await source()).catch(async (error: unknown) => {
+          if (
+            !(error instanceof Error) ||
+            !error.message.includes("UNIQUE constraint failed: catalog_refresh_lock.id")
+          )
+            throw error;
+          return publish(await source());
+        })
+      : await publish(source);
   const linked = counts.results[0].linked;
   return {
     linked,

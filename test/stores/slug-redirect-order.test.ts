@@ -9,6 +9,7 @@ import { linkResellerPage, readSlugRedirects, type SlugFetcher } from "../../src
 import type { Offer, PriceSlugsMessage } from "../../src/prices/types";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
 import { migrate } from "../helpers";
+import { chooseCatalogGame } from "./catalog-review-fixture";
 import { onWrites } from "./write-batches";
 
 const DAY = 86_400_000;
@@ -117,14 +118,12 @@ const dueAfter = async (at: number, productId = id) =>
     at) /
   DAY;
 
-/** Lets the decision job pick a game for every open review. */
+/** Lets the decision job pick Emberfall for each open review. */
 const decide = () =>
   runMapDecisions(
     {
       ...(env as unknown as WorkerEnv),
-      AI: {
-        run: async () => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } }),
-      } as unknown as Ai,
+      AI: chooseCatalogGame("Emberfall"),
     },
     t0 + 1000,
   );
@@ -149,7 +148,8 @@ beforeAll(async () => {
   await migrate();
   await importStoreGames(env.DB, "steam", [
     { external_id: "9100001", name: "Ashen Causeway" },
-    { external_id: "9100002", name: "Emberfall" },
+    // Both titles can produce the redirect slug. The catalog still shows two distinct titles.
+    { external_id: "9100002", name: "Emberfall+" },
     { external_id: "9100003", name: "Emberfall" },
     { external_id: "9100005", name: "Marrow" },
     { external_id: "9100006", name: "Marrow: Definitive Edition" },
@@ -198,6 +198,7 @@ describe("two overlapping reads of a 2Game redirect", () => {
     await decide();
     const before = await state();
     expect(before.slug).toBe(`${titleSlug(title)}-steam-key`);
+    if (title === "Emberfall") expect(before).toEqual(applied);
     const { db, reached } = stalled(1, () => read(title, later + 1000));
     await read(late, later, db);
     expect(reached()).toBe(true);
@@ -212,6 +213,7 @@ describe("two overlapping reads of a 2Game redirect", () => {
     async (_, title, late) => {
       await read(title, t0);
       const before = await state();
+      if (title === "Emberfall") expect(before).toEqual(undecided);
       const newer = async () => {
         await env.DB.prepare("DELETE FROM job_lease").run();
         await read(title, later + 1000);

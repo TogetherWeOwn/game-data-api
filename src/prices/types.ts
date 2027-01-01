@@ -40,6 +40,8 @@ export interface CatalogHint {
   steamAppId?: string;
   igdbId?: string;
   title?: string;
+  /** The store gave only a slug spelling of the title. */
+  titleFromSlug?: true;
   exactTitle?: boolean;
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */

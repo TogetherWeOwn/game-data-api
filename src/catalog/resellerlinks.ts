@@ -21,12 +21,19 @@ export async function linkResellerProducts(
   for (let start = 0; start < ids.length; start += CHUNK) {
     const chunk = ids.slice(start, start + CHUNK);
     const inChunk = new Set(chunk);
-    const resolution = await resolveCatalogMatches(
+    const result = await publishCatalogLinks(
       db,
-      valid.filter((hint) => inChunk.has(hint.productId)),
-      storePlatform(provider),
+      provider,
+      chunk,
+      () =>
+        resolveCatalogMatches(
+          db,
+          valid.filter((hint) => inChunk.has(hint.productId)),
+          storePlatform(provider),
+        ),
+      at,
+      evidence,
     );
-    const result = await publishCatalogLinks(db, provider, chunk, resolution, at, evidence);
     outcome.linked += result.linked;
     outcome.written += result.written;
     outcome.unmatched += result.unmatched;

@@ -1,9 +1,11 @@
 import type { WorkerEnv } from "../env";
 import {
+  disputedOnPc,
   gamePlatforms,
   pcStoreEvidence,
   pcStoreSql,
   runsOnPlatform,
+  soldOnPc,
   storePlatform,
   type Platform,
 } from "../stores/catalog-map";
@@ -15,6 +17,10 @@ export const DECISIONS_PER_RUN = 40;
 export const CONFIDENCE_THRESHOLD = 0.9;
 export const DEFAULT_DECISION_MODEL = "@cf/cloudflare/clef";
 export const MAX_ATTEMPTS = 3;
+
+const backfillComplete = "NOT EXISTS (SELECT 1 FROM pc_store_backfill)";
+const dueReview = `review.decision IS NULL AND
+  (review.provider IN ('eshop', 'macgamestore') OR ${backfillComplete})`;
 
 interface ReviewRow {
   provider: string;
@@ -110,7 +116,7 @@ export function readDecision(
   };
 }
 
-async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<string, Candidate>> {
+async function candidateDetails(db: D1Database, ids: string[]) {
   const { results } = await db
     .prepare(
       `SELECT id, display_name, display_source, display_metadata->>'$.first_release_date' AS released,
@@ -138,6 +144,7 @@ async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<stri
           name: row.display_name,
           source: row.display_source,
           released,
+          rawPlatforms: row.platforms,
           platforms: gamePlatforms(row.platforms),
         },
       ];
@@ -156,7 +163,8 @@ export async function runMapDecisions(
               max(review.observed_at, coalesce(judged.judged_at, review.observed_at)) AS judged_at
        FROM catalog_map_review AS review
        LEFT JOIN reseller_link_judged AS judged ON judged.provider = review.provider AND judged.external_id = review.external_id
-       WHERE review.decision IS NULL ORDER BY review.attempts, review.observed_at LIMIT ${DECISIONS_PER_RUN}`,
+       WHERE ${dueReview}
+       ORDER BY review.attempts, review.observed_at LIMIT ${DECISIONS_PER_RUN}`,
   ).all<ReviewRow>();
   if (rows.length === 0) return { result: "nothing_due", decided: 0, applied: 0 };
   const ids = rows.map((row) => JSON.parse(row.candidates) as string[]);
@@ -168,19 +176,59 @@ export async function runMapDecisions(
 
   const decisions: { index: number; applied: boolean }[] = [];
   const statements: D1PreparedStatement[] = [];
-  const currentReview = `provider = ?1 AND external_id = ?2 AND title = ?3 AND candidates = ?4
+  const unchangedReview = `provider = ?1 AND external_id = ?2 AND title = ?3 AND candidates = ?4
     AND observed_at = ?5 AND attempts = ?6 AND decision IS NULL
     AND max(observed_at, coalesce((SELECT judged_at FROM reseller_link_judged
       WHERE provider = ?1 AND external_id = ?2), observed_at)) = ?7`;
   for (const [index, row] of rows.entries()) {
-    const found = ids[index].flatMap((id) => details.get(id) ?? []);
     const platform = storePlatform(row.provider);
-    const candidates = found.filter(
-      (candidate) =>
-        (platform === "pc" && pc.get(candidate.id)) ||
-        runsOnPlatform(platform, candidate.source, candidate.platforms) !== false,
-    );
+    if (platform === "pc" && pc.backfilling) continue;
+    const currentReview =
+      platform === "pc" ? `${unchangedReview} AND ${backfillComplete}` : unchangedReview;
+    const same = [
+      row.provider,
+      row.external_id,
+      row.title,
+      row.candidates,
+      row.observed_at,
+      row.attempts,
+      row.judged_at,
+    ] as const;
     const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
+    if (linkable && platform === "pc") {
+      // Recheck claims at commit, even if they were clean before the model call.
+      statements.push(
+        env.DB.prepare(
+          `UPDATE catalog_map_review SET decision = 'review', decided_by = 'disputed_pc_id',
+             decided_at = ?8, game_id = NULL, confidence = NULL, attempts = 0
+           WHERE ${currentReview}
+             AND EXISTS (SELECT 1 FROM (${pcStoreSql("?4")}) WHERE disputed)`,
+        ).bind(...same, now),
+      );
+      if (ids[index].some((id) => disputedOnPc(pc.games.get(id)))) continue;
+    }
+
+    const found = ids[index].flatMap((id) => details.get(id) ?? []);
+    const candidates: Candidate[] = [];
+    const evidence = [];
+    for (const candidate of found) {
+      const { id, source, platforms, rawPlatforms } = candidate;
+      const compatible = runsOnPlatform(platform, source, platforms) !== false;
+      const sold = !compatible && platform === "pc" ? soldOnPc(pc.games.get(id)) : undefined;
+      if (compatible || sold) candidates.push(candidate);
+      evidence.push({ id, source, platforms: rawPlatforms, sold });
+    }
+    // A catalog import can change platform eligibility while the model is running.
+    const currentQuestion = `${currentReview} AND NOT EXISTS (
+      SELECT 1 FROM json_each(?8) AS expected
+      LEFT JOIN games AS g ON g.id = expected.value->>'id'
+      WHERE g.display_source IS NOT expected.value->>'source'
+         OR g.display_metadata->>'$.platforms' IS NOT expected.value->>'platforms'
+         OR (expected.value->>'sold' IS NOT NULL AND expected.value->>'sold' != (g.id IN (
+           SELECT game_id FROM (${pcStoreSql("?4")}) WHERE game_id IS NOT NULL AND NOT disputed
+         )))
+    )`;
+    const question = [...same, JSON.stringify(evidence)];
     let decision: Decision | null;
     let failure = "";
     if (!linkable || found.length !== ids[index].length || candidates.length === 0) {
@@ -210,27 +258,6 @@ export async function runMapDecisions(
         break;
       }
     }
-    const same = [
-      row.provider,
-      row.external_id,
-      row.title,
-      row.candidates,
-      row.observed_at,
-      row.attempts,
-      row.judged_at,
-    ] as const;
-    // An IGDB import can dispute any candidate without changing the review.
-    // Hold it in the same batch so the guarded model update and its insert both skip it.
-    if (linkable && platform === "pc") {
-      statements.push(
-        env.DB.prepare(
-          `UPDATE catalog_map_review SET decision = 'review', decided_by = 'disputed_pc_id',
-             decided_at = ?8, game_id = NULL, confidence = NULL, attempts = 0
-           WHERE ${currentReview}
-             AND EXISTS (SELECT 1 FROM (${pcStoreSql("?4")}) WHERE disputed)`,
-        ).bind(...same, now),
-      );
-    }
     if (decision === null) {
       console.log({
         event: "map_decision_retry",
@@ -241,8 +268,8 @@ export async function runMapDecisions(
       if (row.attempts + 1 < MAX_ATTEMPTS) {
         statements.push(
           env.DB.prepare(
-            `UPDATE catalog_map_review SET attempts = attempts + 1 WHERE ${currentReview}`,
-          ).bind(...same),
+            `UPDATE catalog_map_review SET attempts = attempts + 1 WHERE ${currentQuestion}`,
+          ).bind(...question),
         );
         continue;
       }
@@ -256,10 +283,10 @@ export async function runMapDecisions(
     decisions.push({ index: statements.length, applied: decision.decision === "applied" });
     statements.push(
       env.DB.prepare(
-        `UPDATE catalog_map_review SET decision = ?8, game_id = ?9, confidence = ?10, decided_at = ?11, decided_by = ?12
-         WHERE ${currentReview}`,
+        `UPDATE catalog_map_review SET decision = ?9, game_id = ?10, confidence = ?11, decided_at = ?12, decided_by = ?13
+         WHERE ${currentQuestion}`,
       ).bind(
-        ...same,
+        ...question,
         decision.decision,
         decision.gameId,
         decision.confidence,
@@ -290,7 +317,7 @@ export async function runMapDecisions(
 export async function scheduleMapDecisions(env: WorkerEnv): Promise<void> {
   if (env.AI === undefined) return;
   const due = await env.DB.prepare(
-    "SELECT 1 AS due FROM catalog_map_review WHERE decision IS NULL LIMIT 1",
+    `SELECT 1 AS due FROM catalog_map_review AS review WHERE ${dueReview} LIMIT 1`,
   ).first<number>("due");
   if (due === null) return;
   await env.REFRESH_QUEUE.send({ kind: MAP_DECIDE }, { contentType: "json" });

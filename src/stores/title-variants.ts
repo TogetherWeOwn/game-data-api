@@ -12,6 +12,8 @@ export interface TitleTier {
   /** An inferred subtitle needs platform evidence even for a single game. */
   method: VariantMethod | "platform";
   names: string[];
+  /** Cosmetic tags don't change the question about a missing separator. */
+  reviewTitle?: string;
   year?: number;
 }
 
@@ -404,13 +406,20 @@ function undatedTiers(
   const variants = titleVariants(title, edition);
   const named = (method: VariantMethod) =>
     variants.filter((variant) => variant.method === method).map((variant) => variant.name);
-  const open = withoutTags(title).replace(BRACKETED_RELEASE, " $1");
+  const cleaned = withoutTags(title);
+  const open = cleaned.replace(BRACKETED_RELEASE, " $1");
   const base = withoutEdition(open, edition);
   return [
     { method: "cleaned", names: named("cleaned") },
     { method: "respelled", names: respellings(open, edition) },
-    ...(inferSubtitle && title === open
-      ? [{ method: "platform" as const, names: subtitleNames(title, edition) }]
+    ...(inferSubtitle && cleaned === open
+      ? [
+          {
+            method: "platform" as const,
+            names: subtitleNames(cleaned, edition),
+            reviewTitle: cleaned,
+          },
+        ]
       : []),
     { method: "edition_base", names: named("edition_base") },
     {
