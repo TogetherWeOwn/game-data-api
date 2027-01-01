@@ -77,8 +77,9 @@ async function importPage(
   const completed = page.nextCursor === null;
   const now = Date.now();
   const nextAt = completed ? now + REFRESH_INTERVAL[state.source] : now;
-  const progress = db
-    .prepare(`
+  const progress = [
+    db
+      .prepare(`
     UPDATE catalog_refresh SET cursor = ?, next_at = ?, failures = 0, last_error = NULL,
       completed_at = coalesce(?, completed_at),
       mapped_count = CASE WHEN ? = 1 THEN (
@@ -86,9 +87,21 @@ async function importPage(
       ) ELSE mapped_count END
     WHERE source = ?
   `)
-    .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source);
-  // Legacy IGDB page hashes predate PSN claim tracking.
-  const hash = (state.source === "igdb" ? "psn-claims-v1:" : "") + (await hashPage(page));
+      .bind(page.nextCursor ?? 0, nextAt, completed ? now : null, Number(completed), state.source),
+  ];
+  if (state.source === "igdb") {
+    // A resumed sweep may have started on the earlier writer. Only advance
+    // the backfill through consecutive pages, in the same guarded batch.
+    progress.push(
+      completed
+        ? db.prepare("DELETE FROM pc_store_backfill WHERE cursor = ?1 OR ?1 = 0").bind(state.cursor)
+        : db
+            .prepare("UPDATE pc_store_backfill SET cursor = ?2 WHERE cursor = ?1 OR ?1 = 0")
+            .bind(state.cursor, page.nextCursor),
+    );
+  }
+  // Pages cached by either previous writer lack one set of claims.
+  const hash = (state.source === "igdb" ? "pc-psn-claims-v1:" : "") + (await hashPage(page));
   const previous = await db
     .prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
     .bind(state.source, state.cursor)
@@ -98,14 +111,13 @@ async function importPage(
     // A fresh database has no legacy claims, but its first page is still incomplete.
     await db.batch([guard, db.prepare("INSERT OR IGNORE INTO psn_claim_replay VALUES (1)")]);
   }
-  const advance = [progress];
-  if (state.source === "igdb" && completed) advance.push(...finishPsnReplay(db));
+  if (state.source === "igdb" && completed) progress.push(...finishPsnReplay(db));
   if (previous === hash) {
-    await db.batch([guard, ...advance]);
+    await db.batch([guard, ...progress]);
   } else {
     const checkpoint: CatalogCheckpoint = {
       guard,
-      progress: advance,
+      progress,
       storeHash: (hasConflicts) =>
         hasConflicts
           ? db

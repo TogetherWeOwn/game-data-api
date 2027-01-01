@@ -536,6 +536,229 @@ const sure = (otherwise: "none" | "g1") =>
     }).ai,
   );
 
+describe("PC evidence during classification", () => {
+  const product = { productId: "harbor", title: "Lunar Harbor" };
+  const consoleGame = igdb("2521", product.title, ["Dreamcast"]);
+  const windows = igdb("2522", product.title, [PC]);
+  const steam = { provider: "steam" as const, external_id: "925211" };
+  const gog = { provider: "gog" as const, external_id: "925212" };
+  const port = { ...consoleGame, external_ids: [steam] };
+  const current = () => review("fortuna", product.productId);
+  const linked = () => link("fortuna", product.productId);
+
+  beforeEach(async () => {
+    await importIgdbGames(env.DB, [port, windows]);
+    await linkResellerProducts(env.DB, "fortuna", [product], t0);
+    expect(await current()).toMatchObject({ decision: null, attempts: 0 });
+  });
+
+  async function pick(during?: () => Promise<void>, at = t0 + 1, platform = "Dreamcast") {
+    const offered: string[] = [];
+    const { ai } = fakeAi(async ({ questions }) => {
+      const entries = Object.entries(questions.game.criteria);
+      const [choice] = entries.find(([, label]) => label.includes(platform))!;
+      await during?.();
+      offered.push(...entries.map(([, label]) => label));
+      return { answers: { game: { choice, probabilities: { [choice]: 0.99 } } } };
+    });
+    const result = await runMapDecisions(withAi(ai), at);
+    expect(offered).toContainEqual(expect.stringContaining("Dreamcast"));
+    expect(offered).toContainEqual(expect.stringContaining(PC));
+    return result;
+  }
+
+  it("discards a late pick after full withdrawal and can decide again after restoration", async () => {
+    const before = await current();
+    const result = await pick(() => importIgdbGames(env.DB, [consoleGame]));
+    expect(await link("steam", steam.external_id)).toBeNull();
+    expect.soft(result).toMatchObject({ decided: 0, applied: 0 });
+    expect.soft(await current()).toEqual(before);
+    expect.soft(await linked()).toBeNull();
+
+    await importIgdbGames(env.DB, [port]);
+    expect(await pick(undefined, t0 + 2)).toMatchObject({ decided: 1, applied: 1 });
+    expect(await linked()).toBe(await game(port.external_id));
+  });
+
+  it("accepts a late pick when one of two independent IDs remains", async () => {
+    await importIgdbGames(env.DB, [{ ...port, external_ids: [steam, gog] }]);
+    const result = await pick(() => importIgdbGames(env.DB, [{ ...port, external_ids: [gog] }]));
+    const id = await game(port.external_id);
+    expect(await link("steam", steam.external_id)).toBeNull();
+    expect(await link("gog", gog.external_id)).toBe(id);
+    expect(result).toMatchObject({ decided: 1, applied: 1 });
+    expect(await current()).toMatchObject({ decision: "applied", game_id: id });
+    expect(await linked()).toBe(id);
+  });
+
+  it("accepts a pick if the ID is restored before the write", async () => {
+    const result = await pick(async () => {
+      await importIgdbGames(env.DB, [consoleGame]);
+      await importIgdbGames(env.DB, [port]);
+    });
+    expect(result).toMatchObject({ decided: 1, applied: 1 });
+    expect(await linked()).toBe(await game(port.external_id));
+  });
+
+  it("rechecks the platform when the pick originally needed no store ID", async () => {
+    const changed = { ...windows, metadata: consoleGame.metadata };
+    const result = await pick(() => importIgdbGames(env.DB, [changed]), t0 + 1, PC);
+    expect(result).toMatchObject({ decided: 0, applied: 0 });
+    expect(await current()).toMatchObject({ decision: null });
+    expect(await linked()).toBeNull();
+  });
+
+  it.each(["direct", "manual"])("preserves a newer %s mapping", async (source) => {
+    const id = await game(windows.external_id);
+    const result = await pick(async () => {
+      await importIgdbGames(env.DB, [consoleGame]);
+      if (source === "direct") {
+        await linkResellerProducts(
+          env.DB,
+          "fortuna",
+          [{ ...product, igdbId: windows.external_id }],
+          t0 + 2,
+        );
+      } else {
+        await env.DB.batch([
+          env.DB.prepare(`UPDATE catalog_map_review SET decision = 'applied', game_id = ?, decided_by = 'manual',
+            decided_at = ? WHERE provider = 'fortuna' AND external_id = 'harbor'`).bind(id, t0 + 2),
+          env.DB.prepare(
+            "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('fortuna', 'harbor', ?)",
+          ).bind(id),
+        ]);
+      }
+    });
+    expect(result).toMatchObject({ decided: 0, applied: 0 });
+    expect(await linked()).toBe(id);
+    if (source === "direct") expect(await current()).toBeNull();
+    else expect(await current()).toMatchObject({ decided_by: "manual", game_id: id });
+  });
+
+  it("retries a delayed failed call with only the Windows game after withdrawal", async () => {
+    const failed = fakeAi(async () => {
+      await importIgdbGames(env.DB, [consoleGame]);
+      throw new Error("capacity");
+    });
+    await runMapDecisions(withAi(failed.ai), t0 + 1);
+    expect(await link("steam", steam.external_id)).toBeNull();
+    expect(await current()).toMatchObject({ decision: null, attempts: 0 });
+    expect(await linked()).toBeNull();
+
+    const retry = fakeAi(() => ({
+      answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } },
+    }));
+    expect(await runMapDecisions(withAi(retry.ai), t0 + 2)).toMatchObject({ applied: 1 });
+    expect(JSON.stringify(retry.calls)).not.toContain("Dreamcast");
+    expect(await linked()).toBe(await game(windows.external_id));
+  });
+
+  it.each([1, MAX_ATTEMPTS - 1])(
+    "ignores a delayed malformed retry with attempts at %i",
+    async (attempts) => {
+      const { ai } = fakeAi(() => ({}));
+      for (let i = 0; i < attempts; i++) await runMapDecisions(withAi(ai), t0 + i + 1);
+      expect(await current()).toMatchObject({ attempts });
+      const db = onWrites(async (statements) => {
+        await importIgdbGames(env.DB, [consoleGame]);
+        return env.DB.batch(statements);
+      });
+      const result = await runMapDecisions({ ...withAi(ai), DB: db }, t0 + attempts + 1);
+      expect(result).toMatchObject({ decided: 0, applied: 0 });
+      expect(await current()).toMatchObject({ decision: null, attempts });
+      expect(await linked()).toBeNull();
+      expect(await runMapDecisions(sure("g1"), t0 + attempts + 2)).toMatchObject({ applied: 1 });
+      expect(await linked()).toBe(await game(windows.external_id));
+    },
+  );
+});
+
+describe("disputed PC decisions", () => {
+  const product = { productId: "river", title: "Silver River Song" };
+  const candidate = igdb("2511", "Silver: River Song", [PC]);
+  const namesake = igdb("2512", "Silver River: Song", [PC]);
+  const other = igdb("2513", "Other Game", [PC]);
+  const claim = (row: typeof candidate) => ({
+    ...row,
+    external_ids: [{ provider: "steam" as const, external_id: "925111" }],
+  });
+  const sweep = (at: number) => linkResellerProducts(env.DB, "fortuna", [product], at);
+
+  beforeEach(async () => {
+    await importIgdbGames(env.DB, [candidate, namesake, other]);
+  });
+
+  it.each([false, true])(
+    "holds a delayed pick when a claim arrives before commit (candidate owns ID: %s)",
+    async (owns) => {
+      const owner = owns ? candidate : other;
+      const claimant = owns ? other : candidate;
+      await importIgdbGames(env.DB, [claim(owner)]);
+      expect(await link("steam", "925111")).toBe(await game(owner.external_id));
+      await sweep(t0);
+      await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+      expect(await review("fortuna", "river")).toMatchObject({ decision: null });
+
+      // Both answers are ready. Change only the catalog, without another listing sweep.
+      const db = onWrites(async (statements) => {
+        await importIgdbGames(env.DB, [claim(claimant)]);
+        return env.DB.batch(statements);
+      });
+      const result = await runMapDecisions({ ...sure("g1"), DB: db }, t0 + 1);
+      expect.soft(result).toMatchObject({ decided: 1, applied: 1 });
+      expect.soft(await link("fortuna", "river")).toBeNull();
+      expect.soft(await review("fortuna", "river")).toMatchObject({
+        decision: "review",
+        decided_by: "disputed_pc_id",
+        game_id: null,
+        confidence: null,
+      });
+      const twin = await link("fortuna", "twin");
+      expect(twin).toBeTruthy();
+      expect(await review("fortuna", "twin")).toMatchObject({ decision: "applied", game_id: twin });
+      expect(await link("steam", "925111")).toBe(await game(owner.external_id));
+      expect(await runMapDecisions(sure("g1"), t0 + 2)).toMatchObject({ result: "nothing_due" });
+
+      await importIgdbGames(env.DB, [claimant]);
+      await sweep(t0 + 3);
+      expect(await review("fortuna", "river")).toMatchObject({ decision: null });
+      expect(await runMapDecisions(sure("g1"), t0 + 4)).toMatchObject({ applied: 1 });
+      expect(await link("fortuna", "river")).toBeTruthy();
+    },
+  );
+
+  it("revokes an automatic pick but preserves a manual override on repeated rematches", async () => {
+    await importIgdbGames(env.DB, [claim(candidate)]);
+    await sweep(t0 - 2);
+    expect(await runMapDecisions(sure("g1"), t0 - 1)).toMatchObject({ applied: 1 });
+    expect(await link("fortuna", "river")).toBeTruthy();
+    await importIgdbGames(env.DB, [claim(other)]);
+    await sweep(t0);
+    expect(await review("fortuna", "river")).toMatchObject({ decided_by: "disputed_pc_id" });
+    expect(await link("fortuna", "river")).toBeNull();
+    const id = await game(candidate.external_id);
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE catalog_map_review SET decision = 'applied', game_id = ?, decided_by = 'manual',
+           decided_at = ? WHERE provider = 'fortuna' AND external_id = 'river'`,
+      ).bind(id, t0 + 1),
+      env.DB.prepare(
+        "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('fortuna', 'river', ?)",
+      ).bind(id),
+    ]);
+    const manual = await review("fortuna", "river");
+    for (const at of [t0 + 2, t0 + 3]) {
+      await sweep(at);
+      expect.soft(await review("fortuna", "river")).toEqual(manual);
+      expect.soft(await link("fortuna", "river")).toBe(id);
+    }
+    await importIgdbGames(env.DB, [igdb("2514", "Silver: River Song", [PC])]);
+    await sweep(t0 + 4);
+    expect(await review("fortuna", "river")).toMatchObject({ decided_by: "disputed_pc_id" });
+    expect(await link("fortuna", "river")).toBeNull();
+  });
+});
+
 describe.each(["fortuna", "fanatical"] as const)(
   "a pack that %s also calls by one game",
   (store) => {
