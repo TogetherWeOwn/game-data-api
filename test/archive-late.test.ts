@@ -240,7 +240,7 @@ it.each(["archive job", "scheduler"])(
     const store = "steam";
     const now = at + 2 * DAY_MS;
     const { markers, part } = keys(store);
-    const [, indexed] = markers;
+    const [legacy, indexed] = markers;
     const repair = `prices/archive-repairs/${day}/${store}/2`;
     const repaired = { store, day, parts: 1, rows: 2 };
     setToday(now);
@@ -249,14 +249,32 @@ it.each(["archive job", "scheduler"])(
     await env.DATA.delete(indexed);
 
     let repairedVersion: string | undefined;
-    const DATA = beforePut(async (key) => {
-      if (key !== indexed) return;
+    const repairBeforePromotion = async () => {
       expect((await refresh(at + 60_000, 999)).changes).toBe(1);
       expect(await env.DATA.head(repair)).not.toBeNull();
       expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 2 });
       await scheduleOlderDays(now + HOUR_MS);
       expect(await env.DATA.head(repair)).toBeNull();
       repairedVersion = (await env.DATA.head(indexed))?.version;
+    };
+    const DATA = new Proxy(env.DATA, {
+      get(target, key: keyof R2Bucket) {
+        if (source === "scheduler" && key === "head") {
+          return async (name: string) => {
+            const result = await target.head(name);
+            if (name === legacy && !repairedVersion) await repairBeforePromotion();
+            return result;
+          };
+        }
+        if (source === "archive job" && key === "get") {
+          return async (name: string) => {
+            const result = await target.get(name);
+            if (name === indexed && !repairedVersion) await repairBeforePromotion();
+            return result;
+          };
+        }
+        return target[key].bind(target);
+      },
     });
 
     if (source === "scheduler") {
@@ -268,6 +286,95 @@ it.each(["archive job", "scheduler"])(
     expect(repairedVersion).toBeDefined();
     expect.soft(await (await env.DATA.get(indexed))?.json()).toEqual(repaired);
     expect(await env.DATA.head(indexed)).toMatchObject({ version: repairedVersion });
+    expect(await archivedRows(part)).toMatchObject([{ final_minor: 1999 }, { final_minor: 999 }]);
+  },
+);
+
+it.each(["archive job", "scheduler"])(
+  "checks D1 before the %s promotes a legacy marker read during a refresh",
+  async (source) => {
+    const store = "steam";
+    const now = at + 2 * DAY_MS;
+    const { markers } = keys(store);
+    const [legacy, indexed] = markers;
+    setToday(now);
+    expect((await refresh(at, 1999)).changes).toBe(1);
+    expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 1 });
+    await env.DATA.delete(indexed);
+
+    let refreshed = false;
+    const put = vi.fn(env.DATA.put.bind(env.DATA));
+    const DATA = new Proxy(env.DATA, {
+      get(target, key: keyof R2Bucket) {
+        if (key === "put") return put;
+        if (key === "get") {
+          return async (name: string) => {
+            const marker = await target.get(name);
+            if (name === legacy && marker && !refreshed) {
+              refreshed = true;
+              expect((await refresh(at + 60_000, 999)).changes).toBe(1);
+            }
+            return marker;
+          };
+        }
+        return target[key].bind(target);
+      },
+    });
+
+    if (source === "scheduler") {
+      await runScheduler({ ...local, DATA }, now);
+      for (const key of markers) expect.soft(await env.DATA.head(key)).toBeNull();
+    } else {
+      expect.soft(await archiveDay({ ...local, DATA }, store, day)).toEqual({ parts: 1, rows: 2 });
+    }
+
+    expect(refreshed).toBe(true);
+    const indexRows = put.mock.calls
+      .filter(([key]) => key === indexed)
+      .map(([, value]) => JSON.parse(value as string).rows);
+    expect(indexRows).toEqual(source === "scheduler" ? [] : [2]);
+  },
+);
+
+it.each(["archive job", "scheduler"])(
+  "withdraws the %s promotion when a refresh adds a row during its index PUT",
+  async (source) => {
+    const store = "steam";
+    const now = at + 2 * DAY_MS;
+    const { markers, part } = keys(store);
+    const [, indexed] = markers;
+    const repair = `prices/archive-repairs/${day}/${store}/2`;
+    setToday(now);
+    expect((await refresh(at, 1999)).changes).toBe(1);
+    expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 1 });
+    await env.DATA.delete(indexed);
+
+    let refreshed = false;
+    let lease: { leased_until: number } | null = null;
+    const DATA = beforePut(async (key) => {
+      if (key !== indexed || refreshed) return;
+      refreshed = true;
+      lease = await env.DB.prepare("SELECT leased_until FROM job_lease WHERE name = ?1")
+        .bind(`archive:publish:${store}:${day}`)
+        .first<{ leased_until: number }>();
+      expect((await refresh(at + 60_000, 999)).changes).toBe(1);
+      expect(await env.DATA.head(repair)).not.toBeNull();
+    });
+
+    if (source === "scheduler") {
+      await runScheduler({ ...local, DATA }, now);
+      for (const key of markers) expect.soft(await env.DATA.head(key)).toBeNull();
+    } else {
+      expect.soft(await archiveDay({ ...local, DATA }, store, day)).toEqual({ parts: 1, rows: 2 });
+      expect.soft(await (await env.DATA.get(indexed))?.json()).toMatchObject({ rows: 2 });
+    }
+
+    expect(refreshed).toBe(true);
+    expect.soft(lease).toMatchObject({ leased_until: expect.any(Number) });
+    expect(await archiveDay(local, store, day)).toEqual({ parts: 1, rows: 2 });
+    for (const key of markers) {
+      expect(await (await env.DATA.get(key))?.json()).toMatchObject({ rows: 2 });
+    }
     expect(await archivedRows(part)).toMatchObject([{ final_minor: 1999 }, { final_minor: 999 }]);
   },
 );
