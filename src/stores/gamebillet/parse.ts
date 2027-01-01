@@ -332,11 +332,10 @@ export function parseGamebilletProduct(
     offers: [{ productId, status: "unavailable", meta }],
     rejected: [],
   };
-  if (
-    SOLD_OUT_BLOCK.test(block) &&
-    (buttons.length <= 1 || buttons.every(({ enabled }) => !enabled))
-  )
-    return unavailable;
+  // A sold-out message before the first cart link applies to the whole buy block.
+  const soldOutEnd =
+    buttons.length <= 1 || buttons.every(({ enabled }) => !enabled) ? blockEnd : buttons[0].start;
+  if (SOLD_OUT_BLOCK.test(html.slice(blockStart, soldOutEnd))) return unavailable;
   const offers = [];
   for (const [index, { start, enabled }] of buttons.entries()) {
     if (!enabled) continue;

@@ -177,6 +177,21 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
     );
   });
 
+  it.each([
+    { links: [canada, us], scenario: "enabled Canadian and US links" },
+    {
+      links: [offer(123, "19.99"), disabledLink(canada)],
+      scenario: "an enabled link without activation and a disabled link",
+    },
+  ])("honors a leading sold-out message with $scenario", async ({ links }) => {
+    const soldOut = page("<p>Sold Out</p>", ...links);
+    expect(parseGamebilletProduct(soldOut, region, detailEntry)).toMatchObject({
+      offers: [{ status: "unavailable" }],
+      rejected: [],
+    });
+    await expectCachedPriceReplaced(soldOut);
+  });
+
   it("replaces a cached price when the enabled offer is sold out without activation", async () => {
     const soldOut = page(offer(123, "19.99"), "<p>Sold Out</p>", disabledLink(canada));
     await expectCachedPriceReplaced(soldOut);
