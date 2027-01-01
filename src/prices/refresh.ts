@@ -677,12 +677,12 @@ const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
 
 // An older response of a check that has read again since aborts the batch, as a late reading does, so that
 // applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
-const checkSuccessSql = (matchSignals: boolean) => `${freshIds(matchSignals)}
+const checkSuccessSql = (matchSignals: boolean, twoGameVersioned: boolean) => `${freshIds(matchSignals)}
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error, source_ref, source_route, fetch_step, api_sellable, previous_success_at,
-  source_read_at, previous_read)
+  source_read_at, previous_read${twoGameVersioned ? ", twogame_versioned" : ""})
 SELECT ?1, ?2, ?3, ?13, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?9, ?10, ?11, ?12, 0, ?4,
-  json_object('lastTimes', json(?15))
+  json_object('lastTimes', json(?15))${twoGameVersioned ? ", 1" : ""}
 FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?13), last_success_at = ?4, body_hash = ?5,
@@ -1130,6 +1130,7 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
+  twoGameVersioned?: boolean;
   pageReadAt?: number;
   pageProductUuid?: string;
   confirmedSignalKeys?: Record<string, string>;
@@ -1472,7 +1473,11 @@ export async function applyOffers(
     if (recordCheck)
       statements.push(
         db
-          .prepare(older ? olderReadSql(matchSignals, ownPage) : checkSuccessSql(matchSignals))
+          .prepare(
+            older
+              ? olderReadSql(matchSignals, ownPage)
+              : checkSuccessSql(matchSignals, input.twoGameVersioned === true),
+          )
           .bind(
             adapter.store,
             input.region,
