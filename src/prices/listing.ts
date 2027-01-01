@@ -16,7 +16,12 @@ import {
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
-import { followupClaimStatements, settleFollowup, stageHomeFollowup } from "./followups";
+import {
+  followupClaimStatements,
+  PAGE_TICKET_MS,
+  settleFollowup,
+  stageHomeFollowup,
+} from "./followups";
 import {
   getStoreHealth,
   isBackingOff,
@@ -180,6 +185,8 @@ export async function refreshListingEntry(
     /** Checked synchronously immediately before starting the page read. */
     mayStartRead?: () => boolean;
     onReadComplete?: () => void;
+    /** The ingest relay accounts for these attempts after publishing its reply. */
+    deferDetailAttempts?: boolean;
     health?: StoreHealth | null;
     recordDay?: RecordRefreshDay;
     authorizeEntry?: EntryAuthorizer;
@@ -441,6 +448,7 @@ export async function refreshListingEntry(
     message.kind === "price.listing"
       ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`
       : null;
+  let splittingDispatch = false;
   const before: D1PreparedStatement[] =
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
@@ -499,15 +507,95 @@ export async function refreshListingEntry(
         ).values(),
       ];
     }
-    if (next.length > 0 || details.length > 0) {
-      const pending = await db
-        .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
-        .bind(dispatchName)
-        .first<string>("payload");
-      const merged = mergePlanned(pending === null ? null : (JSON.parse(pending) as Planned), {
-        next,
-        details,
-      });
+    const dispatchBudget =
+      signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity;
+    const bounded = Number.isFinite(dispatchBudget);
+    const hasWork = next.length > 0 || details.length > 0;
+    const scope = `${adapter.store}:${region.code}:${message.sweep}:`;
+    const pageOverflow = bounded ? `detail-overflow:${scope}${entry.key}` : null;
+    const rows =
+      hasWork || bounded
+        ? (
+            await db
+              .prepare(STAGED_DISPATCH)
+              .bind(
+                dispatchName,
+                pageOverflow,
+                bounded && !signals?.superseded ? `detail-overflow:${scope}*` : null,
+                `listing:${scope}*`,
+                message.sweepAt,
+                fetchedAt - PAGE_TICKET_MS,
+                scope.length + 1,
+                `listing:${scope}${entry.key}:`,
+              )
+              .all<{ name: string; payload: string; created_at: number; sweep: string | null }>()
+          ).results
+        : [];
+    const pending = rows.find((row) => row.name === dispatchName);
+    const expired = rows.find((row) => row.name !== dispatchName && row.sweep !== null);
+    const saved = rows.find((row) => row.name !== dispatchName && row !== expired);
+    const overflow =
+      saved && (JSON.parse(saved.payload) as { sweepAt?: number; details: PlanEntry[] });
+    const resume = overflow && (overflow.sweepAt ?? 0) < message.sweepAt && !signals?.superseded;
+    const retry = pending && overflow?.sweepAt === message.sweepAt;
+    // A delayed split must never overwrite a later sweep's saved requests.
+    const overflowName =
+      saved && !resume && !retry
+        ? `${pageOverflow}:${message.sweepAt}`
+        : (saved?.name ?? pageOverflow);
+    if (hasWork || pending || resume || expired) {
+      const older = pending ? (JSON.parse(pending.payload) as Planned) : { next: [], details: [] };
+      if (expired) older.details.push(...(JSON.parse(expired.payload) as Planned).details);
+      if (overflow && (resume || retry)) older.details.push(...overflow.details);
+      const observedAt = Math.max(0, ...rows.map((row) => row.created_at));
+      if (
+        older.details.length &&
+        observedAt < fetchedAt &&
+        bounded &&
+        !signals?.superseded &&
+        detailRequest
+      ) {
+        // Refresh waiting requests too, even when they can't use a slot yet.
+        const byKey = new Map(older.details.map((detail) => [detail.key, detail]));
+        for (const { productId, meta } of parsed.offers) {
+          const detail = detailRequest(productId, region, meta);
+          if (byKey.has(detail.key)) byKey.set(detail.key, detail);
+        }
+        older.details = [...byKey.values()];
+      }
+      const waiting: PlanEntry[] = [];
+      if (bounded && older.details.length && signals && !signals.superseded) {
+        const carry = await pendingDetails(
+          db,
+          adapter,
+          region.code,
+          older.details,
+          parsed.offers,
+          fetchedAt,
+          observedAt,
+        );
+        older.details = carry.ready;
+        waiting.push(...carry.waiting);
+        // A retry keeps its slice. On a new sweep count staged first reads
+        // against the usual share. Price changes still precede weekly checks.
+        if (carry.weekly.length) {
+          let slots = pending ? 0 : Math.ceil(dispatchBudget * FIRST_READ_SHARE) - carry.firstReads;
+          const staged = new Set(older.details.map((detail) => detail.key));
+          const priority = details.filter((detail) => {
+            const id = productOfPage(detail) ?? "";
+            if (staged.has(detail.key) || signals.weekly.has(id)) return false;
+            if (!signals.firstReads.has(id)) return true;
+            if (slots <= 0) return false;
+            slots--;
+            return true;
+          });
+          older.details = mergeDetails(older.details, priority, dispatchBudget);
+          older.details.push(...carry.weekly);
+        }
+      }
+      const merged = mergePlanned(older, { next, details }, dispatchBudget);
+      const rest = merged.details.splice(Math.min(dispatchBudget, MAX_NEXT_PER_PAGE));
+      rest.push(...waiting);
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
       const relayedSweep =
         adapter.fetchStep === "home_proxy"
@@ -550,7 +638,65 @@ export async function refreshListingEntry(
                 MAX_PLANNED_PER_SWEEP,
               ]),
         );
-      if (identityListing) before.push(stage);
+      if (overflowName && (rest.length || resume || retry || expired)) {
+        splittingDispatch = true;
+        // Commit the split with the gate and signals. Abort the batch if the active
+        // slice did not fit. A concurrent claim leaves the overflow untouched.
+        const guard = db
+          .prepare(
+            `SELECT json_extract('{}', 'followup_budget:' || ?1)
+             WHERE changes() = 0 AND NOT EXISTS (
+               SELECT 1 FROM listing_dispatch WHERE name = ?1 AND sent_at IS NOT NULL
+             )`,
+          )
+          .bind(dispatchName);
+        const save = rest.length
+          ? db
+              .prepare(
+                `INSERT INTO listing_dispatch (name, payload, created_at)
+                 SELECT ?1, ?2, ?3 WHERE changes() > 0
+                 ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sweep = NULL, planned = NULL
+                 WHERE listing_dispatch.payload IS NOT excluded.payload OR listing_dispatch.created_at < excluded.created_at`,
+              )
+              .bind(
+                overflowName,
+                JSON.stringify({ sweepAt: message.sweepAt, details: rest }),
+                Math.max(observedAt, fetchedAt),
+              )
+          : db
+              .prepare("DELETE FROM listing_dispatch WHERE name = ?1 AND changes() > 0")
+              .bind(overflowName);
+        // Retry if another sweep moved either part since we read it.
+        const unchanged = db.prepare(
+          `SELECT json_extract('{}', 'stale_overflow:' || ?1)
+           WHERE (SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL) IS NOT ?2`,
+        );
+        // An unchanged batch entirely in backoff needs no dispatch or writes.
+        if (
+          hasWork ||
+          pending ||
+          expired ||
+          !resume ||
+          JSON.stringify(rest) !== JSON.stringify(overflow.details)
+        ) {
+          if (expired) before.push(unchanged.bind(expired.name, expired.payload));
+          before.push(
+            unchanged.bind(overflowName, saved?.name === overflowName ? saved.payload : null),
+            stage,
+            guard,
+            save,
+          );
+          // Retire the expired ticket only if its replacement was staged in this batch.
+          if (expired) {
+            const prune = db.prepare(
+              `DELETE FROM listing_dispatch WHERE name = ?1 AND EXISTS (
+                 SELECT 1 FROM listing_dispatch WHERE name = ?2 AND sent_at IS NULL
+               )`,
+            );
+            before.push(prune.bind(expired.name, dispatchName));
+          }
+        }
+      } else if (identityListing) before.push(stage);
       else if ((await stage.run()).meta.changes === 0 && relayedSweep !== null) {
         // Nothing staged means the plan was sent before, or it does not fit the budget.
         const sent = await db
@@ -638,10 +784,11 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (splittingDispatch && String(error).includes("followup_budget:")) return null;
       if (!(error instanceof CanaryGateClosed) && !String(error).includes(GATE_EPOCH_ERROR))
         throw error;
       // The follow-up plan is stored before the prices, so that a retry finds it. This read is over.
-      if (dispatchName !== null)
+      if (dispatchName !== null && !splittingDispatch)
         await db
           .prepare(
             "DELETE FROM listing_dispatch WHERE name = ?1 AND created_at = ?2 AND sent_at IS NULL",
@@ -650,6 +797,8 @@ export async function refreshListingEntry(
           .run();
       throw new CanaryGateClosed(adapter.store);
     });
+  if (applied === null)
+    return fail(new FetchFailure(`${BROKEN}_followup_budget`, false), fetchedAt);
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
@@ -771,7 +920,7 @@ export async function refreshListingEntry(
           throw error;
         }
       }
-      if (signalOnly) {
+      if (signalOnly && !options.deferDetailAttempts) {
         await recordAttempts(
           db,
           adapter.store,
@@ -787,22 +936,50 @@ export async function refreshListingEntry(
   return outcome;
 }
 
+// Recover an expired active slice alongside its tail. Otherwise a restart
+// could leave another full dispatch behind every time it splits the tail.
+// Without a tail we can also rescue one batch from a retired page.
+const STAGED_DISPATCH = `
+  SELECT name, payload, created_at, sweep FROM listing_dispatch
+  WHERE sent_at IS NULL AND name IN (?1, ?2, (
+    SELECT coalesce(
+      (SELECT ?8 || (payload ->> '$.sweepAt') FROM listing_dispatch WHERE name = ?2),
+      (SELECT name FROM listing_dispatch WHERE sent_at IS NULL
+         AND ((name GLOB ?3 AND payload ->> '$.sweepAt' < ?5)
+           OR (name GLOB ?4 AND created_at <= ?6 AND json_array_length(payload, '$.details') > 0
+               AND coalesce(payload ->> '$.sweepAt', CAST(substr(sweep, ?7) AS INTEGER)) < ?5))
+       ORDER BY created_at, name LIMIT 1)
+    ) WHERE ?3 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM listing_dispatch WHERE name = ?1)
+  ))
+  AND (name = ?1 OR sweep IS NULL OR (created_at <= ?6 AND CAST(substr(sweep, ?7) AS INTEGER) < ?5))`;
+
 interface Planned {
   next: PlanEntry[];
   details: PlanEntry[];
 }
 
-function mergePlanned(older: Planned | null, newer: Planned): Planned {
+function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Planned {
   const union = (a: PlanEntry[], b: PlanEntry[]) => [
     ...new Map([...a, ...b].map((entry) => [entry.key, entry])).values(),
   ];
-  const details = new Map<string, PlanEntry>();
-  for (const entry of [...newer.details, ...(older?.details ?? [])])
-    if (!details.has(entry.key)) details.set(entry.key, entry);
+  const bounded = Number.isFinite(detailBudget);
   return {
-    next: older === null ? newer.next : union(older.next, newer.next),
-    details: [...details.values()].slice(0, MAX_NEXT_PER_PAGE),
+    next: older.next.length ? union(older.next, newer.next) : newer.next,
+    details: bounded
+      ? mergeDetails(older.details, newer.details, detailBudget)
+      : mergeDetails(newer.details, older.details, MAX_NEXT_PER_PAGE),
   };
+}
+
+// Only previously staged work may overflow. A retry cannot add more than the cap.
+function mergeDetails(first: PlanEntry[], fill: PlanEntry[], budget: number): PlanEntry[] {
+  const details = new Map<string, PlanEntry>();
+  for (const entry of first) if (!details.has(entry.key)) details.set(entry.key, entry);
+  for (const entry of fill) {
+    if (details.size >= Math.min(budget, MAX_NEXT_PER_PAGE)) break;
+    if (!details.has(entry.key)) details.set(entry.key, entry);
+  }
+  return [...details.values()];
 }
 
 async function detailCandidates(
@@ -900,6 +1077,8 @@ async function pageHadPrice(
 }
 
 interface ListingSignals {
+  weekly: Set<string>;
+  firstReads: Set<string>;
   pending: string[];
   confirmed: string[];
   superseded: boolean;
@@ -936,6 +1115,73 @@ async function checkSuperseded(
   return newer !== null;
 }
 
+async function signalRows(db: D1Database, store: string, region: string, ids: string[]) {
+  const stored = await db
+    .prepare(
+      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
+       FROM listing_signal s
+       LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
+       WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
+    )
+    .bind(store, region, JSON.stringify(ids))
+    .all<SignalRow>();
+  return new Map(stored.results.map((row) => [row.product_id, row]));
+}
+
+function signalWaiting(row: SignalRow, at: number): boolean {
+  return (
+    row.attempts > 0 &&
+    row.attempted_at !== null &&
+    at - row.attempted_at <
+      Math.min(row.attempts, SIGNAL_ATTEMPT_BACKOFF_MAX) * SIGNAL_ATTEMPT_BACKOFF_MS
+  );
+}
+
+// A different page may already have requested or validated a deferred product.
+async function pendingDetails(
+  db: D1Database,
+  adapter: StoreAdapter,
+  region: string,
+  details: PlanEntry[],
+  offers: Offer[],
+  at: number,
+  stagedAt: number,
+) {
+  const known = await signalRows(
+    db,
+    adapter.store,
+    region,
+    details.map(productOfPage).filter((id) => id !== undefined),
+  );
+  const signals = new Map(offers.map((offer) => [offer.productId, listingSignalKey(offer)]));
+  const revalidate =
+    adapter.mode === "listing"
+      ? (adapter.signalRevalidateAfterMs ?? SIGNAL_REVALIDATE_AFTER_MS)
+      : SIGNAL_REVALIDATE_AFTER_MS;
+  const ready: PlanEntry[] = [];
+  const waiting: PlanEntry[] = [];
+  const weekly: PlanEntry[] = [];
+  let firstReads = 0;
+  for (const detail of new Map(details.map((entry) => [entry.key, entry])).values()) {
+    const id = productOfPage(detail);
+    const row = id && known.get(id);
+    const changed =
+      row && signals.has(row.product_id) && signals.get(row.product_id) !== row.signal_key;
+    if (row && !changed && signalWaiting(row, at)) waiting.push(detail);
+    else if (!row || row.read_at === null) {
+      firstReads++;
+      ready.push(detail);
+    } else if (
+      changed ||
+      row.read_at < row.signal_since ||
+      (row.sale_ends_at !== null && row.sale_ends_at <= at)
+    )
+      ready.push(detail);
+    else if (row.read_at < stagedAt && at - row.read_at >= revalidate) weekly.push(detail);
+  }
+  return { ready, weekly, waiting, firstReads };
+}
+
 async function listingSignals(
   db: D1Database,
   store: string,
@@ -946,19 +1192,16 @@ async function listingSignals(
   budget: number,
   revalidateAfterMs: number,
 ): Promise<ListingSignals> {
-  if (await checkSuperseded(db, store, region, pageKey, at))
-    return { pending: [], confirmed: [], superseded: true };
-  if (offers.length === 0) return { pending: [], confirmed: [], superseded: false };
-  const stored = await db
-    .prepare(
-      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
-       FROM listing_signal s
-       LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
-       WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
-    )
-    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
-    .all<SignalRow>();
-  const known = new Map(stored.results.map((row) => [row.product_id, row]));
+  const weekly = new Set<string>();
+  const superseded = await checkSuperseded(db, store, region, pageKey, at);
+  if (superseded || offers.length === 0)
+    return { weekly, firstReads: new Set(), pending: [], confirmed: [], superseded };
+  const known = await signalRows(
+    db,
+    store,
+    region,
+    offers.map((offer) => offer.productId),
+  );
   const confirmed: string[] = [];
   const urgent: { id: string; rank: number; readAt?: number }[] = [];
   const firstReads: { id: string; rank: number; readAt?: number }[] = [];
@@ -969,20 +1212,15 @@ async function listingSignals(
     const saleEnded = row?.sale_ends_at != null && row.sale_ends_at <= at;
     if (validated && !saleEnded && at - row.read_at! <= SIGNAL_CONFIRM_MAX_AGE_MS)
       confirmed.push(offer.productId);
-    const waiting =
-      !changed &&
-      row.attempts > 0 &&
-      row.attempted_at !== null &&
-      at - row.attempted_at <
-        Math.min(row.attempts, SIGNAL_ATTEMPT_BACKOFF_MAX) * SIGNAL_ATTEMPT_BACKOFF_MS;
-    if (waiting) continue;
+    if (!changed && signalWaiting(row, at)) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded))
       urgent.push({ id: offer.productId, rank: 0 });
     else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 1 });
-    else if (validated && at - row.read_at! >= revalidateAfterMs)
+    else if (validated && at - row.read_at! >= revalidateAfterMs) {
+      weekly.add(offer.productId);
       urgent.push({ id: offer.productId, rank: 2, readAt: row.read_at! });
-    else if (!validated && (row?.attempts ?? 0) === 0)
+    } else if (!validated && (row?.attempts ?? 0) === 0)
       firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
     else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
   }
@@ -1002,7 +1240,7 @@ async function listingSignals(
     : 0;
   const head = rest.slice(0, Math.max(0, budget - kept));
   const pending = [...head, ...first, ...rest.slice(head.length)].slice(0, budget);
-  return { pending, confirmed, superseded: false };
+  return { weekly, firstReads: new Set(first), pending, confirmed, superseded: false };
 }
 
 function signalsStatement(
@@ -1036,18 +1274,20 @@ function signalsStatement(
     );
 }
 
-async function recordAttempts(
+export async function recordAttempts(
   db: D1Database,
   store: string,
   region: string,
   details: readonly PlanEntry[],
   at: number,
+  { requireCurrentSignal = false } = {},
 ): Promise<void> {
   if (details.length === 0) return;
   await db
     .prepare(
       `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
        WHERE store = ?1 AND region = ?2 AND (attempted_at IS NULL OR attempted_at < ?4)
+         AND (?5 = 0 OR (signal_since <= ?4 AND (read_at IS NULL OR read_at < ?4)))
          AND product_id IN (SELECT key FROM json_each(?3))
          AND (signal_key NOT GLOB 'uuid:*' OR (
            signal_since <= ?4 AND signal_key GLOB ('uuid:' || (?3 ->> product_id) || '|*')
@@ -1065,6 +1305,7 @@ async function recordAttempts(
         ),
       ),
       at,
+      Number(requireCurrentSignal),
     )
     .run();
 }
