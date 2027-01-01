@@ -976,6 +976,47 @@ describe("eShop links through catalog refreshes", () => {
     ]);
   });
 
+  it.each([29.99, 19.99])(
+    "blocks a delayed $%s full sweep after a deals slice omits the confirmed product",
+    async (delayedPrice) => {
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      const gameId = await game("1");
+      const now = Date.now() - HOUR;
+      const { key, keyId } = await createAccount({ plan: "pro" });
+      await watchPrice(keyId, gameId, now);
+      const unmatched = hit(P.title, "Unknown", 39.99, 29.99);
+      await sweep("us", now, true, [unmatched]);
+
+      const db = interleaveSweep(async () => {
+        const confirmed = await sweepRaw("us", now + 2, false, [unmatched], env.DB, 100);
+        expect(confirmed).toMatchObject({ productsChecked: 1, priceRowsWritten: 0, rejected: 0 });
+        const omission = await sweepRaw(
+          "us",
+          now + 4,
+          false,
+          [hit(P.sameName, "Pine Moss", 39.99, 34.99)],
+          env.DB,
+          100,
+        );
+        expect(omission).toMatchObject({ productsChecked: 1, changes: 1, rejected: 0 });
+        expect(await eshopLinks()).toEqual({});
+      });
+      const delayed = hit(P.title, "Lantern Keep", 39.99, delayedPrice);
+      const outcome = await sweepRaw("us", now + 1, true, [delayed], db);
+      const step = `after-deals-omission-${Math.round(delayedPrice * 100)}`;
+      expect.soft(await freshOffers(gameId, key, step)).toEqual([]);
+      expect.soft(await history(key, step)).toEqual([2999]);
+      expect.soft(outcome).toMatchObject({ productsChecked: 1, priceRowsWritten: 0, rejected: 0 });
+      expect.soft(alertQueue.send).not.toHaveBeenCalled();
+
+      // The omission did not re-confirm the product at now + 4.
+      await sweep("us", now + 3, true, [{ ...unmatched, title: "Lantern Keep" }]);
+      expect(await freshOffers(gameId, key, `${step}-fresh-title`)).toMatchObject([
+        { productId: P.title, price: { finalMinor: 2999 } },
+      ]);
+    },
+  );
+
   it.each(["unmatched", "filtered", "mixed"])(
     "rechecks a new link before publishing prices on a page with %s titles",
     async (page) => {
