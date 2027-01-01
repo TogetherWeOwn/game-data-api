@@ -8,7 +8,13 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, groupedNumber, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  hasSingleListingPrice,
+  pricedOffer,
+} from "../shared";
 import {
   GAMEBILLET_MAX_PAGES,
   GAMEBILLET_PAGE_SIZE,
@@ -68,12 +74,14 @@ function parseCard(
   if (title === "") return { productId, reason: "missing_title" };
   const meta = gamebilletMeta(title, productId);
   const summary = PRICE_SUMMARY.exec(card);
+  let priceStart: number;
   let regular: boolean;
   let amount: string;
   let discountPercent: number;
   const action = CARD_ACTION.exec(card);
   if (action?.[1] === "Sold Out") return { productId, status: "unavailable", meta };
   if (summary && action) {
+    priceStart = summary.index;
     regular = summary[2] === undefined;
     amount = summary[1];
     discountPercent = Number(summary[3] ?? 0);
@@ -86,6 +94,7 @@ function parseCard(
     if (sale === null && !BUY_NOW.test(label))
       return { productId, reason: `label_${label.slice(0, 40)}` };
     if (buy[2] === undefined) return { productId, status: "no_price", meta };
+    priceStart = card.indexOf(">", buy.index) + 1;
     regular = sale === null && !card.includes("product-price-summary");
     amount = buy[2];
     discountPercent = sale === null ? 0 : Number(sale[1]);
@@ -96,9 +105,9 @@ function parseCard(
   if (
     regular &&
     finalMinor > 0 &&
-    !/<del\b|previous-price|discount-badge|countdown-timer|sold\s*out|\bdisabled\b/i.test(card) &&
+    !/previous-price|discount-badge|countdown-timer|sold\s*out|\bdisabled\b/i.test(card) &&
     card.match(/addproducttocart\/catalog\//g)?.length === 1 &&
-    decodeXmlText(card).match(/>\s*\$\s*\d/g)?.length === 1
+    hasSingleListingPrice(card, card.slice(priceStart).split("</div>", 1)[0])
   )
     exactPriceIds.add(productId);
   return {

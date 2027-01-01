@@ -66,6 +66,10 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
            <a href="/addproducttocart/catalog/${id}/1/1">${sale ? "Sale 50%" : "Buy Now"}</a>
            <span>$${price}</span></div>`;
     };
+    const listingHtml = (cards: string[]) =>
+      (win
+        ? `<span id="list-results-total">${cards.length} MATCHING GAMES</span>`
+        : '<div class="total-pages">1 / 1</div>') + cards.join("");
     const listing = (cards: string[], at: number, DB = env.DB, sweep: "full" | "hot" = "full") =>
       refreshListingEntry(
         { ...testEnv(), DB },
@@ -81,11 +85,7 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
         },
         async () => {
           fixtureCalls.listing++;
-          return new Response(
-            (win
-              ? `<span id="list-results-total">${cards.length} MATCHING GAMES</span>`
-              : '<div class="total-pages">1 / 1</div>') + cards.join(""),
-          );
+          return new Response(listingHtml(cards));
         },
         () => at,
       );
@@ -602,6 +602,29 @@ describe.each([wingamestoreAdapter, gamebilletAdapter])(
       expect(next.details).toEqual([adapter.detailRequest!("101", us)]);
       expect(await confirmed()).toEqual({ "102": start + 3 });
       expect(await signal()).toMatchObject({ read_at: start + 3, read_offset: 1, attempts: 1 });
+    });
+
+    it.each([
+      "<s>$30.00</s>",
+      "<s>Was $30.00</s>",
+      "<strike>Previous price</strike>",
+      "<span>Was $30.00</span>",
+      " Was <i>€</i>30.00",
+      " Was 30.00 USD",
+      " Was 30",
+      win ? "</span></div><div><span>Was &#36;30.00" : "</div><div>Was &#36;30.00",
+      '<span style="text-decoration: line-through">Previous price</span>',
+    ])("preserves an active timed sale when the listing includes %s", async (extra) => {
+      await salePage("101", start);
+      const before = await prices(start);
+      expect(before).toMatchObject([{ price: { finalMinor: 1000 } }]);
+      const closing = win ? "</em>" : "</span>";
+      const cards = [card("101").replace(closing, closing + extra)];
+      const result = await listing(cards, start + 1);
+      const parsed = adapter.parseListing(listingHtml(cards), us, page);
+      expect(parsed.exactPriceIds).toEqual(new Set());
+      expect(result.changes).toBe(0);
+      expect(await prices(start + 1)).toEqual(before);
     });
 
     it("leaves ambiguous cards and discounts to the existing detail budget", async () => {

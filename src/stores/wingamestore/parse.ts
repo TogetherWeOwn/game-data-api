@@ -12,6 +12,7 @@ import {
   decodeXmlText,
   editionFromTitle,
   groupedNumber,
+  hasSingleListingPrice,
   isRecord,
   parseJson,
   pricedOffer,
@@ -100,9 +101,10 @@ function parseEntry(
     isValidMinorAmount(finalMinor) &&
     cost.startsWith('<div class="cost">') &&
     !/class=["'][^"']*\b(?:onsale|salebadge|percentoff|save|was|countdown-timer)\b/i.test(html) &&
-    !/<del\b|sold\s*out|out of stock|\bdisabled\b|%/i.test(cost) &&
+    !/sold\s*out|out of stock|\bdisabled\b|%/i.test(cost) &&
     html.match(/<span class="price">/g)?.length === 1 &&
-    cost.match(/<em>/g)?.length === 1
+    cost.match(/<em>/g)?.length === 1 &&
+    hasSingleListingPrice(html, cost.split("</div>", 1)[0])
   )
     exactPriceIds.add(productId);
   return {
