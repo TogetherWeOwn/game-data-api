@@ -12,7 +12,12 @@ import {
   utcDay,
   type ProductManifest,
 } from "./engine";
-import { checkArchiveMarker, listArchiveMarkers, promoteArchiveMarker } from "./archive";
+import {
+  checkArchiveMarker,
+  listArchiveMarkers,
+  listArchiveRepairs,
+  promoteArchiveMarker,
+} from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
 import {
   dueSteamHeatMessages,
@@ -192,13 +197,26 @@ export async function runScheduler(
     console.error({ event: "price_archive_list_failed" });
     return null;
   });
+  const repairs = await listArchiveRepairs(env).catch(() => {
+    console.error({ event: "price_archive_repair_list_failed" });
+    return null;
+  });
   const promotions: ArchivePromotion[] = [];
   const failed: string[] = [];
   let firstFailure: unknown;
   for (const adapter of Object.values(ADAPTERS)) {
     try {
       summaries.push(
-        await scheduleStore(env, adapter, now, archiveDays, archiveMarkers, promotions, snapshot),
+        await scheduleStore(
+          env,
+          adapter,
+          now,
+          archiveDays,
+          archiveMarkers,
+          promotions,
+          snapshot,
+          repairs?.get(adapter.store),
+        ),
       );
     } catch (error) {
       failed.push(adapter.store);
@@ -212,7 +230,7 @@ export async function runScheduler(
   }
   for (const { store, day } of promotions) {
     try {
-      await promoteArchiveMarker(env.DATA, store, day);
+      await promoteArchiveMarker(env, store, day);
     } catch (error) {
       console.error({
         event: "price_archive_promotion_failed",
@@ -396,6 +414,7 @@ async function scheduleStore(
   archiveMarkers: ReadonlySet<string> | null,
   promotions: ArchivePromotion[],
   snapshot: PriceSnapshot | null,
+  repairs?: ReadonlySet<string>,
 ): Promise<ScheduleSummary> {
   const summary: ScheduleSummary = {
     store: adapter.store,
@@ -437,10 +456,14 @@ async function scheduleStore(
       .run();
   }
 
+  const days = repairs ? [...new Set([...archiveDays, ...repairs])] : archiveDays;
   const completion = await Promise.all(
-    archiveDays.map(async (day) => ({
+    days.map(async (day) => ({
       day,
-      state: await checkArchiveMarker(env.DATA, adapter.store, day, archiveMarkers),
+      // Invalidation can be interrupted with a stale marker still present.
+      state: repairs?.has(day)
+        ? "missing"
+        : await checkArchiveMarker(env.DATA, adapter.store, day, archiveMarkers),
     })),
   );
   for (const { day, state } of completion) {

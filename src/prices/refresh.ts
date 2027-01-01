@@ -1,6 +1,6 @@
 import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
-import { archiveConfirmation } from "./archive";
+import { archiveConfirmation, checkArchiveCoverage } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
@@ -898,6 +898,13 @@ export async function applyOffers(
   }
   if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0)
     await notifyPriceDrop(env);
+  // Even today can have a completed archive. Check once per observed UTC day,
+  // including retries interrupted after committing snapshots but before clearing markers.
+  const today = utcDay(Date.now());
+  const days = new Set(groups.map(([offer]) => utcDay(readAt(offer.productId))));
+  for (const day of days) {
+    if (day <= today) await checkArchiveCoverage(env, adapter.store, day, "refresh");
+  }
   const committed =
     matchSignals || filled !== undefined
       ? parseConfirmed(filled ?? check?.results[0]?.confirmed)
