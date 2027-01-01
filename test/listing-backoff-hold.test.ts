@@ -554,6 +554,29 @@ describe("holding one listing page", () => {
     expect(sent).toEqual([]);
   });
 
+  it.each([
+    ["keeps the first page due at back-off expiry", false, 2000, 897],
+    ["keeps a later page due before the slot ends", true, 1000, 959],
+    ["drops a page if rounding the delay would miss the cutoff", true, 500, null],
+  ] as const)("%s after the lease lookup", async (_, reserved, elapsed, delay) => {
+    const slotEndsAt = NOON + 6 * HOUR_MS;
+    const at = slotEndsAt - 16 * MINUTE - 1;
+    await recordBlock(env.DB, "gog", "http_429", at - 1000);
+    if (reserved) expect(await deliver(page(3), at - 1000)).toBe(15 * 60);
+    // The health check still allows the hold. Time advances during the lease lookup.
+    const now = vi
+      .fn(() => at + elapsed)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at)
+      .mockReturnValueOnce(at);
+    const fetchEntry = vi.fn<EntryFetcher>(serve);
+    const { sent, retrySeconds } = await consume(page(2), at, { now, fetchEntry });
+    expect(fetchEntry).not.toHaveBeenCalled();
+    expect(retrySeconds).toBeNull();
+    expect(sent).toEqual(delay === null ? [] : [{ body: heldPage(2), delaySeconds: delay }]);
+  });
+
   it("acks the page once its marked copy is queued, and never holds the copy again", async () => {
     await recordBlock(env.DB, "gog", "http_429", blockedAt);
     const { sent } = await consume(page(2), blockedAt + 1000);
