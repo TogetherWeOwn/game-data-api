@@ -820,11 +820,11 @@ function listingCheckStatement(
     projection = confirmationProjection(group, (value) => `(?3 ->> ${paths.push(value) - 1})`);
   }
   return db
-    .prepare(`SELECT json(${projection}) AS confirmed FROM (
-    SELECT confirmed, instr(confirmed, char(92)) > 0 AS escaped,
+    .prepare(`SELECT api_sellable, json(${projection}) AS confirmed FROM (
+    SELECT api_sellable, confirmed, instr(confirmed, char(92)) > 0 AS escaped,
       CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
         THEN jsonb(confirmed) ELSE jsonb_patch('{}', confirmed) END AS canonical
-    FROM price_check WHERE store = ?1 AND region = ?2 LIMIT -1 OFFSET 0
+    FROM price_check WHERE store = ?1 AND region = ?2 AND ${CHECK_READABLE} LIMIT -1 OFFSET 0
   )`)
     .bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
 }
@@ -833,11 +833,13 @@ function collectListingConfirmations(
   value: unknown,
   group: ConfirmationGroup,
   times: Map<string, number>,
+  privateCheckRows?: ReadonlyMap<string, number>,
 ) {
   if (!Array.isArray(value)) return;
   for (const [index, child] of group.children.entries())
-    collectListingConfirmations(value[index], child, times);
+    collectListingConfirmations(value[index], child, times, privateCheckRows);
   for (const [index, id] of group.ids.entries()) {
+    if (privateCheckRows && privateCheckRows.get(id) !== 0) continue;
     const at: unknown = value[index];
     if (typeof at === "number" && Number.isSafeInteger(at))
       times.set(id, Math.max(times.get(id) ?? 0, at));
@@ -912,7 +914,12 @@ async function listPrices(c: PriceContext, adapter: StoreAdapter, now: number) {
   }[]) {
     if (group !== null) {
       if (row.confirmed !== null)
-        collectListingConfirmations(JSON.parse(row.confirmed), group, confirmedById);
+        collectListingConfirmations(
+          JSON.parse(row.confirmed),
+          group,
+          confirmedById,
+          row.api_sellable === 0 ? sellableById : undefined,
+        );
       continue;
     }
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
