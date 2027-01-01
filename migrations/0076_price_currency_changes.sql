@@ -14,6 +14,34 @@ WHERE currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF'
       - 100 * (initial_minor - final_minor)) <= initial_minor
   END;
 
+-- A legacy writer reset the shared minimum even on invalid foreign prices.
+-- If the last priced row before the cached run proves such a reset, replay
+-- from first_seen_at instead of trusting the shortened cache. Keep the floor
+-- when a foreign lifetime minimum could represent a deleted public reset.
+UPDATE price_current AS c SET low_replay_from = first_seen_at
+WHERE low_replay_from IS NOT NULL AND EXISTS (
+  SELECT 1 FROM game_price_snapshot h
+  WHERE h.store=c.store AND h.product_id=c.product_id AND h.region=c.region
+    AND h.observed_at=(
+      SELECT p.observed_at FROM game_price_snapshot p
+      WHERE p.store=c.store AND p.product_id=c.product_id AND p.region=c.region
+        AND p.status='priced' AND p.observed_at<c.low_since
+      ORDER BY p.observed_at DESC LIMIT 1
+    ) AND h.currency != c.low_currency AND NOT EXISTS (
+      SELECT 1 FROM price_low_observation o
+      WHERE o.store=h.store AND o.product_id=h.product_id AND o.region=h.region
+        AND o.observed_at=h.observed_at
+    )
+) AND NOT EXISTS (
+  SELECT 1 FROM price_history_minimum m
+  WHERE m.store=c.store AND m.product_id=c.product_id AND m.region=c.region
+    AND m.scope='all-time' AND m.currency != c.low_currency AND NOT EXISTS (
+      SELECT 1 FROM game_price_snapshot s
+      WHERE s.store=m.store AND s.product_id=m.product_id AND s.region=m.region
+        AND s.observed_at=m.observed_at AND s.currency=m.currency
+    )
+);
+
 -- Store eligible endpoints beside skipped rows. When the immediate raw
 -- neighbour is ineligible, the nearest endpoint is the nearest eligible row.
 -- Redundant endpoints remain valid until their own snapshot is deleted.

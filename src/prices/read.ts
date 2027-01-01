@@ -364,14 +364,15 @@ const lastResetSql = (serve: boolean) => `(
   ORDER BY h.observed_at DESC LIMIT 1
 )`;
 
-// A retained internal-only reset can explain the legacy floor for public reads.
+// A retained or pruned internal-only reset can explain the legacy floor.
 // 0028 keeps a lifetime minimum for every public currency even after deletion.
 // Any foreign entry leaves open the possibility of a deleted public reset.
-const replayFloorSql = (serve: boolean) =>
+const replayFloorSql = (serve: boolean, windows: boolean) =>
   serve
     ? "c.low_replay_from"
     : `CASE
-  WHEN c.low_replay_from IS NOT NULL AND ${lastResetSql(true)} < c.low_replay_from
+  WHEN c.low_replay_from IS NOT NULL AND (${lastResetSql(true)} < c.low_replay_from
+    OR ${hiddenResetSql(windows, "c.low_replay_from")})
     AND ${lastResetSql(false)} IS NULL AND NOT EXISTS (
       SELECT 1 FROM price_history_minimum m
       WHERE m.store=c.store AND m.product_id=c.product_id AND m.region=c.region
@@ -380,11 +381,12 @@ const replayFloorSql = (serve: boolean) =>
 
 // A pruned feed reset disappears from the transition index but may still
 // have shortened the shared cache. Larger gap sets are withheld by lowBounds.
-const hiddenResetSql = (windows: boolean) => `EXISTS (
+const hiddenResetSql = (windows: boolean, before = "c.low_since") => `EXISTS (
   SELECT 1 FROM (${foreignGapsSql("store=c.store AND product_id=c.product_id AND region=c.region", "c.low_currency")} LIMIT ${windows ? PERIOD_LOOKBACK : 1}) g
-  WHERE g.observed_at < c.low_since AND NOT (${lowSource("g", false)})
+  WHERE g.observed_at < ${before} AND NOT (${lowSource("g", false)})
 )`;
 
+// 0076 sets the replay floor to first_seen_at for a disproven legacy reset.
 // When the source snapshot is gone, a matching current observation can
 // still establish eligibility. The cached amount alone cannot do so.
 // A newer internal reset can discard an earlier public minimum. Replay
@@ -393,7 +395,7 @@ const cachedLowSql = (
   serve: boolean,
   windows: boolean,
 ) => `CASE WHEN c.low_minor BETWEEN 0 AND ${MAX_MINOR} THEN
-  CASE WHEN coalesce((
+  CASE WHEN c.low_replay_from IS NOT c.first_seen_at AND coalesce((
     SELECT h.currency = c.low_currency AND h.final_minor = c.low_minor AND ${eligibleLow("h", serve)} FROM game_price_snapshot h
     WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
       AND h.observed_at = c.low_since
@@ -527,7 +529,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, ${replayFloorSql(serve)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           c.first_seen_at, ${replayFloorSql(serve, windows)} AS low_replay_from, c.low_currency, ${cachedLowSql(serve, windows)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable

@@ -787,6 +787,61 @@ it("does not revive an earlier USD low after pruning the currency transition", a
   });
 });
 
+it("recovers legacy lows shortened by affiliate or invalid currency resets", async () => {
+  const db = env.UNMIGRATED_DB;
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < "0073"),
+  );
+  const feed = { ...publicPrice, currency: "CAD", route: "affiliate_feed" };
+  const unsupported = { ...publicPrice, currency: "ZZZ" };
+  const invalid = { ...publicPrice, currency: "CAD", discount: 5 };
+  const ids = ["771200", "771201", "771202"];
+  for (const [index, reset] of [feed, unsupported, invalid].entries())
+    await seed(ids[index], [valid, reset, publicPrice], 2, db);
+  await applyD1Migrations(db, env.TEST_MIGRATIONS);
+
+  async function check() {
+    for (const windows of [false, true])
+      for (const view of ["omit", "serve"] as const) {
+        const prices = await readCurrentPrices(
+          { DB: db },
+          steamAdapter,
+          ids,
+          ["us"],
+          at(10),
+          view,
+          undefined,
+          windows,
+        );
+        for (const id of ids) {
+          const low = lows(1000, 0).allTime;
+          expect.soft(prices.get(id)?.[0].lows, id + " " + view + " " + windows).toMatchObject({
+            allTime: id === ids[0] && view === "serve" ? lows(1500, 2).allTime : low,
+            months3: windows ? low : null,
+            months12: windows ? low : null,
+          });
+        }
+      }
+  }
+
+  await check();
+  const remove = db
+    .prepare("DELETE FROM game_price_snapshot WHERE product_id=? AND observed_at=?")
+    .bind(ids[0], at(1));
+  const restore = snapshot(db).bind(ids[0], at(1), 2000, 1500, 25, "affiliate_feed", "CAD");
+  await expect(db.batch([remove, restore, restore])).rejects.toThrow(/UNIQUE/);
+  const links = db
+    .prepare("SELECT count(*) AS n FROM price_currency_change WHERE product_id=? AND internal=1")
+    .bind(ids[0]);
+  expect(await links.first<number>("n")).toBe(2);
+  await check();
+  await remove.run();
+  await check();
+  await restore.run();
+  await check();
+});
+
 it("requires evidence of the currency run across the gap tracking upgrade", async () => {
   const db = env.UNMIGRATED_DB;
   const legacy = env.TEST_MIGRATIONS.filter((m) => m.name < "0073");
