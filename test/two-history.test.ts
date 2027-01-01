@@ -470,6 +470,8 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
         !row ||
         !prior ||
         row.score < prior.score ||
+        entry.score_change_24h === null ||
+        entry.score_change_24h < 0 ||
         row.rank !== entry.rank ||
         row.rank_change_24h !== entry.rank_change_24h ||
         row.score !== entry.score ||
@@ -1081,6 +1083,18 @@ describe("Global ranks rebuilt from an export over two equal periods", () => {
       explain([exported, firstRanks], {
         ...chart,
         entries: chart.entries.filter((entry) => entry.game_id !== tern.gameId),
+      }),
+    ).toEqual({
+      comparison: null,
+      reason: "the chart disagrees with the rank export",
+    });
+    // A negative score_change_24h must be rejected even when rounded scores match.
+    expect(
+      explain([exported, firstRanks], {
+        ...chart,
+        entries: chart.entries.map((entry) =>
+          entry.game_id === tern.gameId ? { ...entry, score_change_24h: -0.01 } : entry,
+        ),
       }),
     ).toEqual({
       comparison: null,
