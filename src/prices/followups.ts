@@ -2,6 +2,9 @@ import type { PlanEntry, SweepKind } from "./types";
 
 export const PAGE_TICKET_MS = 30 * 60_000;
 
+// A failed GMG reply's lease owner ends with the dispatch it still owns.
+export const GMG_REPLY_DISPATCH_OWNER = "*|listing:gmg:*";
+
 export type FollowupJob = {
   region: string;
   sweep: SweepKind;

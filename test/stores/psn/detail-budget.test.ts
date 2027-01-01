@@ -5,6 +5,7 @@ import { DAY_MS, HOUR_MS } from "../../../src/prices/engine";
 import { recordBlock } from "../../../src/prices/health";
 import { wakeListingDispatch } from "../../../src/prices/listing-dispatch";
 import type { PriceDetailMessage } from "../../../src/prices/types";
+import * as detailBudget from "../../../src/stores/psn/detail-budget";
 import { SimulatedPsn } from "./simulated-queue";
 
 const midnight = Date.parse("2026-12-03T00:00:00Z");
@@ -210,16 +211,60 @@ describe("PSN daily cap on product reads", () => {
 
   it("does not exceed the new day cap when midnight passes during a read claim", async () => {
     const psn = new SimulatedPsn(midnight - 61_001, { us: 2 }, 1);
+    let crossed = false;
     const run = psn.env.DB.batch.bind(psn.env.DB);
     vi.spyOn(psn.env.DB, "batch").mockImplementation(async (statements) => {
       const result = await run(statements);
-      if (statements.length === 3 && psn.now === midnight - 1) psn.now += 2;
+      const last = result.at(-1)?.results[0];
+      if (
+        psn.now === midnight - 1 &&
+        typeof last === "object" &&
+        last !== null &&
+        "covered" in last
+      ) {
+        psn.now = midnight;
+        crossed = true;
+      }
       return result;
     });
     psn.startSweep();
     await psn.runUntil(midnight + HOUR_MS);
-    expect(psn.reads.filter((read) => read.at >= midnight)).toHaveLength(1);
-    expect((await psn.report()).maxReadsInADay).toBeLessThanOrEqual(1);
+    expect(crossed).toBe(true);
+    expect((await psn.report()).days).toEqual({ "2026-12-03": { total: 1, us: 1 } });
+  });
+
+  it("charges the new day when midnight passes after the claim and before the product read", async () => {
+    const psn = new SimulatedPsn(midnight - 61_001, { us: 2 }, 1);
+    const claimPsnRead = detailBudget.claimPsnRead;
+    let crossed = false;
+    const spy = vi.spyOn(detailBudget, "claimPsnRead").mockImplementation(async (...args) => {
+      const result = await claimPsnRead(...args);
+      if (result.status === "read" && psn.now === midnight - 1) {
+        psn.now = midnight;
+        crossed = true;
+      }
+      return result;
+    });
+    try {
+      psn.startSweep();
+      await psn.runUntil(midnight + HOUR_MS);
+      expect(crossed).toBe(true);
+      expect(await psn.report()).toMatchObject({
+        days: { "2026-12-03": { total: 1, us: 1 } },
+        storeReads: 1,
+        waiting: 1,
+      });
+      const { results } = await psn.env.DB.prepare(
+        `SELECT name, payload ->> '$.total' AS total FROM listing_dispatch
+         WHERE name GLOB 'psn-budget:*' ORDER BY name`,
+      ).all();
+      expect(results).toEqual([
+        { name: "psn-budget:2026-12-02", total: 0 },
+        { name: "psn-budget:2026-12-03", total: 1 },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("does not leak daily cap when sending a dispatched batch fails", async () => {

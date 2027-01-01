@@ -331,55 +331,76 @@ test("a job gets the production environment only on a production- tag", () => {
   }
 });
 
-test("production rollback refuses an active deploy before planning", () => {
-  const all = steps(jobs(workflow("rollback.yml")).rollback);
-  const plan = all.findIndex((step) => /ci-rollback\.mjs plan/.test(step));
-  const guard = all.findIndex((step) => /deploy-production\.yml\/runs/.test(step));
-  assert.ok(guard >= 0 && plan > guard, "rollback can plan while a production deploy is active");
-  assert.match(all[guard], /^ {8}if: inputs\.environment == 'production'$/m);
-  assert.match(all[guard], /^ {8}shell: bash$/m);
-  assert.doesNotMatch(all[guard], /^ {8}continue-on-error:/m);
-
-  const run = all[guard].split(/^ {8}run: \|\n/m)[1];
-  assert.ok(run, "the deploy check has a shell body");
+test("production rollback checks deploys before taking the shared production lock", () => {
+  const { preflight, rollback } = jobs(workflow("rollback.yml"));
+  const deploy = workflow("deploy-production.yml");
+  assert.match(deploy, /^  group: game-data-api-production\n  cancel-in-progress: false$/m);
+  assert.match(deploy, /^run-name: Deploy production \$\{\{ github.ref \}\}$/m);
+  assert.match(rollback, /^    needs: preflight$/m);
+  assert.match(
+    rollback,
+    /group: .*inputs.environment == 'production' && 'game-data-api-production' \|\| 'game-data-api-staging-rollback'/,
+  );
+  assert.match(rollback, /cancel-in-progress: false/);
+  assert.doesNotMatch(preflight, /concurrency:|continue-on-error:|secrets\./);
+  assert.match(preflight, /timeout-minutes: 1/);
+  const [guard] = steps(preflight);
+  assert.match(
+    guard,
+    /if: inputs.environment == 'production' && startsWith\(github.ref, 'refs\/tags\/production-'\)/,
+  );
+  assert.match(guard, /shell: bash/);
+  const run = guard.split(/^ {8}run: \|\n/m)[1];
+  assert.ok(run);
   const mock = `gh() {
-    if [[ $# != 2 || $1 != api || $2 != 'repos/o/r/actions/workflows/deploy-production.yml/runs?status=in_progress&per_page=1' ]]; then
-      echo 'blocked unexpected request' >&2
-      return 99
+    [[ $# == 4 && $1 == api && $2 == --paginate && $3 == --slurp &&
+       $4 == "repos/o/r/actions/workflows/deploy-production.yml/runs?status=$status&per_page=100" ]] || return 99
+    echo "$status" >&2
+    if [[ $status == "$TARGET" ]]; then
+      printf '%s\\n' "$RESPONSE"
+      return "$API_STATUS"
     fi
-    echo 'mocked Actions request' >&2
-    printf '%s\\n' "$RESPONSE"
-    return "$API_STATUS"
+    echo '[{"total_count":0,"workflow_runs":[]}]'
   }
   `;
-  const check = (response, status = 0, repository = "o/r") =>
+  const check = (response, target = "in_progress", status = 0, repository = "o/r") =>
     spawnSync("bash", ["-e", "-o", "pipefail", "-c", mock + run], {
       encoding: "utf8",
       env: {
         PATH: process.env.PATH,
         GITHUB_REPOSITORY: repository,
         RESPONSE: response,
+        TARGET: target,
         API_STATUS: String(status),
       },
     });
-
-  const sentinel = check('{"total_count":0}', 0, "unexpected/repository");
-  assert.equal(sentinel.status, 1);
-  assert.equal(sentinel.stderr.trim(), "blocked unexpected request");
-
-  const clear = check('{"total_count":0}');
-  assert.equal(clear.status, 0);
-  assert.equal(clear.stderr.trim(), "mocked Actions request");
-
-  const active = check('{"total_count":1}');
-  assert.equal(active.status, 1);
-  assert.equal(active.stderr.trim(), "mocked Actions request");
-  assert.match(active.stdout, /Deploy production is in progress/);
-
-  for (const result of [check('{"total_count":0}', 22), check("not JSON"), check("{}")]) {
-    assert.equal(result.status, 1);
-    assert.equal(result.stderr.match(/mocked Actions request/g)?.length, 1);
-    assert.match(result.stdout, /Could not check for a running Deploy production/);
+  const clear = '[{"total_count":0,"workflow_runs":[]}]';
+  const page = (branch, ref = "tags") =>
+    JSON.stringify([
+      { total_count: 1, workflow_runs: [] },
+      {
+        workflow_runs: [
+          { head_branch: branch, display_title: `Deploy production refs/${ref}/${branch}` },
+        ],
+      },
+    ]);
+  for (const status of ["in_progress", "queued", "waiting", "pending", "requested"]) {
+    const active = check(page("production-1"), status);
+    assert.equal(active.status, 1);
+    assert.ok(active.stdout.includes("Deploy production is " + status));
+  }
+  for (const allowed of [clear, page("main", "heads"), page("production-x", "heads"), page("v1")])
+    assert.equal(check(allowed).status, 0);
+  for (const failed of [
+    check(clear, "queued", 22),
+    check("not JSON"),
+    check("{}"),
+    check("[]"),
+    check('[{"total_count":1,"workflow_runs":[]}]'),
+    check(clear, "waiting", 0, "unexpected/repo"),
+  ]) {
+    assert.equal(failed.status, 1);
+    assert.match(failed.stdout, /Could not check Deploy production/);
   }
 });
 

@@ -40,6 +40,8 @@ export interface CatalogHint {
   steamAppId?: string;
   igdbId?: string;
   title?: string;
+  /** The store gave only a slug spelling of the title. */
+  titleFromSlug?: true;
   exactTitle?: boolean;
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
@@ -225,6 +227,8 @@ export interface PriceDetailMessage {
   requestedAt?: number;
   /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
   stagedAt?: number;
+  /** Set only when an unsent charged PSN read failed to refund before commit, so queue retry settles it once D1 recovers. */
+  refund?: { claimId: string; startedAt: number; claimUntil: number };
 }
 
 export interface PriceCanaryMessage {
