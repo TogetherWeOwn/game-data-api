@@ -426,6 +426,10 @@ test("production rollback checks deploys before taking the shared production loc
     ].map((result) => result.status),
     [1, 1, 0],
   );
+  const legacy = { ...skipped, display_title: "Deploy production" };
+  assert.equal(verify(page(done, legacy)).status, 0);
+  assert.equal(verify(page(done, { ...legacy, status: "queued" })).status, 1);
+  assert.equal(verify(page(done, { ...legacy, conclusion: "success" })).status, 1);
   assert.equal(verify(page(done, { ...completed, display_title: "Deploy production" })).status, 1);
   assert.equal(verify(page(done, entry("v1", "tags", "completed"))).status, 0);
   assert.equal(verify(page(done), "").status, 1);

@@ -12,7 +12,14 @@ function scan(pages) {
   const ids = new Set();
   const completed = [];
   const validRefs = new Set();
-  for (const { id, status, run_attempt: attempt, head_branch: ref, display_title: title } of runs) {
+  for (const {
+    id,
+    status,
+    conclusion,
+    run_attempt: attempt,
+    head_branch: ref,
+    display_title: title,
+  } of runs) {
     if (!Number.isSafeInteger(id) || id < 1 || ids.has(id)) throw Error();
     ids.add(id);
     if (!["completed", "requested", "waiting", "pending", "queued", "in_progress"].includes(status))
@@ -32,6 +39,8 @@ function scan(pages) {
       throw Error();
     if (!/^production-/i.test(ref)) continue;
     if (status !== "completed") return "active";
+    // Legacy run titles omit the ref type. A skipped run could not have deployed.
+    if (conclusion === "skipped") continue;
     // Include reruns of old deploys, even when their run ID stays the same.
     completed.push([id, attempt]);
   }
