@@ -306,7 +306,7 @@ const repairedLowJoin = (
           MAX(CASE WHEN valid AND currency != ${currency} THEN observed_at END) AS reset_at
         FROM recent
       )
-      SELECT observed_at FROM recent CROSS JOIN bounds
+      SELECT CASE WHEN observed_at < price_current.low_replay_from THEN NULL ELSE observed_at END FROM recent CROSS JOIN bounds
       WHERE valid AND currency = ${currency} AND (observed_at > reset_at OR
         (reset_at IS NULL AND first_at = price_current.first_seen_at))
       ORDER BY final_minor, observed_at DESC LIMIT 1

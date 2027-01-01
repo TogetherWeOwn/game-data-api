@@ -135,35 +135,36 @@ export function lowBoundsSql(pair: "c" | "m", serve = false, windows = true) {
   const currency = pair === "c" ? "coalesce(c.currency, c.low_currency)" : "m.currency";
   const match = `store = ${pair}.store AND product_id = ${pair}.product_id AND region = ${pair}.region`;
   // Without windows we only need gaps that can beat or tie the retained low.
-  // Seek by amount for single-currency gaps. Keep the chronological check
-  // for mixed currencies so a deleted reset cannot hide behind higher prices.
-  const mixed = ["<", ">"]
+  // Seek both sides of the currency index separately. A second foreign
+  // gap signals incomplete reset evidence, regardless of eligibility.
+  const foreign = ["<", ">"]
     .map(
-      (op) => `EXISTS (
-    SELECT 1 FROM price_history_gap INDEXED BY price_gap_amount WHERE ${match} AND currency ${op} ${currency}
-  )`,
+      (op) => `SELECT * FROM price_history_gap INDEXED BY price_gap_amount
+      WHERE ${match} AND currency ${op} ${currency}`,
     )
-    .join(" OR ");
+    .join(" UNION ALL ");
   const recent = `SELECT *, NULL AS ceiling FROM price_history_gap
     WHERE ${match} ORDER BY observed_at DESC LIMIT ${PERIOD_LOOKBACK + 1}`;
   const cheapest = `SELECT *, final_minor AS ceiling FROM price_history_gap INDEXED BY price_gap_amount
     WHERE ${match} AND currency = ${currency}
     ORDER BY final_minor LIMIT ${AMOUNT_LOOKBACK}`;
+  const limited = `SELECT * FROM (${cheapest})
+    UNION ALL SELECT *, NULL AS ceiling FROM (${foreign} LIMIT 2)`;
   const bounds = (gaps: string) => `(
     SELECT json_group_array(json_array(observed_at, amount, discounted, next_at, sale_ends_at, reset, ceiling))
     FROM (
       SELECT g.observed_at, CASE WHEN g.currency = ${currency} AND ${lowSource("g", serve)}
         AND ${validStoredAmountsSql("g")} THEN g.final_minor END amount,
-        g.final_minor < g.initial_minor discounted, (
+        g.final_minor < g.initial_minor discounted, CASE WHEN g.currency = ${currency} THEN (
           SELECT s.observed_at FROM game_price_snapshot s
           WHERE s.store = g.store AND s.product_id = g.product_id AND s.region = g.region
             AND s.observed_at > g.observed_at ORDER BY s.observed_at LIMIT 1
-        ) next_at, g.sale_ends_at,
-        g.currency != ${currency} AND ${lowSource("g", serve)} AND ${validStoredAmountsSql("g")} AS reset,
+        ) END next_at, g.sale_ends_at,
+        CASE WHEN g.currency != ${currency} THEN ${lowSource("g", serve)} AND ${validStoredAmountsSql("g")} END AS reset,
         g.ceiling
       FROM (${gaps}) g
       UNION ALL
-      SELECT c.changed_at, c.final_minor, c.final_minor < c.initial_minor, NULL, c.sale_ends_at, 0, NULL
+      SELECT c.changed_at, c.final_minor, c.final_minor < c.initial_minor, NULL, c.sale_ends_at, NULL, NULL
       WHERE c.currency = ${currency} AND ${eligibleLow("c", serve)} AND EXISTS (
         SELECT 1 FROM game_price_snapshot h
         WHERE h.store = c.store AND h.product_id = c.product_id AND h.region = c.region
@@ -172,9 +173,7 @@ export function lowBoundsSql(pair: "c" | "m", serve = false, windows = true) {
       )
     )
   )`;
-  return windows
-    ? bounds(recent)
-    : `CASE WHEN ${mixed} THEN ${bounds(recent)} ELSE ${bounds(cheapest)} END`;
+  return bounds(windows ? recent : limited);
 }
 
 type Bound = [
@@ -183,15 +182,17 @@ type Bound = [
   discounted: number,
   next: number | null,
   expiry: number | null,
-  reset: number,
+  reset: number | null,
   ceiling: number | null,
 ];
 
 // Neither a gap nor a contradictory current row proves a replacement low.
 // They can rule out a higher result even on the cached and full-history paths.
-export function lowBounds(value: string) {
+export function lowBounds(value: string, windows = true) {
   const gaps = JSON.parse(value) as Bound[];
-  const overflow = gaps.length > PERIOD_LOOKBACK;
+  const overflow = windows
+    ? gaps.length > PERIOD_LOOKBACK
+    : gaps.filter((g) => g[5] !== null).length > 1;
   // The last raw amount bounds every unexamined gap, even if the row
   // itself is ineligible. An unseen tie could extend the retained run.
   const ceiling = gaps[AMOUNT_LOOKBACK - 1]?.[6];

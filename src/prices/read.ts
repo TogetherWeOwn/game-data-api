@@ -68,6 +68,7 @@ interface StoredCurrentRow extends CurrentRow {
   cached_low: string | null;
   bounds: string;
   reset_at: number | null;
+  low_replay_from: number | null;
   unsellable_history: number;
   first_unsellable: number;
 }
@@ -243,7 +244,7 @@ function productPrice(
     if (rolling.trackedSince > now - WINDOWS.months12) rolling.months12 = null;
     if (rolling.trackedSince > now - WINDOWS.months3) rolling.months3 = null;
   }
-  const check = lowBounds(row.bounds);
+  const check = lowBounds(row.bounds, windows);
   const reset = history.findLast(
     (point) => point.final_minor !== null && point.currency !== lowCurrency,
   );
@@ -308,11 +309,12 @@ function cachedLow(
   if ("points" in low) {
     // Reuse the rolling query only when it covers both ends. An absent
     // minimum inside that range still needs independent corroboration.
-    if (full !== null) {
-      if (low.missing === null) return full.allTime;
-      return full.allTime?.finalMinor === low.missing ? { ...full.allTime, exact: false } : null;
-    }
-    return replayLow(low, currency, row.first_seen_at) ?? null;
+    const candidate = full !== null ? full.allTime : replayLow(low, currency, row.first_seen_at);
+    if (!candidate || (row.low_replay_from !== null && candidate.at < row.low_replay_from))
+      return null;
+    if (full !== null && low.missing !== null)
+      return candidate.finalMinor === low.missing ? { ...candidate, exact: false } : null;
+    return candidate;
   }
   if (!low.period) return low;
   let start = latest === low.finalMinor ? row.changed_at : null;
@@ -503,7 +505,7 @@ export function currentPricesRead(
     env.DB.prepare(
       `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-           c.first_seen_at, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
+           c.first_seen_at, c.low_replay_from, c.low_currency, ${cachedLowSql(serve)} AS cached_low, ${lowBoundsSql("c", serve, windows)} AS bounds,
            ${lastResetSql(serve)} AS reset_at,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable

@@ -1,3 +1,4 @@
+import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { priceRows } from "../src/exports/data";
@@ -24,28 +25,30 @@ interface Observation {
   route?: string;
 }
 
-function snapshot() {
-  return env.DB.prepare(`INSERT INTO game_price_snapshot
+function snapshot(db = env.DB) {
+  return db.prepare(`INSERT INTO game_price_snapshot
     (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
      state_key, source_route, fetch_step, api_sellable, source_ref)
     VALUES ('steam', ?1, 'us', ?2, 'priced', ?7, ?3, ?4, ?5, 'fixture', ?6, 'direct', 1, 'fixture')`);
 }
 
-async function seed(id: string, rows: readonly Observation[], cached: number) {
-  const insert = snapshot();
-  await env.DB.batch([
+async function seed(id: string, rows: readonly Observation[], cached: number, db = env.DB) {
+  const insert = snapshot(db);
+  await db.batch([
     ...rows.map(
       ({ currency = "USD", initial = 2000, final, discount, route = "store_api" }, index) =>
         insert.bind(id, at(index), initial, final, discount, route, currency),
     ),
-    env.DB.prepare(`INSERT INTO price_current
+    db
+      .prepare(`INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
        state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
        low_currency, low_minor, low_since)
       SELECT store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
        state_key, observed_at, source_route, fetch_step, api_sellable, source_ref, ?2, currency, ?3, ?4
       FROM game_price_snapshot WHERE store = 'steam' AND product_id = ?1 AND region = 'us'
-      ORDER BY observed_at DESC LIMIT 1`).bind(id, first, rows[cached].final, at(cached)),
+      ORDER BY observed_at DESC LIMIT 1`)
+      .bind(id, first, rows[cached].final, at(cached)),
   ]);
 }
 
@@ -777,4 +780,86 @@ it("does not revive an earlier USD low after pruning the currency transition", a
     months3: rolling,
     months12: rolling,
   });
+});
+
+it("requires evidence of the currency run across the gap tracking upgrade", async () => {
+  const db = env.UNMIGRATED_DB;
+  const legacy = env.TEST_MIGRATIONS.filter((m) => m.name < "0073");
+  await applyD1Migrations(db, legacy);
+  const id = "771157";
+  const retained = "771158";
+  const cad = { ...publicPrice, currency: "CAD" };
+  for (const product of [id, retained])
+    await seed(product, [valid, cad, publicPrice, malformed, publicPrice], 3, db);
+  const remove = db
+    .prepare("DELETE FROM game_price_snapshot WHERE product_id=? AND observed_at=?")
+    .bind(id, at(1));
+  await remove.run();
+  await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  const rolling = lows(1000, 0).months3;
+  const recovered = lows(1500, 4).allTime;
+  async function check(restored: boolean, delay: number) {
+    for (const windows of [false, true]) {
+      const prices = await readCurrentPrices(
+        { ...env, DB: db },
+        steamAdapter,
+        [id, retained],
+        ["us"],
+        Date.now() + delay,
+        "omit",
+        undefined,
+        windows,
+      );
+      for (const product of [id, retained])
+        expect.soft(prices.get(product)?.[0].lows).toMatchObject({
+          allTime: restored || product === retained ? recovered : null,
+          months3: windows ? rolling : null,
+          months12: windows ? rolling : null,
+        });
+    }
+  }
+  await check(false, 0);
+  await check(false, 86400000);
+  const refresh = (index: number, finalMinor: number) =>
+    applyOffers({ ...env, DB: db }, steamAdapter, {
+      region: "us",
+      checkKey: "product:" + id,
+      fetchedAt: at(index),
+      offers: [
+        {
+          productId: id,
+          status: "priced",
+          currency: "USD",
+          initialMinor: 2000,
+          finalMinor,
+          discountPercent: 100 - finalMinor / 20,
+        },
+      ],
+      unconfirmedIds: [],
+      rawResponses: [],
+      bodyHash: id + index,
+    });
+  // A refresh between deletion and restoration must not cement the old USD low.
+  await refresh(5, 1600);
+  await check(false, 86400000);
+  await snapshot(db).bind(id, at(1), 2000, 1500, 25, "store_api", "CAD").run();
+  await check(true, 86400000);
+  await remove.run();
+  await remove.run();
+  await check(false, 86400000);
+
+  await refresh(6, 500);
+  for (const windows of [false, true]) {
+    const prices = await readCurrentPrices(
+      { ...env, DB: db },
+      steamAdapter,
+      [id],
+      ["us"],
+      Date.now() + 86400000,
+      "omit",
+      undefined,
+      windows,
+    );
+    expect(prices.get(id)?.[0].lows?.allTime).toEqual(lows(500, 6).allTime);
+  }
 });
