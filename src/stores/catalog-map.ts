@@ -917,8 +917,10 @@ export async function resolveCatalogMatches(
   }
   if (pcStores.games.size > 0 || subtitles.size > 0) {
     // Include candidates whose store evidence was only needed for a tie.
-    for (const { key, game_id } of tierRows) {
-      if (game_id && pcStores.games.has(game_id)) subtitles.set(key, []);
+    for (const rows of [nameRows, tierRows]) {
+      for (const { key, game_id } of rows) {
+        if (game_id && pcStores.games.has(game_id)) subtitles.set(key, []);
+      }
     }
     // gamesOf reuses the initial lookup for keys skipped by the tier query.
     for (const row of nameRows) {
