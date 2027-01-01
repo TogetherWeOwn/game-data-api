@@ -352,23 +352,26 @@ export function parseGamebilletProduct(
   if (offers.length === 0) return fail("no enabled add-to-cart link");
 
   const hasLegacyOfferActivation = block.search(ACTIVATES) !== -1;
-  const legacyPageActivation = html.slice(0, blockStart).matchAll(ACTIVATES);
+  const legacyPageActivation = new Set(
+    Array.from(html.slice(0, blockStart).matchAll(ACTIVATES), (match) => match[1].trim()),
+  );
   let usedLegacyPageActivation = false;
   let selected: (typeof offers)[number] | undefined;
   for (const offer of offers) {
     const { offerBlock, summary } = offer;
+    // A shared legacy declaration belongs to the first enabled link, even if sold out.
+    if (!summary && !hasLegacyOfferActivation) {
+      if (usedLegacyPageActivation) continue;
+      usedLegacyPageActivation = true;
+    }
+    if (SOLD_OUT_BLOCK.test(offerBlock)) continue;
     const regions = new Set<string>();
     for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
       regions.add(match[1].trim());
     if (!summary) {
       if (!regions.size && hasLegacyOfferActivation) return fail("no activation region");
-      // When legacy links share a page-level declaration, use the first enabled
-      // legacy link. Scoped activation can distinguish links on multi-offer pages.
-      if (offers.length === 1 || !hasLegacyOfferActivation) {
-        if (usedLegacyPageActivation) continue;
-        for (const match of legacyPageActivation) regions.add(match[1].trim());
-        usedLegacyPageActivation = true;
-      }
+      // Page-wide evidence must agree with every scoped legacy offer.
+      for (const activation of legacyPageActivation) regions.add(activation);
     }
     if (regions.size > 1) return fail("ambiguous activation region");
     const [activation] = regions;
@@ -377,7 +380,7 @@ export function parseGamebilletProduct(
     if (selected !== undefined) return fail("ambiguous US offer");
     selected = offer;
   }
-  if (selected === undefined || SOLD_OUT_BLOCK.test(selected.offerBlock)) return unavailable;
+  if (selected === undefined) return unavailable;
 
   const { offerBlock, countdownBlock, button, summary } = selected;
   const amount = summary?.[1] ?? button[2];

@@ -151,10 +151,12 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
     });
   });
 
-  it("replaces a cached price when every cart link in a sold-out buy block is disabled", async () => {
-    expect(await refresh(page(us))).toMatchObject([{ status: "priced" }]);
-    const disabled = (html: string) => html.replace("<a ", "<a disabled ");
-    const soldOut = page("<p>Sold Out</p>", disabled(us), disabled(canada));
+  const disabledLink = (html: string) => html.replace("<a ", "<a disabled ");
+
+  async function expectCachedPriceReplaced(soldOut: string) {
+    expect(await refresh(page(us))).toMatchObject([
+      { status: "priced", price: { finalMinor: 1999 } },
+    ]);
     const fetchEntry = vi.fn(async () => new Response(soldOut));
     await refreshListingEntry(
       bindings,
@@ -167,6 +169,21 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
     expect(send).not.toHaveBeenCalled();
     expect(sendBatch).not.toHaveBeenCalled();
     expect(await readPrices(now + 2)).toMatchObject([{ status: "unavailable", price: null }]);
+  }
+
+  it("replaces a cached price when every cart link in a sold-out buy block is disabled", async () => {
+    await expectCachedPriceReplaced(
+      page("<p>Sold Out</p>", disabledLink(us), disabledLink(canada)),
+    );
+  });
+
+  it("replaces a cached price when the enabled offer is sold out without activation", async () => {
+    const soldOut = page(offer(123, "19.99"), "<p>Sold Out</p>", disabledLink(canada));
+    await expectCachedPriceReplaced(soldOut);
+    expect(parseGamebilletProduct(soldOut, region, detailEntry)).toMatchObject({
+      offers: [{ status: "unavailable" }],
+      rejected: [],
+    });
   });
 
   it("rejects a page with an enabled cart link whose markup cannot be parsed", () => {
@@ -175,7 +192,7 @@ describe.each(["summary", "legacy"])("GameBillet exact offers on the %s layout",
       offers: [],
       rejected: [{ reason: "unparsed add-to-cart link" }],
     });
-    const disabled = unparsed.replace("<a ", "<a disabled ");
+    const disabled = disabledLink(unparsed);
     expect(parseGamebilletProduct(page(disabled, us), region, detailEntry).offers).toMatchObject([
       { status: "priced", finalMinor: 1999 },
     ]);
@@ -192,4 +209,22 @@ it("uses page-wide legacy activation once for the first enabled cart link", () =
     offers: [{ status: "priced", finalMinor: 1999 }],
     rejected: [],
   });
+  const soldOut = page.replace(first, first + "<p>Sold Out</p>");
+  expect(parseGamebilletProduct(soldOut, region, detailEntry).offers).toMatchObject([
+    { status: "unavailable" },
+  ]);
+});
+
+it("rejects conflicting page-wide and scoped legacy activation regardless of link count", () => {
+  const activation = '<span class="activate-product">ACTIVATES IN Canada</span>';
+  const us =
+    '<a id="add-to-cart-button-123">Add to cart</a><span>$19.99</span><span class="activate-product">ACTIVATES IN US</span>';
+  const canada = `<a id="add-to-cart-button-456">Add to cart</a><span>$12.34</span>${activation}`;
+  for (const links of [us, us + canada, canada + us]) {
+    const page = `<title>Synthetic Game</title>${activation}<div class="buy-block">${links}</div>`;
+    expect(parseGamebilletProduct(page, region, detailEntry)).toMatchObject({
+      offers: [],
+      rejected: [{ reason: "ambiguous activation region" }],
+    });
+  }
 });
