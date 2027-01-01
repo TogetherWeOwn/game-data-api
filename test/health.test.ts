@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { version } from "../package.json";
 import worker from "../src/index";
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
+import { refreshListingEntry } from "../src/prices/listing";
 import {
   cachedPriceHealth,
   priceHealth,
@@ -16,6 +17,7 @@ import { addRefreshDay, applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
 import { operatorStoreStatus } from "../src/prices/store-status";
 import { discoverAdapter } from "../src/stores/discover/adapter";
+import { discoverListingEntry, discoverProductEntry } from "../src/stores/discover/plan";
 
 const healthUrl = "https://game-data-api.test/v1/health";
 
@@ -307,6 +309,95 @@ describe("GET /v1/health", () => {
       ]);
       await env.DATA.delete("store-health/price-freshness-v2.json");
     }
+  });
+
+  it("stops counting Discover's stored listing confirmation after a detail 404", async () => {
+    const startedAt = Date.UTC(2026, 11, 5, 12);
+    const detailAt = startedAt + 1;
+    const confirmedAt = startedAt + HOUR_MS;
+    const missingAt = confirmedAt + HOUR_MS;
+    const region = discoverAdapter.regions[0];
+    const productId = "synthetic-game";
+    const productUuid = "00000000-0000-4000-8000-000000000001";
+    const pricing = { currency: "EUR", price: 999, finalPrice: 999 };
+    const listing = {
+      kind: "price.listing",
+      store: discoverAdapter.store,
+      region: region.code,
+      entry: discoverListingEntry(region),
+      sweep: "full",
+      first: true,
+    } as const;
+    const detail = {
+      kind: "price.detail",
+      store: discoverAdapter.store,
+      region: region.code,
+      entry: discoverProductEntry(region, productId, productUuid),
+    } as const;
+    const listingBody = {
+      content: [{ alias: productId, name: "Synthetic Game", productId: productUuid, pricing }],
+      totalElements: 1,
+    };
+    const detailBody = {
+      sellableProductDetail: {
+        productId: productUuid,
+        skus: [{ availableCountries: ["DE"], pricing }],
+      },
+    };
+    const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
+    const runtime = {
+      ...env,
+      REFRESH_QUEUE: queue,
+      PRICE_ALERT_QUEUE: queue,
+      STEAM_NEWS_QUEUE: queue,
+    };
+    const refresh = async (
+      message: typeof listing | typeof detail,
+      at: number,
+      body: unknown,
+      status = 200,
+    ) => {
+      const result = await refreshListingEntry(
+        runtime,
+        discoverAdapter,
+        { ...message, sweepAt: at },
+        async (entry) => {
+          expect(entry.key).toBe(message.entry.key);
+          return Response.json(body, { status });
+        },
+        () => at,
+      );
+      expect(result.storeCalls).toBe(1);
+    };
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('discover', ?1, ?1)",
+    )
+      .bind(startedAt - DAY_MS)
+      .run();
+
+    await refresh(listing, startedAt, listingBody);
+    await refresh(detail, detailAt, detailBody);
+    await refresh(listing, confirmedAt, listingBody);
+    expect((await priceHealth(env, confirmedAt)).discover.price_freshness).toBe("fresh");
+
+    await refresh(detail, missingAt, { status: 404, message: "No value present" }, 404);
+    const state = await env.DB.prepare(`
+      SELECT signal.read_at, signal.signal_since, current.status,
+             json_extract(checks.confirmed, '$."' || signal.product_id || '"') AS confirmed_at
+      FROM listing_signal AS signal
+      JOIN price_current AS current USING (store, region, product_id)
+      JOIN price_check AS checks USING (store, region)
+      WHERE signal.store = 'discover' AND signal.product_id = ?1 AND checks.check_key = ?2
+    `)
+      .bind(productId, listing.entry.key)
+      .first();
+    expect(state).toEqual({
+      read_at: detailAt,
+      signal_since: missingAt + 1,
+      status: "priced",
+      confirmed_at: confirmedAt,
+    });
+    expect((await priceHealth(env, missingAt)).discover.price_freshness).toBe("stale");
   });
 
   it("falls back to older confirmations and keeps exact eShop checks out of the summary times", async () => {

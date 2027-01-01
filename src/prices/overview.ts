@@ -55,6 +55,12 @@ const confirmedCurrentPrice = `EXISTS (
   CROSS JOIN price_current AS current
   WHERE confirmed.value > ?3 AND current.store = checks.store AND current.region = checks.region
     AND current.product_id = confirmed.key AND current.status = 'priced'
+    AND NOT EXISTS (
+      SELECT 1 FROM listing_signal AS signal
+      WHERE signal.store = current.store AND signal.region = current.region
+        AND signal.product_id = current.product_id
+        AND (signal.read_at IS NULL OR signal.read_at < signal.signal_since)
+    )
 )`;
 const regionalPriceCheck = `store <> 'eshop' OR substr(check_key, 1, length(?4)) <> ?4`;
 
