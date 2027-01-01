@@ -4,7 +4,7 @@ import {
   type EshopLinkPlan,
 } from "../catalog/eshoplinks";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
-import { psnDetailStatements, psnGridStatements } from "../catalog/psnlinks";
+import { psnDetailStatements, psnGridRows, psnGridStatements } from "../catalog/psnlinks";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
@@ -1012,7 +1012,7 @@ async function changedCandidates(
   at: number,
 ): Promise<string[]> {
   if (offers.length === 0) return [];
-  // Retry missing or conflicting concepts at most daily through the usual detail
+  // Retry missing or conflicting PSN details at most daily through the usual detail
   // budgets. A delayed page cannot supersede a newer grid for the same market.
   const stored =
     store === "psn"
@@ -1024,15 +1024,11 @@ async function changedCandidates(
         LEFT JOIN psn_product_grids AS grid USING (product_id, region)
         WHERE p.store = 'psn' AND p.region = ?2 AND p.product_id = page.value->>0
           AND (p.status <> 'priced' OR detail.observed_at > ?3 OR
-            (detail.concept_id <> '' AND (
-              page.value->>1 IS NULL OR detail.concept_id = page.value->>1 OR grid.observed_at > ?4
-            )))`)
-          .bind(
-            JSON.stringify(offers.map(({ productId, meta }) => [productId, meta?.psnConceptId])),
-            region,
-            at - DAY_MS,
-            at,
-          )
+            (detail.concept_id <> '' AND (grid.observed_at > ?4 OR (
+              (page.value->>2 IS NULL OR detail.concept_id = page.value->>2)
+              AND (page.value->>1 = '' OR detail.title_key = page.value->>1)
+            ))))`)
+          .bind(psnGridRows(offers), region, at - DAY_MS, at)
       : db
           .prepare(
             `SELECT product_id, state_key FROM price_current

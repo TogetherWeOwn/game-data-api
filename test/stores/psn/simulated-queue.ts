@@ -60,6 +60,7 @@ function fraction(text: string): number {
 /** Runs the real queue handler on local D1 against a synthetic PSN store and a queue on a simulated clock. */
 export class SimulatedPsn {
   conceptId?: string;
+  title = "Synthetic";
   readonly reads: Read[] = [];
   /** When each product was last asked for, by the first listing read of the newest sweep that showed it. */
   readonly wanted = new Map<string, number>();
@@ -189,7 +190,7 @@ export class SimulatedPsn {
           products: ids.map((id) => ({
             concept: this.conceptId ? { id: this.conceptId } : null,
             id,
-            name: "Synthetic",
+            name: this.title,
             storeDisplayClassification: "FULL_GAME",
             price: {
               basePrice: SHOWN[region],
@@ -214,7 +215,7 @@ export class SimulatedPsn {
         productRetrieve: {
           concept: this.conceptId ? { id: this.conceptId } : null,
           id,
-          name: "Synthetic",
+          name: this.title,
           webctas: [
             {
               type: "ADD_TO_CART",

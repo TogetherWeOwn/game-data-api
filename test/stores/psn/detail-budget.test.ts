@@ -463,15 +463,21 @@ it("backfills unchanged priced products once through the daily cap", async () =>
   ).toBe(5);
 });
 
-it.each([false, true])(
-  "paces changed concept checks and stops after confirmation (interrupted=%s)",
-  async (interrupted) => {
+it.each([
+  ["concept", false],
+  ["concept", true],
+  ["title", false],
+  ["title", true],
+] as const)(
+  "paces changed %s checks and stops after confirmation (interrupted=%s)",
+  async (field, interrupted) => {
     const psn = new SimulatedPsn(noon, { us: 2 }, 1);
     psn.conceptId = "8800010";
     psn.startSweep();
     await psn.runUntil(midnight + 2 * DAY_MS);
     expect(await psn.report()).toMatchObject({ storeReads: 2, waiting: 0 });
-    psn.conceptId = "8888888";
+    if (field === "concept") psn.conceptId = "8888888";
+    else psn.title = "Replacement";
     if (interrupted) psn.faults = { lostRead: 1 };
     psn.startSweep();
     await psn.runUntil(midnight + 2 * DAY_MS + HOUR_MS);

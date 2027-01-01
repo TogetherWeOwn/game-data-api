@@ -411,3 +411,43 @@ it("rechecks a changed grid concept until a fresh detail confirms it", async () 
   await detail(id, { at: start + 39 * DAY_MS });
   expect(await mapped(id)).toBe(owner);
 });
+
+it("retries a replacement concept with a stale detail title until the titles agree", async () => {
+  const { game, detail, grid, conceptId } = fixture(12);
+  const id = sku(23);
+  const start = Date.now();
+  await importIgdbGames(env.DB, [game]);
+  await detail(id, { at: start });
+  const owner = await mapped(conceptId);
+  expect(owner).toBeTruthy();
+  expect(await mapped(id)).toBe(owner);
+
+  const next = "8888823";
+  const name = "Harbor Lights III";
+  await importIgdbGames(env.DB, [
+    { ...game, name, external_ids: [{ provider: "psn", external_id: next }] },
+  ]);
+  const page = async (day: number, title = name) =>
+    (await grid(id, title, start + day * DAY_MS, next)).details;
+  const [entry] = await page(1);
+  expect(entry).toBeDefined();
+  const concept = { id: next };
+  await detail(id, { at: start + DAY_MS + 1, entry, concept });
+  expect(await mapped(id)).toBeNull();
+  expect(await page(2)).toHaveLength(0);
+
+  // Leave the first retries undelivered, then use the actual scheduled request.
+  const retries = [];
+  for (const day of [3, 4, 40]) {
+    retries.push(await page(day));
+    expect(await mapped(id)).toBeNull();
+  }
+  expect(retries.map((entries) => entries.length)).toEqual([1, 1, 1]);
+  await detail(id, { at: start + 40 * DAY_MS + 1, entry: retries[2][0], concept, name });
+  expect(await mapped(id)).toBe(owner);
+  expect(await page(44, "Harbor Lights™ 3 Standard Edition PS4 & PS5")).toHaveLength(0);
+  expect(await page(43, game.name)).toHaveLength(0);
+  await detail(id, { at: start + 4 * DAY_MS + 1, entry: retries[1][0], concept });
+  expect(await mapped(id)).toBe(owner);
+  expect(await page(45)).toHaveLength(0);
+});

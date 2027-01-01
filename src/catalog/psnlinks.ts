@@ -27,12 +27,16 @@ function gridKey(meta?: OfferMeta) {
   return meta?.kind === "game" || meta?.kind === "edition" ? psnTitleKey(meta.title ?? "") : "";
 }
 
+export function psnGridRows(offers: readonly Offer[]) {
+  return JSON.stringify(
+    offers.map(({ productId, meta }) => [productId, gridKey(meta), meta?.psnConceptId]),
+  );
+}
+
 // Grid observations can veto a detail, even when the price never changes.
 export function psnGridStatements(db: D1Database, offers: Offer[], region: string, at: number) {
   if (!offers.length) return [];
-  const rows = JSON.stringify(
-    offers.map(({ productId, meta }) => [productId, gridKey(meta), meta?.psnConceptId]),
-  );
+  const rows = psnGridRows(offers);
   return [
     db
       .prepare(`
