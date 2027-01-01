@@ -1,5 +1,5 @@
 import { listingSource, signupSource } from "../signup-source";
-import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
+import { billingConfig, planAmounts } from "../billing";
 import { checkoutAdvertised } from "../billing-proof";
 import { billingManagementAvailable } from "../billing-portal";
 import { cachedPriceHealth } from "../prices/overview";
@@ -125,11 +125,11 @@ export const siteRoutes: Route[] = [
     );
     return response;
   }),
-  get(WINTER_SALE_PATH, (c) => {
+  get(WINTER_SALE_PATH, async (c) => {
     const config = billingConfig(c.env);
     return winterSalePage(c.url.origin, {
       selfServe: signupDelivery(c.env) !== null,
-      checkout: checkoutEnabled(config) && Boolean(config.prices.starter),
+      checkout: Boolean(config.prices.starter) && (await checkoutAdvertised(c.env, config)),
       live: c.env.KEY_ENV === "live",
     });
   }),

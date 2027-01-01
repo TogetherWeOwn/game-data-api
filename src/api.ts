@@ -54,7 +54,12 @@ import {
   type BillingChange,
   type StripeEvent,
 } from "./billing";
-import { billingDeployId, recordWebhookProof, webhookProven } from "./billing-proof";
+import {
+  billingDeployId,
+  checkoutAdvertised,
+  recordWebhookProof,
+  webhookProven,
+} from "./billing-proof";
 import { billingUpgradeAvailable } from "./billing-portal";
 import {
   battleNetIngestEnabled,
@@ -313,7 +318,7 @@ async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Respo
         ? account.plan === "starter" && billingUpgradeAvailable(env)
           ? "subscription"
           : "contact"
-        : checkoutEnabled(billingConfig(env))
+        : (await checkoutAdvertised(env))
           ? "checkout"
           : "contact";
       upgrade = { ...nudge, action };

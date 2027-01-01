@@ -1,5 +1,6 @@
 import type { AccountRow } from "./accounts";
-import { billingConfig, checkoutEnabled, type BillingConfig } from "./billing";
+import { billingConfig, type BillingConfig } from "./billing";
+import { checkoutAdvertised } from "./billing-proof";
 import {
   billingManagementAvailable,
   billingUpgradeAvailable,
@@ -243,7 +244,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       return response;
     }),
     pageRoute("GET", "/dashboard", async (c) =>
-      dashboardPage(checkoutEnabled(billingConfig(c.env)), billingManagementAvailable(c.env)),
+      dashboardPage(await checkoutAdvertised(c.env), billingManagementAvailable(c.env)),
     ),
     pageRoute("GET", "/dashboard/billing", async (c) =>
       withNonce((nonce) =>
