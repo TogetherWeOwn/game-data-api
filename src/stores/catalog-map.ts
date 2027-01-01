@@ -192,7 +192,7 @@ export function guardPcStoreEvidence(
   for (let start = 0; start < names.length; start += BATCH) {
     const keys = names.slice(start, start + BATCH);
     const expected = keys.flatMap((key) =>
-      subtitles.get(key)!.map(({ game_id, source, platforms }) => [key, game_id, source, platforms]),
+      subtitles.get(key)!.map((row) => [key, row.game_id, row.source, row.platforms]),
     );
     guards.push(
       db
@@ -909,7 +909,7 @@ export async function resolveCatalogMatches(
       disputed: [...candidates].some((id) => disputedOnPc(storeFlags(id))) || undefined,
     });
   }
-  if (pcStores.games.size > 0) {
+  if (pcStores.games.size > 0 || subtitles.size > 0) {
     // Include candidates whose store evidence was only needed for a tie.
     for (const { key, game_id } of tierRows) {
       if (game_id && pcStores.games.has(game_id)) subtitles.set(key, []);

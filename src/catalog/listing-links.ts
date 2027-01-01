@@ -262,10 +262,7 @@ async function publishLinks(
   count: number,
   statements: D1PreparedStatement[],
 ): Promise<LinkOutcome> {
-  return linkOutcome(
-    count,
-    await db.batch<{ linked: number; changed: number }>(statements),
-  );
+  return linkOutcome(count, await db.batch<{ linked: number; changed: number }>(statements));
 }
 
 function linkOutcome(

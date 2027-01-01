@@ -193,3 +193,36 @@ it.each(["metadata", "backfill", "overlap", "competitor"])(
     for (const at of [3, 4]) await observe(at, id);
   },
 );
+
+it("retries a sole edition match when a competing subtitle arrives", async () => {
+  await migrate();
+  const { DB: db } = env;
+  const edition = game("501", "Flint Heath: Gold Edition");
+  await importIgdbGames(db, [edition]);
+  const id = await resolveExternalGameId(db, "igdb", "501");
+  expect(id).toBeTruthy();
+
+  const listing = { productId: "flint", title: "Flint Heath Gold Edition" };
+  const observe = (at: number, database = db) =>
+    linkResellerProducts(database, "gmg", [listing], at);
+  const stored = () => resolveExternalGameId(db, "gmg", listing.productId);
+  let attempts = 0;
+  const racing = onWrites(async (batch) => {
+    attempts++;
+    if (attempts === 1) await importIgdbGames(db, [game("502", "Flint: Heath Gold Edition")]);
+    return db.batch(batch);
+  });
+
+  expect(await observe(1, racing)).toMatchObject({ written: 0, unmatched: 1, unlinked: 0 });
+  expect(attempts).toBe(2);
+  expect(await stored()).toBeNull();
+  expect(await observe(2)).toMatchObject({ written: 0, unmatched: 1, unlinked: 0 });
+  expect(await stored()).toBeNull();
+
+  await linkResellerProducts(db, "gmg", [{ productId: "exact", title: edition.name }], 3);
+  expect(await resolveExternalGameId(db, "gmg", "exact")).toBe(id);
+
+  await importIgdbGames(db, [game("502", "Other Game")]);
+  expect(await observe(4)).toMatchObject({ written: 1 });
+  expect(await stored()).toBe(id);
+});
