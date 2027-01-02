@@ -40,6 +40,13 @@ function reader(pages: Record<string, string>, calls: PlanEntry[] = []) {
 }
 
 describe("psnCanary", () => {
+  it("skips the product page when no offer is discounted", async () => {
+    const calls: PlanEntry[] = [];
+    const result = await psnCanary(reader({ grid: dealsPage("$59.99", 1, "$59.99", "") }, calls));
+    expect(result.failures).toContain("no discounted offer on the US deals page");
+    expect(calls).toEqual([PSN_CANARY_GRID]);
+  });
+
   it("passes when the deals page is full and the HOT product read agrees, in two calls", async () => {
     const calls: PlanEntry[] = [];
     const result = await psnCanary(
