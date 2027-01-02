@@ -3,7 +3,12 @@ import type { WorkerEnv } from "../env";
 import { archiveConfirmation, checkArchiveCoverage } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
-import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import { bucketCheckKey, DAY_MS, sha256Hex, STALE_AFTER_MS, stateKey, utcDay } from "./engine";
+import {
+  newerUsEshopPriceSql,
+  retainOlderUsEshopConfirmations,
+  retainUsEshopConfirmations,
+} from "./eshop-confirmations";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, productCheckKeys, STEAM_OPENING_BUCKET } from "./heat";
 import { countRejections, reportPriceRejections } from "./log-reasons";
@@ -189,19 +194,6 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json_extract('{}', 'canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-// Both US listing scopes can confirm an unchanged price without moving price_current.changed_at.
-// A rotating deals slice may omit a product it confirmed while another read was in flight.
-export function eshopUsPriceConfirmations(at: string): string {
-  return `SELECT DISTINCT confirmed.key AS id
-    FROM price_check AS checks CROSS JOIN json_each(
-      CASE WHEN checks.omitted_confirmed = '{}' THEN checks.confirmed
-        ELSE json_patch(checks.omitted_confirmed, checks.confirmed) END
-    ) AS confirmed
-    WHERE checks.store = 'eshop' AND checks.region = 'us'
-      AND (checks.check_key GLOB 'eshop:all:us:*' OR checks.check_key GLOB 'eshop:deals:us:*')
-      AND checks.checked_at >= ${at} AND confirmed.value >= ${at}`;
-}
-
 // Whether a check's row describes its last success: code from before 0052 (or a rollback to it) reads on without it.
 const TRACED = "source_read_at = last_success_at";
 // A read can take several store calls, and its first answer names it. Whether the check already holds the read that
@@ -213,8 +205,8 @@ const heldRead = (at: string) => `((last_success_at = ${at} OR (${TRACED}
 // One group of offers that one store call returned at ?4, in the read of check ?9 that began at ?14. ?15, when set,
 // lists product IDs handled as late readings.
 const incomingSql = (
-  usListing: boolean,
-) => `${usListing ? `newer_prices AS MATERIALIZED (${eshopUsPriceConfirmations("?4")}),` : ""}
+  newerPricesSql?: string,
+) => `${newerPricesSql ? `newer_prices AS MATERIALIZED (${newerPricesSql}),` : ""}
 incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
@@ -227,7 +219,7 @@ incoming AS (
     SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND ${heldRead("?14")}
   ) THEN '[]' ELSE ?1 END)
   WHERE (?15 IS NULL OR value->>'productId' NOT IN (SELECT value FROM json_each(?15)))
-    ${usListing ? "AND value->>'productId' NOT IN (SELECT id FROM newer_prices)" : ""}
+    ${newerPricesSql ? "AND value->>'productId' NOT IN (SELECT id FROM newer_prices)" : ""}
 )`;
 
 // An answer of a private reader older than the one its check already confirmed for the product writes nothing.
@@ -366,8 +358,8 @@ const PAGE_GUARD = `(?10 IS NULL OR NOT EXISTS (
 // price in effect writes nothing. A second reading of one instant from the same source is the first one again.
 const snapshotSql = (
   exactListing: boolean,
-  usListing: boolean,
-) => `WITH ${incomingSql(usListing)}, ${LATER_CHECKS}, eligible AS (
+  newerPricesSql?: string,
+) => `WITH ${incomingSql(newerPricesSql)}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, c.changed_at > ?4 AS late_order, c.changed_at = ?4 AS same_instant,
     NOT (${isPublic("c")}) AS private_current
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
@@ -402,7 +394,7 @@ RETURNING product_id`;
 // when it differs from that reader's private point in effect at ?4. Points are keyed by reader, so a public
 // snapshot of the same instant never collides with it. It never touches price_current, lows, alerts or
 // public history, and a replay or an unchanged private price writes nothing.
-const PRIVATE_POINT_SQL = `WITH ${incomingSql(false)}, ${OWN_CHECK}, eligible AS (
+const PRIVATE_POINT_SQL = `WITH ${incomingSql()}, ${OWN_CHECK}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}
   FROM incoming i LEFT JOIN price_point c
     ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id AND c.check_key = ?9
@@ -445,8 +437,8 @@ const FIRSTS = `(
 // confirmed the product at ?4 itself, and whether this check's reading of ?4 is already stored. An offer that matches
 // the current price needs no decision.
 const lateSql = (
-  usListing: boolean,
-) => `WITH ${incomingSql(usListing)}, ${LATER_CHECKS}, eligible AS (
+  newerPricesSql?: string,
+) => `WITH ${incomingSql(newerPricesSql)}, ${LATER_CHECKS}, eligible AS (
   SELECT i.*, ${PRIOR_STATE}, cur.changed_at AS current_at,
     cur.state_key AS current_key, cur.changed_at > ?4 AS late_order,
     NOT (${isPublic("cur")}) OR EXISTS (SELECT 1 FROM game_price_snapshot g WHERE g.store = ?2 AND g.region = ?3
@@ -727,6 +719,10 @@ const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
     'tracedSince', CAST(MAX(${since("tracedSince")}, COALESCE(trace ->> 'aged', 0) + 1) AS INTEGER),
     'completeSince', CAST(MAX(${since("completeSince")}, COALESCE(trace ->> 'dropped', 0) + 1) AS INTEGER)`;
 
+const US_ESHOP_LISTING = `?1 = 'eshop' AND ?2 = 'us'
+  AND (?3 GLOB 'eshop:all:us:*' OR ?3 GLOB 'eshop:deals:us:*')
+  AND ?12 = 1 AND ?10 != 'affiliate_feed'`;
+
 // An older response of a check that has read again since aborts the batch, as a late reading does, so that
 // applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
 const checkSuccessSql = (
@@ -742,16 +738,37 @@ SELECT ?1, ?2, ?3, ?13, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?9, ?
 FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?13), last_success_at = ?4, body_hash = ?5,
-  omitted_confirmed = CASE WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*' THEN (
-    SELECT json_group_object(prior.key, prior.value)
-    FROM json_each(json_patch(price_check.omitted_confirmed, price_check.confirmed)) AS prior
-    WHERE prior.value > 0 AND prior.key NOT IN (SELECT id FROM fresh)
-  ) ELSE price_check.omitted_confirmed END,
+  omitted_confirmed = CASE
+    WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*'
+      AND (price_check.omitted_confirmed != '{}' OR price_check.body_hash IS NOT ?5 OR price_check.checked_at > ?4) THEN
+      CASE WHEN price_check.api_sellable IS NOT 0 AND price_check.source_route IS NOT 'affiliate_feed' THEN (
+        SELECT json_group_object(key, max_at) FROM (
+          SELECT prior.key, MAX(CAST(prior.value AS INTEGER)) AS max_at FROM (
+            SELECT key, type, value FROM json_each(
+              CASE WHEN price_check.omitted_confirmed != '{}' AND json_type(price_check.omitted_confirmed) = 'object'
+                THEN price_check.omitted_confirmed ELSE '{}' END
+            )
+            UNION ALL
+            SELECT key, type, value FROM json_each(
+              CASE WHEN json_type(price_check.confirmed) = 'object'
+                THEN price_check.confirmed ELSE '{}' END
+            )
+          ) AS prior
+          WHERE prior.type IN ('integer', 'real') AND prior.value <= ${Number.MAX_SAFE_INTEGER}
+            AND prior.value = CAST(prior.value AS INTEGER)
+            AND prior.value >= ?4 - ${STALE_AFTER_MS}
+            AND prior.key NOT IN (SELECT id FROM fresh)
+          GROUP BY prior.key
+        )
+      ) ELSE '{}' END
+    ELSE price_check.omitted_confirmed END,
   source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
   previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
   previous_read = (WITH next(trace) AS MATERIALIZED (SELECT ${NEXT_TRACE})
     SELECT json_object(${TRACE_FIELDS},
     'olderReads', price_check.previous_read ->> 'olderReads',
+    'olderDrained', CASE WHEN ${US_ESHOP_LISTING} THEN 1
+      ELSE price_check.previous_read ->> 'olderDrained' END,
     'times', json(CASE WHEN ${TRACED} THEN price_check.previous_read -> '$.lastTimes' END), 'lastTimes', json(?15), ${[
       ...READ_SOURCE,
       ["previousSuccessAt", "previous_success_at"],
@@ -793,6 +810,12 @@ UPDATE price_check SET
   (confirmed, confirmed_count, previous_read) = (SELECT kept, products,
     json_object(${TRACE_FIELDS},
     'olderReads', COALESCE(previous_read ->> 'olderReads', 0) + 1,
+    'olderDrained', CASE
+      WHEN ${US_ESHOP_LISTING}
+        AND (COALESCE(CAST(previous_read ->> 'olderReads' AS INTEGER), 0) = 0
+          OR COALESCE(CAST(previous_read ->> 'olderDrained' AS INTEGER), 0) = 1)
+      THEN 1
+      ELSE previous_read ->> 'olderDrained' END,
     'times', json(CASE WHEN ${PREVIOUS} THEN ?15 ELSE previous_read -> '$.times' END),
     'lastTimes', json(previous_read -> '$.lastTimes'), ${READ_SOURCE.map(
       ([field, , value]) =>
@@ -1198,6 +1221,9 @@ export interface ApplyInput {
   /** Only write and confirm exact cards validated by this listing in the same batch. */
   exactListingKeys?: Record<string, string>;
   confirmedSignalKeys?: Record<string, string>;
+  /** US full sweeps guard these sets in the link batch. */
+  newerFullUsEshop?: ReadonlySet<string>;
+  newerDealsUsEshop?: ReadonlySet<string>;
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
   observations?: D1PreparedStatement | null;
@@ -1277,8 +1303,17 @@ export async function applyOffers(
   const readAt = (productId: string) => input.readAt?.[productId] ?? input.fetchedAt;
   const answers = [...new Set([input.fetchedAt, ...Object.values(input.readAt ?? {})])];
   const lastReadAt = Math.max(...answers);
+  // Keep the whole page for check bookkeeping, but only snapshot eligible prices.
+  const { newerFullUsEshop, newerDealsUsEshop } = input;
+  const candidates =
+    newerFullUsEshop?.size || newerDealsUsEshop?.size
+      ? offers.filter(
+          ({ productId }) =>
+            !newerFullUsEshop?.has(productId) && !newerDealsUsEshop?.has(productId),
+        )
+      : offers;
   // Every group is stored with one observed_at.
-  const groups = [...Map.groupBy(offers, (offer) => readAt(offer.productId)).values()].flatMap(
+  const groups = [...Map.groupBy(candidates, (offer) => readAt(offer.productId)).values()].flatMap(
     priceGroups,
   );
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
@@ -1309,19 +1344,29 @@ export async function applyOffers(
   // A batch read names the bucket checks of its products. Any other check of the store and region can confirm them too,
   // unless the page alone reports them.
   // Exact cards are validated against listing and product reads by the indexed signal
-  // write in this batch. Scanning every listing page again would read the entire history.
+  // write in this batch, and US eShop listings are guarded by planUsEshopConfirmations
+  // or newerUsEshopPriceSql. Scanning every listing page again would read the entire history.
   const exactListing = input.exactListingKeys !== undefined;
+  const usListing =
+    adapter.store === "eshop" &&
+    input.region === "us" &&
+    /^eshop:(all|deals):us:/.test(input.checkKey);
   const scanListingKeys =
-    !exactListing && (adapter.mode === "batch" || (input.crossCheckKeys === undefined && !ownPage));
+    !exactListing &&
+    !usListing &&
+    (adapter.mode === "batch" || (input.crossCheckKeys === undefined && !ownPage));
   const otherCheckKeys = (productId: string) =>
     input.crossCheckKeys?.(productId) ??
     (adapter.mode === "batch"
       ? productCheckKeys(adapter, productId).filter((key) => key !== input.checkKey)
       : NO_CHECK_KEYS);
-  const usListing =
-    adapter.store === "eshop" &&
-    input.region === "us" &&
-    /^eshop:(all|deals):us:/.test(input.checkKey);
+  const newerPricesSql = !usListing
+    ? undefined
+    : newerFullUsEshop !== undefined &&
+        newerDealsUsEshop !== undefined &&
+        input.readAt === undefined
+      ? undefined
+      : newerUsEshopPriceSql(newerFullUsEshop !== undefined && input.readAt === undefined);
   const namedKeys = new Set<string>();
   const prepared = groups.map((group) => {
     const observedAt = readAt(group[0].productId);
@@ -1500,7 +1545,7 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot: start, end: statements.length });
       }
     } else if (prepared.length > 0) {
-      const insert = db.prepare(snapshotSql(exactListing, usListing));
+      const insert = db.prepare(snapshotSql(exactListing, newerPricesSql));
       const saleEnd = db.prepare(SALE_END_SQL);
       const upsert = db.prepare(CURRENT_SQL);
       for (const { group, observedAt, bindings } of prepared) {
@@ -1537,6 +1582,21 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot, end: statements.length });
       }
     }
+    // Save confirmations the US listing page is about to drop into reseller_link_confirmed
+    // (while keeping omitted_confirmed populated on deals slices for rolling-deploy / rollback safety).
+    // Refused products keep their old time in confirmed when already present there.
+    const usListingCheck = recordCheck && publicReader && usListing;
+    if (usListingCheck && !older)
+      statements.push(
+        ...retainUsEshopConfirmations(
+          db,
+          input.checkKey,
+          input.fetchedAt,
+          input.bodyHash,
+          confirmedIds,
+          unconfirmedIds,
+        ),
+      );
     if (range) statements.push(...range.retire);
     if (recordCheck)
       statements.push(
@@ -1565,6 +1625,10 @@ export async function applyOffers(
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
     if (range) statements.push(range.update);
+    if (usListingCheck && older && confirmedIds.length > 0)
+      statements.push(
+        ...retainOlderUsEshopConfirmations(db, input.checkKey, input.fetchedAt, confirmedIds),
+      );
     statements.push(...after);
     if (input.observations)
       statements.push(
@@ -1618,7 +1682,7 @@ export async function applyOffers(
   async function classify() {
     const late = new Map<string, LateReading>();
     const privateCurrent: string[] = [];
-    const statement = db.prepare(lateSql(usListing));
+    const statement = db.prepare(lateSql(newerPricesSql));
     const [reads, ...results] = await db.batch<LateRow & { total: number | null; older: number }>([
       db.prepare(LATER_READS_SQL).bind(...laterReads),
       // A rejected exact card cannot be placed as a late price outside its signal guard.

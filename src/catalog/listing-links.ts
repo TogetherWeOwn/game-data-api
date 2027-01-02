@@ -248,21 +248,12 @@ export async function publishCatalogLinks(
 
 export async function publishObservations(
   db: D1Database,
-  provider: ResellerLinkedProvider | StoreLinkedProvider | "eshop",
-  count: number,
-  values: string,
-  oldestAt: number,
-  querySet: ReturnType<typeof listingQueries>,
-): Promise<LinkOutcome> {
-  return publishLinks(db, count, observationStatements(db, provider, values, oldestAt, querySet));
-}
-
-async function publishLinks(
-  db: D1Database,
   count: number,
   statements: D1PreparedStatement[],
+  guardCount: number,
 ): Promise<LinkOutcome> {
-  return linkOutcome(count, await db.batch<{ linked: number; changed: number }>(statements));
+  const results = await db.batch<{ linked: number; changed: number }>(statements);
+  return linkOutcome(count, results.slice(guardCount));
 }
 
 function linkOutcome(

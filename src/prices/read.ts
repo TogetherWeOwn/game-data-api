@@ -4,6 +4,7 @@ import { PLANS } from "../plans";
 import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext, Principal, RouteContext } from "../routes";
 import { adapterFor, DAY_MS, STALE_AFTER_MS } from "./engine";
+import { eshopChecks } from "./eshop-confirmations";
 import { productCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import {
@@ -621,7 +622,7 @@ export function currentPricesRead(
           JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
         )
       : env.DB.prepare(
-          `SELECT region, check_key, confirmed, api_sellable FROM listing_confirmations
+          `SELECT region, check_key, confirmed, api_sellable FROM ${adapter.store === "eshop" ? eshopChecks : "listing_confirmations"}
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2)) AND ${CHECK_READABLE}`,
         ).bind(adapter.store, regionList),
     ...histories,
@@ -1003,7 +1004,7 @@ function listingCheckStatement(
     SELECT api_sellable, confirmed, instr(confirmed, char(92)) > 0 AS escaped,
       CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
         THEN jsonb(confirmed) ELSE jsonb_patch('{}', confirmed) END AS canonical
-    FROM listing_confirmations WHERE store = ?1 AND region = ?2 AND ${CHECK_READABLE} LIMIT -1 OFFSET 0
+    FROM ${store === "eshop" ? eshopChecks : "listing_confirmations"} WHERE store = ?1 AND region = ?2 AND ${CHECK_READABLE} LIMIT -1 OFFSET 0
   )`)
     .bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
 }

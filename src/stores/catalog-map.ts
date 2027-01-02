@@ -99,6 +99,14 @@ const tierSql = (count: number) => {
   );
   return recordSql(BY_NAME, `VALUES ${values.join(",")}`);
 };
+const consoleTitleStateSql = (count: number) => `WITH actual AS MATERIALIZED (
+    SELECT key, game_id, name, source, platforms FROM (${tierSql(count)}) WHERE game_id IS NOT NULL
+  ), expected AS MATERIALIZED (
+    SELECT value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?2)
+  )
+  SELECT json_extract('{}', ?3) WHERE
+    EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
+    OR EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)`;
 // The final backfill page can add namesakes in the same transaction that clears the marker.
 const pcTierSql = (count: number) => `${tierSql(count)}
   UNION ALL SELECT '', '', NULL, '', '', NULL, NULL FROM pc_store_backfill`;
@@ -395,11 +403,12 @@ interface Product {
  * For a console store, which gives no more than a title. Most games never came to a console, so the
  * title has to be the name of exactly one game there, and of none whose platforms are unknown.
  */
-async function resolveConsoleTitles(
+export async function resolveConsoleTitles(
   db: D1Database,
   hints: readonly CatalogHint[],
   platform: Platform,
-): Promise<Resolution> {
+  staleCatalogError?: string,
+): Promise<Resolution & { guards: D1PreparedStatement[] }> {
   const titles = new Map(
     hints.flatMap(({ productId, title, edition }) => {
       if (!title || !searchName(title)) return [];
@@ -414,11 +423,34 @@ async function resolveConsoleTitles(
     }),
   );
   const known = new Map<string, CatalogGame>();
-  const [nameRows] = await lookUp(db, [
-    tierSql,
-    [...titles.values()].flatMap(({ names, subtitles }) => [...names, ...subtitles]),
-  ]);
+  const keys = [
+    ...new Set([...titles.values()].flatMap(({ names, subtitles }) => [...names, ...subtitles])),
+  ];
+  const [nameRows] = await lookUp(db, [tierSql, keys]);
   const named = matches(nameRows, known);
+  const guards: D1PreparedStatement[] = [];
+  if (staleCatalogError) {
+    const expectedByKey = new Map<string, [string, string, string, string, string | null][]>();
+    for (const { key, game_id, name, source, platforms } of nameRows) {
+      if (game_id === null) continue;
+      let list = expectedByKey.get(key);
+      if (list === undefined) {
+        list = [];
+        expectedByKey.set(key, list);
+      }
+      list.push([key, game_id, name, source, platforms]);
+    }
+    // Use the same candidate query and chunk size as planning so the commit sees catalog imports too.
+    for (let offset = 0; offset < keys.length; offset += BATCH) {
+      const terms = keys.slice(offset, offset + BATCH);
+      const expected = terms.flatMap((key) => expectedByKey.get(key) ?? []);
+      guards.push(
+        db
+          .prepare(consoleTitleStateSql(terms.length))
+          .bind(JSON.stringify(terms), JSON.stringify(expected), staleCatalogError),
+      );
+    }
+  }
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
   for (const [productId, { title, names, subtitles }] of titles) {
     const candidatesFor = (keys: string[]) => {
@@ -439,7 +471,7 @@ async function resolveConsoleTitles(
         candidates: candidates.map(({ id }) => id).sort(),
       });
   }
-  return resolution;
+  return { ...resolution, guards };
 }
 
 /** The games with the name of a title, or else with the closest similar name, or else with its slug. */

@@ -1028,7 +1028,7 @@ export async function refreshListingEntry(
       : null;
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
   const bodyHash = await sha256Hex(JSON.stringify(rawResponses));
-  const commitOffers = (extraBefore: D1PreparedStatement[]) =>
+  const commitOffers = (links: EshopLinkPlan | null) =>
     applyOffers(env, adapter, {
       region: region.code,
       checkKey: checkKey ?? entry.key,
@@ -1057,8 +1057,10 @@ export async function refreshListingEntry(
           : undefined,
       ...(productPage && { pageReadAt: readAt }),
       ...(productPage && { pageProductUuid: observedEntry.productUuid }),
-      before: [...before, ...extraBefore],
-      after: [...after.filter((statement) => statement !== null), ...(eshopLinks?.after ?? [])],
+      newerFullUsEshop: links?.newerFull,
+      newerDealsUsEshop: links?.newerDeals,
+      before: [...before, ...(links?.statements ?? [])],
+      after: [...after.filter((statement) => statement !== null), ...(links?.after ?? [])],
       observations: subscriptionObservations(
         db,
         adapter.store,
@@ -1076,12 +1078,12 @@ export async function refreshListingEntry(
       fetchedAt,
       requireOpenGate: options.requireOpenGate,
     });
-  const applied = await commitOffers(eshopLinks?.statements ?? [])
-    .catch((error: unknown) => {
+  const applied = await commitOffers(eshopLinks)
+    .catch(async (error: unknown) => {
       if (!String(error).includes(ESHOP_STALE_ERROR) || eshopLinks?.fallback === undefined) {
         throw error;
       }
-      return commitOffers(eshopLinks.fallback());
+      return commitOffers(await eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
       if (promo && String(error).includes("superseded_gog_promo")) return null;
