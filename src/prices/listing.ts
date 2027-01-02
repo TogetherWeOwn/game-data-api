@@ -1100,18 +1100,26 @@ function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Pla
   return {
     next: older.next.length ? union(older.next, newer.next) : newer.next,
     details: bounded
-      ? mergeDetails(older.details, newer.details, detailBudget)
+      ? mergeDetails(older.details, newer.details, detailBudget, "replace")
       : mergeDetails(newer.details, older.details, MAX_NEXT_PER_PAGE),
   };
 }
 
 // Only previously staged work may overflow. A retry cannot add more than the cap.
-function mergeDetails(first: PlanEntry[], fill: PlanEntry[], budget: number): PlanEntry[] {
+function mergeDetails(
+  first: PlanEntry[],
+  fill: PlanEntry[],
+  budget: number,
+  onCollision: "keep" | "replace" = "keep",
+): PlanEntry[] {
   const details = new Map<string, PlanEntry>();
   for (const entry of first) if (!details.has(entry.key)) details.set(entry.key, entry);
+  const limit = Math.min(budget, MAX_NEXT_PER_PAGE);
   for (const entry of fill) {
-    if (details.size >= Math.min(budget, MAX_NEXT_PER_PAGE)) break;
-    if (!details.has(entry.key)) details.set(entry.key, entry);
+    // Even at capacity a newer payload can refresh a staged slot without moving it.
+    if (details.has(entry.key) ? onCollision === "replace" : details.size < limit) {
+      details.set(entry.key, entry);
+    }
   }
   return [...details.values()];
 }
