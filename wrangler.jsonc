@@ -11,151 +11,238 @@
     "redact_query_string": true,
     "issues": { "enabled": true },
     "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 1 },
-    "traces": { "enabled": true, "head_sampling_rate": 1 }
+    "traces": { "enabled": true, "head_sampling_rate": 1 },
   },
-  "vars": { "BUILD_COMMIT": "local", "BILLING": "on", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_local_metering", "SIGNUP_DELIVERY": "response" },
+  "vars": {
+    "BUILD_COMMIT": "local",
+    "BILLING": "on",
+    "KEY_ENV": "test",
+    "METERING_DATASET": "game_data_api_local_metering",
+    "SIGNUP_DELIVERY": "response",
+  },
   "triggers": { "crons": ["7 * * * *", "*/5 * * * *"] },
-  "d1_databases": [
-    { "binding": "DB", "database_name": "game-data-api-local" }
-  ],
-  "r2_buckets": [
-    { "binding": "DATA", "bucket_name": "game-data-api-local-data" }
-  ],
+  "d1_databases": [{ "binding": "DB", "database_name": "game-data-api-local" }],
+  "r2_buckets": [{ "binding": "DATA", "bucket_name": "game-data-api-local-data" }],
   "queues": {
     "producers": [
       { "binding": "REFRESH_QUEUE", "queue": "game-data-api-local-refresh" },
       { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-local-alerts" },
-      { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-local-news" }
+      { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-local-news" },
     ],
     "consumers": [
-      { "queue": "game-data-api-local-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-      { "queue": "game-data-api-local-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-local-altdlq" },
+      {
+        "queue": "game-data-api-local-refresh",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "max_concurrency": 2,
+      },
+      {
+        "queue": "game-data-api-local-alerts",
+        "max_batch_size": 5,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "max_concurrency": 2,
+        "dead_letter_queue": "game-data-api-local-altdlq",
+      },
       { "queue": "game-data-api-local-altdlq", "max_retries": 3 },
-      { "queue": "game-data-api-local-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
-    ]
+      {
+        "queue": "game-data-api-local-news",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 2,
+        "max_concurrency": 1,
+      },
+    ],
   },
   "analytics_engine_datasets": [
-    { "binding": "METERING", "dataset": "game_data_api_local_metering" }
+    { "binding": "METERING", "dataset": "game_data_api_local_metering" },
   ],
   "durable_objects": {
     "bindings": [
       { "name": "LIMITER", "class_name": "AccountLimiter" },
-      { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" }
-    ]
+      { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" },
+    ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] },
-    { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] }
+    { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] },
   ],
   "ratelimits": [
     { "name": "AUTH_LIMITER", "namespace_id": "4101", "simple": { "limit": 50, "period": 10 } },
     { "name": "IMAGE_LIMITER", "namespace_id": "4111", "simple": { "limit": 200, "period": 10 } },
-    { "name": "SIGNUP_LIMITER", "namespace_id": "4121", "simple": { "limit": 5, "period": 60 } }
+    { "name": "SIGNUP_LIMITER", "namespace_id": "4121", "simple": { "limit": 5, "period": 60 } },
   ],
   "env": {
     "staging": {
       "name": "game-data-api-staging",
       "workers_dev": true,
       "vars": {
-        "BUILD_COMMIT": "unreleased", "BILLING": "off", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_staging_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "response",
+        "BUILD_COMMIT": "unreleased",
+        "BILLING": "off",
+        "KEY_ENV": "test",
+        "METERING_DATASET": "game_data_api_staging_metering",
+        "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af",
+        "SIGNUP_DELIVERY": "response",
         "STAGING_PRICE_SAMPLE": {
           "everyHours": 12,
           "regions": ["us", "gb"],
-          "products": { "steam": ["413150", "1091500", "1245620"], "xbox": ["9NJ6F163VF8C", "9PN8DW2WTFF8"] }
-        }
+          "products": {
+            "steam": ["413150", "1091500", "1245620"],
+            "xbox": ["9NJ6F163VF8C", "9PN8DW2WTFF8"],
+          },
+        },
       },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "game-data-api-staging",
-          "database_id": "661f8a3e-8925-4e7c-ad7a-f1ce50a5b24e"
-        }
+          "database_id": "661f8a3e-8925-4e7c-ad7a-f1ce50a5b24e",
+        },
       ],
-      "r2_buckets": [
-        { "binding": "DATA", "bucket_name": "game-data-api-staging-data" }
-      ],
+      "r2_buckets": [{ "binding": "DATA", "bucket_name": "game-data-api-staging-data" }],
       "queues": {
         "producers": [
           { "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" },
           { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-staging-alerts" },
-          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-staging-news" }
+          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-staging-news" },
         ],
         "consumers": [
-          { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-          { "queue": "game-data-api-staging-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-staging-altdlq" },
+          {
+            "queue": "game-data-api-staging-refresh",
+            "max_batch_size": 40,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "max_concurrency": 2,
+          },
+          {
+            "queue": "game-data-api-staging-alerts",
+            "max_batch_size": 5,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 2,
+            "dead_letter_queue": "game-data-api-staging-altdlq",
+          },
           { "queue": "game-data-api-staging-altdlq", "max_retries": 3 },
-          { "queue": "game-data-api-staging-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
-        ]
+          {
+            "queue": "game-data-api-staging-news",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 2,
+            "max_concurrency": 1,
+          },
+        ],
       },
       "analytics_engine_datasets": [
-        { "binding": "METERING", "dataset": "game_data_api_staging_metering" }
+        { "binding": "METERING", "dataset": "game_data_api_staging_metering" },
       ],
       "durable_objects": {
         "bindings": [
           { "name": "LIMITER", "class_name": "AccountLimiter" },
-          { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" }
-        ]
+          { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" },
+        ],
       },
       "migrations": [
         { "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] },
-        { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] }
+        { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] },
       ],
       "ratelimits": [
         { "name": "AUTH_LIMITER", "namespace_id": "4102", "simple": { "limit": 50, "period": 10 } },
-        { "name": "IMAGE_LIMITER", "namespace_id": "4112", "simple": { "limit": 200, "period": 10 } },
-        { "name": "SIGNUP_LIMITER", "namespace_id": "4122", "simple": { "limit": 5, "period": 60 } }
+        {
+          "name": "IMAGE_LIMITER",
+          "namespace_id": "4112",
+          "simple": { "limit": 200, "period": 10 },
+        },
+        {
+          "name": "SIGNUP_LIMITER",
+          "namespace_id": "4122",
+          "simple": { "limit": 5, "period": 60 },
+        },
       ],
-      "ai": { "binding": "AI" }
+      "ai": { "binding": "AI" },
     },
     "production": {
       "name": "game-data-api-production",
       "workers_dev": true,
-      "vars": { "BUILD_COMMIT": "unreleased", "BILLING": "off", "KEY_ENV": "live", "METERING_DATASET": "game_data_api_production_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "email", "EMAIL_FROM": "no-reply@togetherweown.com" },
+      "vars": {
+        "BUILD_COMMIT": "unreleased",
+        "BILLING": "off",
+        "KEY_ENV": "live",
+        "METERING_DATASET": "game_data_api_production_metering",
+        "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af",
+        "SIGNUP_DELIVERY": "email",
+        "EMAIL_FROM": "no-reply@togetherweown.com",
+      },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "game-data-api-production",
-          "database_id": "a1dd15f5-a442-4fb8-8f1e-96eac721ce29"
-        }
+          "database_id": "a1dd15f5-a442-4fb8-8f1e-96eac721ce29",
+        },
       ],
-      "r2_buckets": [
-        { "binding": "DATA", "bucket_name": "game-data-api-production-data" }
-      ],
+      "r2_buckets": [{ "binding": "DATA", "bucket_name": "game-data-api-production-data" }],
       "queues": {
         "producers": [
           { "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" },
           { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-production-alerts" },
-          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-production-news" }
+          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-production-news" },
         ],
         "consumers": [
-          { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-          { "queue": "game-data-api-production-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-production-altdlq" },
+          {
+            "queue": "game-data-api-production-refresh",
+            "max_batch_size": 40,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "max_concurrency": 2,
+          },
+          {
+            "queue": "game-data-api-production-alerts",
+            "max_batch_size": 5,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 2,
+            "dead_letter_queue": "game-data-api-production-altdlq",
+          },
           { "queue": "game-data-api-production-altdlq", "max_retries": 3 },
-          { "queue": "game-data-api-production-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
-        ]
+          {
+            "queue": "game-data-api-production-news",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 2,
+            "max_concurrency": 1,
+          },
+        ],
       },
       "analytics_engine_datasets": [
-        { "binding": "METERING", "dataset": "game_data_api_production_metering" }
+        { "binding": "METERING", "dataset": "game_data_api_production_metering" },
       ],
       "durable_objects": {
         "bindings": [
           { "name": "LIMITER", "class_name": "AccountLimiter" },
-          { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" }
-        ]
+          { "name": "IMAGE_MIRROR", "class_name": "IgdbImageMirror" },
+        ],
       },
       "migrations": [
         { "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] },
-        { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] }
+        { "tag": "v2", "new_sqlite_classes": ["IgdbImageMirror"] },
       ],
       "ratelimits": [
         { "name": "AUTH_LIMITER", "namespace_id": "4103", "simple": { "limit": 50, "period": 10 } },
-        { "name": "IMAGE_LIMITER", "namespace_id": "4113", "simple": { "limit": 200, "period": 10 } },
-        { "name": "SIGNUP_LIMITER", "namespace_id": "4123", "simple": { "limit": 5, "period": 60 } }
+        {
+          "name": "IMAGE_LIMITER",
+          "namespace_id": "4113",
+          "simple": { "limit": 200, "period": 10 },
+        },
+        {
+          "name": "SIGNUP_LIMITER",
+          "namespace_id": "4123",
+          "simple": { "limit": 5, "period": 60 },
+        },
       ],
       "send_email": [
-        { "name": "SIGNUP_EMAIL", "allowed_sender_addresses": ["no-reply@togetherweown.com"] }
+        { "name": "SIGNUP_EMAIL", "allowed_sender_addresses": ["no-reply@togetherweown.com"] },
       ],
-      "ai": { "binding": "AI" }
-    }
-  }
+      "ai": { "binding": "AI" },
+    },
+  },
 }
