@@ -3,8 +3,12 @@ import type { WorkerEnv } from "../env";
 import { archiveConfirmation, checkArchiveCoverage } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
-import { bucketCheckKey, DAY_MS, sha256Hex, STALE_AFTER_MS, stateKey, utcDay } from "./engine";
-import { newerUsEshopPriceSql, retainUsEshopConfirmations } from "./eshop-confirmations";
+import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import {
+  newerUsEshopPriceSql,
+  retainOlderUsEshopConfirmations,
+  retainUsEshopConfirmations,
+} from "./eshop-confirmations";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, productCheckKeys, STEAM_OPENING_BUCKET } from "./heat";
 import { countRejections, reportPriceRejections } from "./log-reasons";
@@ -730,12 +734,8 @@ SELECT ?1, ?2, ?3, ?13, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?9, ?
 FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?13), last_success_at = ?4, body_hash = ?5,
-  omitted_confirmed = CASE WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*' THEN (
-    SELECT json_group_object(prior.key, prior.value)
-    FROM json_each(json_patch(price_check.omitted_confirmed, price_check.confirmed)) AS prior
-    WHERE prior.type IN ('integer', 'real') AND prior.value >= ?4 - ${STALE_AFTER_MS}
-      AND prior.key NOT IN (SELECT id FROM fresh)
-  ) ELSE price_check.omitted_confirmed END,
+  omitted_confirmed = CASE WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*'
+    THEN '{}' ELSE price_check.omitted_confirmed END,
   source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
   previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
   previous_read = (WITH next(trace) AS MATERIALIZED (SELECT ${NEXT_TRACE})
@@ -1545,8 +1545,10 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot, end: statements.length });
       }
     }
-    // Save only confirmations the page is about to drop. Refused products keep their old time.
-    if (recordCheck && !older && adapter.store === "eshop" && input.region === "us")
+    // Save only confirmations the US listing page is about to drop into reseller_link_confirmed
+    // (avoiding double-retention in omitted_confirmed). Refused products keep their old time in confirmed.
+    const usListingCheck = recordCheck && publicReader && usListing;
+    if (usListingCheck && !older)
       statements.push(
         ...retainUsEshopConfirmations(db, input.checkKey, input.fetchedAt, input.bodyHash, [
           ...confirmedIds,
@@ -1579,6 +1581,10 @@ export async function applyOffers(
           ),
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
+    if (usListingCheck && older && confirmedIds.length > 0)
+      statements.push(
+        ...retainOlderUsEshopConfirmations(db, input.checkKey, input.fetchedAt, confirmedIds),
+      );
     statements.push(...after);
     if (input.observations)
       statements.push(

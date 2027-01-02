@@ -90,14 +90,6 @@ export const IGDB_SQL = idSql("igdb");
 const BY_NAME =
   "CROSS JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value";
 export const NAME_SQL = recordSql(BY_NAME);
-const CONSOLE_TITLE_STATE_SQL = `WITH actual AS MATERIALIZED (
-    SELECT key, game_id, name, source, platforms FROM (${NAME_SQL}) WHERE game_id IS NOT NULL
-  ), expected AS MATERIALIZED (
-    SELECT value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?2)
-  )
-  SELECT json_extract('{}', ?3) WHERE
-    EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
-    OR EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)`;
 // Most tier names miss. VALUES supplies the same indexed seeks without reading a
 // json_each row per spelling. Only the bounded offsets go into SQL, never the names.
 const tierSql = (count: number) => {
@@ -107,6 +99,14 @@ const tierSql = (count: number) => {
   );
   return recordSql(BY_NAME, `VALUES ${values.join(",")}`);
 };
+const consoleTitleStateSql = (count: number) => `WITH actual AS MATERIALIZED (
+    SELECT key, game_id, name, source, platforms FROM (${tierSql(count)}) WHERE game_id IS NOT NULL
+  ), expected AS MATERIALIZED (
+    SELECT value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?2)
+  )
+  SELECT json_extract('{}', ?3) WHERE
+    EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
+    OR EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)`;
 // The final backfill page can add namesakes in the same transaction that clears the marker.
 const pcTierSql = (count: number) => `${tierSql(count)}
   UNION ALL SELECT '', '', NULL, '', '', NULL, NULL FROM pc_store_backfill`;
@@ -430,16 +430,24 @@ export async function resolveConsoleTitles(
   const named = matches(nameRows, known);
   const guards: D1PreparedStatement[] = [];
   if (staleCatalogError) {
+    const expectedByKey = new Map<string, [string, string, string, string, string | null][]>();
+    for (const { key, game_id, name, source, platforms } of nameRows) {
+      if (game_id === null) continue;
+      let list = expectedByKey.get(key);
+      if (list === undefined) {
+        list = [];
+        expectedByKey.set(key, list);
+      }
+      list.push([key, game_id, name, source, platforms]);
+    }
     // Use the same candidate query and chunk size as planning so the commit sees catalog imports too.
     for (let offset = 0; offset < keys.length; offset += BATCH) {
-      const terms = new Set(keys.slice(offset, offset + BATCH));
-      const expected = nameRows.flatMap(({ key, game_id, name, source, platforms }) =>
-        game_id !== null && terms.has(key) ? [[key, game_id, name, source, platforms]] : [],
-      );
+      const terms = keys.slice(offset, offset + BATCH);
+      const expected = terms.flatMap((key) => expectedByKey.get(key) ?? []);
       guards.push(
         db
-          .prepare(CONSOLE_TITLE_STATE_SQL)
-          .bind(JSON.stringify([...terms]), JSON.stringify(expected), staleCatalogError),
+          .prepare(consoleTitleStateSql(terms.length))
+          .bind(JSON.stringify(terms), JSON.stringify(expected), staleCatalogError),
       );
     }
   }

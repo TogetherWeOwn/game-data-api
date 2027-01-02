@@ -4,6 +4,9 @@ import { STALE_AFTER_MS } from "./engine";
 const validTime = `product.type IN ('integer', 'real') AND product.value <= ${Number.MAX_SAFE_INTEGER}
     AND product.value = CAST(product.value AS INTEGER)`;
 
+// Match CAN_ORDER in refresh.ts: private or affiliate checks never confirm or order public US prices.
+const canOrder = "checks.api_sellable IS NOT 0 AND checks.source_route IS NOT 'affiliate_feed'";
+
 // Keep displaced products in the same batch format as unchanged link confirmations.
 // The provider keeps these rows separate from link expiry. The original page key
 // distinguishes deals from full observations and, with the success time, identifies
@@ -19,14 +22,44 @@ export function retainUsEshopConfirmations(
   return [
     db
       .prepare(`
+      WITH target AS MATERIALIZED (
+        SELECT check_key, last_success_at, confirmed, omitted_confirmed,
+          CASE WHEN source_read_at = last_success_at
+            AND json_type(previous_read, '$.confirmed') = 'object'
+            THEN previous_read ->> '$.confirmed' END AS previous_confirmed
+        FROM price_check AS checks
+        WHERE checks.store = 'eshop' AND checks.region = 'us' AND checks.check_key = ?1
+          AND checks.last_success_at < ?2 AND checks.last_success_at >= ?3
+          AND (checks.body_hash IS NOT ?4 OR checks.omitted_confirmed != '{}')
+          AND ${canOrder}
+      ), displaced AS (
+        SELECT product.key, MAX(CAST(product.value AS INTEGER)) AS at
+        FROM (
+          SELECT key, type, value FROM target CROSS JOIN json_each(target.confirmed)
+          UNION ALL
+          SELECT key, type, value FROM target CROSS JOIN json_each(target.omitted_confirmed)
+          WHERE target.omitted_confirmed != '{}'
+          UNION ALL
+          SELECT key, type, value FROM target CROSS JOIN json_each(target.previous_confirmed)
+          WHERE target.previous_confirmed IS NOT NULL
+        ) AS product
+        WHERE ${validTime} AND product.value >= ?3
+          AND product.key NOT IN (SELECT value FROM json_each(?5))
+        GROUP BY product.key
+      )
       INSERT INTO reseller_link_confirmed (provider, confirmed_at, first_id, products)
-      SELECT 'eshop:us', checks.last_success_at, checks.check_key, json_group_object(product.key, product.value)
-      FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS product
-      WHERE checks.store = 'eshop' AND checks.region = 'us' AND checks.check_key = ?1
-        AND checks.last_success_at < ?2 AND checks.last_success_at >= ?3 AND checks.body_hash IS NOT ?4
-        AND ${validTime} AND product.value >= ?3
-        AND product.key NOT IN (SELECT value FROM json_each(?5))
+      SELECT 'eshop:us', target.last_success_at, target.check_key, json_group_object(displaced.key, displaced.at)
+      FROM target CROSS JOIN displaced
+      WHERE NOT EXISTS (
+        SELECT 1 FROM reseller_link_confirmed AS kept
+        WHERE kept.provider = 'eshop:us' AND kept.first_id = target.check_key
+          AND kept.confirmed_at >= displaced.at
+          AND json_extract(kept.products, '$."' || displaced.key || '"') >= displaced.at
+      )
       HAVING count(*) > 0
+      ON CONFLICT (provider, confirmed_at, first_id) DO UPDATE SET
+        products = json_patch(products, excluded.products)
+      WHERE reseller_link_confirmed.products IS NOT excluded.products
     `)
       .bind(checkKey, at, cutoff, bodyHash, JSON.stringify(products)),
     db
@@ -37,17 +70,73 @@ export function retainUsEshopConfirmations(
   ];
 }
 
+// Keep displaced products confirmed by an older US read that olderReadSql placed
+// into previous_read.confirmed so a later forward advance cannot age them out before STALE_AFTER_MS.
+export function retainOlderUsEshopConfirmations(
+  db: D1Database,
+  checkKey: string,
+  at: number,
+  confirmedIds: readonly string[],
+) {
+  return [
+    db
+      .prepare(`
+      INSERT INTO reseller_link_confirmed (provider, confirmed_at, first_id, products)
+      SELECT 'eshop:us', ?2, checks.check_key, json_group_object(product.value, ?2)
+      FROM price_check AS checks
+      CROSS JOIN (SELECT DISTINCT value FROM json_each(?3)) AS product
+      WHERE changes() > 0
+        AND checks.store = 'eshop' AND checks.region = 'us' AND checks.check_key = ?1
+        AND checks.last_success_at > ?2 AND ?2 >= checks.last_success_at - ${STALE_AFTER_MS}
+        AND ${canOrder}
+        AND json_extract(checks.confirmed, '$."' || product.value || '"') IS NULL
+      HAVING count(*) > 0
+      ON CONFLICT (provider, confirmed_at, first_id) DO UPDATE SET
+        products = json_patch(products, excluded.products)
+      WHERE reseller_link_confirmed.products IS NOT excluded.products
+    `)
+      .bind(checkKey, at, JSON.stringify(confirmedIds)),
+  ];
+}
+
 // Read the original timestamps on price routes too, without counting old pages as check units.
-// Merge price_check.omitted_confirmed (retained on rotating US deals slices) alongside displaced
-// batches in reseller_link_confirmed so both storage paths stay unified.
+// Merge price_check.omitted_confirmed (legacy rotating US deals slices) and traced
+// previous_read.confirmed (written by olderReadSql for displaced products) by taking the
+// maximum numeric timestamp per product so an older entry in one map never overwrites a newer one.
+const mergedCheckConfirmed = `CASE
+    WHEN price_check.omitted_confirmed = '{}'
+      AND NOT (price_check.source_read_at = price_check.last_success_at
+        AND COALESCE(CAST(price_check.previous_read ->> 'olderReads' AS INTEGER), 0) > 0
+        AND json_type(price_check.previous_read, '$.confirmed') = 'object'
+        AND price_check.previous_read ->> '$.confirmed' != '{}')
+    THEN price_check.confirmed
+    ELSE (
+      SELECT json_group_object(key, max_at) FROM (
+        SELECT product.key, MAX(CAST(product.value AS INTEGER)) AS max_at FROM (
+          SELECT key, type, value FROM json_each(price_check.confirmed)
+          UNION ALL
+          SELECT key, type, value FROM json_each(price_check.omitted_confirmed)
+          WHERE price_check.omitted_confirmed != '{}'
+          UNION ALL
+          SELECT key, type, value FROM json_each(price_check.previous_read ->> '$.confirmed')
+          WHERE price_check.source_read_at = price_check.last_success_at
+            AND json_type(price_check.previous_read, '$.confirmed') = 'object'
+            AND price_check.previous_read ->> '$.confirmed' != '{}'
+        ) AS product
+        WHERE ${validTime}
+        GROUP BY product.key
+      )
+    )
+  END`;
+
 export const eshopChecks = `(
   SELECT store, region, check_key, last_success_at,
-    CASE WHEN omitted_confirmed = '{}' THEN confirmed
-      ELSE json_patch(omitted_confirmed, confirmed) END AS confirmed,
+    COALESCE(CAST(previous_read ->> 'olderReads' AS INTEGER), 0) AS older_reads,
+    ${mergedCheckConfirmed} AS confirmed,
     api_sellable, source_route
   FROM price_check WHERE store = 'eshop'
   UNION ALL
-  SELECT 'eshop', 'us', first_id, confirmed_at, products, 1, 'store_api'
+  SELECT 'eshop', 'us', first_id, confirmed_at, 0, products, 1, 'store_api'
   FROM reseller_link_confirmed WHERE provider = 'eshop:us'
 )`;
 
@@ -57,7 +146,7 @@ const fullPage = "checks.check_key GLOB 'eshop:all:us:*'";
 const dealsPage = "checks.check_key GLOB 'eshop:deals:us:*'";
 const usListingPage = `(${fullPage} OR ${dealsPage})`;
 const usListingChecks = `FROM ${eshopChecks} AS checks
-  WHERE checks.store = 'eshop' AND checks.region = 'us' AND ${usListingPage}`;
+  WHERE checks.store = 'eshop' AND checks.region = 'us' AND ${usListingPage} AND ${canOrder}`;
 
 // An unchanged confirmation wins price ties just like a snapshot. When full sweeps are
 // already guarded by planUsEshopConfirmations, only hot/deals pages need checking here.
@@ -65,7 +154,7 @@ export const newerUsEshopPriceSql = (fullPlanned: boolean) => `
   SELECT DISTINCT product.key AS id
   FROM ${eshopChecks} AS checks CROSS JOIN json_each(checks.confirmed) AS product
   WHERE checks.store = 'eshop' AND checks.region = 'us'
-    AND ${fullPlanned ? dealsPage : usListingPage}
+    AND ${fullPlanned ? dealsPage : usListingPage} AND ${canOrder}
     AND checks.last_success_at >= ?4 AND ${validTime} AND product.value >= ?4`;
 
 export interface UsEshopConfirmed {
@@ -75,8 +164,9 @@ export interface UsEshopConfirmed {
 
 // The first observation wins ties, just as a snapshot does. Expand each qualifying map once,
 // returning only IDs from this page, separated by full vs deals scope. A successful US page
-// replaces its map only when last_success_at advances. Guard that read in the write batch so
-// a racing full or deals confirmation triggers the same replan as a changed catalog link.
+// replaces its map when last_success_at advances, and olderReadSql increments older_reads
+// when mutating confirmed or previous_read in place. Guard both in the write batch so a
+// racing full, deals, or older-read confirmation triggers the same replan as a changed link.
 export async function planUsEshopConfirmations(
   db: D1Database,
   at: number,
@@ -99,31 +189,46 @@ export async function planUsEshopConfirmations(
   const { results } = await db
     .prepare(`
     WITH newer AS MATERIALIZED (
-      SELECT check_key, last_success_at, ${fullPage} AS is_full, ${matches} AS products
+      SELECT check_key, last_success_at, older_reads, ${fullPage} AS is_full, ${matches} AS products
       ${usListingChecks} AND checks.last_success_at > ?1
     )
     SELECT * FROM newer
     UNION ALL
-    SELECT check_key, last_success_at, ${fullPage} AS is_full, CASE
+    SELECT check_key, last_success_at, older_reads, ${fullPage} AS is_full, CASE
       WHEN EXISTS (SELECT 1 FROM newer WHERE is_full AND json_array_length(products) = ?3) THEN '[]'
       ELSE ${matches} END
     ${usListingChecks} AND checks.last_success_at = ?1
   `)
     .bind(at, page, ids.length)
-    .all<{ check_key: string; last_success_at: number; is_full: number; products: string }>();
+    .all<{
+      check_key: string;
+      last_success_at: number;
+      older_reads: number;
+      is_full: number;
+      products: string;
+    }>();
   // A racing page can replace its map entirely. Keep every exclusion seen by
   // this sweep across its one retry, for both title resolution and snapshots.
-  const versions = results.map(({ check_key, last_success_at, is_full, products }) => {
+  const seen = new Set<string>();
+  const versions: [string, number, number][] = [];
+  for (const { check_key, last_success_at, older_reads, is_full, products } of results) {
     const target = is_full ? full : deals;
     for (const id of JSON.parse(products) as string[]) target.add(id);
-    return [check_key, last_success_at];
-  });
+    const key = `${check_key}\u0000${last_success_at}\u0000${older_reads}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      versions.push([check_key, last_success_at, older_reads]);
+    }
+  }
   const guard = db
     .prepare(`
     SELECT json_extract('{}', ?4) FROM ${eshopChecks} AS checks
     CROSS JOIN json_each(checks.confirmed) AS product
-    WHERE checks.store = 'eshop' AND checks.region = 'us' AND ${usListingPage} AND checks.last_success_at >= ?1
-      AND (checks.check_key, checks.last_success_at) NOT IN (SELECT value->>0, value->>1 FROM json_each(?2))
+    WHERE checks.store = 'eshop' AND checks.region = 'us' AND ${usListingPage} AND ${canOrder}
+      AND checks.last_success_at >= ?1
+      AND (checks.check_key, checks.last_success_at, checks.older_reads) NOT IN (
+        SELECT value->>0, value->>1, value->>2 FROM json_each(?2)
+      )
       AND ${validTime} AND product.value >= ?1 AND product.key IN (SELECT value FROM json_each(?3))
   `)
     .bind(at, JSON.stringify(versions), page, staleError);

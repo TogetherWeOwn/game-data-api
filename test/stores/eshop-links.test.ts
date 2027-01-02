@@ -1424,7 +1424,7 @@ describe("eShop links through catalog refreshes", () => {
     console.log({ fresh, clean, plain, delayed, mixed, hot });
     const runs = [fresh, clean, plain, delayed, mixed, hot];
     expect(runs.map((run) => run.changes)).toEqual([1000, 0, 0, 0, 1, 0]);
-    expect(runs.map((run) => run.d1_rows_written)).toEqual([10002, 3, 2, 2, 16, 2]);
+    expect(runs.map((run) => run.d1_rows_written)).toEqual([9002, 3, 2, 2, 15, 2]);
     // Allow one scan of the 75,000 additional confirmations, plus page bookkeeping.
     expect(delayed.d1_rows_read - plain.d1_rows_read).toBeLessThan(76000);
     expect(mixed.d1_rows_read).toBeLessThan(120000);
@@ -1592,6 +1592,223 @@ describe("eShop links through catalog refreshes", () => {
         expect(await state()).toEqual({ links: { [b]: "1" }, prices: { [a]: 2999, [b]: 1299 } });
       },
     );
+  });
+
+  describe("olderReadSql confirmations on US eShop", () => {
+    const a = nsuid(970);
+    const b = nsuid(971);
+    const c = nsuid(972);
+    const hitA = hit(a, "Unknown A", 29.99);
+    const hitB = hit(b, "Unknown B", 29.99);
+    const hitC = hit(c, "Unknown C", 29.99);
+    const delayedB = hit(b, "Lantern Keep", 7.99);
+
+    const watchLantern = async (at: number, id: string) => {
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      const target = await game("1");
+      const { keyId } = await createAccount({ plan: "pro" });
+      await env.DB.prepare(`INSERT INTO price_alerts
+        (id,key_id,endpoint,signing_secret,challenge,game_id,store,region,currency,target_minor,created_at,verified_at)
+        VALUES (?,?,'https://sink.test/price','test','test',?,'eshop','us','USD',1500,?4,?4)`)
+        .bind(id, keyId, target, at)
+        .run();
+      return target;
+    };
+
+    const bPriceAndAlerts = async () => {
+      const price = await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE store = 'eshop' AND region = 'us' AND product_id = ?",
+      )
+        .bind(b)
+        .first<number>("final_minor");
+      const { results: alerts } = await env.DB.prepare(
+        "SELECT previous_minor, final_minor FROM price_alert_drops WHERE store = 'eshop' AND product_id = ?",
+      )
+        .bind(b)
+        .all();
+      return { links: await eshopLinks(), price, alerts };
+    };
+
+    it("blocks a delayed page 701 sweep after olderReadSql confirms a rotated product on page 700", async () => {
+      const base = Date.now() - 2 * HOUR;
+      await watchLantern(base, "older-read-rotated");
+
+      await sweepRaw("us", base + 1000, true, [hitA, hitB], env.DB, 700);
+      await sweepRaw("us", base + 3000, true, [hitA], env.DB, 700);
+      expect(await sweepRaw("us", base + 2000, true, [hitA, hitB], env.DB, 700)).toMatchObject({
+        changes: 0,
+        priceRowsWritten: 0,
+      });
+
+      const check = await env.DB.prepare(
+        "SELECT last_success_at, confirmed, previous_read FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+      ).first<{ last_success_at: number; confirmed: string; previous_read: string }>();
+      expect(check?.last_success_at).toBe(base + 3000);
+      expect(JSON.parse(check!.confirmed)).toEqual({ [a]: base + 3000 });
+      const prev = JSON.parse(check!.previous_read) as {
+        confirmed: Record<string, number>;
+        olderReads: number;
+      };
+      expect(prev.confirmed[b]).toBe(base + 2000);
+      expect(prev.olderReads).toBe(1);
+
+      const delayed = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 701);
+      expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+
+      // Even without a retained reseller_link_confirmed batch (e.g. pre-deploy olderReadSql row)
+      // and with an older omitted_confirmed timestamp, eshopChecks takes MAX across all maps.
+      await env.DB.prepare(
+        "DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND confirmed_at = ?",
+      )
+        .bind(base + 2000)
+        .run();
+      await env.DB.prepare(
+        "UPDATE price_check SET omitted_confirmed = ? WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+      )
+        .bind(JSON.stringify({ [b]: base + 1000 }))
+        .run();
+      const delayedFromPreviousRead = await sweepRaw(
+        "us",
+        base + 1500,
+        true,
+        [delayedB],
+        env.DB,
+        702,
+      );
+      expect(delayedFromPreviousRead).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+
+      // And in reverse: an older timestamp in previous_read.confirmed must never overwrite a newer
+      // timestamp in omitted_confirmed.
+      await env.DB.prepare(
+        `UPDATE price_check
+         SET omitted_confirmed = ?, previous_read = json_set(previous_read, '$.confirmed', json(?))
+         WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'`,
+      )
+        .bind(JSON.stringify({ [b]: base + 2000 }), JSON.stringify({ [b]: base + 1000 }))
+        .run();
+      const delayedFromOmitted = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 703);
+      expect(delayedFromOmitted).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+    });
+
+    it("retains an olderReadSql confirmation across subsequent forward advances of page 700", async () => {
+      const base = Date.now() - 30 * HOUR;
+      await watchLantern(base, "older-read-advance");
+
+      await sweepRaw("us", base + 1000, true, [hitA, hitB], env.DB, 700);
+      await sweepRaw("us", base + 3000, true, [hitA], env.DB, 700);
+      await sweepRaw("us", base + 2000, true, [hitA, hitB], env.DB, 700);
+
+      // Advance at t=4000 with the same body [A], then past DAY_MS with [A, C] so previous_read drops B.
+      await sweepRaw("us", base + 4000, true, [hitA], env.DB, 700);
+      await sweepRaw("us", base + 25 * HOUR, true, [hitA, hitC], env.DB, 700);
+
+      const prevAfterAge = await env.DB.prepare(
+        "SELECT previous_read FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+      ).first<string>("previous_read");
+      expect(
+        (JSON.parse(prevAfterAge!) as { confirmed: Record<string, number> }).confirmed[b],
+      ).toBeUndefined();
+
+      const delayed = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 701);
+      expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+
+      // Also verify retainUsEshopConfirmations carries a newer timestamp from previous_read.confirmed
+      // when advancing a pre-deploy row whose olderReadSql had not written reseller_link_confirmed.
+      const base2 = base + 30 * HOUR;
+      await env.DB.prepare("DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us'").run();
+      await sweepRaw("us", base2 + 1000, true, [hitA, hitB], env.DB, 705);
+      await sweepRaw("us", base2 + 3000, true, [hitA], env.DB, 705);
+      await sweepRaw("us", base2 + 2000, true, [hitA, hitB], env.DB, 705);
+      await env.DB.prepare(
+        "DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND confirmed_at = ?",
+      )
+        .bind(base2 + 2000)
+        .run();
+      await sweepRaw("us", base2 + 4000, true, [hitA, hitC], env.DB, 705);
+      const retained = await env.DB.prepare(
+        "SELECT products FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND first_id GLOB 'eshop:all:us:705-*' AND confirmed_at = ?",
+      )
+        .bind(base2 + 3000)
+        .first<string>("products");
+      expect(JSON.parse(retained!)).toEqual({ [b]: base2 + 2000 });
+    });
+
+    it("replans when olderReadSql mutates price_check.confirmed without advancing last_success_at", async () => {
+      const base = Date.now() - 2 * HOUR;
+      await watchLantern(base, "older-read-toctou");
+
+      await sweepRaw("us", base + 1000, true, [hitA, hitB], env.DB, 700);
+      // Refuse B at t=3000 (unconfirmed zero): last_success_at advances to 3000 while B stays at 1000.
+      const refusedB = hit(b, "Unknown B", 29.99, 0);
+      await sweepRaw("us", base + 3000, true, [hitA, refusedB], env.DB, 700);
+      const beforeRace = await env.DB.prepare(
+        "SELECT last_success_at, confirmed FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+      ).first<{ last_success_at: number; confirmed: string }>();
+      expect(beforeRace?.last_success_at).toBe(base + 3000);
+      expect(JSON.parse(beforeRace!.confirmed)).toEqual({
+        [a]: base + 3000,
+        [b]: base + 1000,
+      });
+
+      const concurrentOlderRead = vi.fn(async () => {
+        expect(await sweepRaw("us", base + 2000, true, [hitA, hitB], env.DB, 700)).toMatchObject({
+          changes: 0,
+          priceRowsWritten: 0,
+        });
+        const afterOlderRead = await env.DB.prepare(
+          "SELECT last_success_at, confirmed, previous_read FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+        ).first<{ last_success_at: number; confirmed: string; previous_read: string }>();
+        expect(afterOlderRead?.last_success_at).toBe(base + 3000);
+        expect(JSON.parse(afterOlderRead!.confirmed)).toEqual({
+          [a]: base + 3000,
+          [b]: base + 2000,
+        });
+        expect(
+          (JSON.parse(afterOlderRead!.previous_read) as { olderReads: number }).olderReads,
+        ).toBe(1);
+      });
+
+      const delayed = await sweepRaw(
+        "us",
+        base + 1500,
+        true,
+        [delayedB],
+        beforePriceCommit(concurrentOlderRead),
+        701,
+      );
+      expect(concurrentOlderRead).toHaveBeenCalledOnce();
+      expect(delayed).toMatchObject({ storeCalls: 1, changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+    });
+
+    it("ignores private and affiliate US eShop checks in confirmations and retention", async () => {
+      const base = Date.now() - 2 * HOUR;
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      await env.DB.prepare(
+        `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed, api_sellable, source_route)
+         VALUES
+           ('eshop', 'us', 'eshop:all:us:700-5000', ?1, ?1, 'priv', ?2, 0, 'store_api'),
+           ('eshop', 'us', 'eshop:all:us:702-5000', ?1, ?1, 'aff', ?2, 1, 'affiliate_feed')`,
+      )
+        .bind(base + 2000, JSON.stringify({ [b]: base + 2000 }))
+        .run();
+
+      // Neither private nor affiliate check may block a public sweep at base + 1500.
+      const pub = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 701);
+      expect(pub).toMatchObject({ changes: 1 });
+      expect(await eshopLinks()).toEqual({ [b]: "1" });
+
+      // Advancing page 700 with a public read must not retain the prior private check's confirmations.
+      await sweepRaw("us", base + 3000, true, [hitA], env.DB, 700);
+      const retained = await env.DB.prepare(
+        "SELECT count(*) AS count FROM reseller_link_confirmed WHERE provider = 'eshop:us'",
+      ).first<number>("count");
+      expect(retained).toBe(0);
+    });
   });
 
   it("cannot publish an unmatched price under a link inserted after planning", async () => {
