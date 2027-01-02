@@ -199,6 +199,7 @@ export async function refreshListingEntry(
     requireOpenGate?: boolean;
     /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
     gateOpenedBy?: number;
+    dispatchOwner?: string;
     authorizeRead?: () => Promise<boolean>;
     /** Checked synchronously immediately before starting the page read. */
     mayStartRead?: () => boolean;
@@ -572,14 +573,25 @@ export async function refreshListingEntry(
         details = await gogPromoDetails(db, region, parsed.offers, fetchedAt, detailBudget);
     } else if (detailRequest) {
       const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
+      const sales = new Set<string>();
       const candidates =
         signals !== null
           ? signals.pending
-          : await detailCandidates(db, adapter.store, region.code, parsed, fetchedAt);
+          : await detailCandidates(
+              db,
+              adapter.store,
+              region.code,
+              parsed,
+              fetchedAt,
+              env.PSN_DETAIL_DAILY_CAP?.trim() ? sales : undefined,
+            );
       details = [
         ...new Map(
           candidates
-            .map((id) => detailRequest(id, region, metaByProduct.get(id)))
+            .map((id) => {
+              const detail = detailRequest(id, region, metaByProduct.get(id));
+              return sales.has(id) ? { ...detail, psnSale: true as const } : detail;
+            })
             .filter((detail) => !planned.has(detail.key))
             .map((detail) => [detail.key, detail]),
         ).values(),
@@ -621,7 +633,9 @@ export async function refreshListingEntry(
         ? `${pageOverflow}:${message.sweepAt}`
         : (saved?.name ?? pageOverflow);
     if (hasWork || pending || resume || expired) {
-      const older = pending ? (JSON.parse(pending.payload) as Planned) : { next: [], details: [] };
+      const older: Planned = pending
+        ? (JSON.parse(pending.payload) as Planned)
+        : { next: [], details: [] };
       if (expired) older.details.push(...(JSON.parse(expired.payload) as Planned).details);
       if (overflow && (resume || retry)) older.details.push(...overflow.details);
       const observedAt = Math.max(0, ...rows.map((row) => row.created_at));
@@ -671,6 +685,8 @@ export async function refreshListingEntry(
         }
       }
       const merged = mergePlanned(older, { next, details }, detailBudget);
+      // A retry can rediscover accepted entries from the same page.
+      if (older.accepted) removeAccepted(merged, older.accepted);
       const rest = merged.details.splice(Math.min(detailBudget, MAX_NEXT_PER_PAGE));
       rest.push(...waiting);
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
@@ -685,7 +701,7 @@ export async function refreshListingEntry(
                SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
                  SELECT 1 FROM price_check WHERE store = ?4 AND region = ?5 AND check_key = ?6 AND last_success_at >= ?3
                )
-               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL
+               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL, claim_owner = NULL
                WHERE listing_dispatch.created_at < excluded.created_at AND (
                  listing_dispatch.sent_at IS NULL OR EXISTS (
                    SELECT 1 FROM json_each(excluded.payload, '$.details') AS detail
@@ -979,6 +995,7 @@ export async function refreshListingEntry(
     const direct = adapter.fetchStep === "direct";
     const paceDetails = direct && adapter.store === "psn";
     const canPacePages = direct && !paceDetails;
+    const dispatchOwner = options.dispatchOwner ?? crypto.randomUUID();
     const results = await db.batch<{ payload: string; created_at: number }>([
       ...followups,
       ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
@@ -986,15 +1003,15 @@ export async function refreshListingEntry(
       db
         .prepare(
           // A staged detail can lose to an exact card during the price batch or before a retry.
-          `UPDATE listing_dispatch SET sent_at = ?2${
+          `UPDATE listing_dispatch SET sent_at = ?2, claim_owner = ?3${
             exactIds === undefined
               ? ""
               : `,
              payload = json_set(payload, '$.details', (
                SELECT json_group_array(json(detail.value)) FROM json_each(payload, '$.details') detail
                WHERE NOT EXISTS (
-                 SELECT 1 FROM listing_signal WHERE store = ?3 AND region = ?4
-                   AND product_id = substr(detail.value ->> 'key', length(?3 || ':' || ?4 || ':product:') + 1)
+                 SELECT 1 FROM listing_signal WHERE store = ?4 AND region = ?5
+                   AND product_id = substr(detail.value ->> 'key', length(?4 || ':' || ?5 || ':product:') + 1)
                    AND (signal_key GLOB 'exact:*' OR last_listed_at > listing_dispatch.created_at)
                )
              ))`
@@ -1004,6 +1021,7 @@ export async function refreshListingEntry(
         .bind(
           dispatchName,
           fetchedAt,
+          dispatchOwner,
           ...(exactIds === undefined ? [] : [adapter.store, region.code]),
         ),
     ]);
@@ -1015,7 +1033,8 @@ export async function refreshListingEntry(
       if (direct) {
         const pacePages = canPacePages && planned.next.length > IMMEDIATE_FOLLOWUP_LIMIT;
         try {
-          await sendListingMessages(env.REFRESH_QUEUE, [
+          const acceptedKeys = new Set(planned.accepted);
+          const immediate = [
             ...(pacePages ? [] : planned.next).map((page): PriceListingMessage => ({
               kind: "price.listing",
               store: adapter.store,
@@ -1032,8 +1051,23 @@ export async function refreshListingEntry(
               entry: detail,
               sweepAt: message.sweepAt,
             })),
-          ]);
-          if (pacePages || (paceDetails && planned.details.length > 0)) {
+          ].filter(({ entry }) => !acceptedKeys.has(entry.key));
+          const wake = pacePages || (paceDetails && planned.details.length > 0);
+          await sendListingMessages(env.REFRESH_QUEUE, immediate, async (count) => {
+            if (count === immediate.length && !wake) return;
+            const accepted = [
+              ...acceptedKeys,
+              ...immediate.slice(0, count).map(({ entry }) => entry.key),
+            ];
+            // Legacy consumers replay both arrays without checking accepted.
+            removeAccepted(planned, accepted);
+            await db
+              .prepare(`UPDATE listing_dispatch SET payload = ?4
+              WHERE name = ?1 AND created_at = ?2 AND sent_at = ?3`)
+              .bind(dispatchName, claim.created_at, fetchedAt, JSON.stringify(planned))
+              .run();
+          });
+          if (wake) {
             await queueListingDispatch(env.REFRESH_QUEUE);
           }
           if (pacePages) {
@@ -1047,9 +1081,9 @@ export async function refreshListingEntry(
         } catch (error) {
           await db
             .prepare(
-              "UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND created_at = ?2 AND sent_at = ?3",
+              "UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1 AND claim_owner = ?2",
             )
-            .bind(dispatchName, claim.created_at, fetchedAt)
+            .bind(dispatchName, dispatchOwner)
             .run();
           throw error;
         }
@@ -1088,8 +1122,16 @@ const STAGED_DISPATCH = `
   AND (name = ?1 OR sweep IS NULL OR (created_at <= ?6 AND CAST(substr(sweep, ?7) AS INTEGER) < ?5))`;
 
 interface Planned {
+  accepted?: string[];
   next: PlanEntry[];
   details: PlanEntry[];
+}
+
+function removeAccepted(plan: Planned, accepted: string[]) {
+  const keys = new Set(accepted);
+  plan.accepted = accepted;
+  plan.next = plan.next.filter(({ key }) => !keys.has(key));
+  plan.details = plan.details.filter(({ key }) => !keys.has(key));
 }
 
 function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Planned {
@@ -1130,9 +1172,13 @@ async function detailCandidates(
   region: string,
   parsed: ListingParse,
   at: number,
+  sales?: Set<string>,
 ): Promise<string[]> {
   const ids = new Set(
-    (await changedCandidates(db, store, region, parsed.offers, at)).slice(0, MAX_NEXT_PER_PAGE),
+    (await changedCandidates(db, store, region, parsed.offers, at, sales)).slice(
+      0,
+      MAX_NEXT_PER_PAGE,
+    ),
   );
   const onPage = new Set(parsed.offers.map((offer) => offer.productId));
   for (const id of parsed.detailIds ?? []) {
@@ -1148,6 +1194,7 @@ async function changedCandidates(
   region: string,
   offers: readonly Offer[],
   at: number,
+  sales?: Set<string>,
 ): Promise<string[]> {
   if (offers.length === 0) return [];
   // Retry missing or conflicting PSN details at most daily through the usual detail
@@ -1156,16 +1203,16 @@ async function changedCandidates(
     store === "psn"
       ? db
           .prepare(`
-        SELECT p.product_id, p.state_key
-        FROM json_each(?1) AS page CROSS JOIN price_current AS p
-        LEFT JOIN psn_product_concepts AS detail USING (product_id, region)
-        LEFT JOIN psn_product_grids AS grid USING (product_id, region)
-        WHERE p.store = 'psn' AND p.region = ?2 AND p.product_id = page.value->>0
-          AND (p.status <> 'priced' OR detail.observed_at > ?3 OR
+        SELECT p.product_id, p.state_key,
+          (p.status <> 'priced' OR detail.observed_at > ?3 OR
             (detail.concept_id <> '' AND (grid.observed_at > ?4 OR (
               (page.value->>2 IS NULL OR detail.concept_id = page.value->>2)
               AND (page.value->>1 = '' OR detail.title_key = page.value->>1)
-            ))))`)
+            )))) AS verified
+        FROM json_each(?1) AS page CROSS JOIN price_current AS p
+        LEFT JOIN psn_product_concepts AS detail USING (product_id, region)
+        LEFT JOIN psn_product_grids AS grid USING (product_id, region)
+        WHERE p.store = 'psn' AND p.region = ?2 AND p.product_id = page.value->>0`)
           .bind(psnGridRows(offers), region, at - DAY_MS, at)
       : db
           .prepare(
@@ -1173,15 +1220,23 @@ async function changedCandidates(
        WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))`,
           )
           .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)));
-  const { results } = await stored.all<{ product_id: string; state_key: string }>();
-  const known = new Map(results.map((row) => [row.product_id, row.state_key]));
+  const { results } = await stored.all<{
+    product_id: string;
+    state_key: string;
+    verified?: number | null;
+  }>();
+  const known = new Map(results.map((row) => [row.product_id, row]));
   return offers
     .filter((offer) => {
-      const key = known.get(offer.productId);
-      if (key === undefined) return true;
+      const current = known.get(offer.productId);
+      const key = current?.state_key;
       if (offer.status !== "priced") return key !== offer.status;
-      if (!key.startsWith(stateKey({ ...offer, saleEndsAt: null }))) return true;
-      return offer.saleEndsAt !== undefined && key !== stateKey(offer);
+      const changed =
+        !key?.startsWith(stateKey({ ...offer, saleEndsAt: null })) ||
+        (offer.saleEndsAt !== undefined && key !== stateKey(offer));
+      if (store === "psn" && changed && offer.finalMinor < offer.initialMinor)
+        sales?.add(offer.productId);
+      return changed || (store === "psn" && !current?.verified);
     })
     .map((offer) => offer.productId);
 }

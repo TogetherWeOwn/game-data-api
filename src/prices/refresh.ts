@@ -185,8 +185,8 @@ export class CanaryGateClosed extends Error {
   }
 }
 
-// json() of a non-JSON value raises an error, and it is evaluated only for the row the WHERE clause keeps.
-const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
+// SQLite quotes the invalid path in its error, identifying this guard without a racy second read.
+const GATE_OPEN_SQL = `SELECT json_extract('{}', 'canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
 // Both US listing scopes can confirm an unchanged price without moving price_current.changed_at.
@@ -1651,10 +1651,9 @@ export async function applyOffers(
     } catch (error) {
       if (
         gated &&
-        !(await db
-          .prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL")
-          .bind(adapter.store)
-          .first())
+        error instanceof Error &&
+        error.message ===
+          `D1_ERROR: bad JSON path: 'canary_gate_closed:${adapter.store}': SQLITE_ERROR`
       ) {
         throw new CanaryGateClosed(adapter.store);
       }

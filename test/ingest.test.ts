@@ -1544,22 +1544,25 @@ describe("ingest gate epochs (Epic)", () => {
     expect(pages.map(({ ticket }) => ticket)).not.toContain(read.ticket);
   });
 
-  it("leaves another relay's follow-up claim alone when the gate refuses this one", async () => {
-    const read = await onSaleRead();
-    const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
-    await env.DB.prepare(
-      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at) VALUES (?1, ?2, ?3, ?3)",
-    )
-      .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + 1)
-      .run();
-    const target = racing(() => setGate(null));
-    expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
-    expect(
-      await env.DB.prepare("SELECT sent_at FROM listing_dispatch WHERE name = ?1")
-        .bind(name)
-        .first("sent_at"),
-    ).toBe(sweptAt + 1);
-  });
+  it.each([1, 60_000])(
+    "preserves another relay's claim even in the same millisecond (offset %i)",
+    async (offset) => {
+      const read = await onSaleRead();
+      const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
+      await env.DB.prepare(
+        "INSERT INTO listing_dispatch (name, payload, created_at, sent_at, claim_owner) VALUES (?1, ?2, ?3, ?3, 'winner')",
+      )
+        .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + offset)
+        .run();
+      const target = racing(() => setGate(null));
+      expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
+      expect(
+        await env.DB.prepare("SELECT sent_at, claim_owner FROM listing_dispatch WHERE name = ?1")
+          .bind(name)
+          .first(),
+      ).toEqual({ sent_at: sweptAt + offset, claim_owner: "winner" });
+    },
+  );
 
   it("does not report another batch failure as a closed gate", async () => {
     const read = await onSaleRead();

@@ -30,6 +30,7 @@ import {
   FetchFailure,
   type BatchAdapter,
   type ListingAdapter,
+  type PlanEntry,
   type PriceDetailMessage,
   type PriceListingMessage,
 } from "../src/prices/types";
@@ -2200,6 +2201,40 @@ describe("round-3 follow-ups", () => {
     ]);
   });
 
+  it("checkpoints accepted batches for legacy and current retries when the second send fails", async () => {
+    const sent: string[] = [];
+    let calls = 0;
+    const queue = {
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        sent.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    const offers = Array.from({ length: 201 }, (_, i) => priced(`p${i}`, 999));
+    const retry = (at: number) =>
+      refreshListingEntry(
+        runtime,
+        fakeAdapter,
+        fakeMessage(),
+        status(200, JSON.stringify({ offers, rejected: [] })),
+        () => at,
+      );
+    await expect(retry(t0)).rejects.toThrow("queue unavailable");
+    expect(sent).toHaveLength(100);
+    // A legacy retry sends every persisted entry without consulting accepted keys.
+    const payload = await env.DB.prepare(
+      "SELECT payload FROM listing_dispatch WHERE name GLOB 'listing:fake:*' AND sent_at IS NULL",
+    ).first<string>("payload");
+    const { next, details } = JSON.parse(payload!) as { next: PlanEntry[]; details: PlanEntry[] };
+    const legacy = [...sent, ...[...next, ...details].map(({ key }) => key)];
+    expect(legacy).toHaveLength(201);
+    expect(new Set(legacy).size).toBe(201);
+    await retry(t0 + 60_000);
+    expect(sent).toHaveLength(201);
+    expect(new Set(sent).size).toBe(201);
+  });
+
   it("merges a failed read's follow-ups with its retry's instead of keeping only the first", async () => {
     let fail = true;
     const sent: { entry: { key: string } }[] = [];
@@ -2235,6 +2270,34 @@ describe("PSN detail follow-ups", () => {
       .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
       .run();
   }
+
+  it("resumes a staged row at the first unsent byte-limited batch", async () => {
+    await enablePsnCanary();
+    const details = ["a", "b", "c"].map((key) => ({
+      key,
+      url: "https://store.test/product",
+      init: { body: "x".repeat(101_000) },
+    }));
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at) VALUES ('psn-detail:large', ?1, ?2)",
+    )
+      .bind(JSON.stringify({ region: "us", sweepAt: t0, details }), t0)
+      .run();
+    const accepted: string[] = [];
+    let calls = 0;
+    const queue = {
+      send: async () => {},
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        accepted.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    await expect(dispatchListings(runtime, t0)).rejects.toThrow("queue unavailable");
+    expect(accepted).toEqual(["a"]);
+    expect(await dispatchListings(runtime, t0 + 60_000)).toMatchObject({ sent: 2 });
+    expect(accepted).toEqual(["a", "b", "c"]);
+  });
 
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
     await enablePsnCanary();
@@ -2521,6 +2584,48 @@ describe("ship gate, round 2 of #77", () => {
     });
     state = nextCanaryState(state, "gog", true, null, t0 + 20 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
+  });
+
+  it("surfaces a queued batch failure even if the gate closes before the error reaches refresh", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gog', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    await env.DB.prepare(`CREATE TRIGGER reject_price BEFORE INSERT ON price_current
+      BEGIN SELECT RAISE(ABORT, 'price write rejected'); END`).run();
+    onTestFinished(async () => {
+      await env.DB.prepare("DROP TRIGGER reject_price").run();
+    });
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            try {
+              return await target.batch(statements);
+            } catch (error) {
+              await target
+                .prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'gog'")
+                .run();
+              throw error;
+            }
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      refreshListingEntry(
+        { ...capturingEnv().env, DB: db },
+        gogAdapter,
+        firstPage(),
+        respond({ "*": gamePage1 }),
+        () => t0,
+        {
+          requireOpenGate: true,
+        },
+      ),
+    ).rejects.toThrow("price write rejected");
   });
 
   it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
