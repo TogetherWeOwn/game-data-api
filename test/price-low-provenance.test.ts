@@ -1283,7 +1283,7 @@ it.each([malformed, affiliate, publicPrice])(
       expect.soft(remove.meta.rows_read).toBeLessThan(150);
     }
     expect(meta.rows_read).toBeLessThan(100);
-    expect(meta.rows_written).toBe(row === malformed ? 6 : row === affiliate ? 5 : 4);
+    expect(meta.rows_written).toBe(row === malformed ? 5 : row === affiliate ? 4 : 3);
   },
 );
 
@@ -1312,7 +1312,7 @@ it("bounds early corrections across alternating currencies in both histories", a
     for (const op of [insert, remove]) {
       const { meta } = await op.run();
       console.log("correction", meta.rows_read, meta.rows_written);
-      expect(meta.rows_written).toBe(op === remove ? 9 : cycle === 0 ? 12 : 10);
+      expect(meta.rows_written).toBe(op === remove ? 9 : cycle === 0 ? 11 : 9);
       expect.soft(meta.rows_read).toBeLessThan(150);
       expect(await links.raw()).toEqual(
         [0, 1].flatMap((mode) =>

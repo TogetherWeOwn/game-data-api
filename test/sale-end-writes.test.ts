@@ -204,21 +204,21 @@ describe("a sale end learned without a price change", () => {
       );
     await read({}, t0);
 
-    // Each snapshot writes the row, public history and archive indexes, three low entries,
+    // Each snapshot writes the row, archive index, three low entries,
     // the current row and its recency entry.
     const learned = await read({ saleEndsAt: end }, t0 + HOUR_MS);
     expect(learned).toMatchObject({ changes: 10, changedProductIds: products.map(id) });
-    expect(learned.priceRowsWritten).toBe(80);
+    expect(learned.priceRowsWritten).toBe(70);
     const extended = await read({ saleEndsAt: end + DAY_MS }, t0 + 2 * HOUR_MS);
     expect(extended.changes).toBe(10);
-    expect(extended.priceRowsWritten).toBe(80);
+    expect(extended.priceRowsWritten).toBe(70);
 
     expect(await read({ saleEndsAt: end + DAY_MS }, t0 + 3 * HOUR_MS)).toMatchObject({
       changes: 0,
       priceRowsWritten: 0,
     });
     const cheaper = { finalMinor: 1500, discountPercent: 75, saleEndsAt: end };
-    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(80);
+    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(70);
   });
 
   it("stores the end, time and source, and keeps the low and first sighting", async () => {
@@ -284,7 +284,7 @@ describe("a sale end learned without a price change", () => {
 
       const learnedAt = t0 + 2 * HOUR_MS;
       const dated = { ...higher, saleEndsAt: end };
-      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 1, priceRowsWritten: 7 });
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 1, priceRowsWritten: 6 });
       expect(await current(n)).toMatchObject({
         sale_ends_at: end,
         low_minor: low,
@@ -392,7 +392,7 @@ describe("a Fanatical request that extends its sale by a week", () => {
 
     const later = await read(t0 + HOUR_MS, () => ({ until: end + week }));
     expect(later).toMatchObject({ result: "written", changes: products });
-    expect(later.priceRowsWritten).toBe(8 * products);
+    expect(later.priceRowsWritten).toBe(7 * products);
 
     const same = await read(t0 + 2 * HOUR_MS, () => ({ until: end + week }));
     expect(same).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
@@ -460,7 +460,7 @@ describe("a PlayStation product page read after its listing", () => {
       () => t0 + HOUR_MS,
     );
     expect(read).toMatchObject({ result: "written", changes: 1 });
-    expect(read.priceRowsWritten).toBe(8);
+    expect(read.priceRowsWritten).toBe(7);
     expect(await current(20)).toMatchObject({ final_minor: 3000, sale_ends_at: end });
   });
 });
