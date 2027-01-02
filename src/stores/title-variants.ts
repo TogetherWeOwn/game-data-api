@@ -9,8 +9,11 @@ export interface TitleVariant {
 
 /** Names to look up together. With a year, only a game released in that year is meant. */
 export interface TitleTier {
-  method: VariantMethod;
+  /** An inferred subtitle needs platform evidence even for a single game. */
+  method: VariantMethod | "platform";
   names: string[];
+  /** Cosmetic tags don't change the question about a missing separator. */
+  reviewTitle?: string;
   year?: number;
 }
 
@@ -62,6 +65,8 @@ const ROMAN_NUMBER = /(?<=\S\s)(?:ii|iii|iv|v|vi|vii|viii|ix)(?![^\s:,])/g;
 const DIGIT_NUMBER = /(?<=\S\s)[2-9](?![^\s:,])/g;
 const BUNDLE = /\bbundle\b/i;
 const PACK_END = /\b(?:pack|bundle|collection|trilogy)\W*$/i;
+const PACK_MARKER =
+  /\b(?:(?:multi|\d+)?packs?|bundles?|collections?|trilogy|anthology|compilation)\b/i;
 const COUNT = String.raw`(?:two|three|four|five|\d{1,2})`;
 // "Double Pack" and "2-Pack" hold games. "Season 2 Pack" and "Deluxe Pack" can be add-ons.
 const PACK_SIZE = String.raw`(?:(?:double|twin|dual|duo|triple|trio|quad|combo|franchise|${COUNT}[\s-](?:games?|in[\s-](?:one|1)))[\s-]+|${COUNT}-)`;
@@ -365,15 +370,57 @@ function respellings(title: string, edition: string | undefined): string[] {
   return [...new Set(names)].filter((name) => name.length > 1);
 }
 
-function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
+/** Try every break together, preserving numbers and internal apostrophes.
+ * At most three breaks, four separators and two apostrophe styles. */
+export function subtitleNames(title: string, edition?: string): string[] {
+  const name = searchName(title);
+  if (
+    name.length > 300 ||
+    !/\p{L}/u.test(name) ||
+    PACK_MARKER.test(name) ||
+    PACK_MARKER.test(edition ?? "") ||
+    (name.includes("'") && name.includes("’"))
+  )
+    return [];
+  const parts = name.split(" ");
+  if (
+    parts.length < 2 ||
+    parts.length > 4 ||
+    !parts.every((part) =>
+      /^[\p{L}\d][\p{L}\p{M}\d]*(?:['’][\p{L}\d][\p{L}\p{M}\d]*)*$/u.test(part),
+    )
+  )
+    return [];
+  return spellings(name).flatMap((form) =>
+    [...form.matchAll(/ /g)].flatMap(({ index }) =>
+      [":", " -", " –", " —"].map((mark) => form.slice(0, index) + mark + form.slice(index)),
+    ),
+  );
+}
+
+function undatedTiers(
+  title: string,
+  edition: string | undefined,
+  inferSubtitle = false,
+): TitleTier[] {
   const variants = titleVariants(title, edition);
   const named = (method: VariantMethod) =>
     variants.filter((variant) => variant.method === method).map((variant) => variant.name);
-  const open = withoutTags(title).replace(BRACKETED_RELEASE, " $1");
+  const cleaned = withoutTags(title);
+  const open = cleaned.replace(BRACKETED_RELEASE, " $1");
   const base = withoutEdition(open, edition);
   return [
     { method: "cleaned", names: named("cleaned") },
     { method: "respelled", names: respellings(open, edition) },
+    ...(inferSubtitle && cleaned === open
+      ? [
+          {
+            method: "platform" as const,
+            names: subtitleNames(cleaned, edition),
+            reviewTitle: cleaned,
+          },
+        ]
+      : []),
     { method: "edition_base", names: named("edition_base") },
     {
       method: "edition_base",
@@ -383,8 +430,8 @@ function undatedTiers(title: string, edition: string | undefined): TitleTier[] {
 }
 
 /** Where to look for a title the catalog does not have as written, closest first. The first tier that finds a game decides. */
-export function titleTiers(title: string, edition?: string): TitleTier[] {
-  const tiers = undatedTiers(title, edition);
+export function titleTiers(title: string, edition?: string, inferSubtitle = false): TitleTier[] {
+  const tiers = undatedTiers(title, edition, inferSubtitle);
   const cleaned = withoutTags(title);
   const year = Number(YEAR_TAG.exec(cleaned)?.[1]);
   if (Number.isNaN(year)) return tiers;

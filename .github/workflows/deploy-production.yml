@@ -1,4 +1,5 @@
 name: Deploy production
+run-name: Deploy production ${{ github.ref }}
 
 on:
   workflow_dispatch:

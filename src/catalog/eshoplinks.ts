@@ -1,4 +1,4 @@
-import { planUsEshopConfirmations } from "../prices/eshop-confirmations";
+import { planUsEshopConfirmations, type UsEshopConfirmed } from "../prices/eshop-confirmations";
 import type { Offer, Rejected } from "../prices/types";
 import { PLATFORM_NAMES, resolveConsoleTitles, titleHint } from "../stores/catalog-map";
 import { isSameTitle, tidy } from "../stores/title-variants";
@@ -31,10 +31,13 @@ const byTitle = listingQueries(`
     LEFT JOIN price_current AS price ON price.store = ?1 AND price.product_id = product.key AND price.region = 'us'
     LEFT JOIN confirmed ON confirmed.id = product.key
     WHERE (link.game_id IS NULL OR judged.judged_at IS NOT NULL)
+      AND (product.value IS NOT NULL OR judged.judged_at IS NOT NULL OR EXISTS (
+        SELECT 1 FROM catalog_map_review AS review WHERE review.provider = ?1 AND review.external_id = product.key
+      ))
       AND (judged.judged_at IS NULL OR judged.judged_at <= ?2->>'at')
       AND (confirmed.at IS NULL OR confirmed.at <= ?2->>'at')
       AND (price.changed_at IS NULL OR price.changed_at < ?2->>'at'
-        OR price.source_ref GLOB 'raw/eshop/us/eshop_deals_us_*')
+        OR (product.value IS NULL AND price.source_ref GLOB 'raw/eshop/us/eshop_deals_us_*'))
       AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?1 AND region = 'us'
         AND check_key = ?2->>'checkKey' AND last_success_at >= ?2->>'at')
   ), targets AS (
@@ -117,6 +120,7 @@ const newRefusedClaims = `
 
 export interface EshopLinkPlan {
   newerFull: ReadonlySet<string>;
+  newerDeals: ReadonlySet<string>;
   statements: D1PreparedStatement[];
   /** For the end of the same batch, after the links and prices. */
   after: D1PreparedStatement[];
@@ -134,7 +138,7 @@ export async function prepareEshopLinkStatements(
   at: number,
   checkKey?: string,
   rejected: readonly Rejected[] = [],
-  previouslyConfirmed?: ReadonlySet<string>,
+  previouslyConfirmed?: UsEshopConfirmed,
 ): Promise<EshopLinkPlan> {
   const offered = new Set(offers.map(({ productId }) => productId));
   const refused = rejected.filter(({ productId }) => !offered.has(productId));
@@ -147,7 +151,7 @@ export async function prepareEshopLinkStatements(
   );
   const hints = new Map(
     [...offers, ...refused].flatMap(({ productId, meta }) => {
-      if (newer.confirmed.has(productId)) return [];
+      if (newer.full.has(productId)) return [];
       if (!ESHOP_TITLE_ID.test(productId) || meta === undefined) return [];
       const nonGame = meta.kind !== undefined && meta.kind !== "game" && meta.kind !== "edition";
       if (!nonGame && (!meta.title || !tidy(meta.title))) return [];
@@ -187,6 +191,9 @@ export async function prepareEshopLinkStatements(
   const products: Record<string, string | null> = {};
   for (const { id, judged_at, title } of open) {
     const match = mapped.get(id);
+    // A newer US deals confirmation blocks attaching or changing a link from a delayed full sweep,
+    // while still allowing an older full sweep to unlink a renamed product when no newer full sweep saw it.
+    if (match && newer.deals.has(id)) continue;
     // Missing platform data is not evidence that a refused product changed its name.
     if (!match && title && isSameTitle(title, hints.get(id)!.title ?? "")) continue;
     if (match || judged_at !== null || title) products[id] = match?.gameId ?? null;
@@ -201,11 +208,16 @@ export async function prepareEshopLinkStatements(
   }
   const fallback = previouslyConfirmed
     ? undefined
-    : () => prepareEshopLinkStatements(db, offers, at, checkKey, rejected, newer.confirmed);
+    : () =>
+        prepareEshopLinkStatements(db, offers, at, checkKey, rejected, {
+          full: newer.full,
+          deals: newer.deals,
+        });
   // With no claims to settle, skip expanding link confirmations. Prices still need the guards.
   if (Object.keys(products).length === 0 && igdb.length === 0 && refused.length === 0) {
     return {
-      newerFull: newer.confirmed,
+      newerFull: newer.full,
+      newerDeals: newer.deals,
       statements: guards,
       after: [],
       fallback,
@@ -248,7 +260,11 @@ export async function prepareEshopLinkStatements(
       json_group_object(observed.id, observed.at)
         FILTER (WHERE judged.judged_at < observed.at AND (confirmed.at IS NULL OR confirmed.at < observed.at))
         AS products,
-      json_group_object(observed.id, judged.judged_at) AS judged_all
+      (SELECT json_group_object(ids.id, state.judged_at) FROM (
+        SELECT key AS id FROM json_each(?2, '$.products')
+        UNION SELECT id FROM observed
+      ) AS ids
+      LEFT JOIN reseller_link_judged AS state ON state.provider = ?1 AND state.external_id = ids.id) AS judged_all
     FROM observed
     LEFT JOIN game_external_ids AS link ON link.provider = ?1 AND link.external_id = observed.id
     LEFT JOIN catalog_map_review AS review ON review.provider = ?1 AND review.external_id = observed.id
@@ -295,7 +311,8 @@ export async function prepareEshopLinkStatements(
       );
     }
     return {
-      newerFull: newer.confirmed,
+      newerFull: newer.full,
+      newerDeals: newer.deals,
       statements,
       after,
       fallback,
@@ -307,7 +324,8 @@ export async function prepareEshopLinkStatements(
     };
   }
   return {
-    newerFull: newer.confirmed,
+    newerFull: newer.full,
+    newerDeals: newer.deals,
     statements: [...guards, ...observationStatements(db, "eshop", values, at, byTitle)],
     after,
     fallback,

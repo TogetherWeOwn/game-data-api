@@ -1,6 +1,8 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import { publishCatalogLinks } from "../src/catalog/listing-links";
+import { getGame } from "../src/catalog/repository";
 import { priceRows } from "../src/exports/data";
 import { buildExport, EXPORT_JOB } from "../src/exports/storage";
 import { router, type WorkerEnv } from "../src/index";
@@ -223,9 +225,11 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
     .bind(at, `game:${GAME}`, GAME)
     .run();
 
+  const mergedLookup = await getGame(env.DB, { provider: "steam", external_id: "700" });
+  expect(mergedLookup?.id).toBe(GAME);
   expect(await buildExport(env, "mappings", Date.now())).toMatchObject({
     result: "published",
-    rows: 6,
+    rows: 7,
   });
   const mappingLink = await link("mappings", business.key);
   const mappings = lines(
@@ -233,7 +237,7 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
   );
   expect(mappings).toEqual([
     { game_id: GAME, store: "gog", store_product_id: "100" },
-    ...["100", "200", "300", "400", "600"].map((id) => ({
+    ...["100", "200", "300", "400", "600", "700"].map((id) => ({
       game_id: GAME,
       store: "steam",
       store_product_id: id,
@@ -296,14 +300,14 @@ it("keeps an issued download intact when publishing a multipart replacement", as
     .run();
 
   const result = await buildExport(env, "mappings", Date.now() + DAY_MS);
-  expect(result).toMatchObject({ result: "published", rows: 28006 });
+  expect(result).toMatchObject({ result: "published", rows: 28007 });
   const replacement = await link("mappings");
   expect(replacement.bytes).toBeGreaterThan(split);
   const file = await get(urlPath(replacement.download_url));
   const bytes = new Uint8Array(await file.arrayBuffer());
   expect(bytes.byteLength).toBe(replacement.bytes);
   const rows = lines(new TextDecoder().decode(bytes));
-  expect(rows).toHaveLength(28006);
+  expect(rows).toHaveLength(28007);
   expect(rows[0]).toHaveProperty("store_product_id", "00001".padEnd(255, "0"));
   expect(rows[23967]).toHaveProperty("store_product_id", boundaryId);
   expect([bytes[split - 1], bytes[split]]).toEqual([0xc2, 0xae]);
@@ -355,4 +359,125 @@ it("keeps regular-price export candidates in sync with current prices and append
     .bind(product)
     .all();
   expect(results).toHaveLength(0);
+});
+
+it.each(["battlenet", "ea"])("rejects a mixed %s export", async (store) => {
+  const marker = "exports/v1/latest/mappings";
+  const old = (await env.DATA.head(marker))!.customMetadata!;
+  const files = "exports/v1/files/mappings/";
+  const before = (await env.DATA.list({ prefix: files })).objects.map(({ key }) => key);
+  await env.DB.prepare(`
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 1001)
+    INSERT INTO game_external_ids (provider, external_id, game_id)
+    SELECT ?2, printf('x/%04d', n), ?1 FROM seq
+  `)
+    .bind(MERGED, store)
+    .run();
+
+  let changed = false;
+  const prepare = (sql: string): D1PreparedStatement => {
+    const statement = env.DB.prepare(sql);
+    if (!sql.includes("FROM game_external_ids ids")) return statement;
+    return {
+      bind: (...args: unknown[]) => ({
+        all: async () => {
+          const page = await statement.bind(...args).all();
+          if (!changed && args[0] === store && page.results.length === 1000) {
+            if (store === "ea") {
+              // A pre-guard listing publisher deletes both links in one transaction.
+              await env.DB.prepare(`DELETE FROM game_external_ids
+                WHERE provider = 'ea' AND external_id IN ('x/0001', 'x/1001')`).run();
+            } else {
+              await env.DB.prepare("UPDATE games SET merged_into = NULL WHERE id = ?1")
+                .bind(MERGED)
+                .run();
+            }
+            changed = true;
+          }
+          return page;
+        },
+      }),
+    } as D1PreparedStatement;
+  };
+  const racingEnv = { ...env, DB: { prepare } } as unknown as WorkerEnv;
+  const now = Number(old.asOf) + 21 * HOUR_MS;
+  await expect(buildExport(racingEnv, "mappings", now)).rejects.toThrow(
+    "mapping_export_catalog_changed",
+  );
+  expect(changed).toBe(true);
+  expect((await env.DATA.head(marker))?.customMetadata).toEqual(old);
+  expect((await env.DATA.list({ prefix: files })).objects.map(({ key }) => key)).toEqual(before);
+
+  await expect(buildExport(env, "mappings", now)).resolves.toMatchObject({ result: "published" });
+  const published = (await env.DATA.head(marker))!.customMetadata!;
+  expect(published.id).not.toBe(old.id);
+  const object = (await env.DATA.get(`${files}${published.id}.ndjson`))!;
+  const rows = lines(await object.text()) as Array<{
+    game_id: string;
+    store: string;
+    store_product_id: string;
+  }>;
+  const exported = rows.filter((row) => row.store === store);
+  if (store === "ea") {
+    expect(exported).toHaveLength(999);
+    expect(exported.map((row) => row.store_product_id)).toEqual(
+      Array.from({ length: 999 }, (_, i) => `x/${String(i + 2).padStart(4, "0")}`),
+    );
+  } else {
+    expect(exported.map(({ game_id }) => game_id)).toEqual(Array(1001).fill(MERGED));
+  }
+});
+
+it("invalidates a mapping export for changed listing links and leaves no-op pages clean", async () => {
+  const product = "export-guard/export-guard";
+  const mapped = new Map([[product, { gameId: GAME, method: "title" as const }]]);
+  const dirty = () =>
+    env.DB.prepare("SELECT dirty FROM mapping_export_guard WHERE singleton = 1").first<number>(
+      "dirty",
+    );
+
+  await env.DB.prepare(
+    "INSERT INTO mapping_export_guard (singleton, token) VALUES (1, 'fixture')",
+  ).run();
+  try {
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        { mapped, ambiguous: new Map() },
+        () => start,
+      ),
+    ).toMatchObject({ written: 1 });
+    expect(await dirty()).toBe(1);
+
+    await env.DB.prepare("UPDATE mapping_export_guard SET dirty = 0 WHERE singleton = 1").run();
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        { mapped, ambiguous: new Map() },
+        () => start,
+      ),
+    ).toMatchObject({ written: 0, unlinked: 0 });
+    expect(await dirty()).toBe(0);
+
+    expect(
+      await publishCatalogLinks(
+        env.DB,
+        "ea",
+        [product],
+        {
+          mapped: new Map(),
+          ambiguous: new Map(),
+        },
+        () => start + 1,
+        "gone",
+      ),
+    ).toMatchObject({ unlinked: 1 });
+    expect(await dirty()).toBe(1);
+  } finally {
+    await env.DB.prepare("DELETE FROM mapping_export_guard WHERE singleton = 1").run();
+  }
 });

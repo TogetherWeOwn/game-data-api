@@ -10,9 +10,11 @@ import { applyOffers as candidateWriter, type ApplyInput } from "../src/prices/r
 import type { StoreAdapter } from "../src/prices/types";
 import type { RouteContext } from "../src/routes";
 
-type Side = "base" | "candidate";
+type Side = "base" | "candidate" | "ordered";
 
 export interface BenchEnv extends WorkerEnv {
+  DB_ordered: D1Database;
+  DATA_ordered: R2Bucket;
   DB_base: D1Database;
   DB_candidate: D1Database;
   DATA_base: R2Bucket;
@@ -40,17 +42,16 @@ interface ReadRequest {
 type BenchRequest = ApplyRequest | ReadRequest;
 
 interface RecordedStatement {
+  rejected?: boolean;
   sql: string | undefined;
   read: number;
   written: number;
   sqlMs: number;
 }
 
-const dbOf = (env: BenchEnv, side: Side): D1Database =>
-  side === "base" ? env.DB_base : env.DB_candidate;
+const dbOf = (env: BenchEnv, side: Side): D1Database => env[`DB_${side}`];
 
-const dataOf = (env: BenchEnv, side: Side): R2Bucket =>
-  side === "base" ? env.DATA_base : env.DATA_candidate;
+const dataOf = (env: BenchEnv, side: Side): R2Bucket => env[`DATA_${side}`];
 
 function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Database {
   const record = (sql: string | undefined, meta: D1Meta) => {
@@ -102,7 +103,19 @@ function recordingDb(db: D1Database, statements: RecordedStatement[]): D1Databas
       }
       if (property === "batch") {
         return async <T = unknown>(list: D1PreparedStatement[]) => {
-          const results = await target.batch<T>(list.map((item) => raw.get(item) ?? item));
+          const results = await target
+            .batch<T>(list.map((item) => raw.get(item) ?? item))
+            .catch((error) => {
+              for (const inner of list)
+                statements.push({
+                  sql: texts.get(inner),
+                  read: 0,
+                  written: 0,
+                  sqlMs: 0,
+                  rejected: true,
+                });
+              throw error;
+            });
           results.forEach(({ meta }, index) => record(texts.get(list[index]), meta));
           return results;
         };
@@ -170,7 +183,7 @@ export function createBenchmarkWorker(
     const db = dbOf(env, side);
     const statements: RecordedStatement[] = [];
     const alerts: unknown[] = [];
-    const writer = side === "base" ? baseWriter : candidateWriter;
+    const writer = side === "candidate" ? candidateWriter : baseWriter;
     const baseAdapter = ADAPTERS[store];
     const adapter: StoreAdapter =
       apiSellable === undefined ? baseAdapter : { ...baseAdapter, apiSellable };
@@ -266,6 +279,14 @@ export function createBenchmarkWorker(
 
   return {
     async fetch(request: Request, env: BenchEnv, ctx: ExecutionContext): Promise<Response> {
+      const sink = { async send() {}, async sendBatch() {} } as unknown as Queue;
+      env = {
+        ...env,
+        PRICE_ALERT_QUEUE: sink,
+        REFRESH_QUEUE: sink,
+        STEAM_NEWS_QUEUE: sink,
+      } as BenchEnv;
+      if (new URL(request.url).pathname === "/sentinel") return fetch("https://sentinel.invalid/");
       const body = (await request.json()) as BenchRequest;
       return Response.json(await (body.kind === "apply" ? apply(env, body) : read(env, ctx, body)));
     },

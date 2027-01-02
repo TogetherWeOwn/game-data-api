@@ -17,6 +17,7 @@ import {
   defaultEntryFetcher,
   dueListingWork,
   readEntry,
+  recordAttempts,
   refreshListingEntry,
   releaseLeases,
   runCanary,
@@ -25,6 +26,7 @@ import {
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
 import {
+  GMG_REPLY_DISPATCH_OWNER,
   PAGE_TICKET_MS,
   sweepStartStatements,
   unsettledPages,
@@ -385,11 +387,21 @@ async function livePages(
     if (ticket !== null && ticket.t !== "canary" && ticket.i >= gateOpenedAt)
       live.push({ page, nonce: ticket.n });
   }
+  return unusedPages(env.DB, live, now);
+}
+
+async function unusedPages(
+  db: D1Database,
+  live: readonly { page: IssuedPage; nonce: string }[],
+  now: number,
+): Promise<IssuedPage[]> {
+  if (live.length === 0) return [];
   const used = new Set(
     (
-      await env.DB.prepare(
-        "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
-      )
+      await db
+        .prepare(
+          "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
+        )
         .bind(JSON.stringify(live.map((item) => `ingest-ticket:${item.nonce}`)), now)
         .all<{ name: string }>()
     ).results.map((row) => row.name),
@@ -425,6 +437,7 @@ async function handleDue(
     // Sweep work waits in ingest_followup while the gate is closed. A page read then could be
     // relayed after the gate opens.
     if (canaryOnly || work.gateOpenedAt === null) return json({ canary, pages: [] });
+    if (adapter.store === "gmg") await recoverExpiredGmgReplies(env, secret, now);
     const starts = work.pages.map((page) => ({
       region: page.region,
       sweep: page.sweep,
@@ -668,11 +681,14 @@ async function unsettledForReply(
 async function filterCachedReply(
   db: D1Database,
   store: string,
+  secret: string,
   sweep: SweepScope,
   cached: PageReply,
+  now: number,
+  relayDetails: boolean,
 ): Promise<PageReply> {
   const listing = new Set(cached.next.filter((page) => isListingTicket(page.ticket)));
-  if (listing.size === 0) return cached;
+  if (listing.size === 0 && (!relayDetails || cached.next.length === 0)) return cached;
   const keep = new Set(
     (
       await unsettledForReply(
@@ -683,24 +699,106 @@ async function filterCachedReply(
       )
     ).map((entry) => entry.key),
   );
-  return {
-    ...cached,
-    next: cached.next.filter((page) => !listing.has(page) || keep.has(page.entry.key)),
-  };
+  const next = cached.next.filter((page) => !listing.has(page) || keep.has(page.entry.key));
+  if (!relayDetails) return { ...cached, next };
+
+  const details = await recordReplyAttempts(
+    db,
+    store,
+    secret,
+    next.filter((page) => !listing.has(page)),
+    now,
+  );
+  const unused = new Set(await unusedPages(db, details, now));
+  return { ...cached, next: next.filter((page) => listing.has(page) || unused.has(page)) };
 }
 
-/** Gives back the claim this relay made at `now`, never one that another relay of the page made. */
-function unclaimDispatch(
+async function recordReplyAttempts(
   db: D1Database,
   store: string,
-  ticket: PageTicket,
-  now: number,
-): Promise<unknown> {
-  const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
+  secret: string,
+  pages: IssuedPage[],
+  at: number,
+) {
+  const details = [];
+  for (const page of pages) {
+    const ticket = await openTicket(secret, store, page.ticket, at).catch(() => null);
+    if (ticket?.t === "detail") details.push({ page, nonce: ticket.n, ticket });
+  }
+  if (details.length) {
+    // All details in a reply were issued at the original parent read time.
+    await recordAttempts(
+      db,
+      store,
+      details[0].ticket.r,
+      details.map(({ ticket }) => ticket.e),
+      details[0].ticket.i,
+      { requireCurrentSignal: true },
+    );
+  }
+  return details;
+}
+
+/** Only failed reply recovery can release a legacy claim by its recorded timestamp. */
+function unclaimDispatch(
+  db: D1Database,
+  dispatch: string,
+  claimOwner: string,
+  failed?: { name: string; owner: string },
+): D1PreparedStatement {
   return db
-    .prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND sent_at = ?2")
-    .bind(dispatch, now)
-    .run();
+    .prepare(
+      `UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1
+       AND (claim_owner = ?2 OR (claim_owner IS NULL AND sent_at = ?5))
+       AND (?3 IS NULL OR ?3 = (SELECT owner FROM job_lease WHERE name = ?4))`,
+    )
+    .bind(
+      dispatch,
+      claimOwner,
+      failed?.owner ?? null,
+      failed?.name ?? null,
+      failed ? Number(claimOwner.split(":")[0]) : null,
+    );
+}
+
+async function recoverExpiredGmgReplies(
+  env: WorkerEnv,
+  secret: string,
+  now: number,
+): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT name, owner FROM job_lease
+     WHERE name GLOB 'ingest-ticket:*' AND leased_until <= ?1 AND owner GLOB ?2
+     ORDER BY leased_until LIMIT ?3`,
+  )
+    .bind(now + MAX_SKEW_MS, GMG_REPLY_DISPATCH_OWNER, MAX_FOLLOWUPS_PER_DUE)
+    .all<{ name: string; owner: string }>();
+  for (const failed of results) {
+    const nonce = failed.name.slice("ingest-ticket:".length);
+    const claimedAt = Number(failed.owner.split(":")[0]);
+    const dispatch = failed.owner.slice(failed.owner.indexOf("|") + 1);
+    try {
+      const stored = await env.DATA.get(`ingest/replies/gmg/${nonce}.json`);
+      const clear = env.DB.prepare(
+        "UPDATE job_lease SET owner = NULL WHERE name = ?1 AND owner = ?2",
+      ).bind(failed.name, failed.owner);
+      if (stored === null) {
+        await env.DB.batch([
+          unclaimDispatch(env.DB, dispatch, failed.owner.split("|")[0], failed),
+          clear,
+        ]);
+      } else {
+        const reply = await stored.json<PageReply>();
+        await recordReplyAttempts(env.DB, "gmg", secret, reply.next, claimedAt);
+        await clear.run();
+      }
+    } catch (error) {
+      console.error({
+        event: "ingest_gmg_reply_recovery_failed",
+        error: String(error).slice(0, 200),
+      });
+    }
+  }
 }
 
 async function handlePage(
@@ -720,12 +818,53 @@ async function handlePage(
   if (ticket.i < gateOpenedAt)
     return fail(409, "stale_ticket", "This read was issued before the store's gate last opened");
   const sweep: SweepScope = { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a };
+  const lease = `ingest-ticket:${ticket.n}`;
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
+  const dispatch =
+    ticket.t === "listing"
+      ? `listing:${adapter.store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`
+      : null;
+  const gmg = adapter.store === "gmg";
+  const relayDetails =
+    adapter.mode === "listing" &&
+    adapter.listingIsSignalOnly === true &&
+    Number.isFinite(adapter.detailsPerPage);
+  const respond = async (reply: PageReply) =>
+    json(await filterCachedReply(env.DB, adapter.store, secret, sweep, reply, now, relayDetails));
+  const alreadyRelayed = () => fail(409, "ticket_used", "This read was already relayed");
   if (!(await consumeTicket(env.DB, ticket, now))) {
     const stored = await env.DATA.get(replyKey);
-    return stored === null
-      ? fail(409, "ticket_used", "This read was already relayed")
-      : json(await filterCachedReply(env.DB, adapter.store, sweep, await stored.json<PageReply>()));
+    if (stored !== null) return respond(await stored.json<PageReply>());
+    const failedOwner = gmg
+      ? await env.DB.prepare("SELECT owner FROM job_lease WHERE name = ?")
+          .bind(lease)
+          .first<string>("owner")
+      : null;
+    if (failedOwner === null) return alreadyRelayed();
+
+    // The failed writer left its claim because R2 could not confirm the outcome.
+    // Observe the reply again after reading the marker, then release only that claim.
+    const rechecked = await env.DATA.get(replyKey);
+    if (rechecked !== null) return respond(await rechecked.json<PageReply>());
+
+    await env.DB.batch([
+      ...(dispatch !== null
+        ? [
+            unclaimDispatch(env.DB, dispatch, failedOwner.split("|")[0], {
+              name: lease,
+              owner: failedOwner,
+            }),
+          ]
+        : []),
+      env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND owner = ?2").bind(
+        lease,
+        failedOwner,
+      ),
+    ]);
+    if (!(await consumeTicket(env.DB, ticket, now))) {
+      const winner = await env.DATA.get(replyKey);
+      return winner === null ? alreadyRelayed() : respond(await winner.json<PageReply>());
+    }
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
@@ -746,6 +885,7 @@ async function handlePage(
           sweepAt: ticket.a,
           first: ticket.f,
         };
+  const dispatchOwner = `${now}:${crypto.randomUUID()}`;
   let outcome;
   try {
     const relayed: Record<string, StoreResponse> =
@@ -760,6 +900,8 @@ async function handlePage(
       () => now,
       {
         gateOpenedBy: ticket.i,
+        dispatchOwner,
+        deferDetailAttempts: relayDetails,
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
           observedAt: response?.observedAt,
@@ -768,12 +910,10 @@ async function handlePage(
       },
     );
   } catch (error) {
-    if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
-      await unclaimDispatch(env.DB, adapter.store, ticket, now);
+    if (dispatch !== null && !(error instanceof FetchFailure)) {
+      await unclaimDispatch(env.DB, dispatch, dispatchOwner).run();
     }
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
-      .bind(`ingest-ticket:${ticket.n}`)
-      .run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     if (error instanceof CanaryGateClosed) return gateClosed();
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
@@ -809,13 +949,28 @@ async function handlePage(
       customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) },
     });
   } catch (error) {
-    if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket, now);
-    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?")
-      .bind(`ingest-ticket:${ticket.n}`)
-      .run();
+    // A lost write acknowledgement can leave a published reply. Release the
+    // dispatch only when R2 confirms there is no reply for this ticket.
+    if (gmg) {
+      const stored = await env.DATA.get(replyKey).catch(() => undefined);
+      if (stored === undefined) {
+        await env.DB.prepare("UPDATE job_lease SET owner = ?2 WHERE name = ?1")
+          .bind(
+            lease,
+            dispatch !== null && outcome.details.length
+              ? `${dispatchOwner}|${dispatch}`
+              : dispatchOwner,
+          )
+          .run();
+        throw error;
+      }
+      if (stored !== null) return respond(await stored.json<PageReply>());
+    }
+    if (dispatch !== null) await unclaimDispatch(env.DB, dispatch, dispatchOwner).run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     throw error;
   }
-  return json(reply);
+  return relayDetails ? respond(reply) : json(reply);
 }
 
 export function enabledIngestStores(env: WorkerEnv): string[] {

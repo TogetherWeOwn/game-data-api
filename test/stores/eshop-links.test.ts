@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import pairs from "../../docs/nintendo-update-evidence/products.tsv?raw";
+import { ALERT_DRAIN } from "../../src/alerts/outbox";
+import { handleAlertMessage } from "../../src/alerts/queue";
 import { linkEshopProducts, prepareEshopLinkStatements } from "../../src/catalog/eshoplinks";
 import { IgdbClient, readIgdbGame } from "../../src/catalog/igdb";
 import { runMapDecisions } from "../../src/catalog/mapdecide";
@@ -567,6 +569,22 @@ describe("eShop links through catalog refreshes", () => {
     hit(P.switch2, "Lantern Keep", 24.99),
     hit(P.sameName, "Pine Moss", 7.99),
   ];
+  const alertQueue = { send: vi.fn(), sendBatch: vi.fn() };
+  const refreshQueue = { send: vi.fn(), sendBatch: vi.fn() };
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'eshop' AND product_id = ?")
+      .bind(P.title)
+      .run();
+    alertQueue.send.mockClear();
+    alertQueue.sendBatch.mockClear();
+    refreshQueue.send.mockClear();
+    refreshQueue.sendBatch.mockClear();
+  });
+  const listingEnv = {
+    ...env,
+    REFRESH_QUEUE: refreshQueue as unknown as Queue,
+    PRICE_ALERT_QUEUE: alertQueue as unknown as Queue,
+  };
   const sweepRaw = async (
     code: string,
     sweepAt: number,
@@ -576,7 +594,7 @@ describe("eShop links through catalog refreshes", () => {
     lo = 700,
   ) => {
     const region = ESHOP_REGIONS.find((own) => own.code === code)!;
-    const slice: Slice = { scope: full ? "all" : "deals", lo, hi: 3000, facets: [] };
+    const slice: Slice = { scope: full ? "all" : "deals", lo, hi: 5000, facets: [] };
     const [entry] = algoliaRequests(region, [slice]);
     const params = new URLSearchParams({ filters: sliceFilters(slice) }).toString();
     const listed = products.map((hit) => ({
@@ -594,7 +612,7 @@ describe("eShop links through catalog refreshes", () => {
     };
     const body = JSON.stringify({ results: [{ hits: listed, nbHits: listed.length, params }] });
     return refreshListingEntry(
-      { ...env, DB: db },
+      { ...listingEnv, DB: db },
       eshopAdapter,
       message,
       async () => new Response(body, { status: 200 }),
@@ -604,6 +622,50 @@ describe("eShop links through catalog refreshes", () => {
   const sweep = async (code: string, sweepAt: number, full = true, products = hits) => {
     const outcome = await sweepRaw(code, sweepAt, full, products);
     expect(outcome).toMatchObject({ rejected: 0, productsChecked: products.length });
+  };
+
+  const freshOffers = async (gameId: string, key: string, step: string) => {
+    const response = await call(`/v1/games/${gameId}/prices?region=us`, {
+      key,
+      origin: `https://${step}.test`,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Read-Cache")).toBe("miss");
+    const { data } = await response.json<{ data: { offers: unknown[] } }>();
+    return data.offers;
+  };
+  const history = async (key: string, step: string) => {
+    const response = await call(`/v1/prices/eshop/${P.title}/history?region=us`, {
+      key,
+      origin: `https://${step}.test`,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Read-Cache")).toBe("miss");
+    const { changes } = await response.json<{ changes: { price: { finalMinor: number } }[] }>();
+    return changes.map(({ price }) => price.finalMinor);
+  };
+  const watchPrice = (keyId: string, gameId: string, at: number) =>
+    env.DB.prepare(
+      `INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id,
+        store, region, currency, drop_percent, created_at, verified_at)
+       VALUES (?1, ?1, 'https://receiver.test/hook', 'test-secret', 'test-challenge', ?2,
+        'eshop', 'us', 'USD', 10, ?3, ?3)`,
+    )
+      .bind(keyId, gameId, at)
+      .run();
+
+  const interleaveSweep = (beforeBatch: () => Promise<void>) => {
+    let injected = false;
+    return {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (!injected) {
+          injected = true;
+          await beforeBatch();
+        }
+        return env.DB.batch(statements);
+      },
+    } as D1Database;
   };
 
   it("never shows a changed offer's new price on its old game when linking fails before replay", async () => {
@@ -689,16 +751,8 @@ describe("eShop links through catalog refreshes", () => {
     await refresh();
     const deluxeId = await game("990003");
     const mossId = await game("990005");
-    const { key } = await createAccount({ plan: "pro" });
-    const readOffers = async (gameId: string, origin: string) => {
-      const response = await call(`/v1/games/${gameId}/prices?region=us`, { key, origin });
-      expect(response.status).toBe(200);
-      expect(response.headers.get("X-Read-Cache")).toBe("miss");
-      const { data } = await response.json<{
-        data: { offers: { store: string; productId: string; price: { finalMinor: number } }[] };
-      }>();
-      return data.offers;
-    };
+    const { key, keyId } = await createAccount({ plan: "pro" });
+    await watchPrice(keyId, mossId, now);
 
     const initial = [
       hits[0],
@@ -709,7 +763,7 @@ describe("eShop links through catalog refreshes", () => {
       },
     ];
     await sweep("us", now, true, initial);
-    expect(await readOffers(deluxeId, "https://drop-initial.test")).toMatchObject([
+    expect(await freshOffers(deluxeId, key, "drop-initial")).toMatchObject([
       { store: "eshop", productId: P.title, price: { finalMinor: 2999 } },
     ]);
 
@@ -750,16 +804,60 @@ describe("eShop links through catalog refreshes", () => {
       "simulated batch commit failure",
     );
     expect(failedCommit).toBe(true);
-    expect(await readOffers(deluxeId, "https://drop-before-replay.test")).toMatchObject([
+    expect(await freshOffers(deluxeId, key, "drop-before-replay")).toMatchObject([
       { store: "eshop", productId: P.title, price: { finalMinor: 2999 } },
     ]);
-    expect(await readOffers(mossId, "https://drop-before-replay.test")).toEqual([]);
+    expect(await freshOffers(mossId, key, "drop-before-replay")).toEqual([]);
+    expect(await history(key, "drop-before-replay")).toEqual([2999]);
+    expect(alertQueue.send).not.toHaveBeenCalled();
 
     await sweep("us", now + HOUR, true, changed);
-    expect(await readOffers(deluxeId, "https://drop-after-replay.test")).toEqual([]);
-    expect(await readOffers(mossId, "https://drop-after-replay.test")).toMatchObject([
+    expect(await freshOffers(deluxeId, key, "drop-after-replay")).toEqual([]);
+    expect(await freshOffers(mossId, key, "drop-after-replay")).toMatchObject([
       { store: "eshop", productId: P.title, price: { finalMinor: 799 } },
     ]);
+    expect(await history(key, "drop-after-replay")).toEqual([799, 2999]);
+    expect(alertQueue.send.mock.calls).toEqual([[{ kind: ALERT_DRAIN }]]);
+    const ack = vi.fn();
+    const message = { body: { kind: ALERT_DRAIN }, ack, retry: vi.fn(), attempts: 1 };
+    await handleAlertMessage(
+      listingEnv,
+      "test-alerts",
+      message as unknown as Message<unknown>,
+      now + HOUR,
+    );
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(alertQueue.sendBatch.mock.calls).toEqual([
+      [
+        [
+          {
+            body: {
+              kind: "price.alert.deliver",
+              id: expect.any(String),
+              dispatchAt: expect.any(Number),
+            },
+          },
+        ],
+      ],
+    ]);
+    const delivery = await env.DB.prepare(
+      "SELECT payload FROM price_alert_deliveries WHERE key_id = ?",
+    )
+      .bind(keyId)
+      .first<string>("payload");
+    expect(JSON.parse(delivery!)).toMatchObject({
+      gameId: mossId,
+      productId: P.title,
+      previousMinor: 2999,
+      finalMinor: 799,
+    });
+
+    alertQueue.send.mockClear();
+    await sweep("us", now + HOUR, true, changed);
+    expect(await history(key, "drop-after-repeat")).toEqual([799, 2999]);
+    expect(alertQueue.send).not.toHaveBeenCalled();
+    expect(alertQueue.sendBatch).toHaveBeenCalledTimes(1);
   });
 
   it("retries once with full link statements when a concurrent judgement changes before commit", async () => {
@@ -950,7 +1048,7 @@ describe("eShop links through catalog refreshes", () => {
     });
   });
 
-  it("orders full title changes independently of a newer hot price change", async () => {
+  it("holds a delayed title link change behind a newer hot price change until a fresher full sweep", async () => {
     await importIgdbGames(env.DB, [
       igdb("1", "Lantern Keep", [SWITCH]),
       igdb("2", "Pine Moss", [SWITCH]),
@@ -962,12 +1060,14 @@ describe("eShop links through catalog refreshes", () => {
     expect(await eshopLinks()).toEqual({ [id]: "1" });
     await sweepRaw("us", t0 + 2, true, [hit(id, "Pine Moss", 9.99)], env.DB, 701);
     await sweep("us", t0 + 1, true, original);
-    expect(await eshopLinks()).toEqual({ [id]: "2" });
+    expect(await eshopLinks()).toEqual({ [id]: "1" });
     expect(
       await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?")
         .bind(id)
         .first("final_minor"),
     ).toBe(1999);
+    await sweepRaw("us", t0 + 4, true, [hit(id, "Pine Moss", 19.99)], env.DB, 701);
+    expect(await eshopLinks()).toEqual({ [id]: "2" });
   });
 
   describe("displaced US confirmations", () => {
@@ -1043,6 +1143,7 @@ describe("eShop links through catalog refreshes", () => {
           checkedAt,
           changedAt: i === 0 && unchanged ? new Date(at - 1000).toISOString() : checkedAt,
         }));
+        const linked = fullFirst || hotOffset < 0;
         for (const replay of [false, true]) {
           const result = await (fullFirst ? hot(hotOffset, deals) : full(0, titles));
           const options = { key, origin: `https://displaced-${++reads}.test` };
@@ -1052,7 +1153,9 @@ describe("eShop links through catalog refreshes", () => {
             const offers = await call(`/v1/games/${id}/prices?region=us`, options);
             expect([product.status, offers.status]).toEqual([200, 200]);
             expect.soft(await product.json()).toMatchObject({ prices: [price] });
-            expect.soft(await offers.json()).toMatchObject({ data: { offers: [expected[i]] } });
+            expect.soft(await offers.json()).toMatchObject({
+              data: { offers: linked ? [expected[i]] : [] },
+            });
           }
           const listing = await call("/v1/prices/eshop?region=us", options);
           expect(listing.status).toBe(200);
@@ -1081,11 +1184,11 @@ describe("eShop links through catalog refreshes", () => {
         expect(await sweepRaw("us", at, true, [older[0]])).toMatchObject({ changes: 0 });
         expect.soft(await shopper()).toEqual({ links: {}, offers: [], price: 1999, checked: 2000 });
       }
-      // This title is newer than A's full observation, but older than the hot price and B.
+      // This title is still older than the hot price at +2000, so it cannot attach the newer hot price.
       expect(await sweepRaw("us", at + 1500, true, [older[0]])).toMatchObject({ changes: 0 });
       expect(await shopper()).toEqual({
-        links: { [a]: "1" },
-        offers: [a],
+        links: {},
+        offers: [],
         price: 1999,
         checked: 2000,
       });
@@ -1138,16 +1241,26 @@ describe("eShop links through catalog refreshes", () => {
       },
     );
 
-    it("keeps a displaced hot confirmation for prices only and expires the batch", async () => {
+    it("keeps a displaced hot confirmation across omission and expires the batch", async () => {
       await full(-1000, unmatched);
       await sweep("us", at + 1000, false, [unmatched[0]]);
       await sweep("us", at + 2000, false, [unmatched[1]]);
       expect(await sweepRaw("us", at, true, [older[0]])).toMatchObject({ changes: 0 });
       expect(await shopper()).toEqual({
+        links: {},
+        offers: [],
+        price: 2999,
+        checked: 1000,
+      });
+      // A full sweep newer than the displaced hot confirmation (+1000) links without re-confirming at +2000.
+      expect(await sweepRaw("us", at + 1500, true, [hit(a, "Lantern Keep", 29.99)])).toMatchObject({
+        changes: 0,
+      });
+      expect(await shopper()).toEqual({
         links: { [a]: "1" },
         offers: [a],
         price: 2999,
-        checked: 1000,
+        checked: 1500,
       });
       const batches = () =>
         env.DB.prepare(
@@ -1311,7 +1424,7 @@ describe("eShop links through catalog refreshes", () => {
     console.log({ fresh, clean, plain, delayed, mixed, hot });
     const runs = [fresh, clean, plain, delayed, mixed, hot];
     expect(runs.map((run) => run.changes)).toEqual([1000, 0, 0, 0, 1, 0]);
-    expect(runs.map((run) => run.d1_rows_written)).toEqual([9002, 3, 2, 2, 15, 2]);
+    expect(runs.map((run) => run.d1_rows_written)).toEqual([10002, 3, 2, 2, 16, 2]);
     // Allow one scan of the 75,000 additional confirmations, plus page bookkeeping.
     expect(delayed.d1_rows_read - plain.d1_rows_read).toBeLessThan(76000);
     expect(mixed.d1_rows_read).toBeLessThan(120000);
@@ -1731,6 +1844,127 @@ describe("eShop links through catalog refreshes", () => {
     await sweep("us", t0, true, [hits[1], { ...hits[4], title: "Unknown" }]);
     expect(await eshopLinks()).toEqual({ [P.sameName]: "2" });
   });
+
+  it.each([
+    { scope: "all", timing: "before planning", offset: 1 },
+    { scope: "all", timing: "before commit", offset: 1 },
+    { scope: "deals", timing: "before commit", offset: 1 },
+    { scope: "all", timing: "in the same millisecond", offset: 0 },
+  ])("holds a price confirmed by a US $scope slice $timing", async ({ scope, timing, offset }) => {
+    await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+    const gameId = await game("1");
+    const now = Date.now() - HOUR;
+    const { key, keyId } = await createAccount({ plan: "pro" });
+    await watchPrice(keyId, gameId, now);
+    const unmatched = hit(P.title, "Unknown", 39.99, 29.99);
+    await sweep("us", now, true, [unmatched]);
+    const confirm = async () => {
+      const newer = await sweepRaw(
+        "us",
+        now + 1 + offset,
+        scope === "all",
+        [unmatched],
+        env.DB,
+        100,
+      );
+      expect(newer).toMatchObject({ storeCalls: 1, productsChecked: 1, changes: 0, rejected: 0 });
+    };
+    const duringCommit = timing === "before commit";
+    if (!duringCommit) await confirm();
+    const delayed = await sweepRaw(
+      "us",
+      now + 1,
+      true,
+      [hits[1]],
+      duringCommit ? interleaveSweep(confirm) : env.DB,
+    );
+    const step = `${scope}-${timing.replaceAll(" ", "-")}`;
+    expect(await freshOffers(gameId, key, `after-confirmation-${step}`)).toEqual([]);
+    expect(await history(key, `after-confirmation-${step}`)).toEqual([2999]);
+    expect(delayed).toMatchObject({ storeCalls: 1, productsChecked: 1, changes: 0, rejected: 0 });
+    expect(alertQueue.send).not.toHaveBeenCalled();
+
+    await sweep("us", now + 3, true, [{ ...unmatched, title: hits[1].title }]);
+    expect(await freshOffers(gameId, key, `after-fresh-title-${step}`)).toMatchObject([
+      { productId: P.title, price: { finalMinor: 2999 } },
+    ]);
+  });
+
+  it.each([29.99, 19.99])(
+    "blocks a delayed $%s full sweep after a deals slice omits the confirmed product",
+    async (delayedPrice) => {
+      await importIgdbGames(env.DB, [igdb("1", "Lantern Keep", [SWITCH])]);
+      const gameId = await game("1");
+      const now = Date.now() - HOUR;
+      const { key, keyId } = await createAccount({ plan: "pro" });
+      await watchPrice(keyId, gameId, now);
+      const unmatched = hit(P.title, "Unknown", 39.99, 29.99);
+      await sweep("us", now, true, [unmatched]);
+
+      const db = interleaveSweep(async () => {
+        const confirmed = await sweepRaw("us", now + 2, false, [unmatched], env.DB, 100);
+        expect(confirmed).toMatchObject({ productsChecked: 1, priceRowsWritten: 0, rejected: 0 });
+        const omission = await sweepRaw(
+          "us",
+          now + 4,
+          false,
+          [hit(P.sameName, "Pine Moss", 39.99, 34.99)],
+          env.DB,
+          100,
+        );
+        expect(omission).toMatchObject({ productsChecked: 1, changes: 1, rejected: 0 });
+        expect(await eshopLinks()).toEqual({});
+      });
+      const delayed = hit(P.title, "Lantern Keep", 39.99, delayedPrice);
+      const outcome = await sweepRaw("us", now + 1, true, [delayed], db);
+      const step = `after-deals-omission-${Math.round(delayedPrice * 100)}`;
+      expect.soft(await freshOffers(gameId, key, step)).toEqual([]);
+      expect.soft(await history(key, step)).toEqual([2999]);
+      expect.soft(outcome).toMatchObject({ productsChecked: 1, priceRowsWritten: 0, rejected: 0 });
+      expect.soft(alertQueue.send).not.toHaveBeenCalled();
+
+      // The omission did not re-confirm the product at now + 4.
+      await sweep("us", now + 3, true, [{ ...unmatched, title: "Lantern Keep" }]);
+      expect(await freshOffers(gameId, key, `${step}-fresh-title`)).toMatchObject([
+        { productId: P.title, price: { finalMinor: 2999 } },
+      ]);
+    },
+  );
+
+  it.each(["unmatched", "filtered", "mixed"])(
+    "rechecks a new link before publishing prices on a page with %s titles",
+    async (page) => {
+      await importIgdbGames(env.DB, [
+        igdb("1", "Lantern Keep", [SWITCH]),
+        igdb("2", "Pine Moss", [SWITCH]),
+      ]);
+      const gameId = await game("1");
+      const now = Date.now() - HOUR;
+      const { key, keyId } = await createAccount({ plan: "pro" });
+      await watchPrice(keyId, gameId, now);
+      if (page === "mixed") await sweep("us", now, true, [hits[4]]);
+      if (page === "filtered") {
+        const unmatched = [{ ...hits[4], title: "Unknown" }];
+        await sweep("us", now, true, unmatched);
+        await sweepRaw("us", now + 3, true, unmatched, env.DB, 200);
+      }
+      const newer = [hit(P.title, "Unknown", 29.99), ...(page === "unmatched" ? [] : [hits[4]])];
+      const db = interleaveSweep(async () => {
+        await sweep("us", now + 1, true, [hits[1]]);
+        expect((await eshopLinks())[P.title]).toBe("1");
+      });
+      await sweepRaw("us", now + 2, true, newer, db, 100);
+
+      for (const step of ["after-commit", "after-replay"]) {
+        expect(await freshOffers(gameId, key, `${page}-${step}`)).toEqual([]);
+        expect(await history(key, `${page}-${step}`)).toEqual([2999, 1999]);
+        expect(await eshopLinks()).toEqual(page === "mixed" ? { [P.sameName]: "2" } : {});
+        expect(alertQueue.send).not.toHaveBeenCalled();
+        expect(alertQueue.sendBatch).not.toHaveBeenCalled();
+        if (step === "after-commit") await sweepRaw("us", now + 2, true, newer, env.DB, 100);
+      }
+    },
+  );
 
   it("shows a shopper the eShop price, and keeps it through every kind of refresh", async () => {
     vi.spyOn(IgdbClient.prototype, "waitForNextRequest").mockResolvedValue();
