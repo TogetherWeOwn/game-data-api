@@ -660,8 +660,7 @@ export async function resolveCatalogMatches(
     const fitting = leads
       .get(productId)!
       .every(({ games, edition }) => games.has(parent) || (edition && isVersionIn(parent, games)));
-    if (fitting)
-      resolution.mapped.set(productId, { gameId: parents[0].gameIds[0], method: "title" });
+    if (fitting) resolution.mapped.set(productId, { gameId: parent, method: "title" });
     return fitting;
   };
   const runsHere = (id: string) =>
