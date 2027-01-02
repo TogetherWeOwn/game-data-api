@@ -60,6 +60,7 @@ function fraction(text: string): number {
 /** Runs the real queue handler on local D1 against a synthetic PSN store and a queue on a simulated clock. */
 export class SimulatedPsn {
   conceptId?: string;
+  usSaleIndex?: number;
   title = "Synthetic";
   readonly reads: Read[] = [];
   /** When each product was last asked for, by the first listing read of the newest sweep that showed it. */
@@ -194,7 +195,7 @@ export class SimulatedPsn {
             storeDisplayClassification: "FULL_GAME",
             price: {
               basePrice: SHOWN[region],
-              discountedPrice: SHOWN[region],
+              discountedPrice: this.onSale(region, id) ? "$29.99" : SHOWN[region],
               discountText: null,
               isFree: false,
               isTiedToSubscription: false,
@@ -206,6 +207,10 @@ export class SimulatedPsn {
         },
       },
     });
+  }
+
+  private onSale(region: string, id: string) {
+    return this.usSaleIndex !== undefined && region === "us" && id === productId(this.usSaleIndex);
   }
 
   private product(region: string, id: string) {
@@ -223,8 +228,8 @@ export class SimulatedPsn {
                 applicability: "APPLICABLE",
                 basePrice: SHOWN[region],
                 basePriceValue: MINOR[region],
-                discountedPrice: SHOWN[region],
-                discountedValue: MINOR[region],
+                discountedPrice: this.onSale(region, id) ? "$29.99" : SHOWN[region],
+                discountedValue: this.onSale(region, id) ? 2999 : MINOR[region],
                 currencyCode,
                 discountText: null,
                 endTime: null,

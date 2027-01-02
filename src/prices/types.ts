@@ -156,6 +156,8 @@ export interface BatchAdapter extends AdapterBase {
 }
 
 export interface PlanEntry {
+  /** Keep a changed PSN sale ahead of routine checks across deferrals. */
+  psnSale?: true;
   key: string;
   url: string;
   productUuid?: string;

@@ -2199,6 +2199,32 @@ describe("round-3 follow-ups", () => {
     ]);
   });
 
+  it("checkpoints accepted batches when the second send fails", async () => {
+    const sent: string[] = [];
+    let calls = 0;
+    const queue = {
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        sent.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    const offers = Array.from({ length: 201 }, (_, i) => priced(`p${i}`, 999));
+    const retry = (at: number) =>
+      refreshListingEntry(
+        runtime,
+        fakeAdapter,
+        fakeMessage(),
+        status(200, JSON.stringify({ offers, rejected: [] })),
+        () => at,
+      );
+    await expect(retry(t0)).rejects.toThrow("queue unavailable");
+    expect(sent).toHaveLength(100);
+    await retry(t0 + 60_000);
+    expect(sent).toHaveLength(201);
+    expect(new Set(sent).size).toBe(201);
+  });
+
   it("merges a failed read's follow-ups with its retry's instead of keeping only the first", async () => {
     let fail = true;
     const sent: { entry: { key: string } }[] = [];
@@ -2234,6 +2260,34 @@ describe("PSN detail follow-ups", () => {
       .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
       .run();
   }
+
+  it("resumes a staged row at the first unsent byte-limited batch", async () => {
+    await enablePsnCanary();
+    const details = ["a", "b", "c"].map((key) => ({
+      key,
+      url: "https://store.test/product",
+      init: { body: "x".repeat(101_000) },
+    }));
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at) VALUES ('psn-detail:large', ?1, ?2)",
+    )
+      .bind(JSON.stringify({ region: "us", sweepAt: t0, details }), t0)
+      .run();
+    const accepted: string[] = [];
+    let calls = 0;
+    const queue = {
+      send: async () => {},
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        accepted.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    await expect(dispatchListings(runtime, t0)).rejects.toThrow("queue unavailable");
+    expect(accepted).toEqual(["a"]);
+    expect(await dispatchListings(runtime, t0 + 60_000)).toMatchObject({ sent: 2 });
+    expect(accepted).toEqual(["a", "b", "c"]);
+  });
 
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
     await enablePsnCanary();

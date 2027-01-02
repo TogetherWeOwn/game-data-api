@@ -152,16 +152,19 @@ function deferStatement(
     .bind(`psn-detail:${batch.sweepAt}:deferred:${keys}`, JSON.stringify(batch), stagedAt, ...args);
 }
 
-async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number) {
+async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number, capped: boolean) {
   const { results } = await db
     .prepare(
-      `SELECT payload ->> '$.region' AS region, min(name) AS name
-       FROM listing_dispatch WHERE ${PENDING} GROUP BY region ORDER BY region`,
+      `SELECT payload ->> '$.region' AS region, min(name) AS name,
+         CASE WHEN ?1 THEN coalesce(payload ->> '$.details[0].psnSale', 0) ELSE 0 END AS sale
+       FROM listing_dispatch WHERE ${PENDING} GROUP BY region, sale ORDER BY sale DESC, region`,
     )
-    .all<{ region: string; name: string }>();
+    .bind(Number(capped))
+    .all<{ region: string; name: string; sale: number }>();
   if (results.length === 0) return null;
-  const offset = Math.floor(now / DAY_MS) % results.length;
-  const rotated = [...results.slice(offset), ...results.slice(0, offset)];
+  const eligible = capped ? results.filter((row) => row.sale === results[0].sale) : results;
+  const offset = Math.floor(now / DAY_MS) % eligible.length;
+  const rotated = [...eligible.slice(offset), ...eligible.slice(0, offset)];
   const used = ({ region }: { region: string }) => ledger.regions[region] ?? 0;
   const [next] = rotated.sort((a, b) => used(a) - used(b));
   return db
@@ -190,7 +193,7 @@ export async function dispatchWithinCap(
   db: D1Database,
   now: number,
   cap: number | null,
-  send: (messages: PriceDetailMessage[]) => Promise<void>,
+  send: (messages: PriceDetailMessage[]) => Promise<number>,
 ): Promise<{ sent: number; waitedMs?: number; more: boolean }> {
   if (cap !== null) await openLedger(db, now).run();
   if (isBackingOff(await getStoreHealth(db, "psn"), now)) return { sent: 0, more: false };
@@ -206,12 +209,12 @@ export async function dispatchWithinCap(
       console.log({ event: "psn_detail_cap_reached", day, cap, regions: ledger.regions });
       return { sent: 0, more: false };
     }
-    const batch = await nextRegionBatch(db, ledger, now);
+    const batch = await nextRegionBatch(db, ledger, now, cap !== null);
     if (batch === null) return { sent: 0, more: false };
     const { region, sweepAt } = JSON.parse(batch.payload) as DetailBatch;
     const unread = JSON.parse(batch.unread) as PlanEntry[];
     const details = unread.slice(0, room);
-    const rest = unread.slice(room);
+
     const markSent = db
       .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND payload = ?3")
       .bind(batch.name, now, batch.payload);
@@ -219,7 +222,7 @@ export async function dispatchWithinCap(
       await markSent.run();
       continue;
     }
-    await send(
+    const sent = await send(
       details.map((entry) => ({
         kind: "price.detail",
         store: "psn",
@@ -229,13 +232,14 @@ export async function dispatchWithinCap(
         stagedAt: batch.stagedAt,
       })),
     );
+    const rest = unread.slice(sent);
     await db.batch([
       markSent,
       ...(rest.length > 0
         ? [deferStatement(db, { region, sweepAt, details: rest }, batch.stagedAt)]
         : []),
     ]);
-    return { sent: details.length, waitedMs: Math.max(0, now - batch.stagedAt), more: true };
+    return { sent, waitedMs: Math.max(0, now - batch.stagedAt), more: true };
   }
   return { sent: 0, more: true };
 }
@@ -466,6 +470,12 @@ export async function claimPsnRead(
   const claimUntil = reservedAt + IN_FLIGHT_LEASE_MS;
   const claimId = crypto.randomUUID();
   const read = readName(entry.key);
+  // A routine message can arrive after a newer sale has been staged.
+  const priorityGuard = entry.psnSale
+    ? ""
+    : `AND NOT EXISTS (
+    SELECT 1 FROM listing_dispatch WHERE ${PENDING} AND payload ->> '$.details[0].psnSale' = 1
+  )`;
   const [reservation, done] = await db.batch<{ covered: number }>([
     db
       .prepare(
@@ -473,7 +483,7 @@ export async function claimPsnRead(
          SELECT ?1, json_object(
            'claimId', ?2, 'claimUntil', ?3, 'reservationDay', ?6, 'pendingStart', 1, 'askedAt', ?5,
            'startedAt', ?4, 'recoverAt', ?3, 'message', json(?7)
-         ), ?4 WHERE NOT ${CONFIRMED_DETAIL("?8", "?7 ->> '$.entry.key'", "?5")}
+         ), ?4 WHERE NOT ${CONFIRMED_DETAIL("?8", "?7 ->> '$.entry.key'", "?5")} ${priorityGuard}
          ON CONFLICT (name) DO UPDATE SET created_at = max(created_at, excluded.created_at), payload = excluded.payload
          WHERE (sent_at IS NULL OR sent_at <= ?5) AND coalesce(payload ->> '$.claimUntil', 0) <= ?4
            AND NOT (payload ->> '$.pendingStart' IS 1 AND EXISTS (

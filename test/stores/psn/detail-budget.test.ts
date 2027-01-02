@@ -24,6 +24,32 @@ beforeEach(async () => {
 });
 
 describe("PSN daily cap on product reads", () => {
+  it("serves a new sale before an older member recheck only under a cap", async () => {
+    for (const cap of [undefined, 1]) {
+      await SimulatedPsn.reset();
+      const products = { us: 1 };
+      const psn = new SimulatedPsn(noon, products, cap);
+      psn.startSweep();
+      await psn.runUntil(noon + HOUR_MS);
+      const member = psn.reads[0].key;
+      psn.startSweep();
+      await psn.runUntil(noon + HOUR_MS + 1000);
+      products.us = 2;
+      psn.usSaleIndex = 1;
+      psn.startSweep();
+      await psn.runUntil(midnight + HOUR_MS);
+      if (cap === undefined) {
+        expect(psn.reads[1].key).toBe(member);
+        expect(psn.reads.some(({ key }) => key !== member)).toBe(true);
+      } else {
+        expect(psn.reads).toHaveLength(2);
+        expect(psn.reads[1].key).not.toBe(member);
+        await psn.runUntil(midnight + DAY_MS + HOUR_MS);
+        expect(psn.reads[2].key).toBe(member);
+      }
+    }
+  });
+
   it("reads every product on the first day when no cap is set", async () => {
     const psn = new SimulatedPsn(noon, { gb: 60, us: 90 }, undefined);
     psn.startSweep();

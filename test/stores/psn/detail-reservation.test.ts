@@ -54,6 +54,15 @@ beforeEach(async () => {
   ]);
 });
 
+it("keeps the last slot for a pending sale when a routine message arrives late", async () => {
+  const sale = detail(2);
+  sale.entry.psnSale = true;
+  await detailBudget.deferPsnRead(env.DB, sale, noon);
+  expect(await claimPsnRead(env.DB, detail(1), () => noon, 1)).toEqual({ status: "deferred" });
+  expect(await claimPsnRead(env.DB, sale, () => noon, 1)).toMatchObject({ status: "read" });
+  expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
+});
+
 it("defers a claim when midnight passes while D1 is reserving the read", async () => {
   let now = midnight - 1;
   const batch = env.DB.batch.bind(env.DB);
