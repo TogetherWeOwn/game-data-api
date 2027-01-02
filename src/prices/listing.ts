@@ -570,7 +570,7 @@ export async function refreshListingEntry(
     let details: PlanEntry[] = [];
     if (detailRequest && adapter.store === "gog") {
       if (!gogPromoPaused(env.GOG_US_HOT_PILOT_DAY, fetchedAt))
-        details = await gogPromoDetails(db, region, parsed.offers, fetchedAt, detailBudget);
+        details = await gogPromoDetails(db, region, parsed.offers, fetchedAt);
     } else if (detailRequest) {
       const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
       const sales = new Set<string>();
@@ -603,7 +603,8 @@ export async function refreshListingEntry(
     const scope = `${adapter.store}:${region.code}:${message.sweep}:`;
     const pageOverflow = carryOverflow ? `detail-overflow:${scope}${entry.key}` : null;
     const rows =
-      hasWork || carryOverflow
+      // A GOG retry can end every staged sale without discovering new work.
+      hasWork || carryOverflow || adapter.store === "gog"
         ? (
             await db
               .prepare(STAGED_DISPATCH)
@@ -683,6 +684,19 @@ export async function refreshListingEntry(
           older.details = mergeDetails(older.details, priority, detailBudget);
           older.details.push(...carry.weekly);
         }
+      }
+      if (adapter.store === "gog" && older.details.length) {
+        // A price can change without changing the discount percentage.
+        const current = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
+        older.details = older.details.flatMap((detail) => {
+          if (!detail.gogPromo) return [detail];
+          const latest = current.get(detail.gogPromo.offer.productId);
+          if (!latest) return [detail];
+          if (latest.status !== "priced" || latest.discountPercent <= 0) return [];
+          const offer = { ...latest };
+          delete offer.meta;
+          return [{ ...detail, gogPromo: { offer, listedAt: fetchedAt } }];
+        });
       }
       const merged = mergePlanned(older, { next, details }, detailBudget);
       // A retry can rediscover accepted entries from the same page.

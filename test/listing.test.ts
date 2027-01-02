@@ -2746,6 +2746,82 @@ describe("GOG product promotion dates", () => {
     ).toEqual({ final_minor: 400, sale_ends_at: Date.parse("2026-12-03T07:59:59Z") });
   });
 
+  it("refreshes staged GOG discounts beyond the first two changes on retry", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 4), t0);
+    const partial = catalog("5", 4);
+    partial.products.splice(0, 2, ...catalog("10", 2).products);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(partial, t0 + 1000)).rejects.toThrow("queue down");
+    await list(catalog("4", 4), t0 + 2000);
+
+    expect.soft(sent).toMatchObject(
+      [3, 4].map((id) => ({
+        kind: "price.detail",
+        entry: {
+          key: `gog:us:promo:${id}`,
+          gogPromo: { offer: { finalMinor: 400 }, listedAt: t0 + 2000 },
+        },
+      })),
+    );
+    for (const detail of sent as PriceDetailMessage[]) {
+      const delivery = await refreshListingEntry(
+        queued,
+        gogAdapter,
+        detail,
+        respond({ "*": promoPage }),
+        () => t0 + 3000,
+      );
+      expect.soft(delivery.result).toBe("written");
+    }
+    const { results } = await env.DB.prepare(
+      "SELECT product_id, final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id IN ('3','4') ORDER BY product_id",
+    ).all();
+    expect(results).toEqual(
+      ["3", "4"].map((product_id) => ({
+        product_id,
+        final_minor: 400,
+        sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+      })),
+    );
+  });
+
+  it("drops ended GOG sales and refreshes staged prices even without new percentage changes", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 2), t0);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(catalog("5", 2), t0 + 1000)).rejects.toThrow("queue down");
+    const retry = catalog("10", 2);
+    retry.products[1].price.baseMoney.amount = "20";
+    await list(retry, t0 + 2000);
+    expect(sent).toMatchObject([
+      {
+        entry: {
+          key: "gog:us:promo:2",
+          gogPromo: { offer: { initialMinor: 2000, finalMinor: 1000 }, listedAt: t0 + 2000 },
+        },
+      },
+    ]);
+  });
+
   it("caps staged and new GOG details together on dispatch retry", async () => {
     const { env: queued, sent } = capturingEnv();
     const list = (page: ReturnType<typeof catalog>, at: number) =>

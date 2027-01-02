@@ -141,12 +141,11 @@ export async function gogPromoDetails(
   region: Region,
   offers: Offer[],
   listedAt: number,
-  limit: number,
 ): Promise<PlanEntry[]> {
   const sales = offers.filter(
     (o): o is PricedOffer => o.status === "priced" && o.discountPercent > 0,
   );
-  if (!sales.length || limit <= 0) return [];
+  if (!sales.length) return [];
   const { results } = await db
     .prepare(`SELECT p.product_id, p.discount_percent, s.slug
     FROM json_each(?2) ids CROSS JOIN price_current p CROSS JOIN store_product_slug s USING (store, product_id)
@@ -167,7 +166,6 @@ export async function gogPromoDetails(
       continue;
     const entry = gogAdapter.detailRequest!(offer.productId, region, { slug: row.slug });
     details.push({ ...entry, gogPromo: { offer, listedAt } });
-    if (details.length >= limit) break;
   }
   return details;
 }
