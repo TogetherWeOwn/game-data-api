@@ -9,7 +9,7 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
 import { eshopPriceIngestEnabled, type WorkerEnv } from "../env";
-import { gogPromoDetails } from "../stores/gog/adapter";
+import { gogPromoDetail, gogPromoDetails } from "../stores/gog/adapter";
 import {
   gogPilotDay,
   GOG_PILOT_CANARY_HOURS,
@@ -492,8 +492,17 @@ export async function refreshListingEntry(
       db
         .prepare(`SELECT json_extract('{}', 'superseded_gog_promo') WHERE NOT EXISTS (
       SELECT 1 FROM price_current WHERE store='gog' AND region=?1 AND product_id=?2
-        AND changed_at = ?3 AND state_key = ?4)`)
-        .bind(region.code, promo.offer.productId, promo.listedAt, stateKey(promo.offer)),
+        AND changed_at = ?3 AND state_key = ?4
+        AND (?5 IS NULL OR EXISTS (
+          SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id=?2 AND slug=?5
+        )))`)
+        .bind(
+          region.code,
+          promo.offer.productId,
+          promo.listedAt,
+          stateKey(promo.offer),
+          promo.slug ?? null,
+        ),
     );
   }
   // Order books in the price transaction. A retry of the same book still
@@ -568,7 +577,7 @@ export async function refreshListingEntry(
     const next = parsed.next ?? [];
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
     let details: PlanEntry[] = [];
-    let priorGog: ReadonlyMap<string, { state_key: string; changed_at: number }> | undefined;
+    let priorGog: Awaited<ReturnType<typeof gogPromoDetails>>["prior"] | undefined;
     if (detailRequest && adapter.store === "gog") {
       if (!gogPromoPaused(env.GOG_US_HOT_PILOT_DAY, fetchedAt))
         ({ details, prior: priorGog } = await gogPromoDetails(
@@ -704,7 +713,10 @@ export async function refreshListingEntry(
           // Mirror CURRENT_SQL: only a state change advances changed_at.
           const prior = priorGog?.get(offer.productId);
           const listedAt = prior?.state_key === stateKey(offer) ? prior.changed_at : fetchedAt;
-          return [{ ...detail, gogPromo: { offer, listedAt } }];
+          if (!priorGog) return [{ ...detail, gogPromo: { offer, listedAt } }];
+          if (!prior) return [];
+          const refreshed = gogPromoDetail(region, latest, listedAt, prior.slug);
+          return refreshed ? [refreshed] : [];
         });
       }
       const merged = mergePlanned(older, { next, details }, detailBudget);

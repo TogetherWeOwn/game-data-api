@@ -134,6 +134,17 @@ export const gogAdapter: ListingAdapter = {
   canary: gogCanary,
 };
 
+export function gogPromoDetail(
+  region: Region,
+  { meta, ...offer }: PricedOffer,
+  listedAt: number,
+  slug: string,
+): PlanEntry | undefined {
+  if (!GOG_SLUG.test(slug) || (region.code === "us" && meta?.slug && meta.slug !== slug)) return;
+  const entry = gogAdapter.detailRequest!(offer.productId, region, { slug });
+  return { ...entry, gogPromo: { offer, listedAt, slug } };
+}
+
 // Only revisit existing offers whose discount changed. A regular price already clears
 // the date in the catalog parser. Resolve all candidate slugs in one indexed read.
 export async function gogPromoDetails(
@@ -163,17 +174,11 @@ export async function gogPromoDetails(
     .bind(region.code, JSON.stringify(sales.map((o) => o.productId)))
     .all<Prior>();
   for (const row of results) prior.set(row.product_id, row);
-  for (const { meta, ...offer } of sales) {
+  for (const offer of sales) {
     const row = prior.get(offer.productId);
-    if (
-      !row ||
-      row.discount_percent === offer.discountPercent ||
-      !GOG_SLUG.test(row.slug) ||
-      (region.code === "us" && meta?.slug && meta.slug !== row.slug)
-    )
-      continue;
-    const entry = gogAdapter.detailRequest!(offer.productId, region, { slug: row.slug });
-    details.push({ ...entry, gogPromo: { offer, listedAt } });
+    if (!row || row.discount_percent === offer.discountPercent) continue;
+    const detail = gogPromoDetail(region, offer, listedAt, row.slug);
+    if (detail) details.push(detail);
   }
   return { details, prior };
 }

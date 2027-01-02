@@ -2709,6 +2709,82 @@ describe("GOG product promotion dates", () => {
     };
   }
 
+  async function slugScenario() {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 2), t0);
+    const failDispatch = async () => {
+      vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+      await expect(list(catalog("5", 2), t0 + 1000)).rejects.toThrow("queue down");
+    };
+    const deliver = (detail: PriceDetailMessage, slug: string) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        detail,
+        respond({
+          [`https://www.gog.com/en/game/${slug}`]: promoPage,
+          "*": "window.productcardData.cardProductPromoEndDate = null;",
+        }),
+        () => t0 + 3000,
+      );
+    return { list, failDispatch, deliver, details: sent as PriceDetailMessage[] };
+  }
+
+  const renameFirst = () =>
+    env.DB.prepare(
+      "UPDATE store_product_slug SET slug='new_game' WHERE store='gog' AND product_id='1'",
+    ).run();
+  const firstPrice = () =>
+    env.DB.prepare(
+      "SELECT final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+    ).first();
+
+  it("drops conflicting US GOG slugs on retry when game_0 moves to product 2", async () => {
+    const { list, failDispatch, deliver, details } = await slugScenario();
+    await failDispatch();
+    const retry = catalog("4", 2);
+    retry.products[0].slug = "new_game";
+    retry.products[1].slug = "game_0";
+    await list(retry, t0 + 2000);
+    for (const detail of details) await deliver(detail, "game_0");
+    expect(await firstPrice()).toEqual({ final_minor: 400, sale_ends_at: null });
+    expect(details).toHaveLength(0);
+  });
+
+  it("rebuilds the GOG promo URL on retry when both slugs change together", async () => {
+    const { list, failDispatch, deliver, details } = await slugScenario();
+    await failDispatch();
+    await renameFirst();
+    const retry = catalog("5", 2);
+    retry.products[0].slug = "new_game";
+    await list(retry, t0 + 2000);
+    const detail = details.find((d) => d.entry.key === "gog:us:promo:1")!;
+    expect(detail.entry.url).toBe("https://www.gog.com/en/game/new_game");
+    await deliver(detail, "new_game");
+    expect(await firstPrice()).toEqual({
+      final_minor: 500,
+      sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+    });
+  });
+
+  it("ignores a GOG promo when the stored slug changes before delivery", async () => {
+    const { list, deliver, details } = await slugScenario();
+    await list(catalog("5", 2), t0 + 1000);
+    await renameFirst();
+    const detail = details.find((d) => d.entry.key === "gog:us:promo:1")!;
+    expect((await deliver(detail, "game_0")).result).toBe("unchanged");
+    expect(await firstPrice()).toEqual({ final_minor: 500, sale_ends_at: null });
+  });
+
   it("delivers the latest GOG discount when the price changes again on dispatch retry", async () => {
     const { env: queued, sent } = capturingEnv();
     const page = firstPage(t0 + 1000);

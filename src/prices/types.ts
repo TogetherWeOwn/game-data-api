@@ -156,7 +156,7 @@ export interface BatchAdapter extends AdapterBase {
 }
 
 export interface PlanEntry {
-  gogPromo?: { offer: PricedOffer; listedAt: number };
+  gogPromo?: { offer: PricedOffer; listedAt: number; slug?: string };
   /** Keep a changed PSN sale ahead of routine checks across deferrals. */
   psnSale?: true;
   key: string;
