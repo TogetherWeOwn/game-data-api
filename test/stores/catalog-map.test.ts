@@ -132,6 +132,28 @@ describe("reseller products to catalog games", () => {
     expect(Object.fromEntries(mapped)).toEqual({ m: canonical, n: canonical });
   });
 
+  it("maps one or two Fanatical rows to the surviving game of a merged parent", async () => {
+    const record = await steam("20001");
+    const survivor = await steam("20010");
+    await merge(record, survivor);
+    const upgrade = {
+      title: "Game Dev Tycoon: Mega Upgrade",
+      exactTitle: true,
+      parent: { gameIds: [record], linkable: true },
+    };
+    const mapped = await resolveCatalogGames(env.DB, [
+      { productId: "base", title: "Game Dev Tycoon", exactTitle: true },
+      { productId: "upgrade", ...upgrade },
+      { productId: "double", ...upgrade },
+      { productId: "double", title: "Game Dev Tycoon", exactTitle: true },
+    ]);
+    expect(Object.fromEntries(mapped)).toEqual({
+      base: survivor,
+      upgrade: survivor,
+      double: survivor,
+    });
+  });
+
   it("compares a title found by its slug with the merged record, not with the game it became", async () => {
     const [record, complete] = [await steam("20011"), await steam("20012")];
     await merge(record, complete);
