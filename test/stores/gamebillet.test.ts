@@ -75,6 +75,16 @@ describe("gamebillet listing", () => {
         ${summary}
         <a onclick="AjaxCart.addproducttocart_catalog('/addproducttocart/catalog/123/1/1');"><i></i><span>Add</span></a>
       </div>`;
+    const regular = card.replace(/<del[\s\S]*?<\/span>/, "");
+    expect(parseGamebilletListing(regular, us, full1).exactPriceIds).toEqual(new Set(["example"]));
+    for (const ambiguous of [
+      card,
+      regular.replace("$37.99", "$0.00"),
+      regular.replace(">Add<", ">Sold Out<"),
+      regular.replace("</span>", '</span><span class="discount-badge">-?%</span>'),
+      regular.replace("</span>", '</span><span class="current-price">$39.99</span>'),
+    ])
+      expect(parseGamebilletListing(ambiguous, us, full1).exactPriceIds?.size).toBe(0);
     expect(parseGamebilletListing(card, us, full1).offers).toMatchObject([
       { status: "priced", initialMinor: 3799, finalMinor: 3799, discountPercent: 37 },
     ]);
@@ -146,9 +156,10 @@ describe("gamebillet listing", () => {
     });
   });
 
-  it("reads cards off sale as change signals only: a card does not show where the key activates", () => {
+  it("recognizes exact Buy Now prices off sale", () => {
     const parsed = parseGamebilletListing(listing250, us, gamebilletPageEntry(us, "full", 250));
     expect(parsed.rejected).toEqual([]);
+    expect(parsed.exactPriceIds?.has("samurai-maiden")).toBe(true);
     expect(parsed.offers.find((offer) => offer.productId === "samurai-maiden")).toMatchObject({
       status: "priced",
       initialMinor: 5999,

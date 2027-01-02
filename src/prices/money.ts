@@ -307,7 +307,9 @@ export function validStoredAmountsSql(row: string): string {
   const initial = `${row}.initial_minor`;
   const final = `${row}.final_minor`;
   const discount = `${row}.discount_percent`;
-  return `(${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
+  return `(${row}.currency IN (${Object.keys(CURRENCY_EXPONENT)
+    .map((code) => `'${code}'`)
+    .join(",")}) AND ${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
     AND ${discount} BETWEEN 0 AND 100 AND CASE
       WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
       WHEN ${final} = ${initial} THEN ${discount} = 0
@@ -315,15 +317,31 @@ export function validStoredAmountsSql(row: string): string {
     END)`;
 }
 
+export function isValidPriceAmounts(
+  currency: string | null,
+  initial: number | null,
+  final: number | null,
+  discount: number | null,
+) {
+  return (
+    currency !== null &&
+    currencyExponent(currency) !== null &&
+    isValidMinorAmount(initial) &&
+    isValidMinorAmount(final) &&
+    isValidDiscount(initial, final, discount)
+  );
+}
+
 export function isValidPricedOffer(offer: PricedOffer): boolean {
   if (
-    currencyExponent(offer.currency) === null ||
-    !isValidMinorAmount(offer.initialMinor) ||
-    !isValidMinorAmount(offer.finalMinor) ||
-    !isValidDiscount(offer.initialMinor, offer.finalMinor, offer.discountPercent)
-  ) {
+    !isValidPriceAmounts(
+      offer.currency,
+      offer.initialMinor,
+      offer.finalMinor,
+      offer.discountPercent,
+    )
+  )
     return false;
-  }
   if (
     offer.saleEndsAt !== undefined &&
     offer.saleEndsAt !== null &&

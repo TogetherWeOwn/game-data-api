@@ -59,7 +59,7 @@ const confirmedCurrentPrice = `EXISTS (
       SELECT 1 FROM listing_signal AS signal
       WHERE signal.store = current.store AND signal.region = current.region
         AND signal.product_id = current.product_id
-        AND (signal.read_at IS NULL OR signal.read_at < signal.signal_since)
+        AND (signal.read_at IS NULL OR signal.read_at - signal.read_offset < signal.signal_since)
     )
 )`;
 const regionalPriceCheck = `store <> 'eshop' OR substr(check_key, 1, length(?4)) <> ?4`;
@@ -108,8 +108,8 @@ export async function observePrices(db: D1Database, at: number) {
               ) THEN 1
               WHEN store IN (SELECT value FROM json_each(?2)) AND EXISTS (
                 SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
-                WHERE signal.store = observations.store AND signal.read_at > ?3
-                  AND signal.read_at >= signal.signal_since
+                WHERE signal.store = observations.store AND signal.read_at - signal.read_offset > ?3
+                  AND signal.read_at - signal.read_offset >= signal.signal_since
                   AND current.store = signal.store AND current.region = signal.region
                   AND current.product_id = signal.product_id AND current.status = 'priced'
               ) THEN 1
@@ -161,8 +161,8 @@ export async function regionsWithoutFreshPrices(
         AND checks.last_success_at > ?3 AND checks.confirmed_count > 0 AND ${confirmedCurrentPrice}
     ) AND NOT (?5 AND EXISTS (
       SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
-      WHERE signal.store = ?1 AND signal.region = region.value AND signal.read_at > ?3
-        AND signal.read_at >= signal.signal_since
+      WHERE signal.store = ?1 AND signal.region = region.value AND signal.read_at - signal.read_offset > ?3
+        AND signal.read_at - signal.read_offset >= signal.signal_since
         AND current.store = signal.store AND current.region = signal.region
         AND current.product_id = signal.product_id AND current.status = 'priced'
     ))

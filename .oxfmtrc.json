@@ -7,6 +7,7 @@
     "node_modules",
     "package-lock.json",
     "CHANGELOG.md",
+    "wrangler.jsonc",
     "packages/client/src/generated/**",
     ".github/workflows/pr-vouch.yml",
     ".github/workflows/pr-limits.yml",

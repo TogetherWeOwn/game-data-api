@@ -10,10 +10,18 @@ CREATE TABLE retired_listing_check (
   retired_sweep_at INTEGER NOT NULL,
   last_success_at INTEGER,
   confirmed TEXT NOT NULL,
+  source_route TEXT,
+  api_sellable INTEGER,
   PRIMARY KEY (store, region, check_key)
 ) STRICT, WITHOUT ROWID;
 
 CREATE VIEW listing_confirmations AS
-  SELECT store, region, check_key, last_success_at, confirmed FROM price_check
+  SELECT store, region, check_key, last_success_at, confirmed, source_route, api_sellable FROM price_check
   UNION ALL
-  SELECT store, region, check_key, last_success_at, confirmed FROM retired_listing_check;
+  SELECT store, region, check_key, last_success_at, confirmed, source_route, api_sellable FROM retired_listing_check
+  WHERE NOT EXISTS (
+    SELECT 1 FROM price_check AS active
+    WHERE active.store = retired_listing_check.store
+      AND active.region = retired_listing_check.region
+      AND active.check_key = retired_listing_check.check_key
+  );

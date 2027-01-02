@@ -319,7 +319,7 @@ it.each([
       today + 60_000,
       meteredDb(rows, stopAfter),
     );
-    if (stopAfter === undefined) expect(await late).toMatchObject({ changes: 1 });
+    if (stopAfter === undefined) expect(await late).toMatchObject({ changes: 2 });
     else await expect(late).rejects.toThrow("synthetic stop");
     const after = await estimate(undefined, "ea");
 

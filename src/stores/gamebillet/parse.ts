@@ -8,7 +8,13 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, groupedNumber, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  hasSingleListingPrice,
+  pricedOffer,
+} from "../shared";
 import {
   GAMEBILLET_MAX_PAGES,
   GAMEBILLET_PAGE_SIZE,
@@ -17,8 +23,8 @@ import {
   gamebilletPageOf,
 } from "./plan";
 
-// Current listings and product pages share a price summary. A listing is only a change
-// signal, even when it includes a previous price. Only the product confirms activation.
+// Current listings and product pages share a price summary. Discounts remain signals, even
+// with a previous price. Only the product confirms activation and sale timing.
 const PRICE_SUMMARY =
   /<div class="product-price-summary">\s*<span class="current-price">([^<]+)<\/span>\s*(?:<del class="previous-price">([^<]+)<\/del>\s*<span class="discount-badge">-([0-9]{1,3})%<\/span>\s*)?<\/div>/;
 const CARD_ACTION =
@@ -55,7 +61,11 @@ export function gamebilletAmount(text: string, currency: string): number | null 
   return groupedNumber(amount);
 }
 
-function parseCard(card: string, region: Region): Offer | { productId: string; reason: string } {
+function parseCard(
+  card: string,
+  region: Region,
+  exactPriceIds: Set<string>,
+): Offer | { productId: string; reason: string } {
   const link = CARD_LINK.exec(card);
   if (link === null) return { productId: "(missing link)", reason: "no_product_link" };
   const productId = link[1];
@@ -64,11 +74,15 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   if (title === "") return { productId, reason: "missing_title" };
   const meta = gamebilletMeta(title, productId);
   const summary = PRICE_SUMMARY.exec(card);
+  let priceStart: number;
+  let regular: boolean;
   let amount: string;
   let discountPercent: number;
   const action = CARD_ACTION.exec(card);
   if (action?.[1] === "Sold Out") return { productId, status: "unavailable", meta };
   if (summary && action) {
+    priceStart = summary.index;
+    regular = summary[2] === undefined;
     amount = summary[1];
     discountPercent = Number(summary[3] ?? 0);
   } else {
@@ -80,12 +94,22 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
     if (sale === null && !BUY_NOW.test(label))
       return { productId, reason: `label_${label.slice(0, 40)}` };
     if (buy[2] === undefined) return { productId, status: "no_price", meta };
+    priceStart = card.indexOf(">", buy.index) + 1;
+    regular = sale === null && !card.includes("product-price-summary");
     amount = buy[2];
     discountPercent = sale === null ? 0 : Number(sale[1]);
   }
   const now = gamebilletAmount(amount, region.currency);
   const finalMinor = now === null ? null : majorToMinor(now, region.currency);
   if (finalMinor === null) return { productId, reason: `price_${amount}` };
+  if (
+    regular &&
+    finalMinor > 0 &&
+    !/previous-price|discount-badge|countdown-timer|sold\s*out|\bdisabled\b/i.test(card) &&
+    card.match(/addproducttocart\/catalog\//g)?.length === 1 &&
+    hasSingleListingPrice(card, card.slice(priceStart).split("</div>", 1)[0])
+  )
+    exactPriceIds.add(productId);
   return {
     productId,
     status: "priced",
@@ -120,14 +144,22 @@ export function parseGamebilletPage(
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
+  const exactPriceIds = new Set<string>();
   starts.forEach((start, index) => {
-    const parsed = parseCard(html.slice(start, starts[index + 1] ?? html.length), region);
-    if (seen.has(parsed.productId)) return;
+    const parsed = parseCard(
+      html.slice(start, starts[index + 1] ?? html.length),
+      region,
+      exactPriceIds,
+    );
+    if (seen.has(parsed.productId)) {
+      exactPriceIds.delete(parsed.productId);
+      return;
+    }
     seen.add(parsed.productId);
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, page, pages };
+  return { offers, rejected, page, pages, exactPriceIds };
 }
 
 export function parseGamebilletListing(

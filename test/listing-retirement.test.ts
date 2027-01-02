@@ -350,10 +350,10 @@ for (const store of ["gog", "psn"]) {
     store === "gog" ? catalog(total, index + 1) : grid(total, index * 100);
 
   const source = store === "gog" ? gogAdapter : psnAdapter;
-  // Before 0071 the same price batch ran without a listing range guard.
+  // Before 0079 the same price batch ran without a listing range guard.
   const legacy = { ...source, listingPage: undefined };
 
-  it(`keeps the ${store} check that rejects a delayed legacy price after retirement`, async () => {
+  it(`keeps the ${store} check that guards a delayed legacy price after retirement`, async () => {
     const { next } = await read(message(start), body(101));
     const child = { ...message(start), entry: next[0], first: false };
     await read(child, body(101, 1));
@@ -382,7 +382,9 @@ for (const store of ["gog", "psn"]) {
       () => start + 50,
     );
     expect(paused).toBe(true);
-    expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    // Keeping the retired check lets late-reading placement record the historical dip
+    // without overwriting the newer $9.99 current price or reopening the retired check.
+    expect(delayed.changes).toBe(2);
     expect(await checks()).toEqual([message(start).entry.key]);
     expect(
       await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?")
@@ -391,19 +393,23 @@ for (const store of ["gog", "psn"]) {
     ).toBe(confirmed);
     expect(
       await env.DB.prepare(
-        "SELECT final_minor, observed_at FROM game_price_snapshot WHERE product_id = ?",
+        "SELECT final_minor, observed_at FROM game_price_snapshot WHERE product_id = ? ORDER BY observed_at",
       )
         .bind(id)
         .raw(),
-    ).toEqual([[999, start]]);
+    ).toEqual([
+      [999, start],
+      [299, start + 50],
+      [999, confirmed],
+    ]);
     const quote = async (now: number) =>
       (await readCurrentPrices(local, source, [id], ["us"], now)).get(id)![0];
     expect(await quote(start + 120)).toMatchObject({
       status: "priced",
       price: { finalMinor: 999 },
       checkedAt: new Date(confirmed).toISOString(),
-      changedAt: new Date(start).toISOString(),
-      lows: { allTime: { finalMinor: 999 } },
+      changedAt: new Date(confirmed).toISOString(),
+      lows: { allTime: { finalMinor: 299 } },
     });
     expect(await quote(confirmed + STALE_AFTER_MS + 1)).toMatchObject({
       status: "stale",
@@ -481,7 +487,7 @@ for (const store of ["gog", "psn"]) {
     expect(await checks()).toEqual([expanded.entry.key]);
   });
 
-  it(`recovers an interrupted 0071 ${store} expansion over an older exact plan`, async () => {
+  it(`recovers an interrupted 0079 ${store} expansion over an older exact plan`, async () => {
     await read(message(start), body(1));
     const expanded = message(start + 1);
     const interrupt = async () => {
@@ -496,7 +502,7 @@ for (const store of ["gog", "psn"]) {
         () => start + 2,
       ),
     ).rejects.toThrow("interrupted");
-    // 0071 writes the numeric range but knows nothing about listing_children.
+    // 0079 writes the numeric range but knows nothing about listing_children.
     await env.DB.prepare(
       "UPDATE price_check SET listing_sweep_at = ?, listing_last = ? WHERE check_key = ?",
     )
@@ -697,8 +703,10 @@ for (const store of ["gog", "psn"]) {
       }
       return costs;
     };
-    const baseline = await measure(start + 1, false);
-    const guarded = await measure(start + 2, true);
+    // Warm up previous_read trace so both measurements compare steady-state unchanged sweeps.
+    await measure(start + 1, false);
+    const baseline = await measure(start + 2, false);
+    const guarded = await measure(start + 3, true);
     console.log({ baseline, guarded });
     for (const [i, cost] of guarded.entries()) {
       expect(cost.d1_rows_written - baseline[i].d1_rows_written).toBeLessThanOrEqual(i ? 0 : 1);
@@ -815,4 +823,105 @@ it("rolls back the dispatch, prices and retirement when the plan write fails", a
       .bind(third.entry.key)
       .first("last_success_at"),
   ).toBe(later + 1);
+});
+
+it("excludes retired_listing_check rows from listing_confirmations while price_check has the page", async () => {
+  const { next } = await read(first(start), catalog(101));
+  const child = { ...first(start), first: false, entry: next[0] };
+  await read(child, catalog(101, 2));
+  await read(first(later), catalog(1));
+  const rows = () =>
+    env.DB.prepare(
+      "SELECT check_key, last_success_at, confirmed FROM listing_confirmations WHERE store = 'gog' AND region = 'us' AND check_key = ?",
+    )
+      .bind(child.entry.key)
+      .all<{ check_key: string; last_success_at: number | null; confirmed: string }>();
+
+  // Retired page still lives in price_check and retired_listing_check: view returns it once.
+  expect((await rows()).results).toHaveLength(1);
+  expect((await rows()).results[0]).toMatchObject({
+    check_key: child.entry.key,
+    last_success_at: start,
+  });
+
+  // Reintroducing the page with new confirmations must still return only the active row.
+  await read(first(later + 1), catalog(101));
+  const reintroduced = catalog(101, 2);
+  reintroduced.products[0].id = "2200";
+  await read({ ...child, sweepAt: later + 1 }, reintroduced, later + 2);
+  const afterReintroduce = (await rows()).results;
+  expect(afterReintroduce).toHaveLength(1);
+  expect(afterReintroduce[0].last_success_at).toBe(later + 2);
+  expect(JSON.parse(afterReintroduce[0].confirmed)).toEqual({ "2200": later + 2 });
+
+  // If the price_check row is absent, listing_confirmations falls back to retired_listing_check.
+  await env.DB.prepare("DELETE FROM price_check WHERE check_key = ?").bind(child.entry.key).run();
+  const fallback = (await rows()).results;
+  expect(fallback).toHaveLength(1);
+  expect(fallback[0].last_success_at).toBe(start);
+  expect(JSON.parse(fallback[0].confirmed)).toEqual({ "1100": start });
+});
+
+it("does not keep unscheduled generated child pages active in listing_children", async () => {
+  const [second, third] = await threePages();
+  const legacyGog = { ...gogAdapter, listingPage: undefined };
+  // A legacy first-page read dispatches only page 2 for this sweep.
+  await refreshListingEntry(
+    local,
+    legacyGog,
+    first(later),
+    async () => Response.json(catalog(101)),
+    () => later,
+  );
+  // A retry on the new worker sees 201 products (pages 2 and 3), but listing_dispatch
+  // for this sweep was already sent with only page 2, so page 3 is never dispatched.
+  const retry = await read(first(later), catalog(201), later + 1);
+  expect(retry.next).toEqual([]);
+  const stored = await env.DB.prepare(
+    "SELECT listing_children FROM price_check WHERE check_key = ?",
+  )
+    .bind(first(later).entry.key)
+    .first<{ listing_children: string }>();
+  expect(JSON.parse(stored!.listing_children)).toEqual([second.entry.key]);
+  expect(await checks()).toEqual([first(later).entry.key, second.entry.key]);
+
+  // A delayed read for the unscheduled page 3 cannot reopen it.
+  await read({ ...third, sweepAt: later }, catalog(201, 3), later + 2);
+  expect(await checks()).toEqual([first(later).entry.key, second.entry.key]);
+});
+
+it("freezes the accepted PSN listing_last boundary across same-sweep replies with identical child keys", async () => {
+  const parent = { ...first(start), store: "psn", entry: psnAdapter.listingPlan(us)[2] };
+  const lastBoundary = () =>
+    env.DB.prepare("SELECT listing_last FROM price_check WHERE check_key = ?")
+      .bind(parent.entry.key)
+      .first<number>("listing_last");
+
+  // Same-timestamp reply with same child offset [100] but a different total cannot overwrite listing_last.
+  await read(parent, grid(199), start + 1);
+  expect(await lastBoundary()).toBe(198);
+  await read(parent, grid(101), start + 1);
+  expect(await lastBoundary()).toBe(198);
+
+  // Even a later-timestamp reply on the same sweep with the same child offset cannot alter listing_last.
+  await read(parent, grid(101), start + 2);
+  expect(await lastBoundary()).toBe(198);
+
+  // An earlier in-flight reply that finishes after a newer reply cannot overwrite the newer boundary.
+  const nextSweep = { ...parent, sweepAt: later };
+  await refreshListingEntry(
+    local,
+    psnAdapter,
+    nextSweep,
+    async () => {
+      await read(nextSweep, grid(199), later + 2);
+      return Response.json(grid(101));
+    },
+    () => later + 1,
+  );
+  expect(
+    await env.DB.prepare("SELECT listing_last FROM price_check WHERE check_key = ?")
+      .bind(parent.entry.key)
+      .first<number>("listing_last"),
+  ).toBe(198);
 });

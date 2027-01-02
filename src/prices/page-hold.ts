@@ -10,6 +10,7 @@ type HeldListingMessage = PriceListingMessage & { held: true };
 export const isHeldPage = (message: { kind: string }): message is HeldListingMessage =>
   message.kind === "price.listing" && (message as Partial<HeldListingMessage>).held === true;
 
+const MAX_QUEUE_DELAY_SECONDS = 12 * 60 * 60;
 /** Scheduled gap between the first held page and the others: three request timeouts. Queues does not promise order. */
 const PROBE_LEAD_MS = 60_000;
 const REFUSED_MS = HOUR_MS;
@@ -35,7 +36,10 @@ export async function holdPage(
 
   const send = async (dueAt: number) => {
     const at = readNow();
-    const delaySeconds = Math.max(0, Math.ceil((dueAt - at) / 1000));
+    const delaySeconds = Math.min(
+      MAX_QUEUE_DELAY_SECONDS,
+      Math.max(0, Math.ceil((dueAt - at) / 1000)),
+    );
     if (at + delaySeconds * 1000 >= slotEndsAt) return null;
     const copy: HeldListingMessage = { ...message, held: true };
     await env.REFRESH_QUEUE.send(copy, { contentType: "json", delaySeconds });

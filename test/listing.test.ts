@@ -30,6 +30,7 @@ import {
   FetchFailure,
   type BatchAdapter,
   type ListingAdapter,
+  type PlanEntry,
   type PriceDetailMessage,
   type PriceListingMessage,
 } from "../src/prices/types";
@@ -53,6 +54,7 @@ import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
 import gamersgateGames from "./fixtures/gamersgate/games_p1.json";
+import promoPage from "./fixtures/gog/product_page_promo_snippet.html?raw";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 import psnProduct from "./fixtures/psn/product-en-us-sale.json";
 import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
@@ -2199,6 +2201,40 @@ describe("round-3 follow-ups", () => {
     ]);
   });
 
+  it("checkpoints accepted batches for legacy and current retries when the second send fails", async () => {
+    const sent: string[] = [];
+    let calls = 0;
+    const queue = {
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        sent.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    const offers = Array.from({ length: 201 }, (_, i) => priced(`p${i}`, 999));
+    const retry = (at: number) =>
+      refreshListingEntry(
+        runtime,
+        fakeAdapter,
+        fakeMessage(),
+        status(200, JSON.stringify({ offers, rejected: [] })),
+        () => at,
+      );
+    await expect(retry(t0)).rejects.toThrow("queue unavailable");
+    expect(sent).toHaveLength(100);
+    // A legacy retry sends every persisted entry without consulting accepted keys.
+    const payload = await env.DB.prepare(
+      "SELECT payload FROM listing_dispatch WHERE name GLOB 'listing:fake:*' AND sent_at IS NULL",
+    ).first<string>("payload");
+    const { next, details } = JSON.parse(payload!) as { next: PlanEntry[]; details: PlanEntry[] };
+    const legacy = [...sent, ...[...next, ...details].map(({ key }) => key)];
+    expect(legacy).toHaveLength(201);
+    expect(new Set(legacy).size).toBe(201);
+    await retry(t0 + 60_000);
+    expect(sent).toHaveLength(201);
+    expect(new Set(sent).size).toBe(201);
+  });
+
   it("merges a failed read's follow-ups with its retry's instead of keeping only the first", async () => {
     let fail = true;
     const sent: { entry: { key: string } }[] = [];
@@ -2234,6 +2270,34 @@ describe("PSN detail follow-ups", () => {
       .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
       .run();
   }
+
+  it("resumes a staged row at the first unsent byte-limited batch", async () => {
+    await enablePsnCanary();
+    const details = ["a", "b", "c"].map((key) => ({
+      key,
+      url: "https://store.test/product",
+      init: { body: "x".repeat(101_000) },
+    }));
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at) VALUES ('psn-detail:large', ?1, ?2)",
+    )
+      .bind(JSON.stringify({ region: "us", sweepAt: t0, details }), t0)
+      .run();
+    const accepted: string[] = [];
+    let calls = 0;
+    const queue = {
+      send: async () => {},
+      sendBatch: async (batch: MessageSendRequest<PriceDetailMessage>[]) => {
+        if (++calls === 2) throw new Error("queue unavailable");
+        accepted.push(...batch.map(({ body }) => body.entry.key));
+      },
+    };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    await expect(dispatchListings(runtime, t0)).rejects.toThrow("queue unavailable");
+    expect(accepted).toEqual(["a"]);
+    expect(await dispatchListings(runtime, t0 + 60_000)).toMatchObject({ sent: 2 });
+    expect(accepted).toEqual(["a", "b", "c"]);
+  });
 
   it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
     await enablePsnCanary();
@@ -2522,6 +2586,48 @@ describe("ship gate, round 2 of #77", () => {
     expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
   });
 
+  it("surfaces a queued batch failure even if the gate closes before the error reaches refresh", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gog', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    await env.DB.prepare(`CREATE TRIGGER reject_price BEFORE INSERT ON price_current
+      BEGIN SELECT RAISE(ABORT, 'price write rejected'); END`).run();
+    onTestFinished(async () => {
+      await env.DB.prepare("DROP TRIGGER reject_price").run();
+    });
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            try {
+              return await target.batch(statements);
+            } catch (error) {
+              await target
+                .prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'gog'")
+                .run();
+              throw error;
+            }
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      refreshListingEntry(
+        { ...capturingEnv().env, DB: db },
+        gogAdapter,
+        firstPage(),
+        respond({ "*": gamePage1 }),
+        () => t0,
+        {
+          requireOpenGate: true,
+        },
+      ),
+    ).rejects.toThrow("price write rejected");
+  });
+
   it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
     const { env: queued } = capturingEnv();
     await expect(
@@ -2582,5 +2688,495 @@ describe("ship gate, round 2 of #77", () => {
     );
     expect(acked).toEqual(["d"]);
     expect(reads).toEqual([]);
+  });
+});
+
+describe("GOG product promotion dates", () => {
+  function catalog(final: string, size = 1) {
+    const product = usGame.products[0];
+    return {
+      pages: 1,
+      productCount: size,
+      products: Array.from({ length: size }, (_, i) => ({
+        ...product,
+        id: String(i + 1),
+        slug: "game_" + i,
+        price: {
+          baseMoney: { amount: "10.00", currency: "USD" },
+          finalMoney: { amount: final, currency: "USD" },
+        },
+      })),
+    };
+  }
+
+  async function slugScenario(base = t0, pilotDay?: string) {
+    const { env: runtime, sent } = capturingEnv();
+    const queued = { ...runtime, GOG_US_HOT_PILOT_DAY: pilotDay };
+    const page = firstPage(base + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === base ? firstPage(base) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 2), base);
+    const failDispatch = async () => {
+      vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+      await expect(list(catalog("5", 2), base + 1000)).rejects.toThrow("queue down");
+    };
+    const deliver = (detail: PriceDetailMessage, slug: string, at = base + 3000) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        detail,
+        respond({
+          [`https://www.gog.com/en/game/${slug}`]: pilotDay
+            ? promoPage.replace("2026-12-03", "2026-12-05")
+            : promoPage,
+          "*": "window.productcardData.cardProductPromoEndDate = null;",
+        }),
+        () => at,
+      );
+    return { list, failDispatch, deliver, details: sent as PriceDetailMessage[] };
+  }
+
+  const renameFirst = () =>
+    env.DB.prepare(
+      "UPDATE store_product_slug SET slug='new_game' WHERE store='gog' AND product_id='1'",
+    ).run();
+  const firstPrice = () =>
+    env.DB.prepare(
+      "SELECT final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+    ).first();
+
+  it("drops a disappeared GOG product when its slug moves on retry", async () => {
+    const { list, failDispatch, deliver, details } = await slugScenario();
+    await failDispatch();
+    const retry = catalog("4");
+    retry.products[0].id = "2";
+    await list(retry, t0 + 2000);
+    for (const detail of details) await deliver(detail, "game_0");
+    expect(await firstPrice()).toEqual({ final_minor: 500, sale_ends_at: null });
+    expect(details.filter((d) => d.entry.key === "gog:us:promo:1")).toHaveLength(0);
+  });
+
+  it("ignores an in-flight GOG promo when another product shares its slug", async () => {
+    const { list, deliver, details } = await slugScenario();
+    await list(catalog("5", 2), t0 + 1000);
+    const detail = details.find((d) => d.entry.key === "gog:us:promo:1")!;
+    expect(detail.entry.gogPromo?.slug).toBe("game_0");
+    await env.DB.prepare(
+      "UPDATE store_product_slug SET slug='game_0' WHERE store='gog' AND product_id='2'",
+    ).run();
+    expect((await deliver(detail, "game_0")).result).toBe("unchanged");
+    expect(await firstPrice()).toEqual({ final_minor: 500, sale_ends_at: null });
+  });
+
+  it("drops staged GOG promos when a retry crosses into the pilot pause", async () => {
+    const start = Date.parse("2026-12-02T18:00:00Z");
+    const { list, failDispatch, deliver, details } = await slugScenario(start - 2000, "2026-12-03");
+    await failDispatch();
+    const retry = catalog("4", 2);
+    retry.products[0].slug = "new_game";
+    retry.products[1].slug = "game_0";
+    const planned = await list(retry, start + 1000);
+    for (const detail of details)
+      await deliver(detail, "game_0", Date.parse("2026-12-04T00:00:00Z"));
+    expect(await firstPrice()).toEqual({ final_minor: 400, sale_ends_at: null });
+    expect(details.filter((d) => d.entry.gogPromo)).toHaveLength(0);
+    expect(planned.details.filter((d) => d.gogPromo)).toHaveLength(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM listing_dispatch WHERE payload LIKE '%gogPromo%'",
+      ).first("n"),
+    ).toBe(0);
+  });
+
+  it("drops conflicting US GOG slugs on retry when game_0 moves to product 2", async () => {
+    const { list, failDispatch, deliver, details } = await slugScenario();
+    await failDispatch();
+    const retry = catalog("4", 2);
+    retry.products[0].slug = "new_game";
+    retry.products[1].slug = "game_0";
+    await list(retry, t0 + 2000);
+    for (const detail of details) await deliver(detail, "game_0");
+    expect(await firstPrice()).toEqual({ final_minor: 400, sale_ends_at: null });
+    expect(details).toHaveLength(0);
+  });
+
+  it("rebuilds the GOG promo URL on retry when both slugs change together", async () => {
+    const { list, failDispatch, deliver, details } = await slugScenario();
+    await failDispatch();
+    await renameFirst();
+    const retry = catalog("5", 2);
+    retry.products[0].slug = "new_game";
+    await list(retry, t0 + 2000);
+    const detail = details.find((d) => d.entry.key === "gog:us:promo:1")!;
+    expect(detail.entry.url).toBe("https://www.gog.com/en/game/new_game");
+    await deliver(detail, "new_game");
+    expect(await firstPrice()).toEqual({
+      final_minor: 500,
+      sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+    });
+  });
+
+  it("ignores a GOG promo when the stored slug changes before delivery", async () => {
+    const { list, deliver, details } = await slugScenario();
+    await list(catalog("5", 2), t0 + 1000);
+    await renameFirst();
+    const detail = details.find((d) => d.entry.key === "gog:us:promo:1")!;
+    expect((await deliver(detail, "game_0")).result).toBe("unchanged");
+    expect(await firstPrice()).toEqual({ final_minor: 500, sale_ends_at: null });
+  });
+
+  it("delivers the latest GOG discount when the price changes again on dispatch retry", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (price: string, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": catalog(price) }),
+        () => at,
+      );
+    await list("10", t0);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list("5", t0 + 1000)).rejects.toThrow("queue down");
+    await list("4", t0 + 2000);
+
+    expect(sent).toHaveLength(1);
+    const detail = sent[0] as PriceDetailMessage;
+    expect.soft(detail).toMatchObject({
+      kind: "price.detail",
+      entry: { gogPromo: { offer: { finalMinor: 400 } } },
+    });
+    const delivery = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      detail,
+      respond({ "*": promoPage }),
+      () => t0 + 3000,
+    );
+    expect.soft(delivery.result).toBe("written");
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+      ).first(),
+    ).toEqual({ final_minor: 400, sale_ends_at: Date.parse("2026-12-03T07:59:59Z") });
+  });
+
+  it.each([
+    { sweep: "none", retryOther: false, changedAt: 1000 },
+    { sweep: "different price", retryOther: false, changedAt: 2000 },
+    { sweep: "retry price", retryOther: true, changedAt: 1500 },
+    { sweep: "return to staged price", retryOther: false, changedAt: 1750 },
+  ])(
+    "delivers both GOG discounts after a delayed dispatch retry (intervening sweep: $sweep)",
+    async ({ sweep, retryOther, changedAt }) => {
+      const { env: queued, sent } = capturingEnv();
+      const page = firstPage(t0 + 1000);
+      const list = (body: ReturnType<typeof catalog>, at: number, entry = firstPage(at)) =>
+        refreshListingEntry(queued, gogAdapter, entry, respond({ "*": body }), () => at);
+      await list(catalog("10", 2), t0);
+      vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+      await expect(list(catalog("5", 2), t0 + 1000, page)).rejects.toThrow("queue down");
+      const other = catalog("10", 2);
+      for (const product of other.products) product.price.baseMoney.amount = "20";
+      if (sweep !== "none") await list(other, t0 + 1500);
+      if (sweep === "return to staged price") await list(catalog("5", 2), t0 + 1750);
+      await list(retryOther ? other : catalog("5", 2), t0 + 2000, page);
+
+      expect(sent).toHaveLength(2);
+      for (const detail of sent as PriceDetailMessage[]) {
+        expect.soft(detail.entry.gogPromo?.listedAt).toBe(t0 + changedAt);
+        const delivery = await refreshListingEntry(
+          queued,
+          gogAdapter,
+          detail,
+          respond({ "*": promoPage }),
+          () => t0 + 3000,
+        );
+        expect.soft(delivery.result).toBe("written");
+      }
+      const { results } = await env.DB.prepare(
+        "SELECT product_id, final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id IN ('1','2') ORDER BY product_id",
+      ).all();
+      expect(results).toEqual(
+        ["1", "2"].map((product_id) => ({
+          product_id,
+          final_minor: retryOther ? 1000 : 500,
+          sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+        })),
+      );
+    },
+  );
+
+  it("refreshes staged GOG discounts beyond the first two changes on retry", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 4), t0);
+    const partial = catalog("5", 4);
+    partial.products.splice(0, 2, ...catalog("10", 2).products);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(partial, t0 + 1000)).rejects.toThrow("queue down");
+    await list(catalog("4", 4), t0 + 2000);
+
+    expect.soft(sent).toMatchObject(
+      [3, 4].map((id) => ({
+        kind: "price.detail",
+        entry: {
+          key: `gog:us:promo:${id}`,
+          gogPromo: { offer: { finalMinor: 400 }, listedAt: t0 + 2000 },
+        },
+      })),
+    );
+    for (const detail of sent as PriceDetailMessage[]) {
+      const delivery = await refreshListingEntry(
+        queued,
+        gogAdapter,
+        detail,
+        respond({ "*": promoPage }),
+        () => t0 + 3000,
+      );
+      expect.soft(delivery.result).toBe("written");
+    }
+    const { results } = await env.DB.prepare(
+      "SELECT product_id, final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id IN ('3','4') ORDER BY product_id",
+    ).all();
+    expect(results).toEqual(
+      ["3", "4"].map((product_id) => ({
+        product_id,
+        final_minor: 400,
+        sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+      })),
+    );
+  });
+
+  it("drops ended GOG sales and refreshes staged prices even without new percentage changes", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = firstPage(t0 + 1000);
+    const list = (body: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        at === t0 ? firstPage(t0) : page,
+        respond({ "*": body }),
+        () => at,
+      );
+    await list(catalog("10", 2), t0);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(catalog("5", 2), t0 + 1000)).rejects.toThrow("queue down");
+    const retry = catalog("10", 2);
+    retry.products[1].price.baseMoney.amount = "20";
+    await list(retry, t0 + 2000);
+    expect(sent).toMatchObject([
+      {
+        entry: {
+          key: "gog:us:promo:2",
+          gogPromo: { offer: { initialMinor: 2000, finalMinor: 1000 }, listedAt: t0 + 2000 },
+        },
+      },
+    ]);
+  });
+
+  it("caps staged and new GOG details together on dispatch retry", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (page: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(queued, gogAdapter, firstPage(at), respond({ "*": page }), () => at);
+    await list(catalog("10", 4), t0);
+    const partial = catalog("10", 4);
+    partial.products.splice(0, 2, ...catalog("5", 2).products);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(partial, t0 + 1000)).rejects.toThrow("queue down");
+    await list(catalog("5", 4), t0 + 1000);
+    expect(sent).toMatchObject(
+      [1, 2].map((id) => ({ kind: "price.detail", entry: { key: `gog:us:promo:${id}` } })),
+    );
+  });
+
+  it("acks a queued GOG promotion without a read or write during the pilot and resumes after", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const runtime = { ...queued, GOG_US_HOT_PILOT_DAY: "2026-12-03" };
+    const start = Date.parse("2026-12-02T18:00:00Z");
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('gog', ?1, ?1, ?1, 6, 6, 6, ?1)",
+    )
+      .bind(t0)
+      .run();
+    const list = (price: string, at: number) =>
+      refreshListingEntry(
+        runtime,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": catalog(price) }),
+        () => at,
+      );
+    await list("10", t0);
+    await list("5", start - 1000);
+    expect(sent).toHaveLength(1);
+    const calls: string[] = [];
+    const deliver = async (at: number) => {
+      const ack = vi.fn();
+      await handleQueue(
+        {
+          queue: "test",
+          messages: [
+            {
+              id: "promo",
+              body: sent[0],
+              attempts: 1,
+              timestamp: new Date(at),
+              ack,
+              retry: vi.fn(),
+            },
+          ],
+          ackAll: vi.fn(),
+          retryAll: vi.fn(),
+        } as unknown as MessageBatch<unknown>,
+        runtime,
+        {
+          now: () => at,
+          fetcher: async () => new Response(),
+          fetchEntry: respond({ "*": promoPage.replace("2026-12-03", "2026-12-05") }, calls),
+        },
+      );
+      expect(ack).toHaveBeenCalledOnce();
+    };
+    const current = () =>
+      env.DB.prepare("SELECT * FROM price_current WHERE store='gog' AND product_id='1'").first();
+    const before = await current();
+    await deliver(start);
+    expect.soft(calls).toHaveLength(0);
+    expect(await current()).toEqual(before);
+    await deliver(Date.parse("2026-12-04T00:00:00Z"));
+    expect(calls).toHaveLength(1);
+    expect(await current()).toMatchObject({ sale_ends_at: Date.parse("2026-12-05T07:59:59Z") });
+  });
+
+  it("reads a changed discount by stored slug, preserves the date on replay and clears it at regular price", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (price: string, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": catalog(price) }),
+        () => at,
+      );
+    const current = () =>
+      env.DB.prepare(
+        "SELECT final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+      ).first();
+    expect((await list("10", t0)).details).toEqual([]);
+    await list("5", t0 + 1000);
+    expect(sent).toHaveLength(1);
+    const detail = sent[0] as PriceDetailMessage;
+    expect(detail).toMatchObject({
+      kind: "price.detail",
+      entry: { url: "https://www.gog.com/en/game/game_0" },
+    });
+    const read = (at: number) =>
+      refreshListingEntry(queued, gogAdapter, detail, respond({ "*": promoPage }), () => at);
+    expect((await read(t0 + 2000)).result).toBe("written");
+    expect((await list("5", t0 + 3000)).details).toEqual([]);
+    expect(await current()).toEqual({
+      final_minor: 500,
+      sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+    });
+    const changed = await list("4", t0 + 4000);
+    expect(changed.details).toHaveLength(1);
+    const next = sent[1] as PriceDetailMessage;
+    const none = "window.productcardData.cardProductPromoEndDate = null;";
+    expect(gogAdapter.parseDetail!(none, us, next.entry).offers[0]).toMatchObject({
+      saleEndsAt: null,
+    });
+    expect(() => gogAdapter.parseDetail!("<html/>", us, next.entry)).toThrow();
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      next,
+      respond({ "*": promoPage.replace("12-03", "12-04") }),
+      () => t0 + 5000,
+    );
+    expect(await current()).toEqual({
+      final_minor: 400,
+      sale_ends_at: Date.parse("2026-12-04T07:59:59Z"),
+    });
+    expect((await list("10", t0 + 6000)).details).toEqual([]);
+    expect((await read(t0 + 7000)).result).toBe("unchanged");
+    expect(await current()).toEqual({ final_minor: 1000, sale_ends_at: null });
+  });
+
+  it("ignores price changes at the same percentage and uses a stored slug absent from the listing", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (price: string, at: number) => {
+      const page = catalog(price);
+      page.products[0].slug = "";
+      return refreshListingEntry(
+        queued,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": page }),
+        () => at,
+      );
+    };
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": catalog("5") }),
+      () => t0,
+    );
+    expect((await list("5.01", t0 + 1000)).details).toEqual([]);
+    await list("3", t0 + 2000);
+    expect(sent).toHaveLength(1);
+    const detail = sent[0] as PriceDetailMessage;
+    expect(detail.entry.url).toBe("https://www.gog.com/en/game/game_0");
+    const result = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      detail,
+      respond({ "*": "window.productcardData.cardProductPromoEndDate = null;" }),
+      () => t0 + 3000,
+    );
+    expect(result).toMatchObject({ result: "unchanged", productsChecked: 1, details: [] });
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor,sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+      ).first(),
+    ).toEqual({ final_minor: 300, sale_ends_at: null });
+  });
+
+  it("skips missing and invalid stored slugs before applying the page limit", async () => {
+    const { env: queued } = capturingEnv();
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": catalog("10", 5) }),
+      () => t0,
+    );
+    await env.DB.prepare("DELETE FROM store_product_slug WHERE product_id='1'").run();
+    await env.DB.prepare("UPDATE store_product_slug SET slug='../bad' WHERE product_id='2'").run();
+    const at = t0 + 1000;
+    const { details } = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(at),
+      respond({ "*": catalog("5", 5) }),
+      () => at,
+    );
+    expect(details.map((d) => d.key)).toEqual(["gog:us:promo:3", "gog:us:promo:4"]);
   });
 });

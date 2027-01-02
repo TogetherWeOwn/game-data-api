@@ -74,6 +74,14 @@ it.each([
     )
       .bind(first.productId, second.productId)
       .all();
+    if (observedAt < firstConfirmedAt) {
+      const points = await env.DB.prepare(
+        "SELECT observed_at, final_minor, conflict FROM price_point WHERE store = 'steam' AND region = 'us' AND product_id = ?",
+      )
+        .bind(first.productId)
+        .all();
+      expect(points.results).toEqual([{ observed_at: observedAt, final_minor: 500, conflict: 0 }]);
+    }
     const confirmed = await env.DB.prepare(
       "SELECT confirmed FROM price_check WHERE store = 'steam' AND region = 'us' AND check_key = ?",
     )

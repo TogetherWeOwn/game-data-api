@@ -5,14 +5,14 @@ import worker from "../src/index";
 import { DAY_MS } from "../src/prices/engine";
 import { BASE, createAccount, migrate } from "./helpers";
 
-async function historyReads(key, productId, omitFirstLocation) {
+async function historyReads(key, productId, onlySecondLocation) {
   let completed = 0;
   const wrap = (statement) => ({
     bind: (...args) => wrap(statement.bind(...args)),
     async all() {
       const result = await statement.all();
       completed++;
-      if (omitFirstLocation && completed === 1) {
+      if (onlySecondLocation && completed !== 2) {
         delete result.meta.served_by_primary;
         delete result.meta.served_by_region;
         delete result.meta.served_by_colo;
@@ -38,7 +38,8 @@ async function historyReads(key, productId, omitFirstLocation) {
   expect(response.status).toBe(200);
   expect(response.headers.get("X-Read-Cache")).toBe("miss");
   expect(await response.json()).toMatchObject({ productId, changes: [], next: null });
-  expect(completed).toBe(2);
+  // Empty changes and points need a third read to distinguish old history from an unknown product.
+  expect(completed).toBe(3);
   const events = log.mock.calls.map(([line]) => line).filter((line) => line?.event === "d1_serve");
   log.mockRestore();
   expect(events).toHaveLength(1);
@@ -77,10 +78,10 @@ beforeAll(async () => {
   }
 });
 
-it("logs both history reads when both results report the primary", () => {
-  expect(controlReads).toBe(2);
+it("logs all three history reads when all results report the primary", () => {
+  expect(controlReads).toBe(3);
 });
 
-it("bug cdd87cc3: logs both history reads when only the second reports a serving location", () => {
-  expect(lateLocationReads).toBe(2);
+it("bug cdd87cc3: logs all three history reads when only the second reports a location", () => {
+  expect(lateLocationReads).toBe(3);
 });

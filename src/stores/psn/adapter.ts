@@ -48,6 +48,7 @@ const META_KINDS = new Set(["game", "dlc", "bundle", "edition", "currency"]);
 function meta(n: NormalizedOffer): OfferMeta {
   const m: OfferMeta = { title: n.title };
   if (META_KINDS.has(n.kind)) m.kind = n.kind as OfferMeta["kind"];
+  if (n.psnConceptId) m.psnConceptId = n.psnConceptId;
   if (n.edition) m.edition = n.edition;
   if (n.subscriptions?.length) m.subscriptions = n.subscriptions;
   return m;
@@ -243,7 +244,7 @@ export async function psnCanary(
 }
 
 export const psnAdapter: ListingAdapter & {
-  detailRequest(productId: string, region: Region): PlanEntry;
+  detailRequest(productId: string, region: Region, meta?: OfferMeta): PlanEntry;
   parseDetail(body: string, region: Region, entry: PlanEntry): ParseResult;
 } = {
   store: "psn",
@@ -290,8 +291,10 @@ export const psnAdapter: ListingAdapter & {
   parseListing: (body, region, entry) => listingParse(body, region, entry, true),
   parseHotListing: (body, region, entry) => listingParse(body, region, entry, false),
 
-  detailRequest(productId, region) {
-    return toEntry(productRequests(region.code, [productId])[0]);
+  detailRequest(productId, region, meta?: OfferMeta) {
+    const entry = toEntry(productRequests(region.code, [productId])[0]);
+    if (meta) entry.known = { [productId]: { id: productId, title: meta.title, kind: meta.kind } };
+    return entry;
   },
 
   detailKeyPrefix: "psn:product:",
