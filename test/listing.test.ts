@@ -2746,6 +2746,59 @@ describe("GOG product promotion dates", () => {
     ).toEqual({ final_minor: 400, sale_ends_at: Date.parse("2026-12-03T07:59:59Z") });
   });
 
+  it.each([false, true])(
+    "delivers both unchanged GOG discounts after a delayed dispatch retry (intervening price change: %s)",
+    async (intervening) => {
+      const { env: queued, sent } = capturingEnv();
+      const page = firstPage(t0 + 1000);
+      const list = (body: ReturnType<typeof catalog>, at: number) =>
+        refreshListingEntry(
+          queued,
+          gogAdapter,
+          at === t0 ? firstPage(t0) : page,
+          respond({ "*": body }),
+          () => at,
+        );
+      await list(catalog("10", 2), t0);
+      vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+      await expect(list(catalog("5", 2), t0 + 1000)).rejects.toThrow("queue down");
+      if (intervening) {
+        const other = catalog("10", 2);
+        for (const product of other.products) product.price.baseMoney.amount = "20";
+        await refreshListingEntry(
+          queued,
+          gogAdapter,
+          firstPage(t0 + 1500),
+          respond({ "*": other }),
+          () => t0 + 1500,
+        );
+      }
+      await list(catalog("5", 2), t0 + 2000);
+
+      expect(sent).toHaveLength(2);
+      for (const detail of sent as PriceDetailMessage[]) {
+        const delivery = await refreshListingEntry(
+          queued,
+          gogAdapter,
+          detail,
+          respond({ "*": promoPage }),
+          () => t0 + 3000,
+        );
+        expect.soft(delivery.result).toBe("written");
+      }
+      const { results } = await env.DB.prepare(
+        "SELECT product_id, final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id IN ('1','2') ORDER BY product_id",
+      ).all();
+      expect(results).toEqual(
+        ["1", "2"].map((product_id) => ({
+          product_id,
+          final_minor: 500,
+          sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+        })),
+      );
+    },
+  );
+
   it("refreshes staged GOG discounts beyond the first two changes on retry", async () => {
     const { env: queued, sent } = capturingEnv();
     const page = firstPage(t0 + 1000);

@@ -141,20 +141,22 @@ export async function gogPromoDetails(
   region: Region,
   offers: Offer[],
   listedAt: number,
-): Promise<PlanEntry[]> {
+) {
   const sales = offers.filter(
     (o): o is PricedOffer => o.status === "priced" && o.discountPercent > 0,
   );
-  if (!sales.length) return [];
+  type Prior = { product_id: string; discount_percent: number; state_key: string; slug: string };
+  const details: PlanEntry[] = [];
+  const prior = new Map<string, Prior>();
+  if (!sales.length) return { details, prior };
   const { results } = await db
-    .prepare(`SELECT p.product_id, p.discount_percent, s.slug
+    .prepare(`SELECT p.product_id, p.discount_percent, p.state_key, s.slug
     FROM json_each(?2) ids CROSS JOIN price_current p CROSS JOIN store_product_slug s USING (store, product_id)
     WHERE p.store = 'gog' AND p.region = ?1 AND p.status = 'priced'
       AND p.product_id = ids.value`)
     .bind(region.code, JSON.stringify(sales.map((o) => o.productId)))
-    .all<{ product_id: string; discount_percent: number; slug: string }>();
-  const prior = new Map(results.map((row) => [row.product_id, row]));
-  const details: PlanEntry[] = [];
+    .all<Prior>();
+  for (const row of results) prior.set(row.product_id, row);
   for (const { meta, ...offer } of sales) {
     const row = prior.get(offer.productId);
     if (
@@ -167,5 +169,5 @@ export async function gogPromoDetails(
     const entry = gogAdapter.detailRequest!(offer.productId, region, { slug: row.slug });
     details.push({ ...entry, gogPromo: { offer, listedAt } });
   }
-  return details;
+  return { details, prior };
 }
