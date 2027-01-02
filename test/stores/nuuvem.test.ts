@@ -251,6 +251,39 @@ describe("nuuvem storefront", () => {
       productsChecked: 49,
     });
   });
+
+  it("deduplicates priced product IDs across best sellers and sampled campaigns", async () => {
+    const brHome = home(br, campaign(href(br, ID), ID) + campaign(href(br, ID2), ID2));
+    const brBest = best([...giftCards.slice(0, 10), ...promoCards.slice(0, 2)].join(""));
+    const overlappingFirst = campaignSection(promoCards.slice(0, 4).join(""), ID);
+    const distinctSecond = campaignSection(promoCards.slice(4, 6).join(""), ID2);
+    const makeRead =
+      (brHomeHtml: string, secondCampaignHtml: string) => async (entry: PlanEntry) => {
+        if (entry.key === homeEntry(br).key) return brHomeHtml;
+        if (entry.key === sellersEntry(br).key) return brBest;
+        if (entry.key === `nuuvem:br:campaign:${ID}`) return overlappingFirst;
+        if (entry.key === `nuuvem:br:campaign:${ID2}`) return secondCampaignHtml;
+        if (entry.key === homeEntry(us).key) return home(us);
+        if (entry.key === sellersEntry(us).key) return best(usCards);
+        return campaignSection(usCards);
+      };
+
+    expect(await nuuvemCanary(makeRead(brHome, distinctSecond), now)).toEqual({
+      failures: [],
+      storeCalls: 7,
+      productsChecked: 48,
+    });
+    expect(await nuuvemCanary(makeRead(brHome, overlappingFirst), now)).toEqual({
+      failures: ["br: only 4 current prices in best sellers and sampled campaigns"],
+      storeCalls: 7,
+      productsChecked: 50,
+    });
+    expect(await nuuvemCanary(makeRead(home(br, ""), distinctSecond), now)).toEqual({
+      failures: ["br: only 2 current prices in best sellers and sampled campaigns"],
+      storeCalls: 5,
+      productsChecked: 42,
+    });
+  });
 });
 
 describe("nuuvem cards", () => {

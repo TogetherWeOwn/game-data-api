@@ -18,10 +18,11 @@ import {
 const CANARY_MIN_PRICED = 6;
 
 const countPriced = (pages: readonly ListingParse[]): number =>
-  pages.reduce(
-    (sum, page) => sum + page.offers.filter((offer) => offer.status === "priced").length,
-    0,
-  );
+  new Set(
+    pages.flatMap((page) =>
+      page.offers.filter((offer) => offer.status === "priced").map((offer) => offer.productId),
+    ),
+  ).size;
 
 export async function nuuvemCanary(
   read: (entry: PlanEntry) => Promise<string>,
