@@ -183,6 +183,7 @@ export async function refreshListingEntry(
     requireOpenGate?: boolean;
     /** Commit only if the gate is open and has been since this time. Replaces requireOpenGate. */
     gateOpenedBy?: number;
+    dispatchOwner?: string;
     authorizeRead?: () => Promise<boolean>;
     /** Checked synchronously immediately before starting the page read. */
     mayStartRead?: () => boolean;
@@ -654,7 +655,7 @@ export async function refreshListingEntry(
                SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
                  SELECT 1 FROM price_check WHERE store = ?4 AND region = ?5 AND check_key = ?6 AND last_success_at >= ?3
                )
-               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL
+               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL, claim_owner = NULL
                WHERE listing_dispatch.created_at < excluded.created_at AND (
                  listing_dispatch.sent_at IS NULL OR EXISTS (
                    SELECT 1 FROM json_each(excluded.payload, '$.details') AS detail
@@ -947,6 +948,7 @@ export async function refreshListingEntry(
     const direct = adapter.fetchStep === "direct";
     const paceDetails = direct && adapter.store === "psn";
     const canPacePages = direct && !paceDetails;
+    const dispatchOwner = options.dispatchOwner ?? crypto.randomUUID();
     const results = await db.batch<{ payload: string; created_at: number }>([
       ...followups,
       ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
@@ -954,15 +956,15 @@ export async function refreshListingEntry(
       db
         .prepare(
           // A staged detail can lose to an exact card during the price batch or before a retry.
-          `UPDATE listing_dispatch SET sent_at = ?2${
+          `UPDATE listing_dispatch SET sent_at = ?2, claim_owner = ?3${
             exactIds === undefined
               ? ""
               : `,
              payload = json_set(payload, '$.details', (
                SELECT json_group_array(json(detail.value)) FROM json_each(payload, '$.details') detail
                WHERE NOT EXISTS (
-                 SELECT 1 FROM listing_signal WHERE store = ?3 AND region = ?4
-                   AND product_id = substr(detail.value ->> 'key', length(?3 || ':' || ?4 || ':product:') + 1)
+                 SELECT 1 FROM listing_signal WHERE store = ?4 AND region = ?5
+                   AND product_id = substr(detail.value ->> 'key', length(?4 || ':' || ?5 || ':product:') + 1)
                    AND (signal_key GLOB 'exact:*' OR last_listed_at > listing_dispatch.created_at)
                )
              ))`
@@ -972,6 +974,7 @@ export async function refreshListingEntry(
         .bind(
           dispatchName,
           fetchedAt,
+          dispatchOwner,
           ...(exactIds === undefined ? [] : [adapter.store, region.code]),
         ),
     ]);
@@ -1015,9 +1018,9 @@ export async function refreshListingEntry(
         } catch (error) {
           await db
             .prepare(
-              "UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND created_at = ?2 AND sent_at = ?3",
+              "UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1 AND claim_owner = ?2",
             )
-            .bind(dispatchName, claim.created_at, fetchedAt)
+            .bind(dispatchName, dispatchOwner)
             .run();
           throw error;
         }

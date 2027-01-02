@@ -743,15 +743,15 @@ async function recordReplyAttempts(
 function unclaimDispatch(
   db: D1Database,
   dispatch: string,
-  now: number,
+  claimOwner: string,
   failed?: { name: string; owner: string },
 ): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND sent_at = ?2
+      `UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1 AND claim_owner = ?2
        AND (?3 IS NULL OR ?3 = (SELECT owner FROM job_lease WHERE name = ?4))`,
     )
-    .bind(dispatch, now, failed?.owner ?? null, failed?.name ?? null);
+    .bind(dispatch, claimOwner, failed?.owner ?? null, failed?.name ?? null);
 }
 
 async function recoverExpiredGmgReplies(
@@ -776,7 +776,10 @@ async function recoverExpiredGmgReplies(
         "UPDATE job_lease SET owner = NULL WHERE name = ?1 AND owner = ?2",
       ).bind(failed.name, failed.owner);
       if (stored === null) {
-        await env.DB.batch([unclaimDispatch(env.DB, dispatch, claimedAt, failed), clear]);
+        await env.DB.batch([
+          unclaimDispatch(env.DB, dispatch, failed.owner.split("|")[0], failed),
+          clear,
+        ]);
       } else {
         const reply = await stored.json<PageReply>();
         await recordReplyAttempts(env.DB, "gmg", secret, reply.next, claimedAt);
@@ -836,10 +839,15 @@ async function handlePage(
     // Observe the reply again after reading the marker, then release only that claim.
     const rechecked = await env.DATA.get(replyKey);
     if (rechecked !== null) return respond(await rechecked.json<PageReply>());
-    const failedAt = Number(failedOwner.split(":")[0]);
+
     await env.DB.batch([
       ...(dispatch !== null
-        ? [unclaimDispatch(env.DB, dispatch, failedAt, { name: lease, owner: failedOwner })]
+        ? [
+            unclaimDispatch(env.DB, dispatch, failedOwner.split("|")[0], {
+              name: lease,
+              owner: failedOwner,
+            }),
+          ]
         : []),
       env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND owner = ?2").bind(
         lease,
@@ -870,6 +878,7 @@ async function handlePage(
           sweepAt: ticket.a,
           first: ticket.f,
         };
+  const dispatchOwner = `${now}:${crypto.randomUUID()}`;
   let outcome;
   try {
     const relayed: Record<string, StoreResponse> =
@@ -884,6 +893,7 @@ async function handlePage(
       () => now,
       {
         gateOpenedBy: ticket.i,
+        dispatchOwner,
         deferDetailAttempts: relayDetails,
         ...(exact && {
           healthScope: ESHOP_PRICE_HEALTH,
@@ -894,7 +904,7 @@ async function handlePage(
     );
   } catch (error) {
     if (dispatch !== null && !(error instanceof FetchFailure)) {
-      await unclaimDispatch(env.DB, dispatch, now).run();
+      await unclaimDispatch(env.DB, dispatch, dispatchOwner).run();
     }
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     if (error instanceof CanaryGateClosed) return gateClosed();
@@ -937,18 +947,19 @@ async function handlePage(
     if (gmg) {
       const stored = await env.DATA.get(replyKey).catch(() => undefined);
       if (stored === undefined) {
-        const marker = `${now}:${crypto.randomUUID()}`;
         await env.DB.prepare("UPDATE job_lease SET owner = ?2 WHERE name = ?1")
           .bind(
             lease,
-            dispatch !== null && outcome.details.length ? `${marker}|${dispatch}` : marker,
+            dispatch !== null && outcome.details.length
+              ? `${dispatchOwner}|${dispatch}`
+              : dispatchOwner,
           )
           .run();
         throw error;
       }
       if (stored !== null) return respond(await stored.json<PageReply>());
     }
-    if (dispatch !== null) await unclaimDispatch(env.DB, dispatch, now).run();
+    if (dispatch !== null) await unclaimDispatch(env.DB, dispatch, dispatchOwner).run();
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     throw error;
   }

@@ -2522,6 +2522,48 @@ describe("ship gate, round 2 of #77", () => {
     expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
   });
 
+  it("surfaces a queued batch failure even if the gate closes before the error reaches refresh", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gog', ?1, ?1)",
+    )
+      .bind(t0)
+      .run();
+    await env.DB.prepare(`CREATE TRIGGER reject_price BEFORE INSERT ON price_current
+      BEGIN SELECT RAISE(ABORT, 'price write rejected'); END`).run();
+    onTestFinished(async () => {
+      await env.DB.prepare("DROP TRIGGER reject_price").run();
+    });
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            try {
+              return await target.batch(statements);
+            } catch (error) {
+              await target
+                .prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'gog'")
+                .run();
+              throw error;
+            }
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      refreshListingEntry(
+        { ...capturingEnv().env, DB: db },
+        gogAdapter,
+        firstPage(),
+        respond({ "*": gamePage1 }),
+        () => t0,
+        {
+          requireOpenGate: true,
+        },
+      ),
+    ).rejects.toThrow("price write rejected");
+  });
+
   it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
     const { env: queued } = capturingEnv();
     await expect(
