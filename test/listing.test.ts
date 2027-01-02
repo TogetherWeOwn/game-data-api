@@ -2604,6 +2604,80 @@ describe("GOG product promotion dates", () => {
     };
   }
 
+  it("caps staged and new GOG details together on dispatch retry", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (page: ReturnType<typeof catalog>, at: number) =>
+      refreshListingEntry(queued, gogAdapter, firstPage(at), respond({ "*": page }), () => at);
+    await list(catalog("10", 4), t0);
+    const partial = catalog("10", 4);
+    partial.products.splice(0, 2, ...catalog("5", 2).products);
+    vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
+    await expect(list(partial, t0 + 1000)).rejects.toThrow("queue down");
+    await list(catalog("5", 4), t0 + 1000);
+    expect(sent).toMatchObject(
+      [1, 2].map((id) => ({ kind: "price.detail", entry: { key: `gog:us:promo:${id}` } })),
+    );
+  });
+
+  it("acks a queued GOG promotion without a read or write during the pilot and resumes after", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const runtime = { ...queued, GOG_US_HOT_PILOT_DAY: "2026-12-03" };
+    const start = Date.parse("2026-12-02T18:00:00Z");
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('gog', ?1, ?1, ?1, 6, 6, 6, ?1)",
+    )
+      .bind(t0)
+      .run();
+    const list = (price: string, at: number) =>
+      refreshListingEntry(
+        runtime,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": catalog(price) }),
+        () => at,
+      );
+    await list("10", t0);
+    await list("5", start - 1000);
+    expect(sent).toHaveLength(1);
+    const calls: string[] = [];
+    const deliver = async (at: number) => {
+      const ack = vi.fn();
+      await handleQueue(
+        {
+          queue: "test",
+          messages: [
+            {
+              id: "promo",
+              body: sent[0],
+              attempts: 1,
+              timestamp: new Date(at),
+              ack,
+              retry: vi.fn(),
+            },
+          ],
+          ackAll: vi.fn(),
+          retryAll: vi.fn(),
+        } as unknown as MessageBatch<unknown>,
+        runtime,
+        {
+          now: () => at,
+          fetcher: async () => new Response(),
+          fetchEntry: respond({ "*": promoPage.replace("2026-12-03", "2026-12-05") }, calls),
+        },
+      );
+      expect(ack).toHaveBeenCalledOnce();
+    };
+    const current = () =>
+      env.DB.prepare("SELECT * FROM price_current WHERE store='gog' AND product_id='1'").first();
+    const before = await current();
+    await deliver(start);
+    expect.soft(calls).toHaveLength(0);
+    expect(await current()).toEqual(before);
+    await deliver(Date.parse("2026-12-04T00:00:00Z"));
+    expect(calls).toHaveLength(1);
+    expect(await current()).toMatchObject({ sale_ends_at: Date.parse("2026-12-05T07:59:59Z") });
+  });
+
   it("reads a changed discount by stored slug, preserves the date on replay and clears it at regular price", async () => {
     const { env: queued, sent } = capturingEnv();
     const list = (price: string, at: number) =>
