@@ -9,7 +9,10 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
 import { eshopPriceIngestEnabled, type WorkerEnv } from "../env";
+import { gogPromoDetail, gogPromoDetails } from "../stores/gog/adapter";
 import {
+  gogPilotDay,
+  GOG_PILOT_CANARY_HOURS,
   GOG_PILOT_DAY_MS,
   gogPilotCanaryReceipt,
   gogPilotWarmupDay,
@@ -49,6 +52,7 @@ import {
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
+  readStoreText,
   recordFailure,
   reportMostlyZeroPage,
   type RecordRefreshDay,
@@ -110,15 +114,18 @@ export async function readEntry(
   return readEntryResponse(
     adapter,
     await fetchStoreResponse(() => fetchEntry(entry, signal)),
-    entry.url,
+    entry,
   );
 }
 
 async function readEntryResponse(
   adapter: StoreAdapter,
   response: Response,
-  url: string,
+  entry: PlanEntry,
 ): Promise<string | null> {
+  const { url } = entry;
+  if (adapter.store === "gog" && entry.gogPromo)
+    return readStoreText(response, MAX_BODY_BYTES, url);
   if (adapter.classify === undefined) return readStoreJson(response, MAX_BODY_BYTES, url);
   if (isBlockStatus(response.status)) {
     await response.body?.cancel().catch(() => undefined);
@@ -173,6 +180,15 @@ export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
   details: PlanEntry[];
 }
 
+function gogPromoPaused(day: string | undefined, at: number): boolean {
+  const pilot = gogPilotDay(day);
+  return (
+    pilot !== null &&
+    at >= pilot - GOG_PILOT_CANARY_HOURS * HOUR_MS &&
+    at < pilot + GOG_PILOT_DAY_MS
+  );
+}
+
 export async function refreshListingEntry(
   env: WorkerEnv,
   adapter: StoreAdapter,
@@ -218,6 +234,7 @@ export async function refreshListingEntry(
   const identityListing = signalOnly && !productPage && adapter.resolveLegacyDetail !== undefined;
   const resolveLegacyDetail =
     productPage && entry.productUuid === undefined ? adapter.resolveLegacyDetail : undefined;
+  const promo = adapter.store === "gog" && message.kind === "price.detail" && entry.gogPromo;
   const checkKey = productPage ? null : entry.key;
   const outcome: ListingOutcome = {
     result: "unchanged",
@@ -307,7 +324,7 @@ export async function refreshListingEntry(
         if (replacement !== null) throw new RetiredListing(replacement);
         throw new FetchFailure("http_409", false);
       }
-      return readEntryResponse(adapter, response, request.url);
+      return readEntryResponse(adapter, response, request);
     };
     return !psnDetail &&
       direct &&
@@ -356,6 +373,7 @@ export async function refreshListingEntry(
         : await options.authorizeEntry(observedEntry, readPrerequisite);
     if (
       (options.authorizeRead && !(await options.authorizeRead())) ||
+      (promo && gogPromoPaused(env.GOG_US_HOT_PILOT_DAY, now())) ||
       options.mayStartRead?.() === false
     ) {
       return { ...outcome, result: "skipped_deferred" };
@@ -467,6 +485,27 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  // A delayed product page supplies only a date. Never replay a superseded catalog
+  // price, even if another sweep commits while the product page is in flight.
+  if (promo) {
+    before.push(
+      db
+        .prepare(`SELECT json_extract('{}', 'superseded_gog_promo') WHERE NOT EXISTS (
+      SELECT 1 FROM price_current WHERE store='gog' AND region=?1 AND product_id=?2
+        AND changed_at = ?3 AND state_key = ?4
+        AND (?5 IS NULL OR (
+          EXISTS (SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id=?2 AND slug=?5)
+          AND NOT EXISTS (SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id<>?2 AND slug=?5)
+        )))`)
+        .bind(
+          region.code,
+          promo.offer.productId,
+          promo.listedAt,
+          stateKey(promo.offer),
+          promo.slug ?? null,
+        ),
+    );
+  }
   // Order books in the price transaction. A retry of the same book still
   // evaluates its price windows at the time the response arrived.
   if (parsed.twoGameRelease) {
@@ -539,7 +578,16 @@ export async function refreshListingEntry(
     const next = parsed.next ?? [];
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
     let details: PlanEntry[] = [];
-    if (detailRequest) {
+    let priorGog: Awaited<ReturnType<typeof gogPromoDetails>>["prior"] | undefined;
+    if (detailRequest && adapter.store === "gog") {
+      if (!gogPromoPaused(env.GOG_US_HOT_PILOT_DAY, fetchedAt))
+        ({ details, prior: priorGog } = await gogPromoDetails(
+          db,
+          region,
+          parsed.offers,
+          fetchedAt,
+        ));
+    } else if (detailRequest) {
       const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
       const sales = new Set<string>();
       const candidates =
@@ -565,21 +613,21 @@ export async function refreshListingEntry(
         ).values(),
       ];
     }
-    const dispatchBudget =
-      signals !== null && adapter.fetchStep === "home_proxy" ? detailBudget : Infinity;
-    const bounded = Number.isFinite(dispatchBudget);
+    const carryOverflow =
+      signals !== null && adapter.fetchStep === "home_proxy" && Number.isFinite(detailBudget);
     const hasWork = next.length > 0 || details.length > 0;
     const scope = `${adapter.store}:${region.code}:${message.sweep}:`;
-    const pageOverflow = bounded ? `detail-overflow:${scope}${entry.key}` : null;
+    const pageOverflow = carryOverflow ? `detail-overflow:${scope}${entry.key}` : null;
     const rows =
-      hasWork || bounded
+      // A GOG retry can end every staged sale without discovering new work.
+      hasWork || carryOverflow || adapter.store === "gog"
         ? (
             await db
               .prepare(STAGED_DISPATCH)
               .bind(
                 dispatchName,
                 pageOverflow,
-                bounded && !signals?.superseded ? `detail-overflow:${scope}*` : null,
+                carryOverflow && !signals?.superseded ? `detail-overflow:${scope}*` : null,
                 `listing:${scope}*`,
                 message.sweepAt,
                 fetchedAt - PAGE_TICKET_MS,
@@ -611,7 +659,7 @@ export async function refreshListingEntry(
       if (
         older.details.length &&
         observedAt < fetchedAt &&
-        bounded &&
+        carryOverflow &&
         !signals?.superseded &&
         detailRequest
       ) {
@@ -624,7 +672,7 @@ export async function refreshListingEntry(
         older.details = [...byKey.values()];
       }
       const waiting: PlanEntry[] = [];
-      if (bounded && older.details.length && signals && !signals.superseded) {
+      if (carryOverflow && older.details.length && signals && !signals.superseded) {
         const carry = await pendingDetails(
           db,
           adapter,
@@ -639,7 +687,7 @@ export async function refreshListingEntry(
         // A retry keeps its slice. On a new sweep count staged first reads
         // against the usual share. Price changes still precede weekly checks.
         if (carry.weekly.length) {
-          let slots = pending ? 0 : Math.ceil(dispatchBudget * FIRST_READ_SHARE) - carry.firstReads;
+          let slots = pending ? 0 : Math.ceil(detailBudget * FIRST_READ_SHARE) - carry.firstReads;
           const staged = new Set(older.details.map((detail) => detail.key));
           const priority = details.filter((detail) => {
             const id = productOfPage(detail) ?? "";
@@ -649,14 +697,35 @@ export async function refreshListingEntry(
             slots--;
             return true;
           });
-          older.details = mergeDetails(older.details, priority, dispatchBudget);
+          older.details = mergeDetails(older.details, priority, detailBudget);
           older.details.push(...carry.weekly);
         }
       }
-      const merged = mergePlanned(older, { next, details }, dispatchBudget);
+      if (adapter.store === "gog" && older.details.length) {
+        if (!priorGog) {
+          older.details = older.details.filter((detail) => !detail.gogPromo);
+        } else {
+          // A price can change without changing the discount percentage.
+          const current = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
+          older.details = older.details.flatMap((detail) => {
+            if (!detail.gogPromo) return [detail];
+            const latest = current.get(detail.gogPromo.offer.productId);
+            if (!latest || latest.status !== "priced" || latest.discountPercent <= 0) return [];
+            const offer = { ...latest };
+            delete offer.meta;
+            // Mirror CURRENT_SQL: only a state change advances changed_at.
+            const prior = priorGog.get(offer.productId);
+            if (!prior) return [];
+            const listedAt = prior.state_key === stateKey(offer) ? prior.changed_at : fetchedAt;
+            const refreshed = gogPromoDetail(region, latest, listedAt, prior.slug);
+            return refreshed ? [refreshed] : [];
+          });
+        }
+      }
+      const merged = mergePlanned(older, { next, details }, detailBudget);
       // A retry can rediscover accepted entries from the same page.
       if (older.accepted) removeAccepted(merged, older.accepted);
-      const rest = merged.details.splice(Math.min(dispatchBudget, MAX_NEXT_PER_PAGE));
+      const rest = merged.details.splice(Math.min(detailBudget, MAX_NEXT_PER_PAGE));
       rest.push(...waiting);
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
       const relayedSweep =
@@ -829,7 +898,7 @@ export async function refreshListingEntry(
     applyOffers(env, adapter, {
       region: region.code,
       checkKey: checkKey ?? entry.key,
-      recordCheck: !productPage && !nothingJudged,
+      recordCheck: !productPage && !promo && !nothingJudged,
       twoGameVersioned: parsed.twoGameRelease !== undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
@@ -877,6 +946,7 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (promo && String(error).includes("superseded_gog_promo")) return null;
       if (parsed.twoGameRelease && String(error).includes("superseded_2game_shard")) return null;
       if (splittingDispatch && String(error).includes("followup_budget:"))
         return "followup_budget" as const;
@@ -1110,18 +1180,26 @@ function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Pla
   return {
     next: older.next.length ? union(older.next, newer.next) : newer.next,
     details: bounded
-      ? mergeDetails(older.details, newer.details, detailBudget)
+      ? mergeDetails(older.details, newer.details, detailBudget, "replace")
       : mergeDetails(newer.details, older.details, MAX_NEXT_PER_PAGE),
   };
 }
 
 // Only previously staged work may overflow. A retry cannot add more than the cap.
-function mergeDetails(first: PlanEntry[], fill: PlanEntry[], budget: number): PlanEntry[] {
+function mergeDetails(
+  first: PlanEntry[],
+  fill: PlanEntry[],
+  budget: number,
+  onCollision: "keep" | "replace" = "keep",
+): PlanEntry[] {
   const details = new Map<string, PlanEntry>();
   for (const entry of first) if (!details.has(entry.key)) details.set(entry.key, entry);
+  const limit = Math.min(budget, MAX_NEXT_PER_PAGE);
   for (const entry of fill) {
-    if (details.size >= Math.min(budget, MAX_NEXT_PER_PAGE)) break;
-    if (!details.has(entry.key)) details.set(entry.key, entry);
+    // Even at capacity a newer payload can refresh a staged slot without moving it.
+    if (details.has(entry.key) ? onCollision === "replace" : details.size < limit) {
+      details.set(entry.key, entry);
+    }
   }
   return [...details.values()];
 }
