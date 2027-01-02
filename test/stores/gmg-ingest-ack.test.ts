@@ -151,6 +151,47 @@ describe("GMG relay acknowledgements", () => {
     expect(result.meta.changes).toBe(1);
   }
 
+  it("releases an owned dispatch when legacy Discover replaces a UUID in the same sweep", async () => {
+    const payload = (productUuid: string) =>
+      JSON.stringify({ details: [{ key: "discover:us:product:42", productUuid }] });
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at, claim_owner) VALUES (?1, ?2, ?3, ?3, 'winner')",
+    )
+      .bind("page", payload("original"), at)
+      .run();
+
+    // The rollback worker stages a replacement without knowing about claim_owner.
+    const replacement = payload("replacement");
+    await env.DB.prepare(
+      `INSERT INTO listing_dispatch (name, payload, created_at)
+         SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+           SELECT 1 FROM price_check WHERE store = ?4 AND region = ?5 AND check_key = ?6 AND last_success_at >= ?3
+         )
+         ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL
+         WHERE listing_dispatch.created_at < excluded.created_at AND (
+           listing_dispatch.sent_at IS NULL OR EXISTS (
+             SELECT 1 FROM json_each(excluded.payload, '$.details') AS detail
+             WHERE NOT EXISTS (
+               SELECT 1 FROM json_each(listing_dispatch.payload, '$.details') AS sent
+               WHERE sent.value->>'key' = detail.value->>'key'
+                 AND sent.value->>'productUuid' = detail.value->>'productUuid'
+             )
+           )
+         )`,
+    )
+      .bind("page", replacement, at + 1, "discover", "us", "page")
+      .run();
+    const state = await env.DB.prepare(
+      "SELECT payload, created_at, sent_at, claim_owner FROM listing_dispatch WHERE name = 'page'",
+    ).first();
+    expect(state).toEqual({
+      payload: replacement,
+      created_at: at + 1,
+      sent_at: null,
+      claim_owner: null,
+    });
+  });
+
   it("protects an owned claim from legacy refusal at the same timestamp", async () => {
     await env.DB.prepare(
       "INSERT INTO listing_dispatch (name, payload, created_at, sent_at, claim_owner) VALUES ('page', '{}', ?1, ?1, 'winner')",
