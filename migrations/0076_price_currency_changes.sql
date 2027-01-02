@@ -25,10 +25,16 @@ WHERE low_replay_from IS NOT NULL AND (
   SELECT MAX(h.currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF', 'PLN', 'CNY', 'RUB', 'KRW', 'INR', 'MXN', 'SEK', 'NOK', 'DKK', 'TRY', 'CZK', 'HUF', 'UAH', 'HKD', 'TWD', 'SGD', 'MYR', 'IDR', 'PHP', 'THB', 'ARS', 'CLP', 'COP', 'PEN', 'UYU', 'CRC')) FROM game_price_snapshot h
   WHERE h.store=c.store AND h.product_id=c.product_id AND h.region=c.region
     AND h.status='priced' AND h.observed_at<c.low_since
-    AND h.currency != c.low_currency AND NOT EXISTS (
-      SELECT 1 FROM price_low_observation o
-      WHERE o.store=h.store AND o.product_id=h.product_id AND o.region=h.region
-        AND o.observed_at=h.observed_at
+    AND h.currency != c.low_currency AND NOT (
+      h.currency IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF', 'PLN', 'CNY', 'RUB', 'KRW', 'INR', 'MXN', 'SEK', 'NOK', 'DKK', 'TRY', 'CZK', 'HUF', 'UAH', 'HKD', 'TWD', 'SGD', 'MYR', 'IDR', 'PHP', 'THB', 'ARS', 'CLP', 'COP', 'PEN', 'UYU', 'CRC')
+      AND h.initial_minor BETWEEN 0 AND 10000000000
+      AND h.final_minor BETWEEN 0 AND h.initial_minor AND h.discount_percent BETWEEN 0 AND 100
+      AND CASE
+        WHEN h.final_minor = 0 THEN h.discount_percent = CASE WHEN h.initial_minor = 0 THEN 0 ELSE 100 END
+        WHEN h.final_minor = h.initial_minor THEN h.discount_percent = 0
+        ELSE h.discount_percent < 100 AND ABS(h.discount_percent * h.initial_minor
+          - 100 * (h.initial_minor - h.final_minor)) <= h.initial_minor
+      END
     )
 ) = 0 AND NOT EXISTS (
   SELECT 1 FROM price_history_candidate q
@@ -79,8 +85,31 @@ WHERE b.store=a.store AND b.product_id=a.product_id AND b.region=a.region
       AND n.observed_at>a.observed_at ORDER BY n.observed_at LIMIT 1
   ) AND (l.observed_at IS NULL) != (r.observed_at IS NULL);
 
+WITH candidate AS MATERIALIZED (
+  SELECT DISTINCT s.store, s.product_id, s.region
+  FROM game_price_snapshot s
+  WHERE (
+    s.status != 'priced' OR s.api_sellable != 1 OR s.source_route = 'affiliate_feed'
+    OR s.currency NOT IN ('USD', 'GBP', 'EUR', 'JPY', 'BRL', 'CAD', 'AUD', 'NZD', 'CHF', 'PLN', 'CNY', 'RUB', 'KRW', 'INR', 'MXN', 'SEK', 'NOK', 'DKK', 'TRY', 'CZK', 'HUF', 'UAH', 'HKD', 'TWD', 'SGD', 'MYR', 'IDR', 'PHP', 'THB', 'ARS', 'CLP', 'COP', 'PEN', 'UYU', 'CRC')
+    OR s.initial_minor NOT BETWEEN 0 AND 10000000000
+    OR s.final_minor NOT BETWEEN 0 AND s.initial_minor
+    OR s.discount_percent NOT BETWEEN 0 AND 100
+    OR NOT CASE
+      WHEN s.final_minor = 0 THEN s.discount_percent = CASE WHEN s.initial_minor = 0 THEN 0 ELSE 100 END
+      WHEN s.final_minor = s.initial_minor THEN s.discount_percent = 0
+      ELSE s.discount_percent < 100 AND ABS(s.discount_percent * s.initial_minor
+        - 100 * (s.initial_minor - s.final_minor)) <= s.initial_minor
+    END
+  ) AND EXISTS (
+    SELECT 1 FROM price_low_observation p
+    WHERE p.store = s.store AND p.product_id = s.product_id AND p.region = s.region
+  )
+)
 INSERT OR IGNORE INTO price_low_endpoint
-SELECT store, product_id, region, internal, endpoint FROM price_low_boundary;
+SELECT b.store, b.product_id, b.region, b.internal, b.endpoint
+FROM candidate c
+CROSS JOIN price_low_boundary b
+WHERE b.store = c.store AND b.product_id = c.product_id AND b.region = c.region;
 
 CREATE TABLE price_currency_change (
   store TEXT NOT NULL,
@@ -118,7 +147,18 @@ WHERE (mode.internal OR s.public)
     ORDER BY e.observed_at DESC LIMIT 1
   )) AND p.currency != s.currency;
 
-INSERT INTO price_currency_change SELECT * FROM price_currency_link;
+WITH multi AS MATERIALIZED (
+  SELECT store, product_id, region
+  FROM game_price_snapshot
+  WHERE currency IS NOT NULL
+  GROUP BY store, product_id, region
+  HAVING MIN(currency) != MAX(currency)
+)
+INSERT INTO price_currency_change
+SELECT l.store, l.product_id, l.region, l.internal, l.observed_at, l.currency, l.previous_at
+FROM multi m
+CROSS JOIN price_currency_link l
+WHERE l.store = m.store AND l.product_id = m.product_id AND l.region = m.region;
 
 CREATE TRIGGER price_currency_on_insert AFTER INSERT ON game_price_snapshot
 BEGIN
