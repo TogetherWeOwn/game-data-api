@@ -141,9 +141,50 @@ describe("GMG relay acknowledgements", () => {
     throw new Error("reply readback failed");
   };
 
-  it.each([false, true])(
-    "releases an unpublished put without charging details (readback fails: %s)",
-    async (readbackFails) => {
+  async function simulateUpgrade() {
+    // Migration 0077 leaves the legacy timestamp and failed reply marker intact.
+    const result = await env.DB.prepare(
+      "UPDATE listing_dispatch SET claim_owner = NULL WHERE sent_at = ?",
+    )
+      .bind(at + 1)
+      .run();
+    expect(result.meta.changes).toBe(1);
+  }
+
+  it("protects an owned claim from legacy refusal at the same timestamp", async () => {
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at, claim_owner) VALUES ('page', '{}', ?1, ?1, 'winner')",
+    )
+      .bind(at)
+      .run();
+    const legacyRelease = env.DB.prepare(
+      "UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND sent_at = ?2",
+    ).bind("page", at);
+    await legacyRelease.run();
+    const state = env.DB.prepare(
+      "SELECT sent_at, claim_owner FROM listing_dispatch WHERE name = 'page'",
+    );
+    expect(await state.first()).toEqual({ sent_at: at, claim_owner: "winner" });
+    await env.DB.prepare(
+      "UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE claim_owner = 'winner'",
+    ).run();
+    await env.DB.prepare(
+      "UPDATE listing_dispatch SET sent_at = ? WHERE name = 'page' AND sent_at IS NULL",
+    )
+      .bind(at)
+      .run();
+    expect(await state.first()).toEqual({ sent_at: at, claim_owner: null });
+    await legacyRelease.run();
+    expect(await state.first()).toEqual({ sent_at: null, claim_owner: null });
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [true, false],
+  ])(
+    "releases an unpublished put without charging details (readback fails: %s, legacy: %s)",
+    async (readbackFails, legacy) => {
       const ticket = await dueTicket();
       const failing = interceptReply(
         async () => {
@@ -154,6 +195,7 @@ describe("GMG relay acknowledgements", () => {
       await expect(relay(ticket, at + 1, failing)).rejects.toThrow(
         "reply put failed before commit",
       );
+      if (legacy) await simulateUpgrade();
       expect(await attempts()).toEqual(products.map(() => uncharged));
 
       const retry = await relay(ticket, at + 2);
@@ -197,15 +239,20 @@ describe("GMG relay acknowledgements", () => {
     },
   );
 
-  it.each([false, true])(
-    "recovers after parent expiry when neither R2 operation responds (reply committed: %s)",
-    async (committed) => {
+  it.each([
+    [false, true],
+    [false, false],
+    [true, false],
+  ])(
+    "recovers after parent expiry when neither R2 operation responds (reply committed: %s, legacy: %s)",
+    async (committed, legacy) => {
       const ticket = await dueTicket();
       const failed = interceptReply(async (put) => {
         if (committed) await put();
         throw new Error("reply put failed");
       }, failingReadback);
       await expect(relay(ticket, at + 1, failed)).rejects.toThrow("reply put failed");
+      if (legacy) await simulateUpgrade();
       expect(await attempts()).toEqual(products.map(() => uncharged));
 
       const expired = at + PAGE_TICKET_MS + 1;

@@ -739,7 +739,7 @@ async function recordReplyAttempts(
   return details;
 }
 
-/** Gives back the claim this relay made at `now`, never one that another relay of the page made. */
+/** Only failed reply recovery can release a legacy claim by its recorded timestamp. */
 function unclaimDispatch(
   db: D1Database,
   dispatch: string,
@@ -748,10 +748,17 @@ function unclaimDispatch(
 ): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1 AND claim_owner = ?2
+      `UPDATE listing_dispatch SET sent_at = NULL, claim_owner = NULL WHERE name = ?1
+       AND (claim_owner = ?2 OR (claim_owner IS NULL AND sent_at = ?5))
        AND (?3 IS NULL OR ?3 = (SELECT owner FROM job_lease WHERE name = ?4))`,
     )
-    .bind(dispatch, claimOwner, failed?.owner ?? null, failed?.name ?? null);
+    .bind(
+      dispatch,
+      claimOwner,
+      failed?.owner ?? null,
+      failed?.name ?? null,
+      failed ? Number(claimOwner.split(":")[0]) : null,
+    );
 }
 
 async function recoverExpiredGmgReplies(
