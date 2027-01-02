@@ -56,6 +56,7 @@ async function ingest(
   body: unknown,
   options: {
     store?: string;
+    direct?: EntryFetcher;
     at?: number;
     signedAt?: number;
     key?: string;
@@ -80,9 +81,13 @@ async function ingest(
   const target = (options.target ?? ingestEnv) as typeof ingestEnv;
   // Epic's parser drops sales that ended before the Worker's own clock.
   vi.useFakeTimers({ toFake: ["Date"], now: options.at ?? t0 });
-  const response = await handleIngest(request, target, store, options.at ?? t0, directFeed).finally(
-    () => vi.useRealTimers(),
-  );
+  const response = await handleIngest(
+    request,
+    target,
+    store,
+    options.at ?? t0,
+    options.direct ?? directFeed,
+  ).finally(() => vi.useRealTimers());
   return {
     status: response.status,
     body: (await response.json()) as Record<string, unknown>,
@@ -141,7 +146,7 @@ const listingFixtures = [
     oversized:
       wingamestoreListing + '<li id="searchpage1-prod-11" class="prodband"></li>'.repeat(101),
     impossible: wingamestoreListing.replace("8626 MATCHING", "99999 MATCHING"),
-    changes: 0,
+    changes: 4,
     details: 3,
   },
 ];
@@ -1191,6 +1196,111 @@ describe("ingest pages planned by two parents of one sweep (Humble)", () => {
   });
 });
 
+describe.each([
+  { store: "gmg", key: "gmg:us:ids:58000-60000", budget: 12 },
+  { store: "gamebillet", key: "gamebillet:us:full:p1", budget: 2 },
+])("$store cached detail attempts", ({ store, key, budget }) => {
+  const ids = Array.from({ length: budget + 1 }, (_, i) => `game-${58000 + i}`);
+  const hits = ids.map((id, i) => ({
+    GameVariantId: 58000 + i,
+    Url: `/games/${id}/`,
+    Regions: { US: { CurrencyCode: "USD", Rrp: 10, Drp: 9 } },
+  }));
+  const direct = vi.fn(
+    async () => new Response(JSON.stringify({ hits, nbHits: hits.length, exhaustiveNbHits: true })),
+  );
+  const listing =
+    '<div class="total-pages">1 / 2</div>' +
+    ids
+      .map(
+        (id) =>
+          `<div class="grid-item grid-item--card"><a href="/${id}" title="Show details for ${id}"></a></div>`,
+      )
+      .join("");
+  const target = { ...ingestEnv, [`INGEST_KEY_${store.toUpperCase()}`]: collectorKey };
+  const at = t0 + 1000;
+  let ticket: string;
+  const relay = (now: number) =>
+    ingest(
+      { type: "page", ticket, status: 200, body: listing },
+      { store, target, direct, at: now },
+    );
+  const attempts = async () =>
+    (
+      await env.DB.prepare(
+        "SELECT product_id, attempts, attempted_at FROM listing_signal WHERE store = ? ORDER BY product_id",
+      )
+        .bind(store)
+        .all()
+    ).results;
+  const expected = ids.map((product_id, i) => ({
+    product_id,
+    attempts: i < budget ? 1 : 0,
+    attempted_at: i < budget ? at : null,
+  }));
+
+  beforeEach(async () => {
+    direct.mockClear();
+    await env.DATA.delete([
+      `ingest/outstanding/${store}.json`,
+      `ingest/outstanding-canary/${store}.json`,
+    ]);
+    await env.DB.prepare("DELETE FROM listing_signal WHERE store = ?").bind(store).run();
+    await openGate(store);
+    const due = (await ingest({ type: "due" }, { store, target, direct })).body as Work;
+    ticket = due.pages.find((page) => page.entry.key === key)!.ticket;
+  });
+
+  it("repairs an interrupted attempt write once at the original time", async () => {
+    await env.DB.prepare(`CREATE TRIGGER interrupt_attempt BEFORE UPDATE OF attempts ON listing_signal
+      WHEN NEW.attempts > OLD.attempts BEGIN SELECT RAISE(ABORT, 'attempt interrupted'); END`).run();
+    try {
+      await expect(relay(at)).rejects.toThrow("attempt interrupted");
+    } finally {
+      await env.DB.prepare("DROP TRIGGER interrupt_attempt").run();
+    }
+    expect(await attempts()).toEqual(
+      ids.map((product_id) => ({ product_id, attempts: 0, attempted_at: null })),
+    );
+    const retry = await relay(at + 1000);
+    expect(retry.status).toBe(200);
+    expect(await attempts()).toEqual(expected);
+    const details = (retry.body.next as Work["pages"]).filter((page) =>
+      page.entry.key.includes(":product:"),
+    );
+    expect(details.map((page) => page.entry.key)).toEqual(
+      ids.slice(0, budget).map((id) => `${store}:us:product:${id}`),
+    );
+    expect((await relay(at + 2000)).body).toEqual(retry.body);
+    expect(direct).toHaveBeenCalledTimes(store === "gmg" ? 1 : 0);
+    expect(await attempts()).toEqual(expected);
+  });
+
+  it("keeps outstanding tickets without reissuing or charging a completed product", async () => {
+    const accepted = await relay(at);
+    expect(await attempts()).toEqual(expected);
+    const pages = accepted.body.next as Work["pages"];
+    const product = pages.find((page) => page.entry.key.endsWith(":product:game-58000"))!;
+    const body =
+      store === "gmg"
+        ? '<script>var games = {"Currency":"USD","platforms":[{"Drms":[{"Editions":[{"Url":"/games/game-58000/","IsSellable":false}]}]}]}</script>'
+        : '<title>Game</title><div class="buy-block">Sold Out</div>';
+    const read = await ingest(
+      { type: "page", ticket: product.ticket, status: 200, body },
+      { store, target, direct, at: at + 1000 },
+    );
+    expect(read.status).toBe(200);
+    const remaining = pages.filter((page) => page !== product);
+    const replay = await relay(at + 2000);
+    expect(replay.body.next).toHaveLength(remaining.length);
+    expect(replay.body).toEqual({ ...accepted.body, next: remaining });
+    expect(await attempts()).toEqual([
+      { product_id: ids[0], attempts: 0, attempted_at: null },
+      ...expected.slice(1),
+    ]);
+  });
+});
+
 describe("ingest cached reply settled filtering (GameBillet)", () => {
   it("drops settled listing pages on cached retry while keeping detail tickets and failing open on D1 error", async () => {
     const at = t0 + HOUR_MS;
@@ -1434,22 +1544,25 @@ describe("ingest gate epochs (Epic)", () => {
     expect(pages.map(({ ticket }) => ticket)).not.toContain(read.ticket);
   });
 
-  it("leaves another relay's follow-up claim alone when the gate refuses this one", async () => {
-    const read = await onSaleRead();
-    const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
-    await env.DB.prepare(
-      "INSERT INTO listing_dispatch (name, payload, created_at, sent_at) VALUES (?1, ?2, ?3, ?3)",
-    )
-      .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + 1)
-      .run();
-    const target = racing(() => setGate(null));
-    expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
-    expect(
-      await env.DB.prepare("SELECT sent_at FROM listing_dispatch WHERE name = ?1")
-        .bind(name)
-        .first("sent_at"),
-    ).toBe(sweptAt + 1);
-  });
+  it.each([1, 60_000])(
+    "preserves another relay's claim even in the same millisecond (offset %i)",
+    async (offset) => {
+      const read = await onSaleRead();
+      const name = `listing:epic:us:hot:epic:us:on_sale:editions:0:${sweptAt}`;
+      await env.DB.prepare(
+        "INSERT INTO listing_dispatch (name, payload, created_at, sent_at, claim_owner) VALUES (?1, ?2, ?3, ?3, 'winner')",
+      )
+        .bind(name, JSON.stringify({ next: [], details: [] }), sweptAt + offset)
+        .run();
+      const target = racing(() => setGate(null));
+      expect((await ingest(read, { at: sweptAt + 60_000, target })).status).toBe(409);
+      expect(
+        await env.DB.prepare("SELECT sent_at, claim_owner FROM listing_dispatch WHERE name = ?1")
+          .bind(name)
+          .first(),
+      ).toEqual({ sent_at: sweptAt + offset, claim_owner: "winner" });
+    },
+  );
 
   it("does not report another batch failure as a closed gate", async () => {
     const read = await onSaleRead();

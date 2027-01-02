@@ -8,7 +8,13 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { decodeXmlText, editionFromTitle, groupedNumber, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  groupedNumber,
+  hasSingleListingPrice,
+  pricedOffer,
+} from "../shared";
 import {
   GAMEBILLET_MAX_PAGES,
   GAMEBILLET_PAGE_SIZE,
@@ -17,8 +23,8 @@ import {
   gamebilletPageOf,
 } from "./plan";
 
-// Current listings and product pages share a price summary. A listing is only a change
-// signal, even when it includes a previous price. Only the product confirms activation.
+// Current listings and product pages share a price summary. Discounts remain signals, even
+// with a previous price. Only the product confirms activation and sale timing.
 const PRICE_SUMMARY =
   /<div class="product-price-summary">\s*<span class="current-price">([^<]+)<\/span>\s*(?:<del class="previous-price">([^<]+)<\/del>\s*<span class="discount-badge">-([0-9]{1,3})%<\/span>\s*)?<\/div>/;
 const CARD_ACTION =
@@ -55,7 +61,11 @@ export function gamebilletAmount(text: string, currency: string): number | null 
   return groupedNumber(amount);
 }
 
-function parseCard(card: string, region: Region): Offer | { productId: string; reason: string } {
+function parseCard(
+  card: string,
+  region: Region,
+  exactPriceIds: Set<string>,
+): Offer | { productId: string; reason: string } {
   const link = CARD_LINK.exec(card);
   if (link === null) return { productId: "(missing link)", reason: "no_product_link" };
   const productId = link[1];
@@ -64,11 +74,15 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   if (title === "") return { productId, reason: "missing_title" };
   const meta = gamebilletMeta(title, productId);
   const summary = PRICE_SUMMARY.exec(card);
+  let priceStart: number;
+  let regular: boolean;
   let amount: string;
   let discountPercent: number;
   const action = CARD_ACTION.exec(card);
   if (action?.[1] === "Sold Out") return { productId, status: "unavailable", meta };
   if (summary && action) {
+    priceStart = summary.index;
+    regular = summary[2] === undefined;
     amount = summary[1];
     discountPercent = Number(summary[3] ?? 0);
   } else {
@@ -80,12 +94,22 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
     if (sale === null && !BUY_NOW.test(label))
       return { productId, reason: `label_${label.slice(0, 40)}` };
     if (buy[2] === undefined) return { productId, status: "no_price", meta };
+    priceStart = card.indexOf(">", buy.index) + 1;
+    regular = sale === null && !card.includes("product-price-summary");
     amount = buy[2];
     discountPercent = sale === null ? 0 : Number(sale[1]);
   }
   const now = gamebilletAmount(amount, region.currency);
   const finalMinor = now === null ? null : majorToMinor(now, region.currency);
   if (finalMinor === null) return { productId, reason: `price_${amount}` };
+  if (
+    regular &&
+    finalMinor > 0 &&
+    !/previous-price|discount-badge|countdown-timer|sold\s*out|\bdisabled\b/i.test(card) &&
+    card.match(/addproducttocart\/catalog\//g)?.length === 1 &&
+    hasSingleListingPrice(card, card.slice(priceStart).split("</div>", 1)[0])
+  )
+    exactPriceIds.add(productId);
   return {
     productId,
     status: "priced",
@@ -120,14 +144,22 @@ export function parseGamebilletPage(
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
+  const exactPriceIds = new Set<string>();
   starts.forEach((start, index) => {
-    const parsed = parseCard(html.slice(start, starts[index + 1] ?? html.length), region);
-    if (seen.has(parsed.productId)) return;
+    const parsed = parseCard(
+      html.slice(start, starts[index + 1] ?? html.length),
+      region,
+      exactPriceIds,
+    );
+    if (seen.has(parsed.productId)) {
+      exactPriceIds.delete(parsed.productId);
+      return;
+    }
     seen.add(parsed.productId);
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, page, pages };
+  return { offers, rejected, page, pages, exactPriceIds };
 }
 
 export function parseGamebilletListing(
@@ -154,6 +186,12 @@ const ACTIVATES =
   /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/gi;
 const ACTIVATION_STATUS =
   /<div class="product-activation__status">\s*<span class="product-activation__indicator"[^>]*>[^<]*<\/span>\s*<span>Activates in ([^<]+)<\/span>/gi;
+const SOLD_OUT_BLOCK = /Sold\s*Out|Out of stock/i;
+const MARKUP_TAG = /<\/?[a-z][\w:.-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+
+function hasSoldOutText(fragment: string): boolean {
+  return SOLD_OUT_BLOCK.test(decodeXmlText(fragment.replace(MARKUP_TAG, " ")));
+}
 const BUY_BUTTON =
   /^<a\s[^<>]*>\s*Add to cart\s*(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>\s*)?<\/a>(?:\s*<span>\s*([^<]*?)\s*<\/span>)?/i;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
@@ -327,37 +365,60 @@ export function parseGamebilletProduct(
   if (blockEnd === null) return fail("unclosed buy block");
   const block = html.slice(blockStart, blockEnd);
   const buttons = controls.filter(({ start }) => start > blockStart && start < blockEnd);
-  const offers = buttons.map(({ start, enabled }, index) => {
+  const unavailable: ParseResult = {
+    offers: [{ productId, status: "unavailable", meta }],
+    rejected: [],
+  };
+  // A sold-out message before the first cart link applies to the whole buy block.
+  const soldOutEnd =
+    buttons.length <= 1 || buttons.every(({ enabled }) => !enabled) ? blockEnd : buttons[0].start;
+  if (hasSoldOutText(html.slice(blockStart, soldOutEnd))) return unavailable;
+  const offers = [];
+  for (const [index, { start, enabled }] of buttons.entries()) {
+    if (!enabled) continue;
     const end = buttons[index + 1]?.start ?? blockEnd;
     const offerBlock = html.slice(start, end);
+    const button = BUY_BUTTON.exec(offerBlock);
+    if (button === null) return fail("unparsed add-to-cart link");
     // Only the first control owns a countdown before the links, even if that
     // control is hidden or disabled. Price and activation still start at the link.
     const countdownBlock = index === 0 ? html.slice(blockStart, end) : offerBlock;
-    return { offerBlock, countdownBlock, button: enabled ? BUY_BUTTON.exec(offerBlock) : null };
-  });
-  const selected = offers.find(({ button }) => button);
-  const purchaseBlock = buttons.length === 1 ? block : (selected?.offerBlock ?? block);
-  if (/Sold\s*Out|Out of stock/i.test(purchaseBlock))
-    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  if (!selected?.button) return fail("no enabled add-to-cart link");
-
-  const { offerBlock, countdownBlock, button } = selected;
-  const summary = PRICE_SUMMARY.exec(offerBlock);
-  const regions = new Set<string>();
-  for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
-    regions.add(match[1].trim());
-  if (!summary) {
-    // Legacy pages can declare activation before the buy block. A region attached
-    // to another button or a later product is never a page-wide declaration.
-    if (!regions.size && block.search(ACTIVATES) !== -1) return fail("no activation region");
-    for (const match of html.slice(0, blockStart).matchAll(ACTIVATES)) regions.add(match[1].trim());
+    offers.push({ offerBlock, countdownBlock, button, summary: PRICE_SUMMARY.exec(offerBlock) });
   }
-  if (regions.size > 1) return fail("ambiguous activation region");
-  const [activation] = regions;
-  if (!activation) return fail("no activation region");
-  if (summary ? activation !== "United States" : !/\bUS\b/.test(activation))
-    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  if (offers.length === 0) return fail("no enabled add-to-cart link");
 
+  const hasLegacyOfferActivation = block.search(ACTIVATES) !== -1;
+  const legacyPageActivation = new Set(
+    Array.from(html.slice(0, blockStart).matchAll(ACTIVATES), (match) => match[1].trim()),
+  );
+  let usedLegacyPageActivation = false;
+  let selected: (typeof offers)[number] | undefined;
+  for (const offer of offers) {
+    const { offerBlock, summary } = offer;
+    // A shared legacy declaration belongs to the first enabled link, even if sold out.
+    if (!summary && !hasLegacyOfferActivation) {
+      if (usedLegacyPageActivation) continue;
+      usedLegacyPageActivation = true;
+    }
+    if (hasSoldOutText(offerBlock)) continue;
+    const regions = new Set<string>();
+    for (const match of offerBlock.matchAll(summary ? ACTIVATION_STATUS : ACTIVATES))
+      regions.add(match[1].trim());
+    if (!summary) {
+      if (!regions.size && hasLegacyOfferActivation) return fail("no activation region");
+      // Page-wide evidence must agree with every scoped legacy offer.
+      for (const activation of legacyPageActivation) regions.add(activation);
+    }
+    if (regions.size > 1) return fail("ambiguous activation region");
+    const [activation] = regions;
+    if (!activation) return fail("no activation region");
+    if (summary ? activation !== "United States" : !/\bUS\b/.test(activation)) continue;
+    if (selected !== undefined) return fail("ambiguous US offer");
+    selected = offer;
+  }
+  if (selected === undefined) return unavailable;
+
+  const { offerBlock, countdownBlock, button, summary } = selected;
   const amount = summary?.[1] ?? button[2];
   if (amount === undefined) return fail("no add-to-cart price");
   const now = gamebilletAmount(amount, region.currency);

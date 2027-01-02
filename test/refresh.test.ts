@@ -10,10 +10,11 @@ import {
   DAY_MS,
   HOUR_MS,
   sha256Hex,
+  stateKey,
 } from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
-import { priceHandlers } from "../src/prices/read";
+import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import {
   addRefreshDay,
   applyOffers,
@@ -139,8 +140,8 @@ describe("refreshBucket", () => {
       () => at,
     );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    // D1 counts the snapshot/current rows, deal, region-count and history indexes, and history trigger writes.
-    expect(outcome.priceRowsWritten).toBe(11);
+    // D1 counts the snapshot/current rows, deal, region, history and archive indexes, and trigger writes.
+    expect(outcome.priceRowsWritten).toBe(12);
 
     const current = await env.DB.prepare(
       "SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'",
@@ -339,7 +340,8 @@ describe("refreshBucket", () => {
       fetcherFor(yen(100000)),
       () => t0 + HOUR_MS,
     );
-    expect(late.changes).toBe(0);
+    // It is recorded in its place: the drop at 1h, and the return to the full price at 2h.
+    expect(late.changes).toBe(2);
     expect(
       await env.DB.prepare(
         "SELECT final_minor FROM price_current WHERE product_id = '8000001'",
@@ -610,7 +612,7 @@ describe("refreshBucket", () => {
       changes: 6,
       unchanged_bodies: 1,
     });
-    expect(day?.price_rows_written).toBe(39);
+    expect(day?.price_rows_written).toBe(45);
   });
 
   it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
@@ -1233,6 +1235,68 @@ describe("sale end inheritance", () => {
 });
 
 describe("stored all-time low", () => {
+  it.each([
+    { productId: "8200002", finalMinor: 1900, discountPercent: 5, legacyDiscount: 90, low: 1900 },
+    { productId: "8200003", finalMinor: 1950, discountPercent: 3, legacyDiscount: 90, low: 1950 },
+    { productId: "8200004", finalMinor: 1950, discountPercent: 3, legacyDiscount: 5, low: 1900 },
+  ])(
+    "keeps a valid cached low when the old discount was $legacyDiscount% and the new price is $finalMinor",
+    async ({ productId, finalMinor, discountPercent, legacyDiscount, low }) => {
+      const offer: PricedOffer = {
+        productId,
+        status: "priced",
+        currency: "USD",
+        initialMinor: 2000,
+        finalMinor: 1900,
+        discountPercent: 5,
+      };
+      const replacementAt = t0 + HOUR_MS;
+      const observe = (fetchedAt: number, price = offer) =>
+        applyOffers(env, steamAdapter, {
+          region: "us",
+          checkKey: `bucket:lows:${productId}`,
+          offers: [price],
+          unconfirmedIds: [],
+          rawResponses: [],
+          bodyHash: String(fetchedAt),
+          fetchedAt,
+        });
+      const read = async (now: number) => {
+        const prices = await readCurrentPrices(env, steamAdapter, [offer.productId], ["us"], now);
+        return prices.get(offer.productId)?.[0];
+      };
+
+      await observe(t0);
+      // Simulate an observation stored before discount validation was enforced.
+      await env.DB.batch(
+        ["price_current", "game_price_snapshot"].map((table) =>
+          env.DB.prepare(`UPDATE ${table} SET discount_percent = ?, state_key = ?
+          WHERE store = 'steam' AND product_id = ? AND region = 'us'`).bind(
+            legacyDiscount,
+            stateKey({ ...offer, discountPercent: legacyDiscount }),
+            offer.productId,
+          ),
+        ),
+      );
+      if (legacyDiscount === 90)
+        expect(await read(t0)).toMatchObject({ price: null, lows: { allTime: null } });
+
+      const next = { ...offer, finalMinor, discountPercent };
+      expect(await observe(replacementAt, next)).toMatchObject({ changes: 1 });
+      expect(await read(replacementAt)).toMatchObject({
+        price: { finalMinor, discountPercent },
+        lows: {
+          allTime: {
+            finalMinor: low,
+            since: new Date(legacyDiscount === 90 ? replacementAt : t0).toISOString(),
+            sinceExact: true,
+          },
+        },
+      });
+      expect(await observe(replacementAt, next)).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    },
+  );
+
   it("keeps the start of a low across a list-price-only change and moves it for a new lower price", async () => {
     const offer = (initialMinor: number, finalMinor: number): PricedOffer => ({
       productId: "8200001",
@@ -1771,7 +1835,8 @@ describe("listing snapshot", () => {
 
 describe("read path", () => {
   it("serves current prices with freshness, lows and provenance", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: t0 + HOUR_MS });
+    // The 499 snapshot above was recorded three hours after t0.
+    vi.useFakeTimers({ toFake: ["Date"], now: t0 + 3 * HOUR_MS });
     const response = await priceGet("/v1/prices/steam/620?region=us").finally(() =>
       vi.useRealTimers(),
     );
@@ -1794,7 +1859,11 @@ describe("read path", () => {
         fetchStep: "direct",
         apiSellable: true,
       },
-      lows: { currency: "USD", allTime: { finalMinor: 499 }, months3: { finalMinor: 499 } },
+      lows: {
+        currency: "USD",
+        allTime: { finalMinor: 499 },
+        months3: { finalMinor: 499, since: new Date(t0 + 3 * HOUR_MS).toISOString() },
+      },
     });
   });
 

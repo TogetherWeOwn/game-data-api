@@ -1,4 +1,4 @@
-import type { Resolution } from "../stores/catalog-map";
+import { guardPcStoreEvidence, type Resolution } from "../stores/catalog-map";
 import type { ResellerLinkedProvider, StoreLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -99,6 +99,8 @@ export function catalogLinkStatements(
     values,
     Math.min(...ids.map(observedAt)),
     mayKeep ? keeping : ordinary,
+    ids.filter((id) => resolution.ambiguous.get(id)?.disputed),
+    ids.some((id) => resolution.ambiguous.has(id)),
   );
 }
 
@@ -108,6 +110,8 @@ export function observationStatements(
   values: string,
   oldestAt: number,
   { observations, accepted, desired }: ReturnType<typeof listingQueries>,
+  disputed: string[] = [],
+  mayHaveCandidates = true,
 ): D1PreparedStatement[] {
   const page = [provider, values, oldestAt];
   return [
@@ -135,17 +139,27 @@ export function observationStatements(
       WHERE excluded.judged_at > reseller_link_judged.judged_at
     `)
       .bind(...page),
+    // A dispute invalidates automatic decisions. A manual judgment still
+    // answers the same question until the title or candidates change.
+    // Skip the accepted-page scan when no observation can create a review.
     db
       .prepare(`
       ${accepted}
-      INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
-      SELECT ?1, id, title, candidates, at FROM accepted WHERE candidates IS NOT NULL
+      INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at,
+        decision, decided_at, decided_by)
+      SELECT ?1, id, title, candidates, at, CASE WHEN held THEN 'review' END,
+        CASE WHEN held THEN at END, CASE WHEN held THEN 'disputed_pc_id' END
+      FROM (SELECT *, id IN (SELECT value FROM json_each(?4)) AS held FROM accepted)
+      WHERE ?5 AND candidates IS NOT NULL
       ON CONFLICT (provider, external_id) DO UPDATE SET
         title = excluded.title, candidates = excluded.candidates, observed_at = excluded.observed_at,
-        decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL, decided_by = NULL, attempts = 0
+        decision = excluded.decision, game_id = NULL, confidence = NULL,
+        decided_at = excluded.decided_at, decided_by = excluded.decided_by, attempts = 0
       WHERE catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates
+        OR (catalog_map_review.decided_by IS NOT 'manual' AND
+          (catalog_map_review.decided_by IS 'disputed_pc_id') != (excluded.decided_by IS 'disputed_pc_id'))
     `)
-      .bind(...page),
+      .bind(...page, JSON.stringify(disputed), Number(mayHaveCandidates)),
     db
       .prepare(`
       ${accepted}
@@ -162,6 +176,8 @@ export function observationStatements(
       WHERE game_external_ids.game_id != excluded.game_id
     `)
       .bind(...page),
+    // D1 meta.changes includes trigger writes. SQLite changes() counts only the links.
+    db.prepare("SELECT changes() AS changed"),
     db
       .prepare(`
       ${desired}
@@ -169,6 +185,7 @@ export function observationStatements(
       WHERE provider = ?1 AND external_id IN (SELECT id FROM desired WHERE game_id IS NULL)
     `)
       .bind(...page),
+    db.prepare("SELECT changes() AS changed"),
     db
       .prepare(`
       WITH ${observations}
@@ -204,20 +221,29 @@ export async function publishCatalogLinks(
   db: D1Database,
   provider: ResellerLinkedProvider | StoreLinkedProvider,
   ids: readonly string[],
-  resolution: Resolution,
+  source: Resolution | (() => Promise<Resolution>),
   observedAt: (productId: string) => number,
   evidence?: LinkEvidence,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
-    catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence),
-  );
-  const linked = counts.results[0].linked;
-  return {
-    linked,
-    written: written.meta.changes,
-    unmatched: ids.length - linked,
-    unlinked: unlinked.meta.changes,
+  const publish = async (resolution: Resolution) => {
+    const guards = resolution.pcStores ? guardPcStoreEvidence(db, resolution.pcStores) : [];
+    const writes = catalogLinkStatements(db, provider, ids, resolution, observedAt, evidence);
+    return (await db.batch<{ linked: number; changed: number }>([...guards, ...writes])).slice(
+      guards.length,
+    );
   };
+  const results =
+    typeof source === "function"
+      ? await publish(await source()).catch(async (error: unknown) => {
+          if (
+            !(error instanceof Error) ||
+            !error.message.includes("UNIQUE constraint failed: catalog_refresh_lock.id")
+          )
+            throw error;
+          return publish(await source());
+        })
+      : await publish(source);
+  return linkOutcome(ids.length, results);
 }
 
 export async function publishObservations(
@@ -228,14 +254,27 @@ export async function publishObservations(
   oldestAt: number,
   querySet: ReturnType<typeof listingQueries>,
 ): Promise<LinkOutcome> {
-  const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>(
-    observationStatements(db, provider, values, oldestAt, querySet),
-  );
+  return publishLinks(db, count, observationStatements(db, provider, values, oldestAt, querySet));
+}
+
+async function publishLinks(
+  db: D1Database,
+  count: number,
+  statements: D1PreparedStatement[],
+): Promise<LinkOutcome> {
+  return linkOutcome(count, await db.batch<{ linked: number; changed: number }>(statements));
+}
+
+function linkOutcome(
+  count: number,
+  results: D1Result<{ linked: number; changed: number }>[],
+): LinkOutcome {
+  const [, , , , written, , unlinked, counts] = results;
   const linked = counts.results[0].linked;
   return {
     linked,
-    written: written.meta.changes,
+    written: written.results[0].changed,
     unmatched: count - linked,
-    unlinked: unlinked.meta.changes,
+    unlinked: unlinked.results[0].changed,
   };
 }

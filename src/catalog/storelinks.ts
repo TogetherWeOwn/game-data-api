@@ -199,25 +199,25 @@ export async function linkStoreProducts(
       if (own.every((row) => parentOf(row)?.gameIds.includes(game) ?? true))
         bySlugGame.set(id, game);
     }
-    const byTitle = await resolveCatalogMatches(
-      db,
-      chunk.flatMap((row) => {
-        const { productId, title, edition } = row;
-        if (bySlugGame.has(productId)) return [];
-        return {
-          productId,
-          title,
-          edition,
-          exactTitle: true,
-          page: pageOf(row.slug),
-          parent: parentOf(row),
-        };
-      }),
-      storePlatform(provider),
-    );
-    for (const [productId, gameId] of bySlugGame)
-      byTitle.mapped.set(productId, { gameId, method: "title" });
-    const result = await publishCatalogLinks(db, provider, ids, byTitle, () => at);
+    const hints = chunk.flatMap((row) => {
+      const { productId, title, edition } = row;
+      if (bySlugGame.has(productId)) return [];
+      return {
+        productId,
+        title,
+        edition,
+        exactTitle: true,
+        page: pageOf(row.slug),
+        parent: parentOf(row),
+      };
+    });
+    const resolve = async () => {
+      const byTitle = await resolveCatalogMatches(db, hints, storePlatform(provider));
+      for (const [productId, gameId] of bySlugGame)
+        byTitle.mapped.set(productId, { gameId, method: "title" });
+      return byTitle;
+    };
+    const result = await publishCatalogLinks(db, provider, ids, resolve, () => at);
     outcome.linked += result.linked;
     outcome.written += result.written;
     outcome.unmatched += result.unmatched;

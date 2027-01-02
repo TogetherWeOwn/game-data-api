@@ -55,22 +55,32 @@ const confirmedCurrentPrice = `EXISTS (
   CROSS JOIN price_current AS current
   WHERE confirmed.value > ?3 AND current.store = checks.store AND current.region = checks.region
     AND current.product_id = confirmed.key AND current.status = 'priced'
+    AND NOT EXISTS (
+      SELECT 1 FROM listing_signal AS signal
+      WHERE signal.store = current.store AND signal.region = current.region
+        AND signal.product_id = current.product_id
+        AND (signal.read_at IS NULL OR signal.read_at - signal.read_offset < signal.signal_since)
+    )
 )`;
+const regionalPriceCheck = `store <> 'eshop' OR substr(check_key, 1, length(?4)) <> ?4`;
 
 export interface PriceSnapshot {
   at: number;
+  observedAt?: number;
   stores: string[];
   checks?: CheckSummary[];
 }
 
-const FRESHNESS_KEY = "store-health/price-freshness.json";
+const LEGACY_FRESHNESS_KEY = "store-health/price-freshness.json";
+// In-flight invocations on the previous deployment can only write the legacy object.
+const FRESHNESS_KEY = "store-health/price-freshness-v2.json";
 
 export async function observePrices(db: D1Database, at: number) {
   const { results, meta } = await db
     .prepare(
       `WITH units AS (
        SELECT store, region, check_key, checked_at, last_success_at,
-              store <> 'eshop' OR substr(check_key, 1, length(?4)) <> ?4 AS in_summary
+              (${regionalPriceCheck}) AS in_summary
        FROM price_check
      ), summary AS (
        SELECT store,
@@ -87,6 +97,7 @@ export async function observePrices(db: D1Database, at: number) {
        WHERE value NOT IN (SELECT store FROM summary)
      )
      SELECT store, last_checked_at, last_success_at, earliest_success_at,
+            CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER) AS observed_at,
             CASE
               WHEN store NOT IN (SELECT value FROM json_each(?1)) THEN 0
               WHEN recent_key IS NOT NULL AND EXISTS (
@@ -97,7 +108,8 @@ export async function observePrices(db: D1Database, at: number) {
               ) THEN 1
               WHEN store IN (SELECT value FROM json_each(?2)) AND EXISTS (
                 SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
-                WHERE signal.store = observations.store AND signal.read_at > ?3
+                WHERE signal.store = observations.store AND signal.read_at - signal.read_offset > ?3
+                  AND signal.read_at - signal.read_offset >= signal.signal_since
                   AND current.store = signal.store AND current.region = signal.region
                   AND current.product_id = signal.product_id AND current.status = 'priced'
               ) THEN 1
@@ -112,21 +124,99 @@ export async function observePrices(db: D1Database, at: number) {
      ORDER BY store`,
     )
     .bind(JSON.stringify(stores), signalOnly, at - DAY_MS, ESHOP_EXACT_CHECK_PREFIX)
-    .all<CheckSummary & { fresh: number }>();
+    .all<CheckSummary & { fresh: number; observed_at: number }>();
   const fresh = new Set<string>();
   const checks: CheckSummary[] = [];
-  for (const { fresh: hasPrice, ...check } of results) {
+  let observedAt: number | undefined;
+  for (const { fresh: hasPrice, observed_at, ...check } of results) {
+    observedAt ??= observed_at;
     if (hasPrice) fresh.add(check.store);
     if (check.last_checked_at !== null) checks.push(check);
   }
-  const snapshot = { at, stores: stores.filter((store) => fresh.has(store)), checks };
+  const snapshot = {
+    at,
+    observedAt,
+    stores: stores.filter((store) => fresh.has(store)),
+    checks,
+  };
   return { snapshot, meta };
+}
+
+export async function regionsWithoutFreshPrices(
+  db: D1Database,
+  store: string,
+  regions: string[],
+  now: number,
+): Promise<string[]> {
+  const adapter = ADAPTERS[store];
+  const signalOnly = adapter?.mode === "listing" && adapter.listingIsSignalOnly === true;
+  const { results } = await db
+    .prepare(`
+    SELECT region.value AS region
+    FROM json_each(?2) AS region
+    WHERE NOT EXISTS (
+      SELECT 1 FROM price_check AS checks
+      WHERE checks.store = ?1 AND checks.region = region.value
+        AND (${regionalPriceCheck})
+        AND checks.last_success_at > ?3 AND checks.confirmed_count > 0 AND ${confirmedCurrentPrice}
+    ) AND NOT (?5 AND EXISTS (
+      SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
+      WHERE signal.store = ?1 AND signal.region = region.value AND signal.read_at - signal.read_offset > ?3
+        AND signal.read_at - signal.read_offset >= signal.signal_since
+        AND current.store = signal.store AND current.region = signal.region
+        AND current.product_id = signal.product_id AND current.status = 'priced'
+    ))
+  `)
+    .bind(
+      store,
+      JSON.stringify(regions),
+      now - DAY_MS,
+      ESHOP_EXACT_CHECK_PREFIX,
+      Number(signalOnly),
+    )
+    .all<{ region: string }>();
+  return results.map(({ region }) => region);
 }
 
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
   const { snapshot, meta } = await observePrices(env.DB, at);
-  await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
-  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
+  const usage = await writePriceFreshness(env.DATA, snapshot);
+  return { snapshot, d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, ...usage };
+}
+
+export async function writePriceFreshness(
+  data: R2Bucket,
+  snapshot: PriceSnapshot,
+  signal?: AbortSignal,
+) {
+  // An older write can finish after the next tick. The ETag condition fences the write itself.
+  // Within a tick, order by when D1 ran the observation, including after an ETag conflict.
+  // After the deadline, let in-flight R2 operations settle without starting more.
+  const body = JSON.stringify(snapshot);
+  for (let reads = 1; reads <= 3; reads += 1) {
+    signal?.throwIfAborted();
+    const current = await data.get(FRESHNESS_KEY);
+    signal?.throwIfAborted();
+    const previous = await current?.json<PriceSnapshot>();
+    signal?.throwIfAborted();
+    if (current !== null && !Number.isSafeInteger(previous?.at)) {
+      throw new Error("R2 price freshness object has no valid scheduled timestamp");
+    }
+    if (
+      previous != null &&
+      (previous.at > snapshot.at ||
+        (previous.at === snapshot.at &&
+          (previous.observedAt ?? -Infinity) >= (snapshot.observedAt ?? -Infinity)))
+    ) {
+      return { r2_gets: reads, r2_puts: 0 };
+    }
+    const onlyIf = new Headers(
+      current === null ? { "If-None-Match": "*" } : { "If-Match": current.httpEtag },
+    );
+    const written = await data.put(FRESHNESS_KEY, body, { onlyIf });
+    if (written !== null) return { r2_gets: reads, r2_puts: 1 };
+  }
+  throw new Error("R2 price freshness write encountered repeated concurrent updates");
 }
 
 export function priceFreshness(
@@ -146,7 +236,8 @@ export function priceFreshness(
 
 async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
   try {
-    const snapshot = await (await data.get(FRESHNESS_KEY))?.json<PriceSnapshot>();
+    const current = (await data.get(FRESHNESS_KEY)) ?? (await data.get(LEGACY_FRESHNESS_KEY));
+    const snapshot = await current?.json<PriceSnapshot>();
     return snapshot === undefined || snapshot.at > now ? null : snapshot;
   } catch {
     return null;

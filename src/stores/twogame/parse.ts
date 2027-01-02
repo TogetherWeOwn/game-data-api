@@ -1,5 +1,5 @@
-import { readDecimalPrice } from "../../prices/money";
-import type { PricedOffer, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { isValidMinorAmount, readDecimalPrice } from "../../prices/money";
+import type { ListingParse, PricedOffer, PlanEntry, Region } from "../../prices/types";
 import { parseJson } from "../shared";
 import { TWOGAME_PRODUCT_ID, TWOGAME_SHARDS, twoGameShardEntry, twoGameShardOf } from "./plan";
 
@@ -82,6 +82,7 @@ interface Segment {
   until: number;
   priceMinor: number;
   initialMinor: number;
+  unconfirmedZero: boolean;
 }
 
 function readSegment(value: unknown, currency: string): Segment | string {
@@ -101,14 +102,21 @@ function readSegment(value: unknown, currency: string): Segment | string {
     return `unreadable price ${JSON.stringify(segment.price)}`;
   }
   const compareAt = readDecimalPrice(segment.compareAt, currency);
-  if (compareAt.kind === "unreadable") {
+  if (
+    compareAt.kind === "unreadable" ||
+    (compareAt.kind === "reported" && !isValidMinorAmount(compareAt.value))
+  ) {
     return `unreadable compare-at price ${JSON.stringify(segment.compareAt)}`;
   }
+  const initialMinor = compareAt.kind === "missing" ? price.value : compareAt.value;
+  // The price book states its discount as decimal text in `off`.
+  const fullDiscount = typeof segment.off === "string" && /^100(?:\.0+)?$/.test(segment.off);
   return {
     from: segment.from as number,
     until: segment.until as number,
     priceMinor: price.value,
-    initialMinor: compareAt.kind === "missing" ? price.value : compareAt.value,
+    initialMinor,
+    unconfirmedZero: price.value === 0 && (initialMinor === 0 || !fullDiscount),
   };
 }
 
@@ -152,8 +160,7 @@ function currentOfChoice(
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
-  // `compareAt` is null for every product without a sale, so it does not confirm a zero.
-  if (current.priceMinor === 0) {
+  if (current.unconfirmedZero) {
     return "unconfirmed_free_price";
   }
   let saleEndsAt: number | null | undefined = null;
@@ -163,18 +170,24 @@ function currentOfChoice(
       last + 1 < segments.length &&
       segments[last + 1].from === segments[last].until &&
       segments[last + 1].priceMinor === current.priceMinor &&
-      segments[last + 1].initialMinor === initialMinor
+      segments[last + 1].initialMinor === initialMinor &&
+      !segments[last + 1].unconfirmedZero
     ) {
       last += 1;
     }
-    saleEndsAt = segments[last].until >= horizonSec ? undefined : segments[last].until * 1000;
+    const until = segments[last].until;
+    // A giveaway needs fresh confirmation when the book expires.
+    if (current.priceMinor === 0) saleEndsAt = Math.min(until, horizonSec) * 1000;
+    else saleEndsAt = until >= horizonSec ? undefined : until * 1000;
   }
   return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
-/** Storage refuses a paid price at 100% off, and `currentOfChoice` refuses a zero. */
+/** Storage reserves 100% off for giveaways. */
 function discountPercent(initialMinor: number, finalMinor: number): number {
-  return Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
+  return finalMinor === 0
+    ? 100
+    : Math.min(99, Math.round(((initialMinor - finalMinor) * 100) / initialMinor));
 }
 
 function cheaper(a: Current, b: Current): boolean {
@@ -227,13 +240,13 @@ export function parseTwoGameShard(
   region: Region,
   entry: PlanEntry,
   fetchedAtMs: number,
-): ParseResult {
+): ListingParse {
   const where = shardOfUrl(entry.url);
   const page = object(parseJson(body));
   const prices = object(page?.prices);
   const scope = object(prices?.scope);
   const release = object(prices?.release);
-  const failure = (reason: string): ParseResult => ({
+  const failure = (reason: string): ListingParse => ({
     offers: [],
     rejected: [{ productId: entry.key, reason }],
   });
@@ -266,7 +279,16 @@ export function parseTwoGameShard(
   if (parents === null) {
     return failure("shard without parents");
   }
-  const result: ParseResult = { offers: [], rejected: [] };
+  const result: ListingParse = {
+    offers: [],
+    rejected: [],
+    twoGameRelease: {
+      shard: where.shard,
+      manifest: where.release,
+      generatedAt: generatedAt as number,
+      revision: Number.isSafeInteger(release.revision) ? (release.revision as number) : 0,
+    },
+  };
   for (const [productId, value] of Object.entries(parents)) {
     if (!TWOGAME_PRODUCT_ID.test(productId) || twoGameShardOf(productId) !== where.shard) {
       result.rejected.push({ productId, reason: "id does not belong in this shard" });

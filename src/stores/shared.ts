@@ -141,6 +141,15 @@ export function decodeXmlText(text: string): string {
   });
 }
 
+/** Check visible amounts across inline tags, ignoring numbers in links and attributes. */
+export function hasSingleListingPrice(card: string, priceBlock: string): boolean {
+  if (/<(?:del|s|strike)\b|<[^>]*\bline-through\b/i.test(card)) return false;
+  const visible = (html: string) => decodeXmlText(html.replace(/<[^>]*>/g, " "));
+  // A previous price can also appear in a sibling of the main price block.
+  const amounts = visible(card).match(/\p{Sc}\s*\d+(?:[.,]\d+)*|\b\d+[.,]\d+|\p{Sc}/gu);
+  return amounts?.length === 1 && visible(priceBlock).match(/\d+(?:[.,]\d+)*/g)?.length === 1;
+}
+
 export function xmlElements(xml: string, tag: string): string[] | null {
   const open = `<${tag}>`;
   const close = `</${tag}>`;

@@ -132,6 +132,28 @@ async function writeRows(
   return { rows: count, bytes };
 }
 
+/** Seal the scan on the primary before writeRows makes a completed file visible. */
+async function* consistentMappingRows(db: D1Database, token: string) {
+  const close = db
+    .prepare("DELETE FROM mapping_export_guard WHERE singleton = 1 AND token = ?1 RETURNING dirty")
+    .bind(token);
+  await db
+    .prepare(`INSERT INTO mapping_export_guard (singleton, token) VALUES (1, ?1)
+    ON CONFLICT(singleton) DO UPDATE SET token = excluded.token, dirty = 0
+    WHERE mapping_export_guard.token IS NOT excluded.token`)
+    .bind(token)
+    .run();
+  let closed = false;
+  try {
+    yield* mappingRows(db);
+    const dirty = await close.first<number>("dirty");
+    closed = true;
+    if (dirty !== 0) throw new Error("mapping_export_catalog_changed");
+  } finally {
+    if (!closed) await close.first<number>("dirty");
+  }
+}
+
 export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
   if (!isExportKind(kind)) return { result: "invalid_dataset" };
   const lease = `bulk.export.build:${kind}`;
@@ -146,9 +168,10 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
       return { result: "no_new_ranks" };
     }
     const usage = { d1_rows_read: 0 };
-    const rows =
-      rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now, usage) : mappingRows(env.DB));
     const id = crypto.randomUUID();
+    const rows =
+      rank?.rows ??
+      (kind === "prices" ? priceRows(env.DB, now, usage) : consistentMappingRows(env.DB, id));
     const counts = await writeRows(env.DATA, snapshotKey(kind, id), rows);
     await publishLatest(env.DATA, kind, { id, asOf: rank?.asOf ?? now, ...counts });
     return { result: "published", dataset: kind, ...counts, ...(kind === "prices" ? usage : {}) };

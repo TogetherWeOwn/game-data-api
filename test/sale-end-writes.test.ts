@@ -21,7 +21,13 @@ beforeAll(async () => {
 async function benchmarkWrites(write: (db: D1Database) => Promise<unknown>) {
   const worker = createBenchmarkWorker(async ({ DB }) => {
     await write(DB);
-    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+    return {
+      changes: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      changedProductIds: [],
+      rejected: [],
+    };
   }, archiveDay);
   const response = await worker.fetch!(
     new Request("https://local.test/", {
@@ -31,6 +37,8 @@ async function benchmarkWrites(write: (db: D1Database) => Promise<unknown>) {
     {
       ...env,
       DB_base: env.DB,
+      DB_ordered: env.DB,
+      DATA_ordered: env.DATA,
       DB_candidate: env.UNMIGRATED_DB,
       DATA_base: env.DATA,
       DATA_candidate: env.DATA,
@@ -196,20 +204,21 @@ describe("a sale end learned without a price change", () => {
       );
     await read({}, t0);
 
-    // Per product: 2 for the history row, 3 for its lows, then the current row and its recency entry.
+    // Each snapshot writes the row, public history and archive indexes, three low entries,
+    // the current row and its recency entry.
     const learned = await read({ saleEndsAt: end }, t0 + HOUR_MS);
     expect(learned).toMatchObject({ changes: 10, changedProductIds: products.map(id) });
-    expect(learned.priceRowsWritten).toBeLessThanOrEqual(70);
+    expect(learned.priceRowsWritten).toBe(80);
     const extended = await read({ saleEndsAt: end + DAY_MS }, t0 + 2 * HOUR_MS);
     expect(extended.changes).toBe(10);
-    expect(extended.priceRowsWritten).toBeLessThanOrEqual(70);
+    expect(extended.priceRowsWritten).toBe(80);
 
     expect(await read({ saleEndsAt: end + DAY_MS }, t0 + 3 * HOUR_MS)).toMatchObject({
       changes: 0,
       priceRowsWritten: 0,
     });
     const cheaper = { finalMinor: 1500, discountPercent: 75, saleEndsAt: end };
-    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(70);
+    expect((await read(cheaper, t0 + 4 * HOUR_MS)).priceRowsWritten).toBeGreaterThan(80);
   });
 
   it("stores the end, time and source, and keeps the low and first sighting", async () => {
@@ -234,11 +243,13 @@ describe("a sale end learned without a price change", () => {
     expect(await dealIndexes(1)).toEqual(Array(4).fill([[t0 + 2 * HOUR_MS, 4500, 25]]));
 
     const late = [sale(1, { finalMinor: 4500, discountPercent: 25, saleEndsAt: end + DAY_MS })];
-    expect((await apply(late, t0 + 1.5 * HOUR_MS, { checkKey: "other-page" })).changes).toBe(0);
+    // Recorded at its own read time. The newer reading stays current.
+    expect((await apply(late, t0 + 1.5 * HOUR_MS, { checkKey: "other-page" })).changes).toBe(1);
     expect(await current(1)).toMatchObject(learned);
     expect(await history(1)).toEqual([
       [t0, 3000, null],
       [t0 + HOUR_MS, 4500, null],
+      [t0 + 1.5 * HOUR_MS, 4500, end + DAY_MS],
       [t0 + 2 * HOUR_MS, 4500, end],
     ]);
   });
@@ -248,6 +259,40 @@ describe("a sale end learned without a price change", () => {
     await apply([sale(2, { saleEndsAt: end })], t0 + HOUR_MS);
     expect(await current(2)).toMatchObject({ low_minor: 3000, low_since: t0 });
   });
+
+  it.each([
+    { n: 7, legacyDiscount: 90, olderValidPrice: false, low: 1950, age: 2 },
+    { n: 8, legacyDiscount: 5, olderValidPrice: false, low: 1900, age: 0 },
+    { n: 9, legacyDiscount: 90, olderValidPrice: true, low: 1925, age: 0.5 },
+  ])(
+    "learns a sale end and keeps the valid $low low",
+    async ({ n, legacyDiscount, olderValidPrice, low, age }) => {
+      await apply([sale(n, { initialMinor: 2000, finalMinor: 1900, discountPercent: 5 })], t0);
+      if (olderValidPrice) {
+        await apply(
+          [sale(n, { initialMinor: 2000, finalMinor: 1925, discountPercent: 4 })],
+          t0 + HOUR_MS / 2,
+        );
+      }
+      const higher = sale(n, { initialMinor: 2000, finalMinor: 1950, discountPercent: 3 });
+      await apply([higher], t0 + HOUR_MS);
+      await env.DB.prepare(
+        "UPDATE game_price_snapshot SET discount_percent = ? WHERE store = 'psn' AND region = 'us' AND product_id = ? AND observed_at = ?",
+      )
+        .bind(legacyDiscount, id(n), t0)
+        .run();
+
+      const learnedAt = t0 + 2 * HOUR_MS;
+      const dated = { ...higher, saleEndsAt: end };
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 1, priceRowsWritten: 7 });
+      expect(await current(n)).toMatchObject({
+        sale_ends_at: end,
+        low_minor: low,
+        low_since: t0 + age * HOUR_MS,
+      });
+      expect(await apply([dated], learnedAt)).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+    },
+  );
 
   it("fills a missing low", async () => {
     await apply([sale(3)], t0);
@@ -347,7 +392,7 @@ describe("a Fanatical request that extends its sale by a week", () => {
 
     const later = await read(t0 + HOUR_MS, () => ({ until: end + week }));
     expect(later).toMatchObject({ result: "written", changes: products });
-    expect(later.priceRowsWritten).toBeLessThanOrEqual(7 * products);
+    expect(later.priceRowsWritten).toBe(8 * products);
 
     const same = await read(t0 + 2 * HOUR_MS, () => ({ until: end + week }));
     expect(same).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
@@ -415,15 +460,15 @@ describe("a PlayStation product page read after its listing", () => {
       () => t0 + HOUR_MS,
     );
     expect(read).toMatchObject({ result: "written", changes: 1 });
-    expect(read.priceRowsWritten).toBeLessThanOrEqual(7);
+    expect(read.priceRowsWritten).toBe(8);
     expect(await current(20)).toMatchObject({ final_minor: 3000, sale_ends_at: end });
   });
 });
 
 describe("a sale end that arrives with another change", () => {
   it.each([
-    ["lower price", 10, { finalMinor: 1500 }, [1500, 50]],
-    ["higher price", 13, { finalMinor: 4500 }, [4500, 50]],
+    ["lower price", 10, { initialMinor: 3000, finalMinor: 1500 }, [1500, 50]],
+    ["higher price", 13, { initialMinor: 9000, finalMinor: 4500 }, [4500, 50]],
     ["discount label", 11, { discountPercent: 51 }, [3000, 51]],
     ["currency", 12, { currency: "CAD" }, [3000, 50]],
   ])("moves every index for a new %s", async (_label, n, fields, [final, discount]) => {
@@ -443,14 +488,14 @@ describe("a sale end that arrives with another change", () => {
     expect(await dealIndexes(n)).toEqual(Array(4).fill([[t0 + HOUR_MS, final, discount]]));
   });
 
-  it("follows a product in and out of the resellable deals", async () => {
+  it("puts a product in the resellable deals, where a price we may not resell cannot replace it", async () => {
     await apply([sale(30)], t0, { apiSellable: false });
     expect(await dealIndexes(30)).toEqual([[], [], [], []]);
     await apply([sale(30, { saleEndsAt: end })], t0 + HOUR_MS);
     expect(await dealIndexes(30)).toEqual(Array(4).fill([[t0 + HOUR_MS, 3000, 50]]));
     await apply([sale(30, { saleEndsAt: end + DAY_MS })], t0 + 2 * HOUR_MS, { apiSellable: false });
-    expect(await dealIndexes(30)).toEqual([[], [], [], []]);
-    expect(await current(30)).toMatchObject({ api_sellable: 0, sale_ends_at: end + DAY_MS });
+    expect(await dealIndexes(30)).toEqual(Array(4).fill([[t0 + HOUR_MS, 3000, 50]]));
+    expect(await current(30)).toMatchObject({ api_sellable: 1, sale_ends_at: end });
   });
 
   it("stores each kind of change in one read and alerts only for the drop", async () => {

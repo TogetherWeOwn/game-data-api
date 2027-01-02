@@ -219,7 +219,11 @@ function parseGroupedMajor(intPart: string, forbiddenSep?: string): number | nul
   return Number(intPart.replace(/\D/g, ""));
 }
 
-export function displayToMinor(formatted: string, currency: string): number | null {
+export function displayToMinor(
+  formatted: string,
+  currency: string,
+  requireCurrencyMark = false,
+): number | null {
   const exponent = currencyExponent(currency);
   if (exponent === null || formatted.length > 40) {
     return null;
@@ -227,6 +231,7 @@ export function displayToMinor(formatted: string, currency: string): number | nu
   const match = /^([^\d]*)(\d(?:[\d.,\s\u00a0\u202f']*\d)?(?:[.,]--)?)([^\d]*)$/.exec(formatted);
   if (
     match === null ||
+    (requireCurrencyMark && match[1].trim() === "" && match[3].trim() === "") ||
     /[-+\u2212()]/.test(match[1]) ||
     /[-+\u2212()]/.test(match[3]) ||
     !isCurrencyAffix(match[1], currency) ||
@@ -274,28 +279,69 @@ export function isValidMinorAmount(value: unknown): value is number {
   );
 }
 
-export function isValidPricedOffer(offer: PricedOffer): boolean {
+export function isValidDiscount(
+  initialMinor: number,
+  finalMinor: number,
+  discountPercent: number | null,
+): boolean {
   if (
-    currencyExponent(offer.currency) === null ||
-    !isValidMinorAmount(offer.initialMinor) ||
-    !isValidMinorAmount(offer.finalMinor) ||
-    offer.finalMinor > offer.initialMinor ||
-    !Number.isSafeInteger(offer.discountPercent) ||
-    offer.discountPercent < 0 ||
-    offer.discountPercent > 100
+    discountPercent === null ||
+    !Number.isSafeInteger(discountPercent) ||
+    discountPercent < 0 ||
+    discountPercent > 100 ||
+    finalMinor > initialMinor
   ) {
     return false;
   }
-  if (offer.finalMinor === 0) {
-    const explicitFree = offer.initialMinor === 0 && offer.discountPercent === 0;
-    const fullGiveaway = offer.initialMinor > 0 && offer.discountPercent === 100;
-    if (!explicitFree && !fullGiveaway) return false;
-  } else if (offer.discountPercent === 100) {
+  if (finalMinor === 0) return discountPercent === (initialMinor === 0 ? 0 : 100);
+  if (finalMinor === initialMinor) return discountPercent === 0;
+  // Stores round or truncate their published percentages.
+  return (
+    discountPercent < 100 &&
+    Math.abs(discountPercent * initialMinor - 100 * (initialMinor - finalMinor)) <= initialMinor
+  );
+}
+
+// SQL equivalent of the amount and discount checks above for STRICT price tables.
+export function validStoredAmountsSql(row: string): string {
+  const initial = `${row}.initial_minor`;
+  const final = `${row}.final_minor`;
+  const discount = `${row}.discount_percent`;
+  return `(${row}.currency IN (${Object.keys(CURRENCY_EXPONENT)
+    .map((code) => `'${code}'`)
+    .join(",")}) AND ${initial} BETWEEN 0 AND ${MAX_MINOR} AND ${final} BETWEEN 0 AND ${initial}
+    AND ${discount} BETWEEN 0 AND 100 AND CASE
+      WHEN ${final} = 0 THEN ${discount} = CASE WHEN ${initial} = 0 THEN 0 ELSE 100 END
+      WHEN ${final} = ${initial} THEN ${discount} = 0
+      ELSE ${discount} < 100 AND ABS(${discount} * ${initial} - 100 * (${initial} - ${final})) <= ${initial}
+    END)`;
+}
+
+export function isValidPriceAmounts(
+  currency: string | null,
+  initial: number | null,
+  final: number | null,
+  discount: number | null,
+) {
+  return (
+    currency !== null &&
+    currencyExponent(currency) !== null &&
+    isValidMinorAmount(initial) &&
+    isValidMinorAmount(final) &&
+    isValidDiscount(initial, final, discount)
+  );
+}
+
+export function isValidPricedOffer(offer: PricedOffer): boolean {
+  if (
+    !isValidPriceAmounts(
+      offer.currency,
+      offer.initialMinor,
+      offer.finalMinor,
+      offer.discountPercent,
+    )
+  )
     return false;
-  }
-  if (offer.finalMinor === offer.initialMinor && offer.discountPercent !== 0) {
-    return false;
-  }
   if (
     offer.saleEndsAt !== undefined &&
     offer.saleEndsAt !== null &&

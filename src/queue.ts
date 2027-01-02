@@ -55,16 +55,24 @@ import type {
   StoreAdapter,
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
-import { eshopCheckKeys } from "./stores/eshop/adapter";
 import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
 import {
+  canStartPsnRead,
   claimPsnRead,
+  deferChargedPsnRead,
   deferPsnRead,
+  drainPendingPsnRefunds,
   finishPsnRead,
+  isPsnDetailConfirmed,
   psnDetailDailyCap,
+  PsnRefundPendingError,
+  recordUnissuedPsnRead,
+  recoverPsnRead,
   releasePsnRead,
+  rememberPendingPsnRefund,
+  startPsnRead,
   type PsnReadClaim,
 } from "./stores/psn/detail-budget";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
@@ -115,11 +123,52 @@ async function readPsnGuard(db: D1Database) {
   };
 }
 
+async function enqueuePsnRefund(
+  env: WorkerEnv,
+  body: PriceDetailMessage,
+  claim: { claimId: string; startedAt: number; claimUntil: number },
+): Promise<boolean> {
+  const charged = { status: "read" as const, ...claim };
+  if (!env.REFRESH_QUEUE) {
+    rememberPendingPsnRefund(env.DB, body, charged);
+    return false;
+  }
+  const send = () =>
+    env.REFRESH_QUEUE.send(
+      {
+        ...body,
+        refund: {
+          claimId: claim.claimId,
+          startedAt: claim.startedAt,
+          claimUntil: claim.claimUntil,
+        },
+      },
+      { delaySeconds: RETRY_DELAY_SECONDS },
+    );
+  try {
+    await send().catch(() => send());
+    return true;
+  } catch {
+    rememberPendingPsnRefund(env.DB, body, charged);
+    return false;
+  }
+}
+
 async function sweepEntry(
   body: PriceListingMessage | PriceDetailMessage,
   env: WorkerEnv,
   deps: QueueBatchDeps,
 ) {
+  if (body.kind === "price.detail") {
+    await drainPendingPsnRefunds(env.DB, deps.now());
+    if (body.refund) {
+      await deferChargedPsnRead(env.DB, body, { status: "read", ...body.refund }, deps.now());
+      return { result: "skipped_deferred" };
+    }
+    if (body.store === "psn" && (await recoverPsnRead(env.DB, body, deps.now()))) {
+      return { result: "skipped_deferred" };
+    }
+  }
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
@@ -129,7 +178,6 @@ async function sweepEntry(
       requireOpenGate: true,
       recordDay: deps.recordDay,
       ...(body.store === "fanatical" && { authorizeEntry: deps.authorizeFanaticalEntry }),
-      ...(body.store === "eshop" && { crossCheckKeys: eshopCheckKeys(body.region) }),
     };
     if (
       body.kind === "price.listing" &&
@@ -155,8 +203,14 @@ async function sweepEntry(
     readPsnGuard(env.DB),
   ]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
-  if (!gateOpen) return { result: "skipped_canary_gate" };
+  if (!gateOpen) {
+    if (body.kind === "price.detail") await deferPsnRead(env.DB, body, deps.now());
+    return { result: "skipped_canary_gate" };
+  }
   const cap = psnDetailDailyCap(env);
+  if (body.kind === "price.detail" && cap === null && (await isPsnDetailConfirmed(env.DB, body))) {
+    return { result: "skipped_covered" };
+  }
   let claim: PsnReadClaim | undefined;
   if (body.kind === "price.detail" && (cap !== null || body.stagedAt !== undefined)) {
     const now = deps.now();
@@ -165,11 +219,31 @@ async function sweepEntry(
       return { result: "skipped_deferred" };
     }
     if (cap !== null) {
-      claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      try {
+        claim = await claimPsnRead(env.DB, body, deps.now, cap);
+      } catch (error) {
+        if (
+          error instanceof PsnRefundPendingError &&
+          (await enqueuePsnRefund(env, body, error.claim))
+        ) {
+          return { result: "skipped_deferred" };
+        }
+        throw error;
+      }
       if (claim.status !== "read") return { result: `skipped_${claim.status}` };
     }
   }
   let finished = false;
+  let authorized = false;
+  let authorizationAttempted = false;
+  let deferredAt: number | undefined;
+  const mayStartRead = () => {
+    if (claim?.status !== "read") return true;
+    const now = deps.now();
+    if (canStartPsnRead(claim, now)) return true;
+    deferredAt = now;
+    return false;
+  };
   try {
     const outcome = await refreshListingEntry(
       env,
@@ -180,8 +254,41 @@ async function sweepEntry(
         return fetchEntry(entry);
       },
       deps.now,
-      { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
+      {
+        requireOpenGate: true,
+        onReadComplete: psn.passed,
+        health,
+        recordDay: deps.recordDay,
+        authorizeRead:
+          claim?.status === "read"
+            ? async () => {
+                if (!mayStartRead() || claim?.status !== "read") return false;
+                authorizationAttempted = true;
+                try {
+                  authorized = await startPsnRead(env.DB, body.entry.key, claim);
+                } catch {
+                  // This delivery never called the store, even if D1 committed the authorization.
+                  deferredAt = deps.now();
+                }
+                return authorized;
+              }
+            : undefined,
+        mayStartRead,
+      },
     );
+    if (body.kind === "price.detail" && claim?.status === "read" && deferredAt !== undefined) {
+      try {
+        await deferChargedPsnRead(env.DB, body, claim, deferredAt);
+      } catch (error) {
+        const enqueued = await enqueuePsnRefund(env, body, claim);
+        if (authorizationAttempted) {
+          // The lease may no longer be marked unstarted. Keep proof before retrying.
+          await recordUnissuedPsnRead(env.DB, body, claim, deferredAt).catch(() => {});
+        }
+        if (enqueued) return { result: "skipped_deferred" };
+        throw error;
+      }
+    }
     if (
       claim?.status === "read" &&
       (outcome.result === "written" || outcome.result === "unchanged")
@@ -191,9 +298,10 @@ async function sweepEntry(
     }
     return counts(outcome);
   } finally {
-    if (claim?.status === "read" && !finished) {
+    // A read blocked before it starts still needs its receipt if the refund fails.
+    if (claim?.status === "read" && authorized && !finished && deferredAt === undefined) {
       try {
-        await releasePsnRead(env.DB, body.entry.key, claim.claimId);
+        await releasePsnRead(env.DB, body.entry.key, claim);
       } catch {
         // Claim lease expires automatically; preserve the original read failure.
       }
@@ -384,7 +492,7 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   try {
     const outcome = await handler(message.body as never, env, deps);
     const heldSeconds = isSkippedPage(message.body, outcome)
-      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now())
+      ? await holdPage(env, directAdapter(message.body.store), message.body, deps.now)
       : null;
     if (
       opening ||

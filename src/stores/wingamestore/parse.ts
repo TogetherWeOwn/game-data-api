@@ -1,4 +1,4 @@
-import { decimalTextToMinor, majorToMinor } from "../../prices/money";
+import { decimalTextToMinor, isValidMinorAmount, majorToMinor } from "../../prices/money";
 import {
   FetchFailure,
   type ListingParse,
@@ -12,6 +12,7 @@ import {
   decodeXmlText,
   editionFromTitle,
   groupedNumber,
+  hasSingleListingPrice,
   isRecord,
   parseJson,
   pricedOffer,
@@ -31,8 +32,8 @@ import {
  *     <a class="click-box" href="https://www.wingamestore.com/product/<id>/<slug>/" title="<title>">
  *     … <div class="cost onsale"> … <span class="percentoff">-86<i>%</i></span>
  *       <span class="price"><em><i>$</i>1.09</em></span>
- * The listing shows the price now and the discount percent, never the regular price or the sale
- * end, so it is a change signal only. The product page has both:
+ * Only a plain listing price is exact. A discounted listing lacks the regular price and sale
+ * end. The product page has both:
  *   JSON-LD Product { sku, name, offers: { price, priceCurrency, availability } }
  *   <div id="price-bar"> … <span class="was"><i>$</i>7.99</span><em><i>$</i>1.09</em>
  *   <div id="time-bar"> <span class="countdown-timer" data-ets="<epoch seconds>">  (timed sales)
@@ -71,7 +72,11 @@ export function wingamestoreMeta(title: string, slug?: string): OfferMeta {
   return edition === undefined ? { ...meta, kind: "game" } : { ...meta, kind: "edition", edition };
 }
 
-function parseEntry(html: string, region: Region): Offer | { productId: string; reason: string } {
+function parseEntry(
+  html: string,
+  region: Region,
+  exactPriceIds: Set<string>,
+): Offer | { productId: string; reason: string } {
   const link = CLICK_BOX.exec(html);
   if (link === null) return { productId: "(missing link)", reason: "no_product_link" };
   const [, productId, slug, rawTitle] = link;
@@ -90,6 +95,18 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   if (finalMinor === 0 && !saysFullDiscount(cost)) {
     return { productId, reason: "unconfirmed_free_price" };
   }
+  // A malformed discount label also misses PERCENT_OFF. Require a single plain price.
+  if (
+    finalMinor > 0 &&
+    isValidMinorAmount(finalMinor) &&
+    cost.startsWith('<div class="cost">') &&
+    !/class=["'][^"']*\b(?:onsale|salebadge|percentoff|save|was|countdown-timer)\b/i.test(html) &&
+    !/sold\s*out|out of stock|\bdisabled\b|%/i.test(cost) &&
+    html.match(/<span class="price">/g)?.length === 1 &&
+    cost.match(/<em>/g)?.length === 1 &&
+    hasSingleListingPrice(html, cost.split("</div>", 1)[0])
+  )
+    exactPriceIds.add(productId);
   return {
     productId,
     status: "priced",
@@ -127,16 +144,20 @@ export function parseWingamestorePage(
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
+  const exactPriceIds = new Set<string>();
   starts.forEach((start, index) => {
     const end = html.indexOf("</li>", start);
     const entry = html.slice(start, end === -1 ? (starts[index + 1] ?? html.length) : end);
-    const parsed = parseEntry(entry, region);
-    if (seen.has(parsed.productId)) return;
+    const parsed = parseEntry(entry, region, exactPriceIds);
+    if (seen.has(parsed.productId)) {
+      exactPriceIds.delete(parsed.productId);
+      return;
+    }
     seen.add(parsed.productId);
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, total, pageShown };
+  return { offers, rejected, total, pageShown, exactPriceIds };
 }
 
 export function parseWingamestoreListing(

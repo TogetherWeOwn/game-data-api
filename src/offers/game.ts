@@ -211,7 +211,7 @@ function summarize(offers: readonly Offer[]) {
         store: offer.store,
         productId: offer.productId,
         finalMinor: low.finalMinor,
-        since: low.since,
+        since: low.sinceExact ? low.since : null,
       };
     }
   }

@@ -1,12 +1,15 @@
 import {
   dispatchWithinCap,
+  drainPendingPsnRefunds,
   hasPsnLedger,
   prunePsnReads,
   psnDetailDailyCap,
+  recoverOutstandingPsnReads,
 } from "../stores/psn/detail-budget";
 import type { WorkerEnv } from "../env";
 import { DAY_MS } from "./engine";
 import { acquireLease } from "./lease";
+import { getCanaryState } from "./listing";
 import type { PlanEntry, PriceDetailMessage, PriceListingMessage, SweepKind } from "./types";
 
 export const LISTING_DISPATCH = "price.psn_dispatch";
@@ -33,6 +36,7 @@ export function stagePsnDetails(
   message: PriceListingMessage,
   at: number,
 ) {
+  // Keep each batch at one priority, including when a cap splits it again.
   return db
     .prepare(`
     INSERT INTO listing_dispatch (name, payload, created_at)
@@ -40,7 +44,7 @@ export function stagePsnDetails(
       json_object('region', ?2, 'sweepAt', ?4, 'details', json_group_array(json(detail.value) ORDER BY detail.key)), ?3
     FROM listing_dispatch, json_each(payload, '$.details') AS detail
     WHERE name = ?1 AND sent_at IS NULL
-    GROUP BY CAST(detail.key / ?5 AS INTEGER)
+    GROUP BY CAST(detail.key / ?5 AS INTEGER), detail.value ->> '$.psnSale'
     ON CONFLICT(name) DO NOTHING
   `)
     .bind(listing, message.region, at, message.sweepAt, PAGES_PER_BATCH);
@@ -76,10 +80,11 @@ export function stageListingPages(
 }
 
 export async function wakeListingDispatch(env: WorkerEnv, now: number): Promise<void> {
+  const recoveringMore = await recoverOutstandingPsnReads(env.DB, now);
   await env.DB.prepare(`DELETE FROM listing_dispatch WHERE ${STAGED} AND sent_at < ?1`)
     .bind(now - 2 * DAY_MS)
     .run();
-  if ((await env.DB.prepare(FIRST_PENDING).first<string>("name")) !== null) {
+  if (recoveringMore || (await env.DB.prepare(FIRST_PENDING).first<string>("name")) !== null) {
     await queueListingDispatch(env.REFRESH_QUEUE);
   }
   await prunePsnReads(env.DB, now);
@@ -96,17 +101,29 @@ export async function dispatchListings(
   now: number,
 ): Promise<{ sent: number; waitedMs?: number }> {
   if (!(await acquireLease(env.DB, LEASE, now, DISPATCH_SECONDS * 1000))) return { sent: 0 };
+  const recoveringMore = await recoverOutstandingPsnReads(env.DB, now);
   const first = await env.DB.prepare(
     `SELECT name, payload, created_at FROM listing_dispatch WHERE name = (${FIRST_PENDING})`,
   ).first<StagedBatch>();
-  if (first === null) return { sent: 0 };
+  if (first === null) {
+    if (recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
+    return { sent: 0 };
+  }
   if (first.name.startsWith("psn-detail:")) {
+    await drainPendingPsnRefunds(env.DB, now);
+    if ((await getCanaryState(env.DB, "psn"))?.enabled_at == null) {
+      if (recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
+      return { sent: 0 };
+    }
     const cap = psnDetailDailyCap(env);
     if (cap !== null || (await hasPsnLedger(env.DB))) {
-      const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, (messages) =>
-        sendListingMessages(env.REFRESH_QUEUE, messages),
-      );
-      if (more) await queueListingDispatch(env.REFRESH_QUEUE);
+      const { more, ...outcome } = await dispatchWithinCap(env.DB, now, cap, async (messages) => {
+        // Keep a byte-limited tail pending in the same transaction as the cap overflow.
+        const [batch] = queueBatches(messages);
+        await sendListingMessages(env.REFRESH_QUEUE, batch);
+        return batch.length;
+      });
+      if (more || recoveringMore) await queueListingDispatch(env.REFRESH_QUEUE);
       return outcome;
     }
   }
@@ -133,7 +150,18 @@ export async function dispatchListings(
           sweepAt,
           entry,
         }));
-  await sendListingMessages(env.REFRESH_QUEUE, messages);
+  await sendListingMessages(env.REFRESH_QUEUE, messages, async (count) => {
+    if (count === messages.length) return;
+    const remaining =
+      "pages" in payload
+        ? { ...payload, pages: payload.pages.slice(count) }
+        : { ...payload, details: payload.details.slice(count) };
+    await env.DB.prepare(
+      "UPDATE listing_dispatch SET payload = ?2 WHERE name = ?1 AND sent_at IS NULL",
+    )
+      .bind(first.name, JSON.stringify(remaining))
+      .run();
+  });
   await env.DB.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1")
     .bind(first.name, now)
     .run();
@@ -167,7 +195,9 @@ export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
 export async function sendListingMessages(
   queue: Queue,
   bodies: readonly (PriceListingMessage | PriceDetailMessage)[],
+  checkpoint?: (count: number) => Promise<void>,
 ): Promise<void> {
+  let sent = 0;
   for (const batch of queueBatches(bodies)) {
     await queue.sendBatch(
       batch.map((body) => ({
@@ -175,5 +205,7 @@ export async function sendListingMessages(
         contentType: "json",
       })),
     );
+    sent += batch.length;
+    await checkpoint?.(sent);
   }
 }

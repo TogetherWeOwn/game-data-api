@@ -5,6 +5,7 @@ export type FetchStep = "direct" | "home_proxy";
 export type OfferStatus = "priced" | "no_price" | "unavailable";
 
 export interface OfferMeta {
+  psnConceptId?: string;
   title?: string;
   otherTitles?: { title: string; edition?: string }[];
   slug?: string;
@@ -40,6 +41,8 @@ export interface CatalogHint {
   steamAppId?: string;
   igdbId?: string;
   title?: string;
+  /** The store gave only a slug spelling of the title. */
+  titleFromSlug?: true;
   exactTitle?: boolean;
   edition?: string;
   /** The store lists the product without a PC offer, so it can be a console game. */
@@ -127,6 +130,7 @@ interface AdapterBase {
 }
 
 export type ListingParse = ParseResult & {
+  twoGameRelease?: { shard: number; manifest: string; generatedAt: number; revision: number };
   total?: number;
   next?: PlanEntry[];
   homeFollowup?: { entry: PlanEntry; candidates: number };
@@ -134,6 +138,8 @@ export type ListingParse = ParseResult & {
   omittedIds?: string[];
   confirmedEmpty?: true;
   detailIds?: string[];
+  /** On a signal-only page, cards that give an exact regular price without a detail read. */
+  exactPriceIds?: ReadonlySet<string>;
 };
 
 export interface CanaryResult {
@@ -150,6 +156,9 @@ export interface BatchAdapter extends AdapterBase {
 }
 
 export interface PlanEntry {
+  gogPromo?: { offer: PricedOffer; listedAt: number; slug?: string };
+  /** Keep a changed PSN sale ahead of routine checks across deferrals. */
+  psnSale?: true;
   key: string;
   url: string;
   productUuid?: string;
@@ -186,7 +195,7 @@ export interface ListingAdapter extends AdapterBase {
    * for any other entry. It goes by the entry alone, as a listing message can also read a product's own page.
    */
   ownedProducts?(entry: PlanEntry): ((productId: string) => boolean) | undefined;
-  /** The listing lags the store (GMG's index is rebuilt about daily), so its rows are change signals only (`listing_signal`). */
+  /** Rows signal changes for detail reads, except exactPriceIds on WinGameStore and previously priced GameBillet products. */
   listingIsSignalOnly?: boolean;
   detailsPerPage?: number;
   signalRevalidateAfterMs?: number;
@@ -225,6 +234,8 @@ export interface PriceDetailMessage {
   requestedAt?: number;
   /** When the listing read that asked for this product was made. Set only while a PSN daily cap, or what it left waiting, applies. */
   stagedAt?: number;
+  /** Set only when an unsent charged PSN read failed to refund before commit, so queue retry settles it once D1 recovers. */
+  refund?: { claimId: string; startedAt: number; claimUntil: number };
 }
 
 export interface PriceCanaryMessage {

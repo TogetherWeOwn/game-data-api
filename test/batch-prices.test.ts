@@ -78,8 +78,9 @@ async function check(
   confirmed: Record<string, number>,
 ) {
   await env.DB.prepare(
-    `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
-     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)`,
+    `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count,
+       previous_success_at, source_read_at)
+     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, 0, ?4)`,
   )
     .bind(store, region, checkKey, now, JSON.stringify(confirmed), Object.keys(confirmed).length)
     .run();
@@ -255,14 +256,16 @@ describe("batch current prices", () => {
     );
   });
 
-  it("keeps the earliest 2050 history rows when a pair exceeds the history cap", async () => {
-    const id = "9100999";
+  it.each([2050, 2051])("only reports complete rolling lows at %i history rows", async (count) => {
+    const id = String(9100999 + count);
     await track(id, "us", "USD", [
       { at: now - 2051, initial: 1000, final: 900 },
-      { at: now - 1, initial: 1000, final: 100 },
+      count === 2050
+        ? { at: now - 2, initial: 1000, final: 500 }
+        : { at: now - 1, initial: 1000, final: 100 },
     ]);
     await env.DB.prepare(
-      `WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+      `WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?3)
        INSERT INTO game_price_snapshot
          (store, product_id, region, observed_at, status, currency, initial_minor, final_minor,
           discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
@@ -271,11 +274,16 @@ describe("batch current prices", () => {
          'cap', 'store_api', 'direct', 1, 'cap'
        FROM seq`,
     )
-      .bind(id, now)
+      .bind(id, now, count - 1)
       .run();
     const body = await (await get(`/v1/prices/steam?ids=${id}&region=us`)).json<BatchBody>();
     const low = { finalMinor: 500, since: new Date(now - 2).toISOString(), sinceExact: true };
-    expect(body.items[0].prices?.[0].lows).toMatchObject({ months12: low, months3: low });
+    const latest = { finalMinor: 100, since: new Date(now - 1).toISOString(), sinceExact: true };
+    expect(body.items[0].prices?.[0].lows).toMatchObject(
+      count === 2050
+        ? { allTime: low, months12: low, months3: low }
+        : { allTime: latest, months12: null, months3: null },
+    );
   });
 
   it("reads 50 ids in one D1 round trip: current rows, check rows and five history chunks", async () => {
@@ -460,6 +468,59 @@ describe("batch current prices", () => {
     });
   });
 
+  describe("listing confirmation visibility", () => {
+    const older = now - 70 * HOUR_MS;
+    const expired = now - 74 * HOUR_MS;
+    const newer = now - HOUR_MS;
+    const prices = { "7700001": older, "7700002": older, "7700003": expired, "7700004": older };
+
+    beforeAll(async () => {
+      for (const id of Object.keys(prices)) {
+        await track(
+          id,
+          "gb",
+          "GBP",
+          [{ at: now - 80 * HOUR_MS, initial: 4000, final: 4000 }],
+          "gog",
+        );
+      }
+      await env.DB.prepare(
+        "UPDATE price_current SET api_sellable = 0 WHERE store = 'gog' AND product_id = '7700004'",
+      ).run();
+      await check("gog", "gb", "page:public", prices);
+      await check("gog", "gb", "page:private", {
+        "7700001": newer,
+        "7700003": newer,
+        "7700004": newer,
+      });
+      await check("gog", "gb", "page:affiliate", { "7700002": newer });
+      await env.DB.prepare(`UPDATE price_check SET api_sellable = (check_key != 'page:private'),
+        source_route = CASE WHEN check_key = 'page:affiliate' THEN 'affiliate_feed' ELSE 'store_api' END
+        WHERE store = 'gog' AND region = 'gb'`).run();
+    });
+
+    it.each([
+      ["public price with a private check", "7700001", older],
+      ["public price with an affiliate check", "7700002", older],
+      ["expired public price with a private check", "7700003", expired],
+      ["unsellable price with a private check", "7700004", newer],
+    ] as const)("matches product freshness for a %s", async (_, id, expected) => {
+      for (const plan of ["business", "internal"]) {
+        const key = plan === "internal" ? apiKey : (await createAccount({ plan })).key;
+        const product = await (
+          await call(`/v1/prices/gog/${id}?region=gb`, { key })
+        ).json<{ prices: { checkedAt: string; status: string }[] }>();
+        const listing = await (await call("/v1/prices/gog?region=gb", { key })).json<ListingBody>();
+        const { checkedAt, status } = product.prices[0];
+        expect(checkedAt).toBe(new Date(expected).toISOString());
+        expect(listing.items.find((item) => item.productId === id)).toMatchObject({
+          checkedAt,
+          status,
+        });
+      }
+    });
+  });
+
   it("keeps the newest applicable confirmation and paginates stale listing prices", async () => {
     const [fresh, expired, missing] = ["1207658790", "1207658791", "1207658792"];
     const changedAt = now - 80 * HOUR_MS;
@@ -471,8 +532,9 @@ describe("batch current prices", () => {
     await check("gog", "us", "page:older", { [fresh]: now - 2 * HOUR_MS, [expired]: expiredAt });
     await check("gog", "us", "hot:detail", { [fresh]: newest });
     await check("gog", "de", "page:other-region", { [expired]: now, [missing]: now });
-    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed)
-      VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2)`)
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at,
+        confirmed, previous_success_at, source_read_at)
+      VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2, 0, ?1)`)
       .bind(
         now,
         `{"${fresh}":${newest}.0,"${expired}":${now},"${expired}":"${now}","${missing}":true}`,
@@ -608,7 +670,10 @@ describe("batch current prices", () => {
       Object.fromEntries(sorted.map((id) => [id, checkedAt])),
     );
 
-    const { body } = await handled<ListingBody>("/v1/prices/zapagames?region=us&limit=1000");
+    const { body, batches } = await handled<ListingBody>(
+      "/v1/prices/zapagames?region=us&limit=1000",
+    );
+    expect(batches[0].rowsRead[1]).toBe(1);
     expect(body.items.map((item) => item.productId)).toEqual(sorted);
     expect(
       body.items.every(

@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { DAY_MS } from "../src/prices/engine";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -34,6 +34,7 @@ function snapshot(
     store?: string;
     currency?: string;
     initial?: number;
+    discount?: number;
     sellable?: number;
     source?: string;
     ends?: number;
@@ -44,6 +45,7 @@ function snapshot(
     store = "steam",
     currency = "USD",
     initial = 1_000,
+    discount,
     sellable = 1,
     source = "store_api",
     ends,
@@ -62,7 +64,9 @@ function snapshot(
       finalMinor === null ? null : currency,
       finalMinor === null ? null : initial,
       finalMinor,
-      finalMinor === null ? null : Math.floor((100 * (initial - finalMinor)) / initial),
+      finalMinor === null
+        ? null
+        : (discount ?? Math.floor((100 * (initial - finalMinor)) / initial)),
       ends ?? null,
       source,
       sellable,
@@ -127,6 +131,40 @@ it("exposes plan depths and enforces them across pages, regardless of earlier cu
   for (const suffix of ["&before=-1", "&limit=1001"])
     expect((await call(path + suffix, { key: keys.free })).status).toBe(400);
   expect((await call(productPath("1234999", "history"), { key: keys.free })).status).toBe(404);
+});
+
+it("drops a cached point when it leaves the plan window, like a fresh read", async () => {
+  const leaves = daysAgo(7) + 5_000;
+  const point = (productId: string) =>
+    env.DB.prepare(`INSERT INTO price_point (store, product_id, region, observed_at, check_key, state_key, status,
+      currency, initial_minor, final_minor, discount_percent, source_ref, source_route, fetch_step, api_sellable,
+      conflict) VALUES ('steam', ?1, 'us', ?2, 'hot', 'point', 'priced', 'USD', 1000, 700, 30, 'synthetic/raw',
+      'store_api', 'direct', 1, 0)`).bind(productId, leaves);
+  await env.DB.batch([snapshot("1234811", 1 / 24, 900), point("1234811"), point("1234812")]);
+  vi.useFakeTimers({ toFake: ["Date"], now });
+  try {
+    const read = async (productId: string, origin: string) => {
+      const response = await call(productPath(productId, "history"), { key: keys.free, origin });
+      const { points } = await response.json<{ points?: { observedAt: string }[] }>();
+      return { status: response.status, points };
+    };
+    for (const productId of ["1234811", "1234812"]) {
+      vi.setSystemTime(now);
+      const warm = `https://warm-${productId}.test`;
+      expect((await read(productId, warm)).points).toHaveLength(1);
+      for (const at of [now + 4_000, now + 10_000]) {
+        vi.setSystemTime(at);
+        expect(await read(productId, warm)).toEqual(
+          await read(productId, `https://cold-${at}.test`),
+        );
+      }
+      expect(await read(productId, warm)).toMatchObject({
+        status: productId === "1234811" ? 200 : 404,
+      });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("serves attributed lows by store and currency, including mapped aliases and sale windows", async () => {
@@ -288,6 +326,44 @@ it("looks up rolling and sale carry-in prices and lets unavailable or private st
   ).toBe(404);
 });
 
+it("attributes paid lows only to valid snapshots even when legacy prices dominate the indexes", async () => {
+  const gameId = "00000000-0000-4000-8000-000000000103";
+  const productId = "1234813";
+  const invalid = { discount: 90 };
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
+      VALUES (?, 'legacy-price-game', 'Legacy Price Game', 'legacy price game', 'igdb', '{}')`).bind(
+      gameId,
+    ),
+    env.DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
+      VALUES ('steam', ?, ?)`).bind(productId, gameId),
+    snapshot(productId, 200, 250),
+    snapshot(productId, 100, 50, invalid),
+    snapshot(productId, 30, 450),
+    snapshot(productId, 16, 70, invalid),
+    snapshot(productId, 12, 25, invalid),
+    snapshot(productId, 10, 500),
+    snapshot(productId, 9, 100, { currency: "ZZZ" }),
+    snapshot(productId, 8, 100, { currency: "CAD", initial: 10_000_000_001 }),
+  ]);
+  const attributed = (finalMinor: number, days: number) => ({
+    store: "steam",
+    productId,
+    finalMinor,
+    observedAt: occurred(days),
+  });
+  const allTime = attributed(250, 200);
+  const days90 = attributed(450, 30);
+  const event = { id: "history-test", low: attributed(500, 10) };
+  const store = { currency: "USD", allTime, days90, saleEvent: event };
+  expect.soft(await get(`${productPath(productId)}&event=history-test`)).toMatchObject({
+    currencies: [store],
+  });
+  expect(await get(`/v1/games/${gameId}/prices/lows?region=us&event=history-test`)).toMatchObject({
+    data: { stores: [store], summary: [{ currency: "USD", allTime, days90, saleEvents: [event] }] },
+  });
+});
+
 it("bootstraps existing snapshots, including ties and private inputs, and maintains candidates in the price transaction", async () => {
   const db = env.UNMIGRATED_DB;
   const migrations = env.TEST_MIGRATIONS;
@@ -378,4 +454,23 @@ it("bootstraps existing snapshots, including ties and private inputs, and mainta
   expect((await apply()).changes).toBe(1);
   expect((await apply()).changes).toBe(0);
   expect((await candidates()).results).toEqual([{ observed_at: now + 1, final_minor: 40 }]);
+});
+
+it("withholds invalid amounts in both history changes and conflict points", async () => {
+  const product = "1234899";
+  await env.DB.batch([
+    snapshot(product, 1, 0, { discount: 99 }),
+    env.DB.prepare(`INSERT INTO price_point
+      (store, product_id, region, observed_at, check_key, state_key, status, currency,
+       initial_minor, final_minor, discount_percent, conflict, api_sellable, source_route)
+      VALUES ('steam', ?, 'us', ?, 'second', 'invalid', 'priced', 'USD', 2000, 1900, 90, 1, 1, 'store_api')`).bind(
+      product,
+      daysAgo(1),
+    ),
+  ]);
+  const hidden = { status: "no_price", price: null };
+  expect(await get(productPath(product, "history"))).toMatchObject({
+    changes: [hidden],
+    points: [{ ...hidden, conflict: true }],
+  });
 });

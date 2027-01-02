@@ -237,7 +237,7 @@ export function coveragePage(
     </table>
   </div>
   <p>Both methods returned the same game IDs for 249 mapped products and reported one absent ID in the 250-ID run. Pro saved one request (33%) with a ready snapshot, counting the link and file download. Each preparation poll adds one request. Once imported, repeat joins use zero API requests until you refresh the file.</p>
-  <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. The snapshot omits IDs still attached to merged catalog games. Batch lookup follows those merges and can resolve a product missing from the snapshot. Use batch lookup for those misses, changes newer than <code>as_of</code>, or additional mapping fields.</p>
+  <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. Store IDs attached to merged games use the surviving catalog ID. Use batch lookup for snapshot misses, changes newer than <code>as_of</code>, or additional mapping fields.</p>
   <p>Check <a href="/pricing">plan limits</a> and look for the Pro upgrade in your <a href="/dashboard">dashboard</a>. If the upgrade is unavailable there, <a href="/contact">contact us to change plans</a>.</p>`,
   );
 }
