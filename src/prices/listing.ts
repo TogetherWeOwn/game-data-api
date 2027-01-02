@@ -493,8 +493,9 @@ export async function refreshListingEntry(
         .prepare(`SELECT json_extract('{}', 'superseded_gog_promo') WHERE NOT EXISTS (
       SELECT 1 FROM price_current WHERE store='gog' AND region=?1 AND product_id=?2
         AND changed_at = ?3 AND state_key = ?4
-        AND (?5 IS NULL OR EXISTS (
-          SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id=?2 AND slug=?5
+        AND (?5 IS NULL OR (
+          EXISTS (SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id=?2 AND slug=?5)
+          AND NOT EXISTS (SELECT 1 FROM store_product_slug WHERE store='gog' AND product_id<>?2 AND slug=?5)
         )))`)
         .bind(
           region.code,
@@ -701,23 +702,25 @@ export async function refreshListingEntry(
         }
       }
       if (adapter.store === "gog" && older.details.length) {
-        // A price can change without changing the discount percentage.
-        const current = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
-        older.details = older.details.flatMap((detail) => {
-          if (!detail.gogPromo) return [detail];
-          const latest = current.get(detail.gogPromo.offer.productId);
-          if (!latest) return [detail];
-          if (latest.status !== "priced" || latest.discountPercent <= 0) return [];
-          const offer = { ...latest };
-          delete offer.meta;
-          // Mirror CURRENT_SQL: only a state change advances changed_at.
-          const prior = priorGog?.get(offer.productId);
-          const listedAt = prior?.state_key === stateKey(offer) ? prior.changed_at : fetchedAt;
-          if (!priorGog) return [{ ...detail, gogPromo: { offer, listedAt } }];
-          if (!prior) return [];
-          const refreshed = gogPromoDetail(region, latest, listedAt, prior.slug);
-          return refreshed ? [refreshed] : [];
-        });
+        if (!priorGog) {
+          older.details = older.details.filter((detail) => !detail.gogPromo);
+        } else {
+          // A price can change without changing the discount percentage.
+          const current = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
+          older.details = older.details.flatMap((detail) => {
+            if (!detail.gogPromo) return [detail];
+            const latest = current.get(detail.gogPromo.offer.productId);
+            if (!latest || latest.status !== "priced" || latest.discountPercent <= 0) return [];
+            const offer = { ...latest };
+            delete offer.meta;
+            // Mirror CURRENT_SQL: only a state change advances changed_at.
+            const prior = priorGog.get(offer.productId);
+            if (!prior) return [];
+            const listedAt = prior.state_key === stateKey(offer) ? prior.changed_at : fetchedAt;
+            const refreshed = gogPromoDetail(region, latest, listedAt, prior.slug);
+            return refreshed ? [refreshed] : [];
+          });
+        }
       }
       const merged = mergePlanned(older, { next, details }, detailBudget);
       // A retry can rediscover accepted entries from the same page.
