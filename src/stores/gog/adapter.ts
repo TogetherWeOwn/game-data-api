@@ -4,8 +4,10 @@ import {
   type ListingAdapter,
   type PlanEntry,
   type Region,
+  type Offer,
+  type PricedOffer,
 } from "../../prices/types";
-import { GOG_SLUG, parseGogCatalogPage, parseGogPrices } from "./parse";
+import { GOG_SLUG, parseGogCatalogPage, parseGogPrices, parseGogPromoEnd } from "./parse";
 import {
   GOG_PAGE_SIZE,
   GOG_PARTITIONS,
@@ -99,6 +101,28 @@ export const gogAdapter: ListingAdapter = {
   sweepEveryMs: 6 * HOUR_MS,
   detailKeyPrefix: GOG_HOT_CHECK_PREFIX,
   listingPlan: gogListingPlan,
+  detailsPerPage: 2,
+  detailRequest(productId, region, meta) {
+    if (!meta?.slug || !GOG_SLUG.test(meta.slug)) throw new Error("Missing GOG product slug");
+    return {
+      key: `gog:${region.code}:promo:${productId}`,
+      url: this.productUrl(productId, region.code, meta.slug),
+      init: { headers: { Accept: "text/html" } },
+    };
+  },
+  parseDetail(body, region, entry) {
+    const offer = entry.gogPromo?.offer;
+    if (
+      !offer ||
+      offer.currency !== region.currency ||
+      entry.key !== `gog:${region.code}:promo:${offer.productId}`
+    )
+      throw new FetchFailure("gog promo: invalid offer", false);
+    const saleEndsAt = parseGogPromoEnd(body);
+    if (saleEndsAt === null && !/cardProductPromoEndDate\s*=\s*null\b/.test(body))
+      throw new FetchFailure("gog promo: missing or malformed date", false);
+    return { offers: [{ ...offer, saleEndsAt }], rejected: [] };
+  },
   parseListing: (body, region, entry) => {
     const parsed = parseGogCatalogPage(body, region);
     const { partition, page } = parseKey(entry.key);
@@ -109,3 +133,41 @@ export const gogAdapter: ListingAdapter = {
   },
   canary: gogCanary,
 };
+
+// Only revisit existing offers whose discount changed. A regular price already clears
+// the date in the catalog parser. Resolve all candidate slugs in one indexed read.
+export async function gogPromoDetails(
+  db: D1Database,
+  region: Region,
+  offers: Offer[],
+  listedAt: number,
+  limit: number,
+): Promise<PlanEntry[]> {
+  const sales = offers.filter(
+    (o): o is PricedOffer => o.status === "priced" && o.discountPercent > 0,
+  );
+  if (!sales.length || limit <= 0) return [];
+  const { results } = await db
+    .prepare(`SELECT p.product_id, p.discount_percent, s.slug
+    FROM json_each(?2) ids CROSS JOIN price_current p CROSS JOIN store_product_slug s USING (store, product_id)
+    WHERE p.store = 'gog' AND p.region = ?1 AND p.status = 'priced'
+      AND p.product_id = ids.value`)
+    .bind(region.code, JSON.stringify(sales.map((o) => o.productId)))
+    .all<{ product_id: string; discount_percent: number; slug: string }>();
+  const prior = new Map(results.map((row) => [row.product_id, row]));
+  const details: PlanEntry[] = [];
+  for (const { meta, ...offer } of sales) {
+    const row = prior.get(offer.productId);
+    if (
+      !row ||
+      row.discount_percent === offer.discountPercent ||
+      !GOG_SLUG.test(row.slug) ||
+      (region.code === "us" && meta?.slug && meta.slug !== row.slug)
+    )
+      continue;
+    const entry = gogAdapter.detailRequest!(offer.productId, region, { slug: row.slug });
+    details.push({ ...entry, gogPromo: { offer, listedAt } });
+    if (details.length >= limit) break;
+  }
+  return details;
+}

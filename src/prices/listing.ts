@@ -9,7 +9,10 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { slugStatements } from "./slugstore";
 import { eshopPriceIngestEnabled, type WorkerEnv } from "../env";
+import { gogPromoDetails } from "../stores/gog/adapter";
 import {
+  gogPilotDay,
+  GOG_PILOT_CANARY_HOURS,
   GOG_PILOT_DAY_MS,
   gogPilotCanaryReceipt,
   gogPilotWarmupDay,
@@ -49,6 +52,7 @@ import {
   MAX_BODY_BYTES,
   readBounded,
   readStoreJson,
+  readStoreText,
   recordFailure,
   reportMostlyZeroPage,
   type RecordRefreshDay,
@@ -110,15 +114,18 @@ export async function readEntry(
   return readEntryResponse(
     adapter,
     await fetchStoreResponse(() => fetchEntry(entry, signal)),
-    entry.url,
+    entry,
   );
 }
 
 async function readEntryResponse(
   adapter: StoreAdapter,
   response: Response,
-  url: string,
+  entry: PlanEntry,
 ): Promise<string | null> {
+  const { url } = entry;
+  if (adapter.store === "gog" && entry.gogPromo)
+    return readStoreText(response, MAX_BODY_BYTES, url);
   if (adapter.classify === undefined) return readStoreJson(response, MAX_BODY_BYTES, url);
   if (isBlockStatus(response.status)) {
     await response.body?.cancel().catch(() => undefined);
@@ -306,7 +313,7 @@ export async function refreshListingEntry(
         if (replacement !== null) throw new RetiredListing(replacement);
         throw new FetchFailure("http_409", false);
       }
-      return readEntryResponse(adapter, response, request.url);
+      return readEntryResponse(adapter, response, request);
     };
     return !psnDetail &&
       direct &&
@@ -466,6 +473,18 @@ export async function refreshListingEntry(
     options.gateOpenedBy === undefined || adapter.canary === undefined
       ? []
       : [db.prepare(GATE_EPOCH_SQL).bind(adapter.store, options.gateOpenedBy)];
+  // A delayed product page supplies only a date. Never replay a superseded catalog
+  // price, even if another sweep commits while the product page is in flight.
+  const promo = adapter.store === "gog" && message.kind === "price.detail" && entry.gogPromo;
+  if (promo) {
+    before.push(
+      db
+        .prepare(`SELECT json_extract('{}', 'superseded_gog_promo') WHERE NOT EXISTS (
+      SELECT 1 FROM price_current WHERE store='gog' AND region=?1 AND product_id=?2
+        AND changed_at = ?3 AND state_key = ?4)`)
+        .bind(region.code, promo.offer.productId, promo.listedAt, stateKey(promo.offer)),
+    );
+  }
   // Order books in the price transaction. A retry of the same book still
   // evaluates its price windows at the time the response arrived.
   if (parsed.twoGameRelease) {
@@ -538,7 +557,15 @@ export async function refreshListingEntry(
     const next = parsed.next ?? [];
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
     let details: PlanEntry[] = [];
-    if (detailRequest) {
+    if (detailRequest && adapter.store === "gog") {
+      const pilot = gogPilotDay(env.GOG_US_HOT_PILOT_DAY);
+      if (
+        pilot === null ||
+        fetchedAt < pilot - GOG_PILOT_CANARY_HOURS * HOUR_MS ||
+        fetchedAt >= pilot + GOG_PILOT_DAY_MS
+      )
+        details = await gogPromoDetails(db, region, parsed.offers, fetchedAt, detailBudget);
+    } else if (detailRequest) {
       const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
       const candidates =
         signals !== null
@@ -813,7 +840,7 @@ export async function refreshListingEntry(
     applyOffers(env, adapter, {
       region: region.code,
       checkKey: checkKey ?? entry.key,
-      recordCheck: !productPage && !nothingJudged,
+      recordCheck: !productPage && !promo && !nothingJudged,
       twoGameVersioned: parsed.twoGameRelease !== undefined,
       ownsProduct: adapter.mode === "listing" ? adapter.ownedProducts?.(entry) : undefined,
       offers:
@@ -861,6 +888,7 @@ export async function refreshListingEntry(
       return commitOffers(eshopLinks.fallback());
     })
     .catch(async (error: unknown) => {
+      if (promo && String(error).includes("superseded_gog_promo")) return null;
       if (parsed.twoGameRelease && String(error).includes("superseded_2game_shard")) return null;
       if (splittingDispatch && String(error).includes("followup_budget:"))
         return "followup_budget" as const;

@@ -53,6 +53,7 @@ import { ubisoftAdapter, ubisoftIndexEntries } from "../src/stores/ubisoft";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
 import gamersgateGames from "./fixtures/gamersgate/games_p1.json";
+import promoPage from "./fixtures/gog/product_page_promo_snippet.html?raw";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 import psnProduct from "./fixtures/psn/product-en-us-sale.json";
 import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
@@ -2582,5 +2583,140 @@ describe("ship gate, round 2 of #77", () => {
     );
     expect(acked).toEqual(["d"]);
     expect(reads).toEqual([]);
+  });
+});
+
+describe("GOG product promotion dates", () => {
+  function catalog(final: string, size = 1) {
+    const product = usGame.products[0];
+    return {
+      pages: 1,
+      productCount: size,
+      products: Array.from({ length: size }, (_, i) => ({
+        ...product,
+        id: String(i + 1),
+        slug: "game_" + i,
+        price: {
+          baseMoney: { amount: "10.00", currency: "USD" },
+          finalMoney: { amount: final, currency: "USD" },
+        },
+      })),
+    };
+  }
+
+  it("reads a changed discount by stored slug, preserves the date on replay and clears it at regular price", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (price: string, at: number) =>
+      refreshListingEntry(
+        queued,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": catalog(price) }),
+        () => at,
+      );
+    const current = () =>
+      env.DB.prepare(
+        "SELECT final_minor, sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+      ).first();
+    expect((await list("10", t0)).details).toEqual([]);
+    await list("5", t0 + 1000);
+    expect(sent).toHaveLength(1);
+    const detail = sent[0] as PriceDetailMessage;
+    expect(detail).toMatchObject({
+      kind: "price.detail",
+      entry: { url: "https://www.gog.com/en/game/game_0" },
+    });
+    const read = (at: number) =>
+      refreshListingEntry(queued, gogAdapter, detail, respond({ "*": promoPage }), () => at);
+    expect((await read(t0 + 2000)).result).toBe("written");
+    expect((await list("5", t0 + 3000)).details).toEqual([]);
+    expect(await current()).toEqual({
+      final_minor: 500,
+      sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
+    });
+    const changed = await list("4", t0 + 4000);
+    expect(changed.details).toHaveLength(1);
+    const next = sent[1] as PriceDetailMessage;
+    const none = "window.productcardData.cardProductPromoEndDate = null;";
+    expect(gogAdapter.parseDetail!(none, us, next.entry).offers[0]).toMatchObject({
+      saleEndsAt: null,
+    });
+    expect(() => gogAdapter.parseDetail!("<html/>", us, next.entry)).toThrow();
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      next,
+      respond({ "*": promoPage.replace("12-03", "12-04") }),
+      () => t0 + 5000,
+    );
+    expect(await current()).toEqual({
+      final_minor: 400,
+      sale_ends_at: Date.parse("2026-12-04T07:59:59Z"),
+    });
+    expect((await list("10", t0 + 6000)).details).toEqual([]);
+    expect((await read(t0 + 7000)).result).toBe("unchanged");
+    expect(await current()).toEqual({ final_minor: 1000, sale_ends_at: null });
+  });
+
+  it("ignores price changes at the same percentage and uses a stored slug absent from the listing", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const list = (price: string, at: number) => {
+      const page = catalog(price);
+      page.products[0].slug = "";
+      return refreshListingEntry(
+        queued,
+        gogAdapter,
+        firstPage(at),
+        respond({ "*": page }),
+        () => at,
+      );
+    };
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": catalog("5") }),
+      () => t0,
+    );
+    expect((await list("5.01", t0 + 1000)).details).toEqual([]);
+    await list("3", t0 + 2000);
+    expect(sent).toHaveLength(1);
+    const detail = sent[0] as PriceDetailMessage;
+    expect(detail.entry.url).toBe("https://www.gog.com/en/game/game_0");
+    const result = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      detail,
+      respond({ "*": "window.productcardData.cardProductPromoEndDate = null;" }),
+      () => t0 + 3000,
+    );
+    expect(result).toMatchObject({ result: "unchanged", productsChecked: 1, details: [] });
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor,sale_ends_at FROM price_current WHERE store='gog' AND product_id='1'",
+      ).first(),
+    ).toEqual({ final_minor: 300, sale_ends_at: null });
+  });
+
+  it("skips missing and invalid stored slugs before applying the page limit", async () => {
+    const { env: queued } = capturingEnv();
+    await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": catalog("10", 5) }),
+      () => t0,
+    );
+    await env.DB.prepare("DELETE FROM store_product_slug WHERE product_id='1'").run();
+    await env.DB.prepare("UPDATE store_product_slug SET slug='../bad' WHERE product_id='2'").run();
+    const at = t0 + 1000;
+    const { details } = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(at),
+      respond({ "*": catalog("5", 5) }),
+      () => at,
+    );
+    expect(details.map((d) => d.key)).toEqual(["gog:us:promo:3", "gog:us:promo:4"]);
   });
 });

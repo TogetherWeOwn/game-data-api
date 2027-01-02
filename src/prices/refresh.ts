@@ -119,7 +119,7 @@ export async function fetchStoreBody(
   return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit, url);
 }
 
-export async function readStoreJson(
+export async function readStoreText(
   response: Response,
   limit: number,
   url: string,
@@ -142,6 +142,15 @@ export async function readStoreJson(
   }
   const challenge = challengeSignal(response.headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
+  return body;
+}
+
+export async function readStoreJson(
+  response: Response,
+  limit: number,
+  url: string,
+): Promise<string> {
+  const body = await readStoreText(response, limit, url);
   if (
     !body.trimStart().startsWith("{") ||
     JSON_FORBIDDEN_CONTROL.test(body) ||

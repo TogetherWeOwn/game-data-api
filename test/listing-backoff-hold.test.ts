@@ -4,6 +4,8 @@ import { HOUR_MS } from "../src/prices/engine";
 import { recordBlock } from "../src/prices/health";
 import { FETCH_TIMEOUT_MS, type EntryFetcher } from "../src/prices/listing";
 import { LISTING_DISPATCH } from "../src/prices/listing-dispatch";
+import { holdPage } from "../src/prices/page-hold";
+import { gogAdapter } from "../src/stores/gog/adapter";
 import { runScheduler } from "../src/prices/scheduler";
 import type { PriceListingMessage } from "../src/prices/types";
 import { handleQueue } from "../src/queue";
@@ -638,5 +640,29 @@ describe("holding one listing page", () => {
   it("still drops first pages, which would plan the whole sweep again", async () => {
     await recordBlock(env.DB, "gog", "http_429", blockedAt);
     expect(await deliver(page(1, { first: true }), blockedAt + 1000)).toBeNull();
+  });
+});
+
+it("rounds up to expiry and caps a long sweep's single held copy at twelve hours", async () => {
+  await recordBlock(env.DB, "gog", "http_429", blockedAt);
+  expect(await deliver(page(2), blockedAt + 999)).toBe(900);
+  const at = NOON + 12 * HOUR_MS;
+  await env.DB.prepare("UPDATE store_health SET updated_at=?1, blocked_until=?2 WHERE store='gog'")
+    .bind(at, at + 13 * HOUR_MS)
+    .run();
+  const send = vi.fn();
+  await holdPage(
+    { ...env, REFRESH_QUEUE: { send } as unknown as Queue },
+    { ...gogAdapter, sweepEveryMs: 24 * HOUR_MS },
+    page(3, { sweepAt: at }),
+    at,
+  );
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ held: true }), {
+    contentType: "json",
+    delaySeconds: 43200,
+  });
+  expect(await consume(send.mock.calls[0][0], at + 12 * HOUR_MS)).toEqual({
+    sent: [],
+    retrySeconds: null,
   });
 });

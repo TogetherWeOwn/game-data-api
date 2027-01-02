@@ -156,6 +156,7 @@ export interface BatchAdapter extends AdapterBase {
 }
 
 export interface PlanEntry {
+  gogPromo?: { offer: PricedOffer; listedAt: number };
   key: string;
   url: string;
   productUuid?: string;
