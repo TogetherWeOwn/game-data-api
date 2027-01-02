@@ -1190,6 +1190,8 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
+  /** Compare the previous plan before the success upsert, then stamp the new one. */
+  checkRange?: { retire: D1PreparedStatement[]; update: D1PreparedStatement };
   twoGameVersioned?: boolean;
   pageReadAt?: number;
   pageProductUuid?: string;
@@ -1369,8 +1371,8 @@ export async function applyOffers(
     ownsProduct === undefined
       ? refusedIds
       : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
-
   const recordCheck = input.recordCheck !== false;
+  const range = recordCheck ? input.checkRange : undefined;
   const matchSignals = exactListing || input.confirmedSignalKeys !== undefined;
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
@@ -1535,6 +1537,7 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot, end: statements.length });
       }
     }
+    if (range) statements.push(...range.retire);
     if (recordCheck)
       statements.push(
         db
@@ -1561,6 +1564,7 @@ export async function applyOffers(
           ),
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
+    if (range) statements.push(range.update);
     statements.push(...after);
     if (input.observations)
       statements.push(
@@ -1657,6 +1661,7 @@ export async function applyOffers(
       ) {
         throw new CanaryGateClosed(adapter.store);
       }
+      if (String(error).includes(OBSOLETE_PAGE)) throw error;
       const ordered = groups.length > 0 && publicReader;
       if (attempt === LATE_ATTEMPTS || !(ordered || recordCheck)) throw error;
       const found = await classify();
@@ -1690,6 +1695,11 @@ export async function applyOffers(
     changedProductIds: [],
     rejected,
   };
+  if (range) {
+    result.checkRowsWritten += results[built.checkIndex + 1].meta.rows_written ?? 0;
+    for (let i = 1; i <= range.retire.length; i++)
+      result.checkRowsWritten += results[built.checkIndex - i].meta.rows_written ?? 0;
+  }
   const counted = new Set<string>();
   for (const { group, start, snapshot, end } of built.groupIndex) {
     for (const { meta } of results.slice(start, end))
@@ -1924,6 +1934,8 @@ export async function refreshBucket(
   return outcome;
 }
 
+export const OBSOLETE_PAGE = "obsolete_listing_page";
+
 export async function recordFailure(
   env: WorkerEnv,
   store: string,
@@ -1934,11 +1946,18 @@ export async function recordFailure(
   at: number,
   blocked = false,
   recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
+  pageGuard?: D1PreparedStatement,
 ): Promise<void> {
-  const check =
-    checkKey === null
-      ? null
-      : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
+  let check: D1Result | undefined;
+  if (checkKey !== null) {
+    const statement = env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal);
+    try {
+      check = pageGuard ? (await env.DB.batch([pageGuard, statement]))[1] : await statement.run();
+    } catch (error) {
+      // A retired page no longer has a check, but the store request still counts.
+      if (!pageGuard || !String(error).includes(OBSOLETE_PAGE)) throw error;
+    }
+  }
   await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,

@@ -10,10 +10,12 @@ let clean;
 let graphqlError;
 let wrongOffset;
 
+const dealsKey = psnAdapter.hotListingPlan({ code: "us", currency: "USD" })[0].key;
+
 async function checkDeals(at, { offset = 0, errors } = {}) {
   const { messages } = await dueListingMessages(env, psnAdapter, at);
   const body = messages.find(
-    (m) => m.kind === "price.listing" && m.region === "us" && m.sweep === "hot",
+    (m) => m.kind === "price.listing" && m.region === "us" && m.entry.key === dealsKey,
   );
   const pageInfo = { offset, size: 1000, totalCount: 0, isLast: true };
   const data = { categoryGridRetrieve: { products: [], pageInfo } };

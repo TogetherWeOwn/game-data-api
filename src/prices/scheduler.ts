@@ -623,7 +623,7 @@ async function scheduleStore(
   if (adapter.mode === "listing") {
     if (adapter.canary === undefined || canary?.enabled_at != null) {
       const stale = await env.DB.prepare(
-        `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) <= ?2
+        `SELECT DISTINCT region FROM active_price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) <= ?2
              AND (?3 IS NULL OR substr(check_key, 1, length(?3)) <> ?3)`,
       )
         .bind(adapter.store, now - STALE_ALERT_MS, adapter.detailKeyPrefix ?? null)

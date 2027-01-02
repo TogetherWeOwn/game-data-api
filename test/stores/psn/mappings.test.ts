@@ -2,7 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { IgdbClient } from "../../../src/catalog/igdb";
 import { runCatalogRefresh } from "../../../src/catalog/refresh";
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { IgdbGame } from "../../../src/catalog/model";
 import { importIgdbGames, resolveExternalGameId } from "../../../src/catalog/repository";
 import { DAY_MS } from "../../../src/prices/engine";
@@ -12,6 +12,9 @@ import { psnAdapter } from "../../../src/stores/psn/adapter";
 import { call, createAccount, migrate } from "../../helpers";
 
 beforeAll(migrate);
+beforeEach(async () => {
+  await env.DB.prepare("DELETE FROM price_check").run();
+});
 
 const sku = (n: number) => `UP0001-PPSA00076_00-FIXTURE${String(n).padStart(9, "0")}`;
 const mapped = (id: string) => resolveExternalGameId(env.DB, "psn", id);
