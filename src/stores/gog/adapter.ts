@@ -145,12 +145,18 @@ export async function gogPromoDetails(
   const sales = offers.filter(
     (o): o is PricedOffer => o.status === "priced" && o.discountPercent > 0,
   );
-  type Prior = { product_id: string; discount_percent: number; state_key: string; slug: string };
+  type Prior = {
+    product_id: string;
+    discount_percent: number;
+    state_key: string;
+    changed_at: number;
+    slug: string;
+  };
   const details: PlanEntry[] = [];
   const prior = new Map<string, Prior>();
   if (!sales.length) return { details, prior };
   const { results } = await db
-    .prepare(`SELECT p.product_id, p.discount_percent, p.state_key, s.slug
+    .prepare(`SELECT p.product_id, p.discount_percent, p.state_key, p.changed_at, s.slug
     FROM json_each(?2) ids CROSS JOIN price_current p CROSS JOIN store_product_slug s USING (store, product_id)
     WHERE p.store = 'gog' AND p.region = ?1 AND p.status = 'priced'
       AND p.product_id = ids.value`)

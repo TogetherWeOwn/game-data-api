@@ -568,7 +568,7 @@ export async function refreshListingEntry(
     const next = parsed.next ?? [];
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
     let details: PlanEntry[] = [];
-    let priorGog: ReadonlyMap<string, { state_key: string }> | undefined;
+    let priorGog: ReadonlyMap<string, { state_key: string; changed_at: number }> | undefined;
     if (detailRequest && adapter.store === "gog") {
       if (!gogPromoPaused(env.GOG_US_HOT_PILOT_DAY, fetchedAt))
         ({ details, prior: priorGog } = await gogPromoDetails(
@@ -701,14 +701,10 @@ export async function refreshListingEntry(
           if (latest.status !== "priced" || latest.discountPercent <= 0) return [];
           const offer = { ...latest };
           delete offer.meta;
-          // A same-percentage change between attempts can return to the staged price.
-          const key = stateKey(offer);
-          if (
-            key === stateKey(detail.gogPromo.offer) &&
-            key === priorGog?.get(offer.productId)?.state_key
-          )
-            return [detail];
-          return [{ ...detail, gogPromo: { offer, listedAt: fetchedAt } }];
+          // Mirror CURRENT_SQL: only a state change advances changed_at.
+          const prior = priorGog?.get(offer.productId);
+          const listedAt = prior?.state_key === stateKey(offer) ? prior.changed_at : fetchedAt;
+          return [{ ...detail, gogPromo: { offer, listedAt } }];
         });
       }
       const merged = mergePlanned(older, { next, details }, detailBudget);

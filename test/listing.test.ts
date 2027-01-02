@@ -2746,37 +2746,30 @@ describe("GOG product promotion dates", () => {
     ).toEqual({ final_minor: 400, sale_ends_at: Date.parse("2026-12-03T07:59:59Z") });
   });
 
-  it.each([false, true])(
-    "delivers both unchanged GOG discounts after a delayed dispatch retry (intervening price change: %s)",
-    async (intervening) => {
+  it.each([
+    { sweep: "none", retryOther: false, changedAt: 1000 },
+    { sweep: "different price", retryOther: false, changedAt: 2000 },
+    { sweep: "retry price", retryOther: true, changedAt: 1500 },
+    { sweep: "return to staged price", retryOther: false, changedAt: 1750 },
+  ])(
+    "delivers both GOG discounts after a delayed dispatch retry (intervening sweep: $sweep)",
+    async ({ sweep, retryOther, changedAt }) => {
       const { env: queued, sent } = capturingEnv();
       const page = firstPage(t0 + 1000);
-      const list = (body: ReturnType<typeof catalog>, at: number) =>
-        refreshListingEntry(
-          queued,
-          gogAdapter,
-          at === t0 ? firstPage(t0) : page,
-          respond({ "*": body }),
-          () => at,
-        );
+      const list = (body: ReturnType<typeof catalog>, at: number, entry = firstPage(at)) =>
+        refreshListingEntry(queued, gogAdapter, entry, respond({ "*": body }), () => at);
       await list(catalog("10", 2), t0);
       vi.spyOn(queued.REFRESH_QUEUE, "sendBatch").mockRejectedValueOnce(new Error("queue down"));
-      await expect(list(catalog("5", 2), t0 + 1000)).rejects.toThrow("queue down");
-      if (intervening) {
-        const other = catalog("10", 2);
-        for (const product of other.products) product.price.baseMoney.amount = "20";
-        await refreshListingEntry(
-          queued,
-          gogAdapter,
-          firstPage(t0 + 1500),
-          respond({ "*": other }),
-          () => t0 + 1500,
-        );
-      }
-      await list(catalog("5", 2), t0 + 2000);
+      await expect(list(catalog("5", 2), t0 + 1000, page)).rejects.toThrow("queue down");
+      const other = catalog("10", 2);
+      for (const product of other.products) product.price.baseMoney.amount = "20";
+      if (sweep !== "none") await list(other, t0 + 1500);
+      if (sweep === "return to staged price") await list(catalog("5", 2), t0 + 1750);
+      await list(retryOther ? other : catalog("5", 2), t0 + 2000, page);
 
       expect(sent).toHaveLength(2);
       for (const detail of sent as PriceDetailMessage[]) {
+        expect.soft(detail.entry.gogPromo?.listedAt).toBe(t0 + changedAt);
         const delivery = await refreshListingEntry(
           queued,
           gogAdapter,
@@ -2792,7 +2785,7 @@ describe("GOG product promotion dates", () => {
       expect(results).toEqual(
         ["1", "2"].map((product_id) => ({
           product_id,
-          final_minor: 500,
+          final_minor: retryOther ? 1000 : 500,
           sale_ends_at: Date.parse("2026-12-03T07:59:59Z"),
         })),
       );
