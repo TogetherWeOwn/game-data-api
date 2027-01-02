@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
 import { countD1Usage } from "../src/d1-usage";
 import { DAY_MS, HOUR_MS, STALE_AFTER_MS } from "../src/prices/engine";
-import { refreshListingEntry } from "../src/prices/listing";
+import { dueListingMessages, refreshListingEntry } from "../src/prices/listing";
 import { dispatchListings } from "../src/prices/listing-dispatch";
 import { priceHandlers, readCurrentPrices } from "../src/prices/read";
 import { runScheduler } from "../src/prices/scheduler";
@@ -32,6 +32,8 @@ beforeEach(async () => {
       "store_health",
       "store_canary",
       "job_lease",
+      "psn_product_grids",
+      "psn_product_concepts",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 });
@@ -924,4 +926,352 @@ it("freezes the accepted PSN listing_last boundary across same-sweep replies wit
       .bind(parent.entry.key)
       .first<number>("listing_last"),
   ).toBe(198);
+});
+
+function psnGridWithUpsell(totalCount: number, upsellIndex = 0, offset = 0, size = 100) {
+  const response = grid(totalCount, offset, size);
+  const product = response.data.categoryGridRetrieve.products[upsellIndex];
+  if (product) {
+    product.price = {
+      ...product.price,
+      upsellServiceBranding: ["PS_PLUS"],
+      upsellText: "Save 10% more",
+    } as typeof product.price & { upsellText: string };
+  }
+  return response;
+}
+
+it("skips duplicate PSN hot allDeals work when full is due in the same tick and retires vanished hot pages later", async () => {
+  const midnight = Date.parse("2026-12-03T00:00:00Z");
+  await env.DB.prepare(
+    "INSERT INTO store_canary (store, last_run_at, runs, passes, enabled_at) VALUES ('psn', ?1, 6, 6, ?1)",
+  )
+    .bind(midnight - DAY_MS)
+    .run();
+
+  const dealsKey = psnAdapter.listingPlan(us)[0].key;
+  const dueMidnight = await dueListingMessages(local, psnAdapter, midnight);
+  const usDealsAtMidnight = dueMidnight.messages.filter(
+    (m): m is PriceListingMessage =>
+      m.kind === "price.listing" && m.region === "us" && m.entry.key === dealsKey,
+  );
+  expect(usDealsAtMidnight).toHaveLength(1);
+  expect(usDealsAtMidnight[0].sweep).toBe("full");
+
+  // Hot lease is already held for the 3-hour slot, so +1h emits nothing for US deals.
+  const dueLaterSameSlot = await dueListingMessages(local, psnAdapter, midnight + HOUR_MS);
+  expect(
+    dueLaterSameSlot.messages.filter(
+      (m): m is PriceListingMessage =>
+        m.kind === "price.listing" && m.region === "us" && m.entry.key === dealsKey,
+    ),
+  ).toEqual([]);
+
+  // Midnight full sweep plans pages 0, 100, 200.
+  const fullPlan = await read(usDealsAtMidnight[0], grid(201));
+  expect(fullPlan.next).toHaveLength(2);
+  for (const [i, entry] of fullPlan.next.entries()) {
+    await read({ ...usDealsAtMidnight[0], entry, first: false }, grid(201, (i + 1) * 100));
+  }
+  expect(await checks()).toEqual([dealsKey, ...fullPlan.next.map((p) => p.key)].sort());
+
+  // Next 3-hour slot (03:00 UTC) queues hot allDeals and still retires vanished pages on shrink.
+  const dueHotSlot = await dueListingMessages(local, psnAdapter, midnight + 3 * HOUR_MS);
+  const usDealsAtThree = dueHotSlot.messages.filter(
+    (m): m is PriceListingMessage =>
+      m.kind === "price.listing" && m.region === "us" && m.entry.key === dealsKey,
+  );
+  expect(usDealsAtThree).toHaveLength(1);
+  expect(usDealsAtThree[0].sweep).toBe("hot");
+  await read(usDealsAtThree[0], grid(101));
+  expect(await checks()).toEqual([dealsKey, fullPlan.next[0].key].sort());
+});
+
+it("does not let a same-sweepAt PSN hot commit abort full child pages or PS Plus member checks", async () => {
+  await env.DB.prepare(
+    "INSERT INTO store_canary (store, last_run_at, runs, passes, enabled_at) VALUES ('psn', ?1, 6, 6, ?1)",
+  )
+    .bind(start - DAY_MS)
+    .run();
+  const deals = psnAdapter.listingPlan(us)[0];
+  const upsellProductId = "UP0000-CUSA00000_00-0000000000000000";
+  const upsellDetailKey = psnAdapter.detailRequest(upsellProductId, us).key;
+
+  // Seed prior sweep (both pages) so all prices are unchanged and concepts are recently verified;
+  // only the PS Plus upsell requires a detail read (which only full emits).
+  const prior = { ...first(start - DAY_MS), store: "psn", entry: deals };
+  const priorPlan = await read(prior, grid(101));
+  await read({ ...prior, entry: priorPlan.next[0], first: false }, grid(101, 100));
+  const priorProducts = [
+    ...grid(101).data.categoryGridRetrieve.products,
+    ...grid(101, 100).data.categoryGridRetrieve.products,
+  ];
+  await env.DB.batch(
+    priorProducts.map((p) =>
+      env.DB.prepare(
+        "INSERT OR REPLACE INTO psn_product_concepts (product_id, region, concept_id, title_key, observed_at) VALUES (?1, 'us', '', '', ?2)",
+      ).bind(p.id, start - HOUR_MS),
+    ),
+  );
+  await env.DB.prepare("DELETE FROM listing_dispatch").run();
+
+  const sentListings: PriceListingMessage[] = [];
+  const sentDetails: PriceDetailMessage[] = [];
+  const queue = {
+    send: async () => {},
+    sendBatch: async (batch: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[]) => {
+      for (const { body } of batch) {
+        if (body.kind === "price.listing") sentListings.push(body);
+        if (body.kind === "price.detail") sentDetails.push(body);
+      }
+    },
+  };
+  const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+  const runWithQueue = (message: PriceListingMessage, body: unknown, at: number) =>
+    refreshListingEntry(
+      runtime,
+      psnAdapter,
+      message,
+      async () => Response.json(body),
+      () => at,
+    );
+
+  // Case 1: hot commits first (T_hot = start + 2), then full arrives with T_full = start + 1 (< T_hot).
+  const hotMsg: PriceListingMessage = {
+    kind: "price.listing",
+    store: "psn",
+    region: "us",
+    entry: deals,
+    sweep: "hot",
+    sweepAt: start,
+    first: true,
+  };
+  const fullMsg: PriceListingMessage = { ...hotMsg, sweep: "full" };
+
+  const hotOutcome = await runWithQueue(hotMsg, psnGridWithUpsell(101), start + 2);
+  expect(hotOutcome.next).toHaveLength(1);
+  expect(hotOutcome.details).toEqual([]);
+  expect(
+    await env.DB.prepare(
+      "SELECT count(*) AS n FROM listing_dispatch WHERE name GLOB 'psn-detail:*'",
+    ).first("n"),
+  ).toBe(0);
+
+  const fullOutcome = await runWithQueue(fullMsg, psnGridWithUpsell(101), start + 1);
+  expect(fullOutcome.next).toHaveLength(1);
+  expect(fullOutcome.details.map((d) => d.key)).toEqual([upsellDetailKey]);
+  expect(
+    sentListings.some(
+      (m) => m.sweep === "full" && m.sweepAt === start && m.entry.key === fullOutcome.next[0].key,
+    ),
+  ).toBe(true);
+  expect(
+    await env.DB.prepare(
+      "SELECT listing_sweep_at, listing_sweep, listing_last FROM price_check WHERE check_key = ?",
+    )
+      .bind(deals.key)
+      .first(),
+  ).toEqual({ listing_sweep_at: start, listing_sweep: "full", listing_last: 100 });
+
+  // Staged PS Plus detail dispatches cleanly through dispatchListings.
+  expect((await dispatchListings(runtime, start + 60_000)).sent).toBe(1);
+  expect(sentDetails.map((d) => d.entry.key)).toEqual([upsellDetailKey]);
+
+  // Full child page commits cleanly under full's accepted plan.
+  const fullChild = await runWithQueue(
+    { ...fullMsg, entry: fullOutcome.next[0], first: false },
+    grid(101, 100),
+    start + 3,
+  );
+  expect(fullChild.storeCalls).toBe(1);
+  expect(await checks()).toEqual([deals.key, fullOutcome.next[0].key].sort());
+
+  // Case 2: hot commits first (grid(101), T_hot = later + 2), then full arrives with grid(102) at T_full = later + 3.
+  sentListings.length = 0;
+  sentDetails.length = 0;
+  await env.DB.batch(
+    priorProducts.map((p) =>
+      env.DB.prepare(
+        "UPDATE psn_product_concepts SET observed_at = ?2 WHERE product_id = ?1 AND region = 'us'",
+      ).bind(p.id, later - HOUR_MS),
+    ),
+  );
+  const hotLater: PriceListingMessage = { ...hotMsg, sweepAt: later };
+  const fullLater: PriceListingMessage = { ...fullMsg, sweepAt: later };
+
+  const hotLaterOutcome = await runWithQueue(hotLater, psnGridWithUpsell(101), later + 2);
+  expect(hotLaterOutcome.details).toEqual([]);
+  const fullLaterOutcome = await runWithQueue(fullLater, psnGridWithUpsell(102), later + 3);
+  expect(fullLaterOutcome.next).toHaveLength(1);
+  expect(fullLaterOutcome.details.map((d) => d.key)).toEqual([upsellDetailKey]);
+  expect(
+    sentListings.some(
+      (m) =>
+        m.sweep === "full" && m.sweepAt === later && m.entry.key === fullLaterOutcome.next[0].key,
+    ),
+  ).toBe(true);
+  expect(
+    await env.DB.prepare(
+      "SELECT listing_sweep_at, listing_sweep, listing_last FROM price_check WHERE check_key = ?",
+    )
+      .bind(deals.key)
+      .first(),
+  ).toEqual({ listing_sweep_at: later, listing_sweep: "full", listing_last: 101 });
+  expect((await dispatchListings(runtime, later + 120_000)).sent).toBe(1);
+  expect(sentDetails.map((d) => d.entry.key)).toEqual([upsellDetailKey]);
+});
+
+it("does not let a same-sweepAt PSN hot sweep corrupt an already-committed full plan or dispatch", async () => {
+  const deals = psnAdapter.listingPlan(us)[0];
+  const fullMsg: PriceListingMessage = {
+    kind: "price.listing",
+    store: "psn",
+    region: "us",
+    entry: deals,
+    sweep: "full",
+    sweepAt: start,
+    first: true,
+  };
+  const hotMsg: PriceListingMessage = { ...fullMsg, sweep: "hot" };
+
+  const fullOutcome = await read(fullMsg, psnGridWithUpsell(201), start + 1);
+  expect(fullOutcome.next).toHaveLength(2);
+  const planSnapshot = () =>
+    env.DB.prepare(
+      "SELECT listing_sweep_at, listing_sweep, listing_children, listing_last, listing_plan_at FROM price_check WHERE check_key = ?",
+    )
+      .bind(deals.key)
+      .first();
+  const dispatchSnapshot = () =>
+    env.DB.prepare("SELECT name, payload, sent_at FROM listing_dispatch ORDER BY name").all();
+  const beforePlan = await planSnapshot();
+  const beforeDispatches = (await dispatchSnapshot()).results;
+  expect(beforePlan).toMatchObject({
+    listing_sweep_at: start,
+    listing_sweep: "full",
+    listing_last: 200,
+    listing_children: JSON.stringify(fullOutcome.next.map((p) => p.key)),
+  });
+
+  // Hot arriving at the same sweepAt (shrinking OR unchanged) must be ignored without touching full's plan/dispatch.
+  const hotShrink = await read(hotMsg, grid(101), start + 2);
+  expect(hotShrink.next).toEqual([]);
+  expect(hotShrink.details).toEqual([]);
+  const hotSame = await read(hotMsg, grid(201), start + 3);
+  expect(hotSame.next).toEqual([]);
+  expect(hotSame.details).toEqual([]);
+  expect(await planSnapshot()).toEqual(beforePlan);
+  expect((await dispatchSnapshot()).results).toEqual(beforeDispatches);
+
+  // Hot child for the superseded same-sweepAt is rejected; full children commit cleanly.
+  await read({ ...hotMsg, entry: fullOutcome.next[0], first: false }, grid(201, 100), start + 4);
+  expect(await checks()).toEqual([deals.key]);
+  await read({ ...fullMsg, entry: fullOutcome.next[0], first: false }, grid(201, 100), start + 5);
+  await read({ ...fullMsg, entry: fullOutcome.next[1], first: false }, grid(201, 200), start + 6);
+  expect(await checks()).toEqual([deals.key, ...fullOutcome.next.map((p) => p.key)].sort());
+
+  // A subsequent hot sweep at +3h still retires vanished pages cleanly.
+  await read({ ...hotMsg, sweepAt: start + 3 * HOUR_MS }, grid(101), start + 3 * HOUR_MS);
+  expect(await checks()).toEqual([deals.key, fullOutcome.next[0].key].sort());
+});
+
+it("keeps listing_children in canonical numeric order after a partial-send retry", async () => {
+  const parent: PriceListingMessage = {
+    kind: "price.listing",
+    store: "psn",
+    region: "us",
+    entry: psnAdapter.listingPlan(us)[2],
+    sweep: "full",
+    sweepAt: start,
+    first: true,
+  };
+  const sent: string[] = [];
+  let calls = 0;
+  const queue = {
+    send: async () => {},
+    sendBatch: async (batch: MessageSendRequest<PriceListingMessage>[]) => {
+      // 99 child pages (offsets 100..9900) split across two byte-capped batches;
+      // let batch 1 succeed and checkpoint accepted keys, then fail batch 2.
+      if (++calls === 2) throw new Error("interrupted second batch");
+      sent.push(...batch.map(({ body }) => body.entry.key));
+    },
+  };
+  const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+  const pageBody = grid(10_000, 0, 100);
+  // Pad each follow-up entry header so queueBatches splits the 99 PSN pages at the 200 KB cap.
+  const paddedAdapter = {
+    ...psnAdapter,
+    parseListing(body: string, region: typeof us, entry: PriceListingMessage["entry"]) {
+      const parsed = psnAdapter.parseListing(body, region, entry);
+      return {
+        ...parsed,
+        next: parsed.next?.map((child) => ({
+          ...child,
+          init: {
+            ...child.init,
+            headers: { ...child.init?.headers, "x-test-pad": "p".repeat(2_500) },
+          },
+        })),
+      };
+    },
+  };
+
+  await expect(
+    refreshListingEntry(
+      runtime,
+      paddedAdapter,
+      parent,
+      async () => Response.json(pageBody),
+      () => start,
+    ),
+  ).rejects.toThrow("interrupted second batch");
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.length).toBeLessThan(99);
+
+  const pendingPayload = await env.DB.prepare(
+    "SELECT payload FROM listing_dispatch WHERE name GLOB 'listing:psn:*' AND sent_at IS NULL",
+  ).first<string>("payload");
+  const parsedPending = JSON.parse(pendingPayload!) as {
+    accepted?: string[];
+    next: { key: string }[];
+  };
+  expect(parsedPending.accepted).toHaveLength(sent.length);
+  expect(parsedPending.next).toHaveLength(99 - sent.length);
+
+  // Retry sends the remaining pages; listing_children must stay in canonical ascending numeric order.
+  await refreshListingEntry(
+    runtime,
+    paddedAdapter,
+    parent,
+    async () => Response.json(pageBody),
+    () => start + 1,
+  );
+  expect(sent).toHaveLength(99);
+  expect(new Set(sent).size).toBe(99);
+
+  const expected = Array.from({ length: 99 }, (_, i) =>
+    parent.entry.key.replace(":0:", `:${(i + 1) * 100}:`),
+  );
+  const stored = await env.DB.prepare(
+    "SELECT listing_children FROM price_check WHERE check_key = ?",
+  )
+    .bind(parent.entry.key)
+    .first<string>("listing_children");
+  expect(JSON.parse(stored!)).toEqual(expected);
+
+  // A subsequent unchanged sweep matches listing_children verbatim and takes the fast path.
+  const followUp = await refreshListingEntry(
+    local,
+    psnAdapter,
+    { ...parent, sweepAt: later },
+    async () => Response.json(pageBody),
+    () => later,
+  );
+  expect(followUp.next).toHaveLength(99);
+  const afterFollowUp = await env.DB.prepare(
+    "SELECT listing_children FROM price_check WHERE check_key = ?",
+  )
+    .bind(parent.entry.key)
+    .first<string>("listing_children");
+  expect(JSON.parse(afterFollowUp!)).toEqual(expected);
 });

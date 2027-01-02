@@ -2,6 +2,10 @@
 -- success supplied the exact plan so a rollback can supersede it.
 ALTER TABLE price_check ADD COLUMN listing_plan_at INTEGER;
 
+-- Distinguish full vs hot sweeps sharing a first-page check_key at the same
+-- sweepAt (such as PSN allDeals at UTC midnight) so full outranks hot.
+ALTER TABLE price_check ADD COLUMN listing_sweep TEXT;
+
 -- Older Workers check last_success_at in price_check before inserting a snapshot.
 -- Keep it there. A retired child counts toward health again after another read
 -- and a new plan. A late read alone cannot reopen a closed range.

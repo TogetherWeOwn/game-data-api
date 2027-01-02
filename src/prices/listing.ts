@@ -262,7 +262,8 @@ export async function refreshListingEntry(
         `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || check_key) FROM price_check
          WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND (
            CASE
-             WHEN listing_sweep_at > ?4 THEN
+             WHEN listing_sweep_at > ?4
+               OR (listing_sweep_at = ?4 AND COALESCE(listing_sweep, 'full') = 'full' AND ?11 = 'hot') THEN
                CASE WHEN ?10 = 1 AND check_key = ?6 THEN last_success_at >= ?7 ELSE 1 END
              WHEN last_success_at IS NOT NULL AND listing_plan_at IS NOT last_success_at THEN
                CASE WHEN check_key = ?6 THEN ?5 IS NOT NULL AND last_success_at >= ?7
@@ -280,9 +281,11 @@ export async function refreshListingEntry(
                      )
                    )
                  ) END
-             WHEN check_key = ?6 THEN listing_sweep_at = ?4 AND ?5 IS NOT NULL
+             WHEN check_key = ?6 THEN listing_sweep_at = ?4 AND COALESCE(listing_sweep, 'full') = ?11 AND ?5 IS NOT NULL
                AND (listing_children IS NOT ?5 OR listing_last IS NOT ?9 OR last_success_at > ?7)
-             ELSE listing_sweep_at <> ?4 OR instr(listing_children, json_quote(?6)) = 0 END
+             ELSE listing_sweep_at <> ?4
+               OR COALESCE(listing_sweep, 'full') <> ?11
+               OR instr(listing_children, json_quote(?6)) = 0 END
          )`,
       )
       .bind(
@@ -296,6 +299,7 @@ export async function refreshListingEntry(
         `listing:${adapter.store}:${region.code}:${message.sweep}:${firstKey}:${message.sweepAt}`,
         listingLast,
         allowFresherPromoRetry ? 1 : 0,
+        message.sweep,
       );
   };
   const outcome: ListingOutcome = {
@@ -561,11 +565,14 @@ export async function refreshListingEntry(
   const canonicalNext = firstPage
     ? [
         ...new Map(
-          (parsed.next ?? [])
-            .filter((child) => isListingChildKey(page, child.key))
-            .map((child) => [child.key, child]),
+          (parsed.next ?? []).flatMap((child) => {
+            const position = listingChildPosition(page, child.key);
+            return position === null ? [] : [[child.key, { child, position }] as const];
+          }),
         ).values(),
       ]
+        .sort((a, b) => a.position - b.position)
+        .map(({ child }) => child)
     : (parsed.next ?? []);
   const proposedChildren = firstPage
     ? JSON.stringify(canonicalNext.map((child) => child.key))
@@ -1175,10 +1182,11 @@ export async function refreshListingEntry(
           .prepare(
             `SELECT json_extract('{}', '${OBSOLETE_PAGE}:' || ?3) WHERE NOT EXISTS (
                SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
-                 AND listing_sweep_at = ?4 AND listing_children IS NOT NULL
+                 AND listing_sweep_at = ?4 AND COALESCE(listing_sweep, 'full') = ?5
+                 AND listing_children IS NOT NULL
              )`,
           )
-          .bind(adapter.store, region.code, entry.key, message.sweepAt),
+          .bind(adapter.store, region.code, entry.key, message.sweepAt, message.sweep),
       );
     }
     const dispatchOwner = options.dispatchOwner ?? crypto.randomUUID();
@@ -1312,26 +1320,30 @@ const STAGED_DISPATCH = `
   ))
   AND (name = ?1 OR sweep IS NULL OR (created_at <= ?6 AND CAST(substr(sweep, ?7) AS INTEGER) < ?5))`;
 
-function isListingChildKey(parent: ListingPage, key: string): boolean {
-  if (!key.startsWith(parent.prefix) || !key.endsWith(parent.suffix)) return false;
+function listingChildPosition(parent: ListingPage, key: string): number | null {
+  if (!key.startsWith(parent.prefix) || !key.endsWith(parent.suffix)) return null;
   const raw = key.slice(
     parent.prefix.length,
     parent.suffix.length ? -parent.suffix.length : undefined,
   );
-  if (!/^\d+$/.test(raw)) return false;
+  if (!/^\d+$/.test(raw)) return null;
   const position = Number(raw);
-  return Number.isSafeInteger(position) && position > parent.first && String(position) === raw;
+  return Number.isSafeInteger(position) && position > parent.first && String(position) === raw
+    ? position
+    : null;
 }
 
 function listingChildKeys(parent: ListingPage, plan: Planned): string[] {
-  const keys = new Set<string>();
+  const keys = new Map<string, number>();
   for (const child of plan.next) {
-    if (isListingChildKey(parent, child.key)) keys.add(child.key);
+    const position = listingChildPosition(parent, child.key);
+    if (position !== null) keys.set(child.key, position);
   }
   for (const key of plan.accepted ?? []) {
-    if (isListingChildKey(parent, key)) keys.add(key);
+    const position = listingChildPosition(parent, key);
+    if (position !== null) keys.set(key, position);
   }
-  return [...keys];
+  return [...keys.entries()].sort(([, a], [, b]) => a - b).map(([key]) => key);
 }
 
 function listingRangeStatements(
@@ -1342,21 +1354,24 @@ function listingRangeStatements(
   children: string,
   bodyHash: string,
 ) {
-  const { store, region, entry, sweepAt } = message;
+  const { store, region, entry, sweep, sweepAt } = message;
   const { prefix, suffix } = page;
   const complete = listingLast !== null;
+  const newerStored =
+    "COALESCE(listing_sweep_at, 0) > ?4 OR (listing_sweep_at = ?4 AND COALESCE(listing_sweep, 'full') = 'full' AND ?7 = 'hot')";
   const update = db
     .prepare(
       `UPDATE price_check SET
-           listing_sweep_at = CASE WHEN COALESCE(listing_sweep_at, 0) > ?4 THEN listing_sweep_at ELSE ?4 END,
-           listing_children = CASE WHEN COALESCE(listing_sweep_at, 0) > ?4 THEN listing_children ELSE ?5 END,
-           listing_last = CASE WHEN COALESCE(listing_sweep_at, 0) > ?4 THEN listing_last ELSE ?6 END,
-           listing_plan_at = CASE WHEN COALESCE(listing_sweep_at, 0) > ?4
+           listing_sweep_at = CASE WHEN ${newerStored} THEN listing_sweep_at ELSE ?4 END,
+           listing_sweep = CASE WHEN ${newerStored} THEN listing_sweep ELSE ?7 END,
+           listing_children = CASE WHEN ${newerStored} THEN listing_children ELSE ?5 END,
+           listing_last = CASE WHEN ${newerStored} THEN listing_last ELSE ?6 END,
+           listing_plan_at = CASE WHEN ${newerStored}
              THEN CASE WHEN listing_plan_at = previous_success_at THEN last_success_at ELSE listing_plan_at END
              ELSE last_success_at END
        WHERE store = ?1 AND region = ?2 AND check_key = ?3`,
     )
-    .bind(store, region, entry.key, sweepAt, children, listingLast);
+    .bind(store, region, entry.key, sweepAt, children, listingLast, sweep);
   if (!complete) return { retire: [], update };
 
   // Seek this partition's canonical numbered keys, excluding the first page and
@@ -1381,10 +1396,12 @@ function listingRangeStatements(
          SELECT store, region, check_key, ?8, last_success_at, confirmed, source_route, api_sellable FROM price_check
          WHERE check_key >= CASE WHEN NOT EXISTS (
            SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3
-             AND (listing_sweep_at > ?8 OR (
-               listing_last IS NOT NULL AND listing_children = ?6
-               AND (listing_plan_at = last_success_at OR body_hash = ?9)
-             ))
+             AND (listing_sweep_at > ?8
+               OR (listing_sweep_at = ?8 AND COALESCE(listing_sweep, 'full') = 'full' AND ?10 = 'hot')
+               OR (
+                 listing_last IS NOT NULL AND listing_children = ?6
+                 AND (listing_plan_at = last_success_at OR body_hash = ?9)
+               ))
          ) THEN ?4 || '0' END AND ${retired}
          ON CONFLICT (store, region, check_key) DO UPDATE SET
            retired_sweep_at = excluded.retired_sweep_at,
@@ -1395,9 +1412,11 @@ function listingRangeStatements(
                                ELSE excluded.source_route END,
            api_sellable = CASE WHEN excluded.last_success_at IS NULL THEN retired_listing_check.api_sellable
                                ELSE excluded.api_sellable END
-         WHERE excluded.retired_sweep_at > retired_listing_check.retired_sweep_at`,
+         WHERE excluded.retired_sweep_at > retired_listing_check.retired_sweep_at
+            OR (excluded.retired_sweep_at = retired_listing_check.retired_sweep_at
+                AND COALESCE(excluded.last_success_at, 0) > COALESCE(retired_listing_check.last_success_at, 0))`,
       )
-      .bind(...args, sweepAt, bodyHash),
+      .bind(...args, sweepAt, bodyHash, sweep),
     db
       .prepare(
         `UPDATE price_check SET listing_retired_at = MAX(checked_at, ?8), listing_parent = ?3
@@ -2316,12 +2335,18 @@ export async function dueListingWork(
       plan: (region) => hotPlan.call(adapter, region),
     });
   }
+  const fullKeys = new Set<string>();
   for (const { sweep, everyMs, plan } of sweeps) {
     const slot = Math.floor(now / everyMs);
     for (const region of adapter.regions) {
       const lease = `${sweep}:${adapter.store}:${region.code}:${slot}`;
       if (!(await claim(lease, everyMs))) continue;
-      work.pages.push(...plan(region).map((entry) => ({ sweep, region: region.code, entry })));
+      for (const entry of plan(region)) {
+        const key = `${region.code}\0${entry.key}`;
+        if (sweep === "full") fullKeys.add(key);
+        else if (fullKeys.has(key)) continue;
+        work.pages.push({ sweep, region: region.code, entry });
+      }
     }
   }
   return work;
