@@ -96,7 +96,21 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Check new migrations are rollback-safe
-        run: node scripts/check-migration-safety.mjs
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ ! "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ || "$BEFORE_SHA" =~ ^0+$ ]]; then
+              echo "::error::Missing or invalid push before SHA"
+              exit 1
+            fi
+            base=$BEFORE_SHA
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --no-recurse-submodules --depth=1 origin "$base" || exit 1
+            fi
+          fi
+          node scripts/check-migration-safety.mjs "$base"
 
   build:
     name: Build and Typecheck
