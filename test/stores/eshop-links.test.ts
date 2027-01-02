@@ -2020,6 +2020,46 @@ describe("eShop links through catalog refreshes", () => {
       expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
       expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
     });
+
+    it.each([
+      ["same-body", false],
+      ["changed-body", true],
+    ])(
+      "drains a pre-deploy undrained olderReadSql row on a %s advance when the displaced product is refused",
+      async (mode, changedBody) => {
+        const base = Date.now() - 30 * HOUR;
+        await watchLantern(base, `pre-deploy-refused-${mode}`);
+        const refusedB = hit(b, "Unknown", 29.99, 0);
+
+        await sweepRaw("us", base + 1000, true, [hitA], env.DB, 700);
+        await sweepRaw("us", base + 3000, true, [hitA, refusedB], env.DB, 700);
+        await sweepRaw("us", base + 2000, true, [hitA, hitB], env.DB, 700);
+
+        // Simulate a pre-deploy (#591) olderReadSql row: B: base+2000 is only in previous_read.confirmed,
+        // absent from price_check.confirmed, with no olderDrained flag and nothing in reseller_link_confirmed.
+        await env.DB.prepare(
+          "DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us'",
+        ).run();
+        await env.DB.prepare(
+          `UPDATE price_check
+           SET previous_read = json_remove(previous_read, '$.olderDrained')
+           WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'`,
+        ).run();
+
+        const nextHits = changedBody ? [hitA, hitC, refusedB] : [hitA, refusedB];
+        await sweepRaw("us", base + 2000 + 25 * HOUR, true, nextHits, env.DB, 700);
+
+        const drained = await env.DB.prepare(
+          "SELECT products FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND first_id GLOB 'eshop:all:us:700-*'",
+        ).first<string>("products");
+        expect(drained).not.toBeNull();
+        expect(JSON.parse(drained!)).toMatchObject({ [b]: base + 2000 });
+
+        const delayed = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 701);
+        expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+        expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
+      },
+    );
   });
 
   it("cannot publish an unmatched price under a link inserted after planning", async () => {

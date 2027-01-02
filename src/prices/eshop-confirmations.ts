@@ -69,12 +69,17 @@ export function retainUsEshopConfirmations(
       FROM target CROSS JOIN displaced
       WHERE NOT (
         displaced.key IN (SELECT value FROM json_each(?6))
-        AND json_extract(${objectOrEmpty("target.confirmed")}, '$."' || displaced.key || '"') >= displaced.at
+        AND COALESCE(
+          json_type(${objectOrEmpty("target.confirmed")}, '$."' || displaced.key || '"') IN ('integer', 'real')
+            AND json_extract(${objectOrEmpty("target.confirmed")}, '$."' || displaced.key || '"') >= displaced.at,
+          0
+        )
       )
         AND NOT EXISTS (
           SELECT 1 FROM reseller_link_confirmed AS kept
           WHERE kept.provider = 'eshop:us' AND kept.first_id = target.check_key
             AND kept.confirmed_at >= displaced.at
+            AND json_type(kept.products, '$."' || displaced.key || '"') IN ('integer', 'real')
             AND json_extract(kept.products, '$."' || displaced.key || '"') >= displaced.at
         )
       HAVING count(*) > 0
