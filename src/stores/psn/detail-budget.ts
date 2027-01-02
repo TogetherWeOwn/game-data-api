@@ -22,6 +22,16 @@ const CONFIRMED_DETAIL = (region: string, key: string, asked: string) => `EXISTS
     AND confirmation.value > ${asked}
 )`;
 
+const UNREAD_DETAIL = `NOT EXISTS (
+  SELECT 1 FROM listing_dispatch AS done
+  WHERE done.name = 'psn-read:' || (detail.value ->> '$.key') AND done.sent_at > batch.created_at
+)
+AND NOT ${CONFIRMED_DETAIL(
+  "batch.payload ->> '$.region'",
+  "detail.value ->> '$.key'",
+  "batch.created_at",
+)}`;
+
 const ledgerName = (day: string) => `psn-budget:${day}`;
 const readName = (key: string) => `psn-read:${key}`;
 // Legacy messages lack stagedAt, so use their sweep time to identify the request.
@@ -172,15 +182,7 @@ async function nextRegionBatch(db: D1Database, ledger: Ledger, now: number, capp
       `SELECT name, payload, created_at AS stagedAt, (
          SELECT json_group_array(json(detail.value) ORDER BY detail.key)
          FROM json_each(batch.payload, '$.details') AS detail
-         WHERE NOT EXISTS (
-           SELECT 1 FROM listing_dispatch AS done
-           WHERE done.name = 'psn-read:' || (detail.value ->> '$.key') AND done.sent_at > batch.created_at
-         )
-         AND NOT ${CONFIRMED_DETAIL(
-           "batch.payload ->> '$.region'",
-           "detail.value ->> '$.key'",
-           "batch.created_at",
-         )}
+         WHERE ${UNREAD_DETAIL}
        ) AS unread
        FROM listing_dispatch AS batch WHERE name = ?1`,
     )
@@ -474,7 +476,11 @@ export async function claimPsnRead(
   const priorityGuard = entry.psnSale
     ? ""
     : `AND NOT EXISTS (
-    SELECT 1 FROM listing_dispatch WHERE ${PENDING} AND payload ->> '$.details[0].psnSale' = 1
+    SELECT 1 FROM listing_dispatch AS batch
+    WHERE batch.name GLOB 'psn-detail:*'
+      AND (batch.sent_at IS NULL OR batch.sent_at > ?4 - ${IN_FLIGHT_LEASE_MS})
+      AND batch.payload ->> '$.details[0].psnSale' = 1
+      AND EXISTS (SELECT 1 FROM json_each(batch.payload, '$.details') AS detail WHERE ${UNREAD_DETAIL})
   )`;
   const [reservation, done] = await db.batch<{ covered: number }>([
     db

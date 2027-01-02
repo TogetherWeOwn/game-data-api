@@ -654,7 +654,7 @@ export async function refreshListingEntry(
       }
       const merged = mergePlanned(older, { next, details }, dispatchBudget);
       // A retry can rediscover accepted entries from the same page.
-      if (older.accepted) merged.accepted = older.accepted;
+      if (older.accepted) removeAccepted(merged, older.accepted);
       const rest = merged.details.splice(Math.min(dispatchBudget, MAX_NEXT_PER_PAGE));
       rest.push(...waiting);
       // A collector relays these bodies, so what they plan is held to a budget for the sweep.
@@ -1021,13 +1021,15 @@ export async function refreshListingEntry(
           await sendListingMessages(env.REFRESH_QUEUE, immediate, async (count) => {
             if (count === immediate.length && !wake) return;
             const accepted = [
-              ...(planned.accepted ?? []),
+              ...acceptedKeys,
               ...immediate.slice(0, count).map(({ entry }) => entry.key),
             ];
+            // Legacy consumers replay both arrays without checking accepted.
+            removeAccepted(planned, accepted);
             await db
-              .prepare(`UPDATE listing_dispatch SET payload = json_set(payload, '$.accepted', json(?4))
+              .prepare(`UPDATE listing_dispatch SET payload = ?4
               WHERE name = ?1 AND created_at = ?2 AND sent_at = ?3`)
-              .bind(dispatchName, claim.created_at, fetchedAt, JSON.stringify(accepted))
+              .bind(dispatchName, claim.created_at, fetchedAt, JSON.stringify(planned))
               .run();
           });
           if (wake) {
@@ -1088,6 +1090,13 @@ interface Planned {
   accepted?: string[];
   next: PlanEntry[];
   details: PlanEntry[];
+}
+
+function removeAccepted(plan: Planned, accepted: string[]) {
+  const keys = new Set(accepted);
+  plan.accepted = accepted;
+  plan.next = plan.next.filter(({ key }) => !keys.has(key));
+  plan.details = plan.details.filter(({ key }) => !keys.has(key));
 }
 
 function mergePlanned(older: Planned, newer: Planned, detailBudget: number): Planned {

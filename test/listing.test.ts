@@ -30,6 +30,7 @@ import {
   FetchFailure,
   type BatchAdapter,
   type ListingAdapter,
+  type PlanEntry,
   type PriceDetailMessage,
   type PriceListingMessage,
 } from "../src/prices/types";
@@ -2199,7 +2200,7 @@ describe("round-3 follow-ups", () => {
     ]);
   });
 
-  it("checkpoints accepted batches when the second send fails", async () => {
+  it("checkpoints accepted batches for legacy and current retries when the second send fails", async () => {
     const sent: string[] = [];
     let calls = 0;
     const queue = {
@@ -2220,6 +2221,14 @@ describe("round-3 follow-ups", () => {
       );
     await expect(retry(t0)).rejects.toThrow("queue unavailable");
     expect(sent).toHaveLength(100);
+    // A legacy retry sends every persisted entry without consulting accepted keys.
+    const payload = await env.DB.prepare(
+      "SELECT payload FROM listing_dispatch WHERE name GLOB 'listing:fake:*' AND sent_at IS NULL",
+    ).first<string>("payload");
+    const { next, details } = JSON.parse(payload!) as { next: PlanEntry[]; details: PlanEntry[] };
+    const legacy = [...sent, ...[...next, ...details].map(({ key }) => key)];
+    expect(legacy).toHaveLength(201);
+    expect(new Set(legacy).size).toBe(201);
     await retry(t0 + 60_000);
     expect(sent).toHaveLength(201);
     expect(new Set(sent).size).toBe(201);

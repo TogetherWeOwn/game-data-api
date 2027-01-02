@@ -63,6 +63,41 @@ it("keeps the last slot for a pending sale when a routine message arrives late",
   expect(await totals()).toEqual([{ name: "psn-budget:2026-12-02", total: 1, us: 1 }]);
 });
 
+async function dispatchSale() {
+  const sale = detail(2);
+  sale.entry.psnSale = true;
+  await detailBudget.deferPsnRead(env.DB, sale, noon);
+  const queued: PriceDetailMessage[] = [];
+  await detailBudget.dispatchWithinCap(env.DB, noon, 1, async (messages) =>
+    queued.push(...messages),
+  );
+  expect(queued).toHaveLength(1);
+  return queued[0];
+}
+
+it("keeps the last slot for a dispatched sale ahead of an older routine delivery", async () => {
+  const sale = await dispatchSale();
+  expect(await claimPsnRead(env.DB, detail(1), () => noon + 1, 1)).toEqual({ status: "deferred" });
+  expect(await claimPsnRead(env.DB, sale, () => noon + 2, 1)).toMatchObject({ status: "read" });
+});
+
+it("releases sale priority as soon as the dispatched read finishes", async () => {
+  const sale = await dispatchSale();
+  const claim = await claimPsnRead(env.DB, sale, () => noon + 1, 2);
+  if (claim.status !== "read") throw new Error("expected sale read");
+  await finishPsnRead(env.DB, sale.entry.key, claim.startedAt, claim.claimId);
+  expect(await claimPsnRead(env.DB, detail(1), () => noon + 2, 2)).toMatchObject({
+    status: "read",
+  });
+});
+
+it("releases sale priority when a dispatched message expires", async () => {
+  await dispatchSale();
+  expect(await claimPsnRead(env.DB, detail(1), () => noon + leaseMs, 1)).toMatchObject({
+    status: "read",
+  });
+});
+
 it("defers a claim when midnight passes while D1 is reserving the read", async () => {
   let now = midnight - 1;
   const batch = env.DB.batch.bind(env.DB);
