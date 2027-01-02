@@ -81,7 +81,7 @@ export async function observePrices(db: D1Database, at: number) {
       `WITH units AS (
        SELECT store, region, check_key, checked_at, last_success_at,
               (${regionalPriceCheck}) AS in_summary
-       FROM price_check
+       FROM active_price_check
      ), summary AS (
        SELECT store,
               MAX(checked_at) FILTER (WHERE in_summary) AS last_checked_at,
@@ -101,7 +101,7 @@ export async function observePrices(db: D1Database, at: number) {
             CASE
               WHEN store NOT IN (SELECT value FROM json_each(?1)) THEN 0
               WHEN recent_key IS NOT NULL AND EXISTS (
-                SELECT 1 FROM price_check AS checks
+                SELECT 1 FROM active_price_check AS checks
                 WHERE checks.store = observations.store AND checks.region = json_extract(recent_key, '$[1]')
                   AND checks.check_key = json_extract(recent_key, '$[2]')
                   AND checks.confirmed_count > 0 AND ${confirmedCurrentPrice}
@@ -115,7 +115,7 @@ export async function observePrices(db: D1Database, at: number) {
               ) THEN 1
               WHEN recent_key IS NULL THEN 0
               ELSE EXISTS (
-                SELECT 1 FROM price_check AS checks
+                SELECT 1 FROM active_price_check AS checks
                 WHERE checks.store = observations.store AND checks.last_success_at > ?3 AND checks.confirmed_count > 0
                   AND ${confirmedCurrentPrice}
               )

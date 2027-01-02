@@ -3,7 +3,7 @@ import type { WorkerEnv } from "../env";
 import { archiveConfirmation, checkArchiveCoverage } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
-import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import { bucketCheckKey, DAY_MS, sha256Hex, STALE_AFTER_MS, stateKey, utcDay } from "./engine";
 import {
   newerUsEshopPriceSql,
   retainOlderUsEshopConfirmations,
@@ -719,6 +719,10 @@ const TRACE_FIELDS = `'confirmed', json(trace -> 'confirmed'),
     'tracedSince', CAST(MAX(${since("tracedSince")}, COALESCE(trace ->> 'aged', 0) + 1) AS INTEGER),
     'completeSince', CAST(MAX(${since("completeSince")}, COALESCE(trace ->> 'dropped', 0) + 1) AS INTEGER)`;
 
+const US_ESHOP_LISTING = `?1 = 'eshop' AND ?2 = 'us'
+  AND (?3 GLOB 'eshop:all:us:*' OR ?3 GLOB 'eshop:deals:us:*')
+  AND ?12 = 1 AND ?10 != 'affiliate_feed'`;
+
 // An older response of a check that has read again since aborts the batch, as a late reading does, so that
 // applyOffers writes it with olderReadSql instead. ?13 is the read's last answer, and ?15 lists all of them.
 const checkSuccessSql = (
@@ -734,13 +738,37 @@ SELECT ?1, ?2, ?3, ?13, ?4, ?5, json_group_object(id, at), COUNT(*), NULL, ?9, ?
 FROM fresh WHERE true
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?13), last_success_at = ?4, body_hash = ?5,
-  omitted_confirmed = CASE WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*'
-    THEN '{}' ELSE price_check.omitted_confirmed END,
+  omitted_confirmed = CASE
+    WHEN ?1 = 'eshop' AND ?2 = 'us' AND ?3 GLOB 'eshop:deals:us:*'
+      AND (price_check.omitted_confirmed != '{}' OR price_check.body_hash IS NOT ?5 OR price_check.checked_at > ?4) THEN
+      CASE WHEN price_check.api_sellable IS NOT 0 AND price_check.source_route IS NOT 'affiliate_feed' THEN (
+        SELECT json_group_object(key, max_at) FROM (
+          SELECT prior.key, MAX(CAST(prior.value AS INTEGER)) AS max_at FROM (
+            SELECT key, type, value FROM json_each(
+              CASE WHEN price_check.omitted_confirmed != '{}' AND json_type(price_check.omitted_confirmed) = 'object'
+                THEN price_check.omitted_confirmed ELSE '{}' END
+            )
+            UNION ALL
+            SELECT key, type, value FROM json_each(
+              CASE WHEN json_type(price_check.confirmed) = 'object'
+                THEN price_check.confirmed ELSE '{}' END
+            )
+          ) AS prior
+          WHERE prior.type IN ('integer', 'real') AND prior.value <= ${Number.MAX_SAFE_INTEGER}
+            AND prior.value = CAST(prior.value AS INTEGER)
+            AND prior.value >= ?4 - ${STALE_AFTER_MS}
+            AND prior.key NOT IN (SELECT id FROM fresh)
+          GROUP BY prior.key
+        )
+      ) ELSE '{}' END
+    ELSE price_check.omitted_confirmed END,
   source_ref = ?9, source_route = ?10, fetch_step = ?11, api_sellable = ?12,
   previous_success_at = COALESCE(price_check.last_success_at, 0), source_read_at = ?4,
   previous_read = (WITH next(trace) AS MATERIALIZED (SELECT ${NEXT_TRACE})
     SELECT json_object(${TRACE_FIELDS},
     'olderReads', price_check.previous_read ->> 'olderReads',
+    'olderDrained', CASE WHEN ${US_ESHOP_LISTING} THEN 1
+      ELSE price_check.previous_read ->> 'olderDrained' END,
     'times', json(CASE WHEN ${TRACED} THEN price_check.previous_read -> '$.lastTimes' END), 'lastTimes', json(?15), ${[
       ...READ_SOURCE,
       ["previousSuccessAt", "previous_success_at"],
@@ -782,6 +810,12 @@ UPDATE price_check SET
   (confirmed, confirmed_count, previous_read) = (SELECT kept, products,
     json_object(${TRACE_FIELDS},
     'olderReads', COALESCE(previous_read ->> 'olderReads', 0) + 1,
+    'olderDrained', CASE
+      WHEN ${US_ESHOP_LISTING}
+        AND (COALESCE(CAST(previous_read ->> 'olderReads' AS INTEGER), 0) = 0
+          OR COALESCE(CAST(previous_read ->> 'olderDrained' AS INTEGER), 0) = 1)
+      THEN 1
+      ELSE previous_read ->> 'olderDrained' END,
     'times', json(CASE WHEN ${PREVIOUS} THEN ?15 ELSE previous_read -> '$.times' END),
     'lastTimes', json(previous_read -> '$.lastTimes'), ${READ_SOURCE.map(
       ([field, , value]) =>
@@ -1179,6 +1213,8 @@ export interface ApplyInput {
   unconfirmedIds: readonly string[];
   confirmedIds?: readonly string[];
   recordCheck?: boolean;
+  /** Compare the previous plan before the success upsert, then stamp the new one. */
+  checkRange?: { retire: D1PreparedStatement[]; update: D1PreparedStatement };
   twoGameVersioned?: boolean;
   pageReadAt?: number;
   pageProductUuid?: string;
@@ -1381,6 +1417,7 @@ export async function applyOffers(
       ? refusedIds
       : [...new Set(refusedIds)].filter((id) => ownsProduct(id) && !offered.has(id));
   const recordCheck = input.recordCheck !== false;
+  const range = recordCheck ? input.checkRange : undefined;
   const matchSignals = exactListing || input.confirmedSignalKeys !== undefined;
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   const publicReader = adapter.apiSellable && adapter.route !== "affiliate_feed";
@@ -1545,16 +1582,22 @@ export async function applyOffers(
         groupIndex.push({ group, start, snapshot, end: statements.length });
       }
     }
-    // Save only confirmations the US listing page is about to drop into reseller_link_confirmed
-    // (avoiding double-retention in omitted_confirmed). Refused products keep their old time in confirmed.
+    // Save confirmations the US listing page is about to drop into reseller_link_confirmed
+    // (while keeping omitted_confirmed populated on deals slices for rolling-deploy / rollback safety).
+    // Refused products keep their old time in confirmed when already present there.
     const usListingCheck = recordCheck && publicReader && usListing;
     if (usListingCheck && !older)
       statements.push(
-        ...retainUsEshopConfirmations(db, input.checkKey, input.fetchedAt, input.bodyHash, [
-          ...confirmedIds,
-          ...unconfirmedIds,
-        ]),
+        ...retainUsEshopConfirmations(
+          db,
+          input.checkKey,
+          input.fetchedAt,
+          input.bodyHash,
+          confirmedIds,
+          unconfirmedIds,
+        ),
       );
+    if (range) statements.push(...range.retire);
     if (recordCheck)
       statements.push(
         db
@@ -1581,6 +1624,7 @@ export async function applyOffers(
           ),
       );
     const checkIndex = recordCheck ? statements.length - 1 : -1;
+    if (range) statements.push(range.update);
     if (usListingCheck && older && confirmedIds.length > 0)
       statements.push(
         ...retainOlderUsEshopConfirmations(db, input.checkKey, input.fetchedAt, confirmedIds),
@@ -1681,6 +1725,7 @@ export async function applyOffers(
       ) {
         throw new CanaryGateClosed(adapter.store);
       }
+      if (String(error).includes(OBSOLETE_PAGE)) throw error;
       const ordered = groups.length > 0 && publicReader;
       if (attempt === LATE_ATTEMPTS || !(ordered || recordCheck)) throw error;
       const found = await classify();
@@ -1714,6 +1759,11 @@ export async function applyOffers(
     changedProductIds: [],
     rejected,
   };
+  if (range) {
+    result.checkRowsWritten += results[built.checkIndex + 1].meta.rows_written ?? 0;
+    for (let i = 1; i <= range.retire.length; i++)
+      result.checkRowsWritten += results[built.checkIndex - i].meta.rows_written ?? 0;
+  }
   const counted = new Set<string>();
   for (const { group, start, snapshot, end } of built.groupIndex) {
     for (const { meta } of results.slice(start, end))
@@ -1948,6 +1998,8 @@ export async function refreshBucket(
   return outcome;
 }
 
+export const OBSOLETE_PAGE = "obsolete_listing_page";
+
 export async function recordFailure(
   env: WorkerEnv,
   store: string,
@@ -1958,11 +2010,18 @@ export async function recordFailure(
   at: number,
   blocked = false,
   recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
+  pageGuard?: D1PreparedStatement,
 ): Promise<void> {
-  const check =
-    checkKey === null
-      ? null
-      : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
+  let check: D1Result | undefined;
+  if (checkKey !== null) {
+    const statement = env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal);
+    try {
+      check = pageGuard ? (await env.DB.batch([pageGuard, statement]))[1] : await statement.run();
+    } catch (error) {
+      // A retired page no longer has a check, but the store request still counts.
+      if (!pageGuard || !String(error).includes(OBSOLETE_PAGE)) throw error;
+    }
+  }
   await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,

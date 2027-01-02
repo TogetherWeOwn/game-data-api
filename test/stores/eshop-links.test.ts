@@ -14,6 +14,8 @@ import {
   resolveExternalGameId,
 } from "../../src/catalog/repository";
 import { countD1Usage } from "../../src/d1-usage";
+import { planUsEshopConfirmations } from "../../src/prices/eshop-confirmations";
+import { priceHandlers } from "../../src/prices/read";
 import { handleQueue } from "../../src/queue";
 import { applyOffers } from "../../src/prices/refresh";
 import { refreshListingEntry } from "../../src/prices/listing";
@@ -1656,15 +1658,21 @@ describe("eShop links through catalog refreshes", () => {
       expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
       expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
 
-      // Even without a retained reseller_link_confirmed batch (e.g. pre-deploy olderReadSql row)
-      // and with an older omitted_confirmed timestamp, eshopChecks takes MAX across all maps.
+      // Even without a retained reseller_link_confirmed batch (e.g. pre-deploy olderReadSql row
+      // lacking olderDrained) and with an older omitted_confirmed timestamp, eshopChecks takes
+      // MAX across all maps. Remove page 701 so it cannot independently block page 702.
+      await env.DB.prepare(
+        "DELETE FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:701-*'",
+      ).run();
       await env.DB.prepare(
         "DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND confirmed_at = ?",
       )
         .bind(base + 2000)
         .run();
       await env.DB.prepare(
-        "UPDATE price_check SET omitted_confirmed = ? WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+        `UPDATE price_check
+         SET omitted_confirmed = ?, previous_read = json_remove(previous_read, '$.olderDrained')
+         WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'`,
       )
         .bind(JSON.stringify({ [b]: base + 1000 }))
         .run();
@@ -1680,7 +1688,10 @@ describe("eShop links through catalog refreshes", () => {
       expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
 
       // And in reverse: an older timestamp in previous_read.confirmed must never overwrite a newer
-      // timestamp in omitted_confirmed.
+      // timestamp in omitted_confirmed. Remove page 702 so only page 700 can block page 703.
+      await env.DB.prepare(
+        "DELETE FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:702-*'",
+      ).run();
       await env.DB.prepare(
         `UPDATE price_check
          SET omitted_confirmed = ?, previous_read = json_set(previous_read, '$.confirmed', json(?))
@@ -1808,6 +1819,206 @@ describe("eShop links through catalog refreshes", () => {
         "SELECT count(*) AS count FROM reseller_link_confirmed WHERE provider = 'eshop:us'",
       ).first<number>("count");
       expect(retained).toBe(0);
+    });
+
+    it("keeps price_check.omitted_confirmed populated and pruned to STALE_AFTER_MS on US deals advances", async () => {
+      const base = Date.now() - 200 * HOUR;
+      await sweepRaw("us", base + 1000, false, [hitA], env.DB, 700);
+      await sweepRaw("us", base + 2000, false, [hitB], env.DB, 700);
+
+      const omittedAfterDisplace = await env.DB.prepare(
+        "SELECT omitted_confirmed FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:deals:us:700-*'",
+      ).first<string>("omitted_confirmed");
+      expect(JSON.parse(omittedAfterDisplace!)).toEqual({ [a]: base + 1000 });
+      const retainedAfterDisplace = await env.DB.prepare(
+        "SELECT products FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND confirmed_at = ?",
+      )
+        .bind(base + 1000)
+        .first<string>("products");
+      expect(JSON.parse(retainedAfterDisplace!)).toEqual({ [a]: base + 1000 });
+
+      // Advance past STALE_AFTER_MS from base + 1000, still within STALE_AFTER_MS of base + 2000.
+      await sweepRaw("us", base + 72 * HOUR + 1001, false, [hitC], env.DB, 700);
+      const omittedAfterPrune = await env.DB.prepare(
+        "SELECT omitted_confirmed FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:deals:us:700-*'",
+      ).first<string>("omitted_confirmed");
+      expect(JSON.parse(omittedAfterPrune!)).toEqual({ [b]: base + 2000 });
+      const { results: retainedAfterPrune } = await env.DB.prepare(
+        "SELECT confirmed_at, products FROM reseller_link_confirmed WHERE provider = 'eshop:us' ORDER BY confirmed_at",
+      ).all<{ confirmed_at: number; products: string }>();
+      expect(retainedAfterPrune).toEqual([
+        { confirmed_at: base + 2000, products: JSON.stringify({ [b]: base + 2000 }) },
+      ]);
+
+      // Same-body advance past STALE_AFTER_MS from base + 2000 prunes omitted_confirmed to {}.
+      await sweepRaw("us", base + 145 * HOUR, false, [hitC], env.DB, 700);
+      const omittedAfterExpiry = await env.DB.prepare(
+        "SELECT omitted_confirmed FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:deals:us:700-*'",
+      ).first<string>("omitted_confirmed");
+      expect(JSON.parse(omittedAfterExpiry!)).toEqual({});
+    });
+
+    it("keeps public price reads and US planning bounded after olderReadSql on 1,000-product checks", async () => {
+      const now = Date.now();
+      const usProducts = Array.from({ length: 1000 }, (_, i) =>
+        hit(nsuid(6000 + i), `US Harbor ${i}`, 19.99),
+      );
+      const gbOffers: Offer[] = Array.from({ length: 1000 }, (_, i) => ({
+        productId: nsuid(7000 + i),
+        status: "priced",
+        currency: "GBP",
+        initialMinor: 1999,
+        finalMinor: 1999,
+        discountPercent: 0,
+      }));
+
+      // Trigger olderReadSql (olderReads >= 1) on both US and non-US (gb) 1,000-product checks,
+      // then advance both forward so olderReads persists in previous_read.
+      await sweepRaw("us", now - 4000, true, usProducts, env.DB, 700);
+      await sweepRaw("us", now - 2000, true, usProducts.slice(0, 999), env.DB, 700);
+      await sweepRaw("us", now - 3000, true, usProducts, env.DB, 700);
+      await sweepRaw("us", now - 1000, true, usProducts.slice(0, 999), env.DB, 700);
+
+      for (const [at, list, hash] of [
+        [now - 4000, gbOffers, "gb-1000-a"],
+        [now - 2000, gbOffers.slice(0, 999), "gb-999-a"],
+        [now - 3000, gbOffers, "gb-1000-b"],
+        [now - 1000, gbOffers.slice(0, 999), "gb-999-b"],
+      ] as const) {
+        await applyOffers(listingEnv, eshopAdapter, {
+          region: "gb",
+          checkKey: "eshop:gb:0",
+          offers: list,
+          unconfirmedIds: [],
+          rawResponses: [],
+          bodyHash: hash,
+          fetchedAt: at,
+        });
+      }
+
+      const { results: checks } = await env.DB.prepare(
+        "SELECT region, previous_read FROM price_check WHERE store = 'eshop' ORDER BY region",
+      ).all<{ region: string; previous_read: string }>();
+      expect(checks.map((row) => row.region)).toEqual(["gb", "us"]);
+      for (const row of checks) {
+        const prev = JSON.parse(row.previous_read) as {
+          olderReads: number;
+          olderDrained?: number;
+        };
+        expect(prev.olderReads).toBe(1);
+        if (row.region === "us") expect(prev.olderDrained).toBe(1);
+      }
+
+      const ctx = { waitUntil: () => {} } as unknown as ExecutionContext;
+      const runList = async (region: string, after?: string) => {
+        const counter = countD1Usage(env.DB);
+        const query = after ? `&after=${after}` : "";
+        const url = new URL(
+          `https://read-budget-${region}-${after ?? "start"}.test/v1/prices/eshop?region=${region}&limit=100${query}`,
+        );
+        const response = await priceHandlers.list({
+          request: new Request(url),
+          env,
+          db: counter.db,
+          ctx,
+          url,
+          params: { store: "eshop" },
+          requestId: `list-${region}`,
+        });
+        expect(response.status).toBe(200);
+        return {
+          body: await response.json<{ items: { productId: string; checkedAt: string }[] }>(),
+          usage: counter.usage(),
+        };
+      };
+      const runProduct = async (region: string, productId: string) => {
+        const counter = countD1Usage(env.DB);
+        const url = new URL(
+          `https://read-budget-${region}-${productId}.test/v1/prices/eshop/${productId}?region=${region}`,
+        );
+        const response = await priceHandlers.product({
+          request: new Request(url),
+          env,
+          db: counter.db,
+          ctx,
+          url,
+          params: { store: "eshop", productId },
+          requestId: `product-${region}-${productId}`,
+        });
+        expect(response.status).toBe(200);
+        return {
+          body: await response.json<{ prices: { region: string; checkedAt: string }[] }>(),
+          usage: counter.usage(),
+        };
+      };
+
+      const usList = await runList("us");
+      const gbList = await runList("gb", nsuid(6999));
+      const usProduct = await runProduct("us", usProducts[999].nsuid);
+      const gbProduct = await runProduct("gb", gbOffers[0].productId);
+
+      // The displaced 1,000th US product still serves its olderReadSql confirmation via reseller_link_confirmed.
+      expect(usList.body.items).toHaveLength(100);
+      expect(gbList.body.items).toHaveLength(100);
+      expect(usProduct.body.prices[0].checkedAt).toBe(new Date(now - 3000).toISOString());
+      expect(gbProduct.body.prices[0].checkedAt).toBe(new Date(now - 1000).toISOString());
+
+      // Zero json_each expansion on read.ts paths: stay strictly well below 1,000 rows read.
+      expect(usList.usage.d1_rows_read).toBeLessThan(500);
+      expect(gbList.usage.d1_rows_read).toBeLessThan(500);
+      expect(usProduct.usage.d1_rows_read).toBeLessThan(100);
+      expect(gbProduct.usage.d1_rows_read).toBeLessThan(100);
+
+      // planUsEshopConfirmations expands only confirmed + displaced reseller_link_confirmed (not previous_read.confirmed).
+      const planCounter = countD1Usage(env.DB);
+      const planned = await planUsEshopConfirmations(
+        planCounter.db,
+        now - 3500,
+        [usProducts[0].nsuid, usProducts[999].nsuid],
+        "eshop_links_stale",
+      );
+      expect(planned.full).toEqual(new Set([usProducts[0].nsuid, usProducts[999].nsuid]));
+      expect(planCounter.usage().d1_rows_read).toBeLessThan(1300);
+    });
+
+    it("drains a pre-deploy undrained olderReadSql row on a same-body forward advance past DAY_MS", async () => {
+      const base = Date.now() - 30 * HOUR;
+      await watchLantern(base, "pre-deploy-same-body-drain");
+
+      await sweepRaw("us", base + 1000, true, [hitA, hitB], env.DB, 700);
+      await sweepRaw("us", base + 3000, true, [hitA], env.DB, 700);
+      await sweepRaw("us", base + 2000, true, [hitA, hitB], env.DB, 700);
+
+      // Simulate a pre-deploy (older Worker) olderReadSql row: olderReads = 1, no olderDrained,
+      // and nothing retained in reseller_link_confirmed.
+      await env.DB.prepare("DELETE FROM reseller_link_confirmed WHERE provider = 'eshop:us'").run();
+      await env.DB.prepare(
+        `UPDATE price_check
+         SET previous_read = json_remove(previous_read, '$.olderDrained')
+         WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'`,
+      ).run();
+
+      // Advance at t = 2000 + 25h (past DAY_MS, within STALE_AFTER_MS) with the EXACT same body [hitA].
+      await sweepRaw("us", base + 2000 + 25 * HOUR, true, [hitA], env.DB, 700);
+
+      const checkAfterAdvance = await env.DB.prepare(
+        "SELECT previous_read FROM price_check WHERE store = 'eshop' AND region = 'us' AND check_key GLOB 'eshop:all:us:700-*'",
+      ).first<string>("previous_read");
+      const prevAfterAdvance = JSON.parse(checkAfterAdvance!) as {
+        confirmed: Record<string, number>;
+        olderDrained?: number;
+      };
+      expect(prevAfterAdvance.confirmed[b]).toBeUndefined();
+      expect(prevAfterAdvance.olderDrained).toBe(1);
+
+      const drained = await env.DB.prepare(
+        "SELECT products FROM reseller_link_confirmed WHERE provider = 'eshop:us' AND first_id GLOB 'eshop:all:us:700-*'",
+      ).first<string>("products");
+      expect(JSON.parse(drained!)).toEqual({ [b]: base + 2000 });
+
+      const delayed = await sweepRaw("us", base + 1500, true, [delayedB], env.DB, 701);
+      expect(delayed).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+      expect(await bPriceAndAlerts()).toEqual({ links: {}, price: 2999, alerts: [] });
     });
   });
 

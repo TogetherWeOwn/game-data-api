@@ -18,16 +18,26 @@ const [br, us] = NUUVEM_REGIONS;
 const now = Date.parse("2026-12-03T12:00:00Z");
 const saleEnd = Date.parse("2026-12-04T23:59:59.000-03:00");
 const ID = "624221fb00521a001910eb11";
+const ID2 = "624221fb00521a001910eb22";
 const EXCLUDED = "61e9bfa5e07ed3405783b312";
-const href = (region = br) =>
-  `${homeEntry(region).url}/home/highlights/${ID}?exclude%5B%5D=${EXCLUDED}&amp;valid_until=1796439599`;
+const href = (region = br, id = ID) =>
+  `${homeEntry(region).url}/home/highlights/${id}?exclude%5B%5D=${EXCLUDED}&amp;valid_until=1796439599`;
 const campaign = (url: string, id = ID) => `<div
   id="campaign-${id}"
   data-nuuvem-lazy-load-url="${url}"></div>`;
 const home = (region = br, highlights = campaign(href(region))) =>
   `<html>${highlights}<section data-nuuvem-lazy-load-url="${sellersEntry(region).url}"></section></html>`;
 const cards = promo.match(/<article[\s\S]*<\/article>/)?.[0] ?? "";
+const promoCards = [...promo.matchAll(/<article[\s\S]*?<\/article>/g)].map((m) => m[0]);
+const giftCards = [...catalog.matchAll(/<article[\s\S]*?<\/article>/g)]
+  .map((m) => m[0])
+  .filter((card) => card.includes("Digital Gift Card"));
 const best = (content = cards) => `<section id="home-products-best-sellers">${content}</section>`;
+const campaignSection = (content: string, id = ID) =>
+  `<section id="campaign-${id}">${content}</section>`;
+const usCards = cards
+  .replaceAll("/br-en/", "/us-en/")
+  .replaceAll("&quot;BRL&quot;", "&quot;USD&quot;");
 const parse = (body: string, entry: PlanEntry, region = br, fetchedAt = now) =>
   nuuvemAdapter.parseListing(body, region, entry, fetchedAt);
 
@@ -130,13 +140,10 @@ describe("nuuvem storefront", () => {
   it("requires current best sellers in both regions and checks a featured campaign", async () => {
     const read = async (entry: PlanEntry) => {
       const region = entry.key.includes(":us:") ? us : br;
-      const regional =
-        region === br
-          ? cards
-          : cards.replaceAll("/br-en/", "/us-en/").replaceAll("&quot;BRL&quot;", "&quot;USD&quot;");
+      const regional = region === br ? cards : usCards;
       if (entry.key === homeEntry(region).key) return home(region);
       if (entry.key === sellersEntry(region).key) return best(regional);
-      return `<section id="campaign-${ID}">${regional}</section>`;
+      return campaignSection(regional);
     };
     expect(await nuuvemCanary(read, now)).toMatchObject({
       failures: [],
@@ -144,9 +151,138 @@ describe("nuuvem storefront", () => {
       productsChecked: 80,
     });
     expect((await nuuvemCanary(read, Date.parse("2026-12-31T00:00:00Z"))).failures).toEqual([
-      "br: only 0 current prices in best sellers",
-      "us: only 0 current prices in best sellers",
+      "br: only 0 current prices in best sellers and sampled campaigns",
+      "us: only 0 current prices in best sellers and sampled campaigns",
     ]);
+  });
+
+  it("passes when gift-card heavy best sellers plus the first campaign reach the price floor", async () => {
+    const brHome = home(br, campaign(href(br, ID), ID) + campaign(href(br, ID2), ID2));
+    const brBest = best([...giftCards.slice(0, 10), ...promoCards.slice(0, 2)].join(""));
+    const brFirstCampaign = campaignSection(promoCards.slice(2, 6).join(""), ID);
+    const fetchedKeys: string[] = [];
+    const read = async (entry: PlanEntry) => {
+      fetchedKeys.push(entry.key);
+      if (entry.key === homeEntry(br).key) return brHome;
+      if (entry.key === sellersEntry(br).key) return brBest;
+      if (entry.key === `nuuvem:br:campaign:${ID}`) return brFirstCampaign;
+      if (entry.key === homeEntry(us).key) return home(us);
+      if (entry.key === sellersEntry(us).key) return best(usCards);
+      return campaignSection(usCards);
+    };
+
+    expect(await nuuvemCanary(read, now)).toEqual({
+      failures: [],
+      storeCalls: 6,
+      productsChecked: 46,
+    });
+    expect(fetchedKeys).not.toContain(`nuuvem:br:campaign:${ID2}`);
+  });
+
+  it("samples a second campaign when best sellers are all gift cards and fails if still short", async () => {
+    const brTwoCampaigns = home(br, campaign(href(br, ID), ID) + campaign(href(br, ID2), ID2));
+    const brGiftCardsOnly = best(giftCards.slice(0, 12).join(""));
+    const brFirstCampaign = campaignSection(promoCards.slice(2, 6).join(""), ID);
+    const brSecondCampaign = campaignSection(promoCards.slice(6, 10).join(""), ID2);
+    const expiredSecondCampaign = campaignSection(
+      promoCards
+        .slice(6, 10)
+        .map((card) =>
+          card.replace(
+            /2026-12-0[347]T\d{2}:\d{2}:\d{2}\.000-03:00/g,
+            "2026-12-01T00:00:00.000-03:00",
+          ),
+        )
+        .join(""),
+      ID2,
+    );
+    const makeRead =
+      (brHomeHtml: string, secondCampaignHtml?: string) => async (entry: PlanEntry) => {
+        if (entry.key === homeEntry(br).key) return brHomeHtml;
+        if (entry.key === sellersEntry(br).key) return brGiftCardsOnly;
+        if (entry.key === `nuuvem:br:campaign:${ID}`) return brFirstCampaign;
+        if (entry.key === `nuuvem:br:campaign:${ID2}` && secondCampaignHtml !== undefined) {
+          return secondCampaignHtml;
+        }
+        if (entry.key === homeEntry(us).key) return home(us);
+        if (entry.key === sellersEntry(us).key) return best(usCards);
+        return campaignSection(usCards);
+      };
+
+    expect(await nuuvemCanary(makeRead(brTwoCampaigns, brSecondCampaign), now)).toEqual({
+      failures: [],
+      storeCalls: 7,
+      productsChecked: 48,
+    });
+    expect(await nuuvemCanary(makeRead(home(br)), now)).toEqual({
+      failures: ["br: only 4 current prices in best sellers and sampled campaigns"],
+      storeCalls: 6,
+      productsChecked: 44,
+    });
+    expect(await nuuvemCanary(makeRead(brTwoCampaigns, expiredSecondCampaign), now)).toEqual({
+      failures: ["br: only 4 current prices in best sellers and sampled campaigns"],
+      storeCalls: 7,
+      productsChecked: 44,
+    });
+  });
+
+  it("fails the canary when the second sampled campaign contains a rejected card", async () => {
+    const brHome = home(br, campaign(href(br, ID), ID) + campaign(href(br, ID2), ID2));
+    const brGiftCardsOnly = best(giftCards.slice(0, 12).join(""));
+    const brFirstCampaign = campaignSection(promoCards.slice(2, 6).join(""), ID);
+    const rejectedCard = promoCards[10].replace('data-base-price="{', 'data-base-price="x{');
+    const brSecondCampaign = campaignSection(
+      [...promoCards.slice(6, 10), rejectedCard].join(""),
+      ID2,
+    );
+    const read = async (entry: PlanEntry) => {
+      if (entry.key === homeEntry(br).key) return brHome;
+      if (entry.key === sellersEntry(br).key) return brGiftCardsOnly;
+      if (entry.key === `nuuvem:br:campaign:${ID}`) return brFirstCampaign;
+      if (entry.key === `nuuvem:br:campaign:${ID2}`) return brSecondCampaign;
+      if (entry.key === homeEntry(us).key) return home(us);
+      if (entry.key === sellersEntry(us).key) return best(usCards);
+      return campaignSection(usCards);
+    };
+
+    expect(await nuuvemCanary(read, now)).toEqual({
+      failures: ["br: 1 rejected (unreadable_price)"],
+      storeCalls: 7,
+      productsChecked: 49,
+    });
+  });
+
+  it("deduplicates priced product IDs across best sellers and sampled campaigns", async () => {
+    const brHome = home(br, campaign(href(br, ID), ID) + campaign(href(br, ID2), ID2));
+    const brBest = best([...giftCards.slice(0, 10), ...promoCards.slice(0, 2)].join(""));
+    const overlappingFirst = campaignSection(promoCards.slice(0, 4).join(""), ID);
+    const distinctSecond = campaignSection(promoCards.slice(4, 6).join(""), ID2);
+    const makeRead =
+      (brHomeHtml: string, secondCampaignHtml: string) => async (entry: PlanEntry) => {
+        if (entry.key === homeEntry(br).key) return brHomeHtml;
+        if (entry.key === sellersEntry(br).key) return brBest;
+        if (entry.key === `nuuvem:br:campaign:${ID}`) return overlappingFirst;
+        if (entry.key === `nuuvem:br:campaign:${ID2}`) return secondCampaignHtml;
+        if (entry.key === homeEntry(us).key) return home(us);
+        if (entry.key === sellersEntry(us).key) return best(usCards);
+        return campaignSection(usCards);
+      };
+
+    expect(await nuuvemCanary(makeRead(brHome, distinctSecond), now)).toEqual({
+      failures: [],
+      storeCalls: 7,
+      productsChecked: 48,
+    });
+    expect(await nuuvemCanary(makeRead(brHome, overlappingFirst), now)).toEqual({
+      failures: ["br: only 4 current prices in best sellers and sampled campaigns"],
+      storeCalls: 7,
+      productsChecked: 50,
+    });
+    expect(await nuuvemCanary(makeRead(home(br, ""), distinctSecond), now)).toEqual({
+      failures: ["br: only 2 current prices in best sellers and sampled campaigns"],
+      storeCalls: 5,
+      productsChecked: 42,
+    });
   });
 });
 

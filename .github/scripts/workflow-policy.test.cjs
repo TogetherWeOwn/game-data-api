@@ -608,3 +608,187 @@ test("no workflow pushes to main, where changes land through reviewed pull reque
     assert.doesNotMatch(text, /git push[^\n]*\bmain\b/, `${file} pushes to main`);
   }
 });
+
+const INGEST_SECRET_NAME = /\b(?:INGEST_KEY_[A-Z0-9_]+|INGEST_TICKET_SECRET[A-Z0-9_]*)\b/g;
+
+function ingestSecretMismatch(workflowText, deployScriptText) {
+  const cleanWorkflow = workflowText.replace(/#.*$/gm, "");
+  const deployJob = jobs(cleanWorkflow).deploy_production ?? "";
+  const allSteps = steps(deployJob);
+  const deploySteps = allSteps.filter((step) =>
+    /^ {8}run:.*\bscripts\/ci-deploy\.sh\b/m.test(step),
+  );
+  assert.equal(
+    deploySteps.length,
+    1,
+    "deploy-production.yml must have one scripts/ci-deploy.sh step",
+  );
+  const [deployStep] = deploySteps;
+
+  const strayWorkflowRefs = new Set();
+  for (const [jobName, block] of Object.entries(jobs(cleanWorkflow))) {
+    for (const [name] of header(block).matchAll(INGEST_SECRET_NAME)) {
+      strayWorkflowRefs.add(`${jobName}:${name}`);
+    }
+    for (const step of steps(block)) {
+      if (jobName === "deploy_production" && step === deployStep) continue;
+      for (const [name] of step.matchAll(INGEST_SECRET_NAME)) {
+        strayWorkflowRefs.add(`${jobName}:${name}`);
+      }
+    }
+  }
+
+  const envMatch = /^ {8}env:\n((?: {10}.*\n?)*)/m.exec(deployStep);
+  assert.ok(envMatch, "deploy-production.yml scripts/ci-deploy.sh step has no env block");
+  const envBlock = envMatch[1];
+  const outsideEnv =
+    deployStep.slice(0, envMatch.index) + deployStep.slice(envMatch.index + envMatch[0].length);
+  const invalidBindings = [];
+  for (const [name] of outsideEnv.matchAll(INGEST_SECRET_NAME)) {
+    invalidBindings.push(`outside-env:${name}`);
+  }
+
+  const inWorkflow = new Set();
+  for (const line of envBlock.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = /^ {10}([A-Z0-9_]+):\s*(.+?)\s*$/.exec(line);
+    if (!entry) {
+      if (INGEST_SECRET_NAME.test(line)) invalidBindings.push(line.trim());
+      INGEST_SECRET_NAME.lastIndex = 0;
+      continue;
+    }
+    const [, key, value] = entry;
+    const mentionsIngest =
+      /^(?:INGEST_KEY_[A-Z0-9_]+|INGEST_TICKET_SECRET[A-Z0-9_]*)$/.test(key) ||
+      /\bsecrets\.(?:INGEST_KEY_[A-Z0-9_]+|INGEST_TICKET_SECRET[A-Z0-9_]*)\b/.test(value);
+    if (!mentionsIngest) continue;
+    if (value !== `\${{ secrets.${key} }}`) {
+      invalidBindings.push(`${key}: ${value}`);
+      continue;
+    }
+    inWorkflow.add(key);
+  }
+  assert.ok(inWorkflow.size > 0, "deploy-production.yml passes no ingest secrets");
+
+  const cleanDeployScript = deployScriptText.replace(/#.*$/gm, "");
+  const jqObject = /jq -n 'env \| \{([\s\S]*?)\}/.exec(cleanDeployScript)?.[1];
+  assert.ok(jqObject, "scripts/ci-deploy.sh has no jq env secrets object");
+
+  const inDeployScript = new Set();
+  for (const [name] of jqObject.matchAll(INGEST_SECRET_NAME)) {
+    inDeployScript.add(name);
+  }
+  assert.ok(inDeployScript.size > 0, "scripts/ci-deploy.sh lists no ingest secrets");
+
+  return {
+    missingFromWorkflow: [...inDeployScript].filter((name) => !inWorkflow.has(name)).sort(),
+    missingFromDeployScript: [...inWorkflow].filter((name) => !inDeployScript.has(name)).sort(),
+    invalidBindings: invalidBindings.sort(),
+    strayWorkflowRefs: [...strayWorkflowRefs].sort(),
+  };
+}
+
+test("deploy-production.yml and scripts/ci-deploy.sh pass the same ingest secrets", () => {
+  const deployWorkflow = workflow("deploy-production.yml");
+  const deployScript = readFileSync(join(__dirname, "../..", "scripts/ci-deploy.sh"), "utf8");
+  const clean = {
+    missingFromWorkflow: [],
+    missingFromDeployScript: [],
+    invalidBindings: [],
+    strayWorkflowRefs: [],
+  };
+  assert.deepEqual(ingestSecretMismatch(deployWorkflow, deployScript), clean);
+
+  const missingWorkflowKey = deployWorkflow.replace(
+    "          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}\n",
+    "",
+  );
+  assert.notEqual(missingWorkflowKey, deployWorkflow);
+  assert.deepEqual(ingestSecretMismatch(missingWorkflowKey, deployScript), {
+    ...clean,
+    missingFromWorkflow: ["INGEST_KEY_EPIC"],
+  });
+
+  const missingDeployKey = deployScript.replace("INGEST_KEY_EPIC, ", "");
+  assert.notEqual(missingDeployKey, deployScript);
+  assert.deepEqual(ingestSecretMismatch(deployWorkflow, missingDeployKey), {
+    ...clean,
+    missingFromDeployScript: ["INGEST_KEY_EPIC"],
+  });
+
+  const missingDeployTicketSecret = deployScript.replace("INGEST_TICKET_SECRET_GMG, ", "");
+  assert.notEqual(missingDeployTicketSecret, deployScript);
+  assert.deepEqual(ingestSecretMismatch(deployWorkflow, missingDeployTicketSecret), {
+    ...clean,
+    missingFromDeployScript: ["INGEST_TICKET_SECRET_GMG"],
+  });
+
+  const missingBaseTicketSecret = deployScript.replace("INGEST_TICKET_SECRET, ", "");
+  assert.notEqual(missingBaseTicketSecret, deployScript);
+  assert.deepEqual(ingestSecretMismatch(deployWorkflow, missingBaseTicketSecret), {
+    ...clean,
+    missingFromDeployScript: ["INGEST_TICKET_SECRET"],
+  });
+
+  const wrongEnvKey = deployWorkflow.replace(
+    "          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}\n",
+    "          WRONG_KEY: ${{ secrets.INGEST_KEY_EPIC }}\n",
+  );
+  assert.deepEqual(ingestSecretMismatch(wrongEnvKey, deployScript), {
+    ...clean,
+    missingFromWorkflow: ["INGEST_KEY_EPIC"],
+    invalidBindings: ["WRONG_KEY: ${{ secrets.INGEST_KEY_EPIC }}"],
+  });
+
+  const swappedKeys = deployWorkflow
+    .replace(
+      "          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}\n",
+      "          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_GMG }}\n",
+    )
+    .replace(
+      "          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}\n",
+      "          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_EPIC }}\n",
+    );
+  assert.deepEqual(ingestSecretMismatch(swappedKeys, deployScript), {
+    ...clean,
+    missingFromWorkflow: ["INGEST_KEY_EPIC", "INGEST_KEY_GMG"],
+    invalidBindings: [
+      "INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_GMG }}",
+      "INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_EPIC }}",
+    ],
+  });
+
+  const outsideEnvRef = missingWorkflowKey.replace(
+    "        run: scripts/ci-deploy.sh production\n",
+    "        if: ${{ secrets.INGEST_KEY_EPIC != '' }}\n        run: scripts/ci-deploy.sh production\n",
+  );
+  assert.deepEqual(ingestSecretMismatch(outsideEnvRef, deployScript), {
+    ...clean,
+    missingFromWorkflow: ["INGEST_KEY_EPIC"],
+    invalidBindings: ["outside-env:INGEST_KEY_EPIC"],
+  });
+
+  const commentedDeployKey = deployScript.replace("INGEST_KEY_EPIC, ", "# INGEST_KEY_EPIC,\n    ");
+  assert.deepEqual(ingestSecretMismatch(deployWorkflow, commentedDeployKey), {
+    ...clean,
+    missingFromDeployScript: ["INGEST_KEY_EPIC"],
+  });
+
+  const strayInOtherStep = deployWorkflow.replace(
+    "      - name: Check the release commit\n",
+    "      - name: Check the release commit\n        env:\n          INGEST_KEY_STRAY: ${{ secrets.INGEST_KEY_STRAY }}\n",
+  );
+  assert.deepEqual(ingestSecretMismatch(strayInOtherStep, deployScript), {
+    ...clean,
+    strayWorkflowRefs: ["deploy_production:INGEST_KEY_STRAY"],
+  });
+
+  assert.throws(
+    () => ingestSecretMismatch("jobs:\n  deploy_production:\n    steps:\n", deployScript),
+    /scripts\/ci-deploy\.sh step/,
+  );
+  assert.throws(
+    () => ingestSecretMismatch(deployWorkflow, "# jq -n 'env | { INGEST_KEY_EPIC }'\n"),
+    /jq env secrets object/,
+  );
+});

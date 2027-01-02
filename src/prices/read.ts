@@ -622,7 +622,7 @@ export function currentPricesRead(
           JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
         )
       : env.DB.prepare(
-          `SELECT region, check_key, confirmed, api_sellable FROM ${adapter.store === "eshop" ? eshopChecks : "price_check"}
+          `SELECT region, check_key, confirmed, api_sellable FROM ${adapter.store === "eshop" ? eshopChecks : "listing_confirmations"}
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2)) AND ${CHECK_READABLE}`,
         ).bind(adapter.store, regionList),
     ...histories,
@@ -1004,7 +1004,7 @@ function listingCheckStatement(
     SELECT api_sellable, confirmed, instr(confirmed, char(92)) > 0 AS escaped,
       CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
         THEN jsonb(confirmed) ELSE jsonb_patch('{}', confirmed) END AS canonical
-    FROM ${store === "eshop" ? eshopChecks : "price_check"} WHERE store = ?1 AND region = ?2 AND ${CHECK_READABLE} LIMIT -1 OFFSET 0
+    FROM ${store === "eshop" ? eshopChecks : "listing_confirmations"} WHERE store = ?1 AND region = ?2 AND ${CHECK_READABLE} LIMIT -1 OFFSET 0
   )`)
     .bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
 }
@@ -1170,7 +1170,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
       `SELECT store, region, COUNT(*) AS checkUnits, SUM(confirmed_count) AS productsTracked,
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
          SUM(last_error IS NOT NULL) AS checkUnitsWithError
-       FROM price_check GROUP BY store, region ORDER BY store, region`,
+       FROM active_price_check GROUP BY store, region ORDER BY store, region`,
     ),
     env.DB.prepare(
       `SELECT store, runs, passes, streak_runs AS streakRuns, last_run_at AS lastRunAt, last_pass_at AS lastPassAt,
