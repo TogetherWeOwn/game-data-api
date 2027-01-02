@@ -65,33 +65,146 @@ export const versionRows = (files, read = readSql) =>
         "The hand-numbered row is what makes two PRs that pick the same migration number fail to apply.",
     );
 
+// A trigger ends at the tokens "; END ;". An END in a CASE expression
+// can precede a step's semicolon, but cannot follow one.
+const triggerStates = {
+  start: { CREATE: "create", EXPLAIN: "explain" },
+  explain: { CREATE: "create", QUERY: "explainQuery" },
+  explainQuery: { PLAN: "explainPlan" },
+  explainPlan: { CREATE: "create" },
+  create: { TEMP: "createTemp", TEMPORARY: "createTemp", TRIGGER: "trigger" },
+  createTemp: { TRIGGER: "trigger" },
+  trigger: { ";": "triggerStep" },
+  triggerStep: { ";": "triggerStep", END: "triggerEnd" },
+};
+
+// SQLite can use expression text as a column name and comments in a declared
+// type can change its affinity. Preserve each statement verbatim, including
+// semicolons. Only skip documentation before the next statement.
+function historicalSql(sql) {
+  if (sql.includes("\0")) return null;
+  const word = /[:@$#][\w$:\u0080-\uffff]+\(?|[\w\u0080-\uffff][\w$\u0080-\uffff]*/y;
+  let result = "";
+  let start = -1;
+  let state = "start";
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "-" && sql[i + 1] === "-") {
+      const end = sql.indexOf("\n", i + 2);
+      i = end === -1 ? sql.length : end;
+    } else if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end === -1) return null;
+      i = end + 1;
+    } else if (!/[ \t\r\n\f]/.test(ch)) {
+      if (start === -1) start = i;
+      let token = ch;
+      if (ch === "'" || ch === '"' || ch === "`" || ch === "[") {
+        // Doubled quotes close one span and immediately open the next.
+        i = sql.indexOf(ch === "[" ? "]" : ch, i + 1);
+        if (i === -1) return null;
+      } else {
+        word.lastIndex = i;
+        const match = word.exec(sql);
+        if (match) {
+          // SQLite allows semicolons and comment markers inside parameter suffixes.
+          if (match[0].endsWith("(")) return null;
+          token = match[0].toUpperCase();
+          i = word.lastIndex - 1;
+        }
+      }
+      const inTrigger = state.startsWith("trigger");
+      if (token === ";" && (!inTrigger || state === "triggerEnd")) {
+        // A block comment can also separate DROP TABLE from its target.
+        result += sql.slice(start, i + 1).replace(/^(DROP TABLE)\/\*.*?\*\//is, "$1 ");
+        start = -1;
+        state = "start";
+      } else {
+        state = triggerStates[state]?.[token] ?? (inTrigger ? "trigger" : "sql");
+      }
+    }
+  }
+  return start === -1 ? result : result + sql.slice(start);
+}
+
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
-  const changed = (filter) =>
-    execFileSync(
-      "git",
-      ["diff", "--name-only", `--diff-filter=${filter}`, base, "HEAD", "--", "migrations/*.sql"],
-      { encoding: "utf8" },
-    )
-      .split("\n")
-      .filter(Boolean);
-  const files = changed("AMR");
+  const git = (...args) => {
+    try {
+      const bytes = execFileSync("git", args, { maxBuffer: 16 * 1024 * 1024, stdio: "pipe" });
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (error) {
+      console.error(
+        `::error::Cannot compare migrations against ${base}. ${error.stderr?.toString().trim() || error.message}`,
+      );
+      process.exit(1);
+    }
+  };
+  // A rename removes the original migration and introduces a new one, regardless of similarity.
+  const diff = git(
+    "diff",
+    "--no-renames",
+    "--raw",
+    "-z",
+    `${base}^{commit}`,
+    "HEAD",
+    "--",
+    "migrations/*.sql",
+  ).split("\0");
+  const added = [];
+  const files = new Map();
+  const history = [];
+  for (let i = 0; i < diff.length - 1; i += 2) {
+    const [, newMode, , , status] = diff[i].split(" ");
+    const file = diff[i + 1];
+    if (status !== "A" && status !== "M") {
+      history.push(
+        `${file}: do not remove or rename a migration on main. Restore it and add a new migration.`,
+      );
+      continue;
+    }
+    if (newMode !== "100644" && newMode !== "100755") {
+      history.push(
+        `${file}: migrations must be regular files, not symlinks or special entries (mode ${newMode}).`,
+      );
+      continue;
+    }
+    const sql = git("cat-file", "blob", `HEAD:${file}`);
+    const text = historicalSql(sql);
+    if (text === null) {
+      history.push(
+        `${file}: check for an unterminated comment or quote, NUL or a parameter suffix.`,
+      );
+    }
+    if (status === "A") {
+      added.push(file);
+    } else if (text !== null) {
+      const before = git("cat-file", "blob", `${base}:${file}`);
+      if (historicalSql(before) === text) continue;
+      history.push(
+        `${file}: keep SQL intact on main, including whitespace and comments within statements. Restore the SQL and add a new migration.`,
+      );
+    }
+    files.set(file, sql);
+  }
   // Old migrations still have the row, so only a new file is told to drop it.
-  const counted = versionRows(changed("A"));
-  const found = problems(files);
-  for (const line of [...counted, ...found]) {
+  const counted = versionRows(added, (file) => files.get(file));
+  const found = problems([...files.keys()], (file) => files.get(file));
+  const errors = [...history, ...counted, ...found];
+  for (const line of errors) {
     console.error(`::error file=${line.split(":")[0]}::${line}`);
   }
   if (found.length > 0) {
     console.error(
       "These migrations are not rollback-safe: a rollback never undoes a migration, and a deploy ships everything on main.\n" +
         "Ship the expand step now (add the new column or table, keep the old one working) and the contract step in a later release.\n" +
-        "If no live code uses what this migration removes, add a `-- contract: <what, and the release that stopped using it>` line.",
+        "In a new migration, add a `-- contract: <what, and the release that stopped using it>` line only after that release is deployed.",
     );
   }
-  if (counted.length + found.length > 0) process.exit(1);
+  if (errors.length > 0) process.exit(1);
+  const count = (diff.length - 1) / 2;
   console.log(
-    `Checked ${files.length} new or changed migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
+    `Checked ${count} new or changed migration${count === 1 ? "" : "s"}: existing SQL unchanged, new migrations expand-only or marked contract with no schema_version row.`,
   );
 }
 
