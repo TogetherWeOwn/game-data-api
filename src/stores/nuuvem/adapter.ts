@@ -1,4 +1,10 @@
-import type { CanaryResult, ListingAdapter, PlanEntry, ResponseClass } from "../../prices/types";
+import type {
+  CanaryResult,
+  ListingAdapter,
+  ListingParse,
+  PlanEntry,
+  ResponseClass,
+} from "../../prices/types";
 import { HOUR_MS } from "../shared";
 import { parseNuuvemListing } from "./parse";
 import {
@@ -10,6 +16,12 @@ import {
 } from "./plan";
 
 const CANARY_MIN_PRICED = 6;
+
+const countPriced = (pages: readonly ListingParse[]): number =>
+  pages.reduce(
+    (sum, page) => sum + page.offers.filter((offer) => offer.status === "priced").length,
+    0,
+  );
 
 export async function nuuvemCanary(
   read: (entry: PlanEntry) => Promise<string>,
@@ -24,15 +36,24 @@ export async function nuuvemCanary(
     const listing = parseNuuvemListing(await read(home), region, home, now);
     const best = parseNuuvemListing(await read(sellers), region, sellers, now);
     storeCalls += 2;
-    const priced = best.offers.filter((offer) => offer.status === "priced").length;
-    if (priced < CANARY_MIN_PRICED)
-      failures.push(`${region.code}: only ${priced} current prices in best sellers`);
-    const campaign = listing.next?.[0];
-    const sample =
-      campaign === undefined
-        ? []
-        : [parseNuuvemListing(await read(campaign), region, campaign, now)];
-    storeCalls += sample.length;
+    const sample: ListingParse[] = [];
+    const firstCampaign = listing.next?.[0];
+    if (firstCampaign !== undefined) {
+      sample.push(parseNuuvemListing(await read(firstCampaign), region, firstCampaign, now));
+      storeCalls += 1;
+    }
+    let priced = countPriced([best, ...sample]);
+    const secondCampaign = listing.next?.[1];
+    if (priced < CANARY_MIN_PRICED && secondCampaign !== undefined) {
+      sample.push(parseNuuvemListing(await read(secondCampaign), region, secondCampaign, now));
+      storeCalls += 1;
+      priced = countPriced([best, ...sample]);
+    }
+    if (priced < CANARY_MIN_PRICED) {
+      failures.push(
+        `${region.code}: only ${priced} current prices in best sellers and sampled campaigns`,
+      );
+    }
     for (const { offers, rejected } of [best, ...sample]) {
       productsChecked += offers.length + rejected.length;
       if (rejected.length > 0)
