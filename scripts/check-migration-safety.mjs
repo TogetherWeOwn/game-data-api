@@ -144,7 +144,7 @@ function main() {
   const diff = git(
     "diff",
     "--no-renames",
-    "--name-status",
+    "--raw",
     "-z",
     `${base}^{commit}`,
     "HEAD",
@@ -155,11 +155,17 @@ function main() {
   const files = new Map();
   const history = [];
   for (let i = 0; i < diff.length - 1; i += 2) {
-    const status = diff[i];
+    const [, newMode, , , status] = diff[i].split(" ");
     const file = diff[i + 1];
     if (status !== "A" && status !== "M") {
       history.push(
         `${file}: do not remove or rename a migration on main. Restore it and add a new migration.`,
+      );
+      continue;
+    }
+    if (newMode !== "100644" && newMode !== "100755") {
+      history.push(
+        `${file}: migrations must be regular files, not symlinks or special entries (mode ${newMode}).`,
       );
       continue;
     }

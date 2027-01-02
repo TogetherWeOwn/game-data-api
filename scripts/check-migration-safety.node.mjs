@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -411,6 +412,29 @@ test("a dollar sign inside a bare identifier is allowed before parentheses", (t)
   write("dollar", sql);
   commit();
   write("dollar", "-- table documentation\n" + sql);
+  commit();
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Checked 1 /);
+});
+
+test("symlinked migrations are rejected", (t) => {
+  const { repo, write, commit, check } = fixture(t);
+  write("0001_init", "CREATE TABLE base(id INTEGER);\n");
+  commit();
+  writeFileSync(join(repo, "unsafe.sql"), "DROP TABLE old_table;\n");
+  symlinkSync("../unsafe.sql", join(repo, "migrations/0002_link.sql"));
+  commit();
+  const result = check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /0002_link\.sql: migrations must be regular files/);
+});
+
+test("comment-only edits on legacy destructive migrations pass", (t) => {
+  const { write, commit, check } = fixture(t);
+  write("legacy_drop", "DROP TABLE old_table;\n");
+  commit();
+  write("legacy_drop", "-- historical note\nDROP TABLE old_table;\n");
   commit();
   const result = check();
   assert.equal(result.status, 0, result.stderr);
